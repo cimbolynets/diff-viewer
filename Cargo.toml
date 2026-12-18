@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/dv-core", "crates/dv-bench", "crates/dv-cli", "crates/dv-app"]
+exclude = ["spikes"]
+
+[workspace.package]
+edition = "2024"
+# GPUI 0.3 needs it.
+rust-version = "1.100"
+version = "0.1.0"
+publish = false
+
+[profile.release]
+debug = "line-tables-only"

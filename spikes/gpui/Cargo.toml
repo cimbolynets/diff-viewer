@@ -1,0 +1,16 @@
+[package]
+name = "spike-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+dv-core = { path = "../../crates/dv-core" }
+dv-bench = { path = "../../crates/dv-bench" }
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["font-kit"] } # without font-kit GPUI renders no text
+
+[profile.release]
+debug = "line-tables-only"

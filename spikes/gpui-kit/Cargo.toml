@@ -1,0 +1,32 @@
+[package]
+name = "spike-gpui-kit"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+dv-core = { path = "../../crates/dv-core" }
+dv-bench = { path = "../../crates/dv-bench" }
+# GPUI Kit's read-only diff view. Its default backend (the `gpui-pre` feature, a legacy
+# name) is upstream `gpui` pinned at =0.3.0. Syntax highlighting is opt-in: the
+# tree-sitter grammars for the fixture's main languages.
+gpui-component = { version = "=1.0.0", features = [
+    "tree-sitter-typescript",
+    "tree-sitter-tsx",
+    "tree-sitter-javascript",
+    "tree-sitter-css",
+    "tree-sitter-html",
+    "tree-sitter-markdown",
+    "tree-sitter-yaml",
+] }
+# Lucide icons used by the diff's file-collapse and fold buttons.
+gpui-kit-assets = "=1.0.0"
+# Search for the benchmark's search phase (the Kit only paints matches).
+regex = "1"
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] } # without font-kit GPUI renders no text
+
+[profile.release]
+debug = "line-tables-only"

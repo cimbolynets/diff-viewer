@@ -1,0 +1,2 @@
+# Written by cxx-qt-build on every build (absolute paths, for qmlls).
+/.qmlls.ini

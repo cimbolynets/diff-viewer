@@ -1,0 +1,75 @@
+{
+  "framework": "gpui",
+  "label": "throttled",
+  "rows": 83641,
+  "vsync_ms": 7.004665999999999,
+  "ttff_ms": 609.906,
+  "load_git_ms": 313.211083,
+  "load_parse_ms": 12.404584,
+  "load_prepare_ms": 11.702708,
+  "rss_peak_mb": 106.96875,
+  "cpu_user_s": 4.179027,
+  "cpu_sys_s": 0.738453,
+  "phases": [
+    {
+      "phase": "idle",
+      "frames": 109,
+      "fps": 108.32836855641331,
+      "p50_ms": 7.004665999999999,
+      "p95_ms": 13.633167,
+      "p99_ms": 37.983708,
+      "max_ms": 58.010959,
+      "janky_pct": 22.93577981651376,
+      "work_p50_ms": null,
+      "work_p95_ms": null
+    },
+    {
+      "phase": "scroll",
+      "frames": 587,
+      "fps": 117.4780681000201,
+      "p50_ms": 7.156458,
+      "p95_ms": 13.258667,
+      "p99_ms": 13.421125,
+      "max_ms": 20.120666999999997,
+      "janky_pct": 22.487223168654175,
+      "work_p50_ms": null,
+      "work_p95_ms": null
+    },
+    {
+      "phase": "fling",
+      "frames": 361,
+      "fps": 120.27562941626209,
+      "p50_ms": 6.981415999999999,
+      "p95_ms": 13.272083,
+      "p99_ms": 27.003583000000003,
+      "max_ms": 33.365,
+      "janky_pct": 15.512465373961218,
+      "work_p50_ms": null,
+      "work_p95_ms": null
+    },
+    {
+      "phase": "jumps",
+      "frames": 237,
+      "fps": 118.04838377380135,
+      "p50_ms": 7.096458,
+      "p95_ms": 13.286041,
+      "p99_ms": 13.506625,
+      "max_ms": 19.981042000000002,
+      "janky_pct": 21.518987341772153,
+      "work_p50_ms": null,
+      "work_p95_ms": null
+    },
+    {
+      "phase": "search",
+      "frames": 453,
+      "fps": 113.57422485426703,
+      "p50_ms": 7.578417,
+      "p95_ms": 13.261709,
+      "p99_ms": 13.428333,
+      "max_ms": 14.655667000000001,
+      "janky_pct": 26.71081677704194,
+      "work_p50_ms": null,
+      "work_p95_ms": null
+    }
+  ]
+}

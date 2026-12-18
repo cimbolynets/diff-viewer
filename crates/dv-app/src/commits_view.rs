@@ -1,0 +1,677 @@
+//! Commits panel: the comparison's commits, each one's diff on its own, and the
+//! uncommitted changes, plus the header above the diff while one of them is shown.
+
+use crate::diff_pane::eid;
+use crate::review::{Review, kbd};
+use crate::theme::*;
+use crate::vlist::Layout;
+use dv_core::commits::{self, Commit};
+use dv_core::{DiffDocument, DiffSpec, Target, repo};
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+};
+use gpui_component::{Icon, IconName};
+use std::collections::HashSet;
+
+const H_COMMIT: f32 = 48.;
+const H_FILE: f32 = 24.;
+/// Context lines around each change in a single commit's diff.
+const CONTEXT: u32 = 3;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Panel {
+    #[default]
+    Files,
+    Commits,
+}
+
+/// What the diff shows: the whole comparison, one commit, or the uncommitted changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Selection {
+    #[default]
+    All,
+    /// Index into [`Commits::list`] (oldest first).
+    Commit(usize),
+    Wip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitRow {
+    All,
+    Commit(usize),
+    Wip,
+    /// A file of the shown commit (index into the shown document's files).
+    File(usize),
+}
+
+pub struct Commits {
+    /// The range's ends, resolved.
+    pub base_sha: String,
+    pub target_sha: String,
+    /// `base..target` as named in the comparison (for the summary line).
+    pub range_label: String,
+    /// Oldest first.
+    pub list: Vec<Commit>,
+    /// Commits on no remote; `None` without remotes.
+    pub unpushed: Option<HashSet<String>>,
+    /// The comparison ends at the working tree and it has changes.
+    pub wip: bool,
+    pub rows: Vec<CommitRow>,
+    pub layout: Layout,
+}
+
+impl Commits {
+    pub fn is_unpushed(&self, i: usize) -> bool {
+        self.unpushed.as_ref().is_some_and(|u| u.contains(&self.list[i].sha))
+    }
+
+    /// The entries the ⌥↑ / ⌥↓ keys step through, in order.
+    fn sequence(&self) -> Vec<Selection> {
+        let mut s = Vec::with_capacity(self.list.len() + 2);
+        if !self.list.is_empty() {
+            s.push(Selection::All);
+            s.extend((0..self.list.len()).map(Selection::Commit));
+            if self.wip {
+                s.push(Selection::Wip);
+            }
+        }
+        s
+    }
+}
+
+pub enum CommitsState {
+    Loading,
+    Ready(Commits),
+    Failed(SharedString),
+}
+
+pub fn short(sha: &str) -> &str {
+    &sha[..sha.len().min(7)]
+}
+
+fn stats(c: &Commit) -> (u64, u64) {
+    c.files.iter().fold((0, 0), |(a, d), f| (a + f.additions as u64, d + f.deletions as u64))
+}
+
+/// "3 h ago" for a unix time.
+pub fn when(unix: i64) -> String {
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(unix.max(0) as u64);
+    crate::compare_bar::ago(t)
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", dv_core::doc::fmt_thousands(n as u64), if n == 1 { one } else { many })
+}
+
+impl Review {
+    // ---- loading ---------------------------------------------------------------------
+
+    /// Lists the comparison's commits on a background thread.
+    pub fn load_commits(&mut self, spec: &DiffSpec, cx: &mut Context<Self>) {
+        self.commits = CommitsState::Loading;
+        let generation = self.generation;
+        let repo = self.repo.clone();
+        let base = spec.base.clone();
+        let (target, target_label) = match &spec.target {
+            Target::Rev(t) => (t.clone(), t.clone()),
+            Target::WorkingTree => ("HEAD".to_owned(), "working tree".to_owned()),
+        };
+        let range_label = format!("{base}...{target_label}");
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    let resolve = |rev: &str| -> Result<String, String> {
+                        match repo::resolve(&repo, rev) {
+                            Ok(Some(sha)) => Ok(sha),
+                            Ok(None) => Err(format!("unknown revision {rev}")),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    };
+                    let (b, t) = (resolve(&base)?, resolve(&target)?);
+                    let mut list = commits::list(&repo, &b, &t).map_err(|e| e.to_string())?;
+                    list.reverse();
+                    let unpushed = commits::unpushed(&repo, &b, &t).ok().flatten();
+                    Ok::<_, String>((list, unpushed, b, t))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.commits = match loaded {
+                    Ok((list, unpushed, base_sha, target_sha)) => CommitsState::Ready(Commits {
+                        base_sha,
+                        target_sha,
+                        range_label,
+                        list,
+                        unpushed,
+                        wip: false,
+                        rows: Vec::new(),
+                        layout: Layout::default(),
+                    }),
+                    Err(e) => CommitsState::Failed(e.into()),
+                };
+                this.commit_rows_changed();
+                this.rerun_commit_search(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Rebuilds the commits list rows: the shown entry expands into its files.
+    pub fn commit_rows_changed(&mut self) {
+        let shown = self.shown;
+        let files: Vec<usize> = match &self.doc {
+            Some(doc) if shown != Selection::All => doc.order.iter().map(|&f| f as usize).collect(),
+            _ => Vec::new(),
+        };
+        let wip = self.loaded_spec.as_ref().is_some_and(|s| s.target == Target::WorkingTree) && self.dirty > 0;
+        let CommitsState::Ready(c) = &mut self.commits else { return };
+        c.wip = wip;
+        let mut rows = Vec::new();
+        if !c.list.is_empty() {
+            rows.push(CommitRow::All);
+            for i in 0..c.list.len() {
+                rows.push(CommitRow::Commit(i));
+                if shown == Selection::Commit(i) {
+                    rows.extend(files.iter().map(|&f| CommitRow::File(f)));
+                }
+            }
+            if c.wip {
+                rows.push(CommitRow::Wip);
+                if shown == Selection::Wip {
+                    rows.extend(files.iter().map(|&f| CommitRow::File(f)));
+                }
+            }
+        }
+        c.layout = Layout::new(rows.iter().map(|r| if matches!(r, CommitRow::File(_)) { H_FILE } else { H_COMMIT }));
+        c.rows = rows;
+    }
+
+    // ---- selection -------------------------------------------------------------------
+
+    /// Shows the whole comparison, one commit, or the uncommitted changes.
+    pub fn select(&mut self, sel: Selection, cx: &mut Context<Self>) {
+        if sel == self.selection {
+            return;
+        }
+        self.selection = sel;
+        // The scope follows the selection while it is "Selected commit".
+        if self.searching_all_commits() != self.all_hits.is_some() {
+            self.rerun_commit_search(cx);
+        }
+        self.select_generation += 1;
+        let token = self.select_generation;
+        let repo = self.repo.clone();
+        let load: Box<dyn FnOnce() -> Result<DiffDocument, String> + Send> = match sel {
+            Selection::All => {
+                if let Some((doc, y)) = self.stash.take() {
+                    self.shown = Selection::All;
+                    self.set_doc(doc);
+                    self.set_scroll_y(y);
+                    self.commit_rows_changed();
+                }
+                cx.notify();
+                return;
+            }
+            Selection::Commit(i) => {
+                let CommitsState::Ready(c) = &self.commits else { return };
+                let sha = c.list[i].sha.clone();
+                Box::new(move || DiffDocument::load_commit(&repo, &sha, CONTEXT).map(|(d, _)| d).map_err(|e| e.to_string()))
+            }
+            Selection::Wip => Box::new(move || {
+                DiffDocument::load(&repo, &DiffSpec::working_tree("HEAD", false)).map(|(d, _)| d).map_err(|e| e.to_string())
+            }),
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let loaded = cx.background_executor().spawn(async move { load() }).await;
+            this.update(cx, |this, cx| {
+                if this.select_generation != token {
+                    return;
+                }
+                match loaded {
+                    Ok(doc) => {
+                        if this.shown == Selection::All {
+                            let y = this.scroll_y();
+                            this.stash = this.doc.take().map(|d| (d, y));
+                        }
+                        this.shown = sel;
+                        this.set_doc(doc);
+                        this.commit_rows_changed();
+                        if let Some(m) = this.pending_match.take()
+                            && let Some(ix) = this.search.matches.iter().position(|x| *x == m)
+                        {
+                            this.select_match(ix, cx);
+                        }
+                    }
+                    Err(e) => {
+                        this.selection = this.shown;
+                        this.notice = Some(e.into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The previous or next entry: all changes, the commits oldest first, uncommitted.
+    pub fn step_commit(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let CommitsState::Ready(c) = &self.commits else { return };
+        let seq = c.sequence();
+        let Some(at) = seq.iter().position(|&s| s == self.selection) else { return };
+        let next = if forward { seq.get(at + 1) } else { at.checked_sub(1).and_then(|k| seq.get(k)) };
+        if let Some(&s) = next {
+            self.panel = Panel::Commits;
+            self.select(s, cx);
+        }
+    }
+
+    pub fn set_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        if panel != self.panel {
+            self.panel = panel;
+            self.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.rerun_commit_search(cx);
+            cx.notify();
+        }
+    }
+
+    // ---- rendering -------------------------------------------------------------------
+
+    /// Files | Commits tabs at the top of the side panel.
+    pub fn render_panel_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = match &self.commits {
+            CommitsState::Ready(c) => dv_core::doc::fmt_thousands(c.list.len() as u64),
+            _ => String::new(),
+        };
+        let tab = |id: &'static str, label: &'static str, count: String, on: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .rounded(px(6.))
+                .text_size(px(12.5))
+                .bg(if on { c(0x3a3a40) } else { ca(0) })
+                .text_color(c(if on { 0xffffff } else { FG_MUTED }))
+                .cursor_pointer()
+                .child(label)
+                .when(!count.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(c(FG_FAINT)).child(count)))
+        };
+        div().px(px(10.)).pt(px(10.)).pb(px(2.)).child(
+            div()
+                .flex()
+                .gap(px(2.))
+                .p(px(2.))
+                .rounded(px(8.))
+                .bg(c(FIELD_BG))
+                .border_1()
+                .border_color(c(BORDER))
+                .child(
+                    tab("panel-files", "Files", String::new(), self.panel == Panel::Files)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Files, cx))),
+                )
+                .child(
+                    tab("panel-commits", "Commits", count, self.panel == Panel::Commits)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Commits, cx))),
+                ),
+        )
+    }
+
+    /// Summary line, the list, and the key hint.
+    pub fn render_commits(&self, cx: &mut Context<Self>) -> AnyElement {
+        let message = |text: SharedString| div().px(px(16.)).py(px(10.)).text_size(px(12.5)).text_color(c(FG_FAINT)).child(text);
+        let cs = match &self.commits {
+            CommitsState::Loading => return message("Loading…".into()).into_any_element(),
+            CommitsState::Failed(e) => return message(e.clone()).into_any_element(),
+            CommitsState::Ready(cs) => cs,
+        };
+        let summary = div()
+            .flex()
+            .items_baseline()
+            .gap(px(8.))
+            .px(px(16.))
+            .pt(px(8.))
+            .pb(px(8.))
+            .text_size(px(12.))
+            .text_color(c(FG_FAINT))
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(c(FG))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if cs.list.is_empty() { "No commits".to_owned() } else { plural(cs.list.len(), "commit", "commits") }),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .font_family(MONO_FONT)
+                    .text_size(px(11.))
+                    .text_color(c(FG_DIM))
+                    .child(cs.range_label.clone()),
+            );
+        let rows = |ix: usize| self.render_commit_row(cs, cs.rows[ix], ix, cx);
+        let footer = div()
+            .flex()
+            .gap(px(12.))
+            .px(px(16.))
+            .py(px(9.))
+            .border_t_1()
+            .border_color(c(BORDER))
+            .text_size(px(11.5))
+            .text_color(c(FG_FAINT))
+            .child(div().flex().items_center().gap(px(5.)).child(kbd("⌥↑ ⌥↓")).child("Step"));
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(summary)
+            .child(self.side_list(&cs.layout, rows))
+            .when(!cs.list.is_empty(), |d| d.child(footer))
+            .into_any_element()
+    }
+
+    fn render_commit_row(&self, cs: &Commits, row: CommitRow, ix: usize, cx: &Context<Self>) -> AnyElement {
+        // The commit graph's rail: a vertical line through a dot.
+        let rail = |line: bool, dot: Option<(u32, f32)>| {
+            div()
+                .relative()
+                .w(px(16.))
+                .flex_none()
+                .h_full()
+                .flex()
+                .justify_center()
+                .when(line, |d| d.child(div().absolute().top_0().bottom_0().left(px(7.)).w(px(2.)).bg(c(BORDER))))
+                .when_some(dot, |d, (color, radius)| {
+                    d.child(
+                        div()
+                            .relative()
+                            .mt(px(11.))
+                            .size(px(10.))
+                            .rounded(px(radius))
+                            .border_2()
+                            .border_color(c(color))
+                            .bg(c(PANEL_BG)),
+                    )
+                })
+        };
+        let entry = |id: usize,
+                     sel: Selection,
+                     dot: (u32, f32),
+                     line: bool,
+                     subject: String,
+                     bold: bool,
+                     badge: bool,
+                     hash: String,
+                     meta: String,
+                     add_del: Option<(u64, u64)>| {
+            let on = self.selection == sel;
+            div()
+                .id(eid("commit-row", id))
+                .size_full()
+                .flex()
+                .gap(px(10.))
+                .pl(px(8.))
+                .pr(px(10.))
+                .rounded(px(6.))
+                .bg(if on { ca(SELECTION) } else { ca(0) })
+                .when(!on, |d| d.hover(|s| s.bg(ca(0xffffff0a))))
+                .cursor_pointer()
+                .child(rail(line, Some(dot)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_size(px(12.5))
+                                        .font_weight(if bold { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                        .text_color(c(FG))
+                                        .child(subject),
+                                )
+                                .when(badge, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .px(px(4.))
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(ca(0xffb34080))
+                                            .text_size(px(10.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .line_height(px(15.))
+                                            .text_color(c(FG_HIT_COUNT))
+                                            .child("unpushed"),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(7.))
+                                .text_size(px(11.))
+                                .text_color(c(FG_DIM))
+                                .whitespace_nowrap()
+                                .when(!hash.is_empty(), |d| d.child(div().font_family(MONO_FONT).child(hash)))
+                                .child(meta)
+                                .when_some(add_del, |d, (a, del)| d.child(crate::diff_pane::counts(a, del, 11.))),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(sel, cx)))
+                .into_any_element()
+        };
+        match row {
+            CommitRow::All => {
+                let (a, d) = cs.list.iter().map(stats).fold((0, 0), |(a, d), (x, y)| (a + x, d + y));
+                entry(
+                    ix,
+                    Selection::All,
+                    (FG_MUTED, 2.),
+                    false,
+                    "All changes".into(),
+                    true,
+                    false,
+                    String::new(),
+                    plural(cs.list.len(), "commit", "commits"),
+                    Some((a, d)),
+                )
+            }
+            CommitRow::Commit(i) => {
+                let cm = &cs.list[i];
+                let unpushed = cs.is_unpushed(i);
+                entry(
+                    ix,
+                    Selection::Commit(i),
+                    (if unpushed { WIP } else { 0x6cb4ff }, 5.),
+                    true,
+                    cm.subject.clone(),
+                    false,
+                    unpushed,
+                    short(&cm.sha).to_owned(),
+                    when(cm.time),
+                    Some(stats(cm)),
+                )
+            }
+            CommitRow::Wip => entry(
+                ix,
+                Selection::Wip,
+                (WIP, 2.),
+                true,
+                "Uncommitted".into(),
+                false,
+                false,
+                String::new(),
+                plural(self.dirty, "file", "files"),
+                None,
+            ),
+            CommitRow::File(file) => {
+                let Some(doc) = &self.doc else { return div().into_any_element() };
+                let f = &doc.diff.files[file];
+                let path = f.path();
+                let (dir, name) = match path.rfind('/') {
+                    Some(i) => (&path[..i], &path[i + 1..]),
+                    None => ("", path),
+                };
+                let on = self.current_file() == Some(file);
+                div()
+                    .id(eid("commit-file", ix))
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pl(px(8.))
+                    .pr(px(8.))
+                    .rounded(px(5.))
+                    .text_size(px(12.5))
+                    .whitespace_nowrap()
+                    .bg(if on { ca(SELECTION) } else { ca(0) })
+                    .when(!on, |d| d.hover(|s| s.bg(ca(0xffffff0a))))
+                    .cursor_pointer()
+                    .child(rail(true, None))
+                    .child(
+                        div()
+                            .w(px(12.))
+                            .ml(px(6.))
+                            .flex_none()
+                            .text_center()
+                            .font_family(MONO_FONT)
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(status_color(f.status)))
+                            .child(f.status.letter().to_string()),
+                    )
+                    .child(div().flex_none().max_w(px(160.)).overflow_hidden().text_ellipsis().text_color(c(FG)).child(name.to_owned()))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(px(11.)).text_color(c(FG_DIM)).child(dir.to_owned()))
+                    .child(crate::diff_pane::counts(f.additions as u64, f.deletions as u64, 10.5))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go_to_file(file, cx)))
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// Above the diff while one commit (or the uncommitted changes) is shown.
+    pub fn render_commit_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let CommitsState::Ready(cs) = &self.commits else { return None };
+        let (subject, hash, meta, pos) = match self.selection {
+            Selection::All => return None,
+            Selection::Commit(i) => {
+                let cm = &cs.list[i];
+                let (a, d) = stats(cm);
+                let mut meta = format!(
+                    "{} · {} · {} · +{} −{}",
+                    cm.author,
+                    when(cm.time),
+                    plural(cm.files.len(), "file", "files"),
+                    dv_core::doc::fmt_thousands(a),
+                    dv_core::doc::fmt_thousands(d)
+                );
+                if cs.is_unpushed(i) {
+                    meta.push_str(" · unpushed");
+                }
+                (cm.subject.clone(), short(&cm.sha).to_owned(), meta, format!("Commit {} of {}", i + 1, cs.list.len()))
+            }
+            Selection::Wip => ("Uncommitted".to_owned(), "working tree".to_owned(), plural(self.dirty, "file", "files"), String::new()),
+        };
+        let button = |id: &'static str, icon: IconName| {
+            div()
+                .id(id)
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(c(CHIP_BORDER))
+                .bg(c(CHIP_BG))
+                .text_color(c(FG))
+                .cursor_pointer()
+                .hover(|s| s.bg(c(0x36363b)))
+                .child(Icon::new(icon).size(px(15.)))
+        };
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(16.))
+                .py(px(9.))
+                .bg(c(BAR_BG))
+                .border_b_1()
+                .border_color(c(BORDER))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .child(button("commit-prev", IconName::ChevronUp).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(false, cx))))
+                        .child(button("commit-next", IconName::ChevronDown).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(true, cx)))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .child(div().overflow_hidden().text_ellipsis().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(subject))
+                        .child(
+                            div()
+                                .mt(px(2.))
+                                .flex()
+                                .gap(px(4.))
+                                .overflow_hidden()
+                                .text_size(px(11.5))
+                                .text_color(c(FG_FAINT))
+                                .child(div().flex_none().font_family(MONO_FONT).child(hash))
+                                .child(div().min_w_0().overflow_hidden().text_ellipsis().child(format!("· {meta}"))),
+                        ),
+                )
+                .when(!pos.is_empty(), |d| d.child(div().flex_none().text_size(px(12.)).text_color(c(FG_FAINT)).child(pos)))
+                .child(
+                    div()
+                        .id("commit-all")
+                        .flex_none()
+                        .h(px(28.))
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(c(CHIP_BORDER))
+                        .bg(c(CHIP_BG))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(0x36363b)))
+                        .child("All changes")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select(Selection::All, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+}

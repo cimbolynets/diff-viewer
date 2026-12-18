@@ -1,0 +1,18 @@
+[package]
+name = "spike-egui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+dv-core = { path = "../../crates/dv-core" }
+dv-bench = { path = "../../crates/dv-bench" }
+# Default features: wgpu renderer (Metal on macOS), system font fallback.
+eframe = "0.38"
+# Already in eframe's tree (via fontique): memory-maps the macOS system fonts.
+memmap2 = "0.9"
+
+[profile.release]
+debug = "line-tables-only"

@@ -1,0 +1,264 @@
+//! The commits of a range, with their changed files and their individual patches.
+//!
+//! Every `git log` here shares one revision walk and one set of diff options, so [`list`],
+//! [`patches`] and [`DiffDocument::load_commit`](crate::DiffDocument::load_commit) see the
+//! same commits in the same order and diff them the same way: merges against their first
+//! parent, root commits against the empty tree, renames detected.
+
+use crate::doc::LoadError;
+use crate::git::{GitError, PATCH_ARGS, Repo};
+use crate::model::{Diff, FileStatus};
+use crate::parse;
+use rayon::prelude::*;
+
+/// One commit of a range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    /// Full object name.
+    pub sha: String,
+    /// Parent shas; `files` compare against the first. Empty for a root commit.
+    pub parents: Vec<String>,
+    /// Author name, `.mailmap` applied.
+    pub author: String,
+    /// Author time, Unix seconds.
+    pub time: i64,
+    /// Subject line (`%s`: the message's first paragraph on one line).
+    pub subject: String,
+    /// Changed files against the first parent (a root commit: the empty tree), in git's order.
+    pub files: Vec<CommitFile>,
+}
+
+/// A file changed by a commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitFile {
+    /// Path after the commit (for a deletion: the deleted path).
+    pub path: String,
+    /// Path before a rename or copy.
+    pub old_path: Option<String>,
+    /// A type change (e.g. file → symlink) is `Modified` here; its patch shows a deletion and an addition.
+    pub status: FileStatus,
+    /// Lines added (0 for binary files).
+    pub additions: u32,
+    /// Lines deleted (0 for binary files).
+    pub deletions: u32,
+    /// Binary content: no line counts.
+    pub binary: bool,
+}
+
+/// Walk and diff options of every `git log` here. Signatures and notes would add output
+/// between commits; `--root` and `--diff-merges` override `log.showRoot`/`log.diffMerges`.
+const LOG_ARGS: [&str; 6] =
+    ["log", "--no-show-signature", "--no-notes", "--encoding=UTF-8", "--root", "--diff-merges=first-parent"];
+
+/// Commits reachable from `target` but not from `base` (`git log base..target`), newest first.
+/// Pass shas rather than moving refs to get the same commits from [`patches`].
+pub fn list(repo: &Repo, base: &str, target: &str) -> Result<Vec<Commit>, GitError> {
+    let range = format!("{base}..{target}");
+    let mut args = LOG_ARGS.to_vec();
+    args.extend(PATCH_ARGS);
+    // A commit is NUL + NUL-separated fields + NUL (`-z` ends each header with NUL), then,
+    // when it changes anything, "\n" and its NUL-terminated raw and numstat records.
+    args.extend(["-z", "--raw", "--numstat", "--format=%x00%H%x00%P%x00%aN%x00%at%x00%s"]);
+    args.extend(["--end-of-options", &range, "--"]);
+    let out = repo.run(&args)?;
+    parse_log(&out).ok_or_else(|| GitError::Failed {
+        args: args.join(" "),
+        status: "exit status: 0".into(),
+        stderr: "unexpected output".into(),
+    })
+}
+
+/// Commits of `base..target` that no remote-tracking ref contains; `None` when the
+/// repository has no remotes (nothing to have pushed to).
+pub fn unpushed(repo: &Repo, base: &str, target: &str) -> Result<Option<std::collections::HashSet<String>>, GitError> {
+    if repo.run(&["remote"])?.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let range = format!("{base}..{target}");
+    // `--not --remotes --not`: exclude everything on a remote, then back to normal for the range.
+    let out = repo.run(&["rev-list", "--not", "--remotes", "--not", "--end-of-options", &range])?;
+    Ok(Some(String::from_utf8_lossy(&out).lines().map(str::to_owned).collect()))
+}
+
+/// One diff per commit of [`list`] (same order), from a single `git log -p` run, with
+/// `context` lines of context.
+pub fn patches(repo: &Repo, base: &str, target: &str, context: u32) -> Result<Vec<Diff>, LoadError> {
+    let range = format!("{base}..{target}");
+    let out = log_patches(repo, &[], &range, context)?;
+    let diffs = split_patches(&out).par_iter().map(|p| parse::parse(p)).collect::<Result<Vec<_>, _>>()?;
+    Ok(diffs)
+}
+
+/// `git log -p` output for `rev` (with `extra` walk options): per commit a line of NUL + sha,
+/// then its patch in the format `parse::parse` reads.
+pub(crate) fn log_patches(repo: &Repo, extra: &[&str], rev: &str, context: u32) -> Result<Vec<u8>, GitError> {
+    let u = format!("-U{context}");
+    let mut args = LOG_ARGS.to_vec();
+    args.extend(PATCH_ARGS);
+    args.extend(["-p", &u, "--format=%x00%H"]);
+    args.extend(extra);
+    args.extend(["--end-of-options", rev, "--"]);
+    repo.run(&args)
+}
+
+/// The patch of each commit in [`log_patches`] output. Its header is the only kind of line
+/// that starts with NUL: patch lines start with a marker (` `, `+`, `-`, `\`) or a keyword.
+pub(crate) fn split_patches(out: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut from = 0;
+    while let Some(p) = out[from..].iter().position(|&b| b == 0) {
+        let at = from + p;
+        if at == 0 || out[at - 1] == b'\n' {
+            starts.push(at);
+        }
+        from = at + 1;
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(k, &start)| {
+            let chunk = &out[start..starts.get(k + 1).copied().unwrap_or(out.len())];
+            let body = chunk.iter().position(|&b| b == b'\n').map_or(chunk.len(), |n| n + 1);
+            &chunk[body..]
+        })
+        .collect()
+}
+
+/// Reads NUL-terminated fields.
+struct Fields<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl<'a> Fields<'a> {
+    fn peek(&self) -> Option<u8> {
+        self.s.get(self.i).copied()
+    }
+
+    /// Bytes up to the next NUL, which is consumed.
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let rest = &self.s[self.i..];
+        let n = rest.iter().position(|&b| b == 0)?;
+        self.i += n + 1;
+        Some(&rest[..n])
+    }
+
+    fn text(&mut self) -> Option<String> {
+        self.next().map(|b| String::from_utf8_lossy(b).into_owned())
+    }
+}
+
+/// Parses `list`'s `git log` output; `None` if it isn't shaped as expected.
+fn parse_log(out: &[u8]) -> Option<Vec<Commit>> {
+    let mut f = Fields { s: out, i: 0 };
+    let mut commits = Vec::new();
+    loop {
+        while f.peek() == Some(0) {
+            f.i += 1;
+        }
+        if f.peek().is_none() {
+            return Some(commits);
+        }
+        let sha = f.text()?;
+        let parents = f.text()?.split(' ').filter(|p| !p.is_empty()).map(str::to_owned).collect();
+        let author = f.text()?;
+        let time = std::str::from_utf8(f.next()?).ok()?.parse().ok()?;
+        let subject = f.text()?;
+        let mut files = Vec::new();
+        if f.peek() == Some(b'\n') {
+            f.i += 1;
+            // Raw: `:<old mode> <new mode> <old object> <new object> <status>[score]` NUL
+            // path NUL, plus the new path NUL for renames and copies.
+            while f.peek() == Some(b':') {
+                let letter = *f.next()?.rsplit(|&b| b == b' ').next()?.first()?;
+                let first = f.text()?;
+                let (path, old_path) = match letter {
+                    b'R' | b'C' => (f.text()?, Some(first)),
+                    _ => (first, None),
+                };
+                let status = match letter {
+                    b'A' => FileStatus::Added,
+                    b'D' => FileStatus::Deleted,
+                    b'R' => FileStatus::Renamed,
+                    b'C' => FileStatus::Copied,
+                    _ => FileStatus::Modified,
+                };
+                files.push(CommitFile { path, old_path, status, additions: 0, deletions: 0, binary: false });
+            }
+            // Numstat, same order: `<added> TAB <deleted> TAB` then path NUL, or for renames and
+            // copies NUL old NUL new NUL; `-` counts for binary files.
+            let mut k = 0;
+            while f.peek().is_some_and(|b| b.is_ascii_digit() || b == b'-') {
+                let mut parts = f.next()?.splitn(3, |&b| b == b'\t');
+                let (added, deleted, path) = (parts.next()?, parts.next()?, parts.next()?);
+                let path = if path.is_empty() {
+                    f.next()?;
+                    f.next()?
+                } else {
+                    path
+                };
+                let at = if files.get(k).is_some_and(|c: &CommitFile| c.path.as_bytes() == path) {
+                    Some(k)
+                } else {
+                    files.iter().position(|c| c.path.as_bytes() == path)
+                };
+                if let Some(c) = at.map(|i| &mut files[i]) {
+                    if added == b"-" {
+                        c.binary = true;
+                    } else {
+                        c.additions = std::str::from_utf8(added).ok()?.parse().ok()?;
+                        c.deletions = std::str::from_utf8(deleted).ok()?.parse().ok()?;
+                    }
+                }
+                k += 1;
+            }
+        }
+        commits.push(Commit { sha, parents, author, time, subject, files });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_raw_and_numstat_records() {
+        let out = b"\0aaa\0p1 p2\0Ann\x00100\0merge\0\n:100644 100644 1 2 M\0a\tb.txt\0:100644 100644 3 4 R090\0old\0new\0:000000 100644 0 5 A\0bin\0\
+1\t2\ta\tb.txt\0\
+3\t0\t\0old\0new\0\
+-\t-\tbin\0\
+\0bbb\0\0Bob\0-5\0empty\0";
+        let commits = parse_log(out).unwrap();
+        assert_eq!(commits.len(), 2);
+        let c = &commits[0];
+        assert_eq!((c.sha.as_str(), c.parents.len(), c.author.as_str(), c.time), ("aaa", 2, "Ann", 100));
+        let file = |path: &str, old: Option<&str>, status, additions, deletions, binary| CommitFile {
+            path: path.into(),
+            old_path: old.map(Into::into),
+            status,
+            additions,
+            deletions,
+            binary,
+        };
+        assert_eq!(
+            c.files,
+            vec![
+                file("a\tb.txt", None, FileStatus::Modified, 1, 2, false),
+                file("new", Some("old"), FileStatus::Renamed, 3, 0, false),
+                file("bin", None, FileStatus::Added, 0, 0, true),
+            ]
+        );
+        let c = &commits[1];
+        assert_eq!((c.parents.len(), c.time, c.subject.as_str(), c.files.len()), (0, -5, "empty", 0));
+        assert!(parse_log(b"\0aaa\0\0Ann\0not a time\0s\0").is_none());
+        assert_eq!(parse_log(b""), Some(Vec::new()));
+    }
+
+    #[test]
+    fn splits_patches_at_header_lines_only() {
+        let out = b"\0aaa\n\ndiff --git a/x b/x\n+a\0b\n\0bbb\n\0ccc\n\ndiff --git a/y b/y\n";
+        let parts = split_patches(out);
+        assert_eq!(parts, vec![&b"\ndiff --git a/x b/x\n+a\0b\n"[..], b"", b"\ndiff --git a/y b/y\n"]);
+        assert!(split_patches(b"").is_empty());
+    }
+}
