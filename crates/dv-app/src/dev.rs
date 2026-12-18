@@ -9,7 +9,7 @@
 //! Steps: `wait:<ms>`, `query:<text>`, `palette:<text>` (type into the open palette),
 //! `action:<name>`, `scroll:<px>`, `wip` (toggle the working tree), `loc:base|target`
 //! (toggle local/remote), `mode:mb|direct`, `switch:<text>` (type into the ⌘K switcher),
-//! `layout:file|scroll`, `panel:files|commits`, `commit:all|wip|<n>` (1-based, oldest
+//! `log:<label>` (print the ms since the previous `log`), `layout:file|scroll`, `panel:files|commits`, `commit:all|wip|<n>` (1-based, oldest
 //! first), `file:<path>[:<line>]`, `expand:<gap>|end[:all]` (more context in the current
 //! file), `shot:<path.png>`, `quit`. Steps act on the active tab. The script starts once it
 //! has loaded; steps that change the comparison or the commit wait for the new diff.
@@ -70,7 +70,8 @@ fn loading(ws: &Entity<Workspace>, cx: &App) -> bool {
         r.started()
             && (matches!(r.state, LoadState::Loading)
                 || matches!(r.commits, crate::commits_view::CommitsState::Loading)
-                || r.selection != r.shown)
+                || r.selection != r.shown
+                || (r.searching_all_commits() && r.all_hits.is_none()))
     })
 }
 
@@ -85,8 +86,15 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                 }
             }
             timer(300, cx).await;
+            let mut last = std::time::Instant::now();
             for step in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
                 let (cmd, arg) = step.split_once(':').unwrap_or((step, ""));
+                if cmd == "log" {
+                    // Time since the previous `log` step (the steps between, and their loads).
+                    eprintln!("dv script: {arg} {} ms", last.elapsed().as_millis());
+                    last = std::time::Instant::now();
+                    continue;
+                }
                 let arg = arg.to_owned();
                 let ws2 = ws.clone();
                 let result = cx.update(move |window, cx| -> Result<(), String> {

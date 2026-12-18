@@ -94,10 +94,29 @@ fn stats(c: &Commit) -> (u64, u64) {
     c.files.iter().fold((0, 0), |(a, d), f| (a + f.additions as u64, d + f.deletions as u64))
 }
 
-/// "3 h ago" for a unix time.
+/// "3 h ago" for a unix time, or its date ("2023-11-16") once it is a month old.
 pub fn when(unix: i64) -> String {
     let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(unix.max(0) as u64);
-    crate::compare_bar::ago(t)
+    match t.elapsed() {
+        Ok(d) if d.as_secs() >= 30 * 86_400 => {
+            let (y, m, day) = civil(unix.div_euclid(86_400));
+            format!("{y}-{m:02}-{day:02}")
+        }
+        _ => crate::compare_bar::ago(t),
+    }
+}
+
+/// (year, month, day) of a day count since 1970-01-01 (UTC; H. Hinnant's algorithm).
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -200,6 +219,7 @@ impl Review {
             return;
         }
         self.selection = sel;
+        self.reveal_commit_row(sel);
         // The scope follows the selection while it is "Selected commit".
         if self.searching_all_commits() != self.all_hits.is_some() {
             self.rerun_commit_search(cx);
@@ -243,6 +263,8 @@ impl Review {
                         this.shown = sel;
                         this.set_doc(doc);
                         this.commit_rows_changed();
+                        // The previous commit's files folded away: rows above may have moved.
+                        this.reveal_commit_row(sel);
                         if let Some(m) = this.pending_match.take()
                             && let Some(ix) = this.search.matches.iter().position(|x| *x == m)
                         {
@@ -259,6 +281,26 @@ impl Review {
             .ok();
         })
         .detach();
+    }
+
+    /// Scrolls the commits list so `sel`'s row is in view (while the list is shown).
+    fn reveal_commit_row(&mut self, sel: Selection) {
+        if self.panel != Panel::Commits || !self.query.is_empty() {
+            return;
+        }
+        let CommitsState::Ready(c) = &self.commits else { return };
+        let want = match sel {
+            Selection::All => CommitRow::All,
+            Selection::Commit(i) => CommitRow::Commit(i),
+            Selection::Wip => CommitRow::Wip,
+        };
+        let Some(row) = c.rows.iter().position(|r| *r == want) else { return };
+        let top = c.layout.top(row);
+        let y = f32::from(-self.side_scroll.offset().y);
+        let h = f32::from(self.side_scroll.bounds().size.height).max(1.);
+        if top < y || top + H_COMMIT > y + h {
+            self.side_scroll.set_offset(gpui::point(px(0.), px(-(top - h / 3.).max(0.))));
+        }
     }
 
     /// The previous or next entry: all changes, the commits oldest first, uncommitted.
@@ -673,5 +715,18 @@ impl Review {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::civil;
+
+    #[test]
+    fn dates_from_day_counts() {
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(19_677), (2023, 11, 16));
+        assert_eq!(civil(11_016), (2000, 2, 29));
+        assert_eq!(civil(-1), (1969, 12, 31));
     }
 }
