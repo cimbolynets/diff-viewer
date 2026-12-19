@@ -372,3 +372,65 @@ fn bare_repository_with_linked_worktree() {
     );
     assert!(RepoInfo::load(&bare).is_err(), "a bare repository has no worktree to show");
 }
+
+#[test]
+fn refs_are_listed_newest_first_without_remote_heads() {
+    use dv_core::repo::{RefEntry, RefKind};
+    let sb = Sandbox::new();
+    let r = sb.init("proj");
+    write(&r, "a.txt", b"a\n");
+    let old = commit_all(&r, "init", 1_700_000_000);
+    git(&r, &["tag", "v1.0.0"]);
+    git(&r, &["checkout", "-q", "-b", "feature"]);
+    write(&r, "a.txt", b"b\n");
+    let new = commit_all(&r, "work", 1_700_000_500);
+    git(&r, &["update-ref", "refs/remotes/origin/main", &old]);
+    git(&r, &["update-ref", "refs/remotes/origin/feature", &new]);
+    git(&r, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+
+    let refs = repo::list_refs(&Repo::new(&r)).unwrap();
+    let names: Vec<(&str, RefKind)> = refs.iter().map(|e| (e.name.as_str(), e.kind)).collect();
+    // Newest first; within a time, local branches, then remote ones, then tags.
+    assert_eq!(
+        names,
+        vec![
+            ("feature", RefKind::Local),
+            ("origin/feature", RefKind::Remote),
+            ("main", RefKind::Local),
+            ("origin/main", RefKind::Remote),
+            ("v1.0.0", RefKind::Tag),
+        ]
+    );
+    assert_eq!(refs[0], RefEntry { name: "feature".into(), kind: RefKind::Local, time: 1_700_000_500 });
+}
+
+/// A clone of a one-commit repository, with a tag only the clone has.
+fn clone_with_local_tag(sb: &Sandbox) -> std::path::PathBuf {
+    let remote = sb.init("remote");
+    write(&remote, "a.txt", b"a\n");
+    commit_all(&remote, "one", 100);
+    git(&sb.path, &["clone", "-q", "remote", "local"]);
+    let local = sb.join("local");
+    git(&local, &["tag", "mine"]);
+    local
+}
+
+#[test]
+fn fetch_keeps_local_tags() {
+    let sb = Sandbox::new();
+    let local = clone_with_local_tag(&sb);
+    git(&local, &["config", "fetch.pruneTags", "true"]);
+    repo::fetch(&Repo::new(&local), "origin").unwrap();
+    assert_eq!(git(&local, &["tag", "-l"]), "mine");
+}
+
+#[test]
+fn a_fetch_from_a_linked_worktree_counts_as_fetched() {
+    let sb = Sandbox::new();
+    let local = clone_with_local_tag(&sb);
+    git(&local, &["worktree", "add", "-q", "../wt"]);
+    let wt = sb.join("wt");
+    assert!(repo::fetched_at(&Repo::new(&wt)).is_none());
+    repo::fetch(&Repo::new(&wt), "origin").unwrap();
+    assert!(repo::fetched_at(&Repo::new(&wt)).is_some());
+}

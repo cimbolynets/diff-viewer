@@ -1,8 +1,9 @@
-//! Runs UI prototypes through the benchmark scenario, normal and CPU-throttled.
+//! Runs builds of the app (`--features bench`) through the benchmark scenario, normal and
+//! CPU-throttled, and compares them.
 //!
 //! bench-run --out DIR [--runs N] [--tiers normal,throttled] NAME=BINARY [NAME=BINARY ...]
 //!
-//! "throttled" runs the prototype under `taskpolicy -b` (background QoS: efficiency
+//! "throttled" runs the binary under `taskpolicy -b` (background QoS: efficiency
 //! cores only, roughly 3.6× slower single-thread on an M5 Pro).
 
 use dv_bench::{Report, median};
@@ -15,7 +16,7 @@ fn main() {
     let mut out = PathBuf::from("bench/results/latest");
     let mut runs = 3usize;
     let mut tiers = vec!["normal".to_owned(), "throttled".to_owned()];
-    let mut spikes: Vec<(String, PathBuf)> = Vec::new();
+    let mut builds: Vec<(String, PathBuf)> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -24,18 +25,18 @@ fn main() {
             "--tiers" => tiers = args.next().expect("--tiers LIST").split(',').map(str::to_owned).collect(),
             s => {
                 let (n, p) = s.split_once('=').expect("NAME=BINARY");
-                spikes.push((n.to_owned(), PathBuf::from(p)));
+                builds.push((n.to_owned(), PathBuf::from(p)));
             }
         }
     }
-    assert!(!spikes.is_empty(), "no prototypes given");
+    assert!(!builds.is_empty(), "no binaries given");
     let raw = out.join("raw");
     std::fs::create_dir_all(&raw).expect("create output dir");
 
     let mut reports: BTreeMap<(String, String), Vec<Report>> = BTreeMap::new();
     for run in 0..runs {
         for tier in &tiers {
-            for (name, bin) in &spikes {
+            for (name, bin) in &builds {
                 let path = raw.join(format!("{name}-{tier}-{run}.json"));
                 let _ = std::fs::remove_file(&path);
                 let mut cmd = if tier == "throttled" {
@@ -46,14 +47,19 @@ fn main() {
                     Command::new(bin)
                 };
                 let t0 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+                // Its diagnostics go to a file (a pipe read only at the end could fill up
+                // and stall it), its state to a directory of its own.
+                let log_path = raw.join(format!("{name}-{tier}-{run}.log"));
+                let log = std::fs::File::create(&log_path).expect("create log");
                 cmd.env("DV_BENCH_OUT", &path)
                     .env("DV_BENCH_T0", t0.to_string())
                     .env("DV_BENCH_LABEL", tier)
+                    .env("DV_STATE_DIR", out.join("state"))
                     .stdout(Stdio::null())
-                    .stderr(Stdio::piped());
+                    .stderr(log);
                 eprint!("run {run} {tier:>9} {name:<10} … ");
                 let start = Instant::now();
-                let mut child = cmd.spawn().expect("spawn prototype");
+                let mut child = cmd.spawn().expect("spawn binary");
                 let status = loop {
                     if let Some(s) = child.try_wait().expect("wait") {
                         break Some(s);
@@ -70,11 +76,7 @@ fn main() {
                         reports.entry((tier.clone(), name.clone())).or_default().push(r);
                     }
                     None => {
-                        let mut err = String::new();
-                        if let Some(mut e) = child.stderr.take() {
-                            use std::io::Read;
-                            let _ = e.read_to_string(&mut err);
-                        }
+                        let err = std::fs::read_to_string(&log_path).unwrap_or_default();
                         eprintln!("NO REPORT (status {status:?})\n{}", err.lines().rev().take(15).collect::<Vec<_>>().join("\n"));
                     }
                 }
@@ -95,7 +97,7 @@ fn summary(reports: &BTreeMap<(String, String), Vec<Report>>, tiers: &[String]) 
     md.push_str("Medians across runs. Frame interval p95 in ms; jank = share of frames over 1.5× vsync.\n\n");
     for tier in tiers {
         md.push_str(&format!("### {tier}\n\n"));
-        md.push_str("| prototype | runs | first frame ms | RSS MB | CPU s | scroll fps / p95 / jank | fling fps / p95 / jank | jumps fps / p95 / jank | search fps / p95 / jank |\n");
+        md.push_str("| build | runs | first frame ms | RSS MB | CPU s | scroll fps / p95 / jank | fling fps / p95 / jank | jumps fps / p95 / jank | search fps / p95 / jank |\n");
         md.push_str("|---|---|---|---|---|---|---|---|---|\n");
         for ((t, name), rs) in reports {
             if t != tier {

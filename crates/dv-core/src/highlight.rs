@@ -1,22 +1,34 @@
-//! Fast lexical highlighter.
+//! Syntax highlighting with Sublime syntaxes (syntect, with bat's collection from
+//! two-face), reduced to the few styles the diff colors: the roles GitHub's themes have, given
+//! out as its VS Code theme does (github-vscode-theme, `theme-syntax.js`).
 //!
-//! A placeholder for tree-sitter: it produces a realistic number of colored spans per
-//! line (keywords, strings, comments, numbers, types, calls) so UI prototypes pay a
-//! realistic rendering cost. Only non-plain spans are emitted.
+//! A diff shows pieces of files, so each hunk is highlighted from the start of its syntax,
+//! line by line; the old and new side keep separate parse states, context lines advance
+//! both. Only non-plain spans are emitted.
 
 use crate::model::{Diff, LineKind};
 use rayon::prelude::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::LazyLock;
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Style {
+    /// Operators and escapes too.
     Keyword = 1,
     String = 2,
     Comment = 3,
-    Number = 4,
-    Type = 5,
+    /// Literals, built-in types and names, properties, attributes, headings.
+    Constant = 4,
+    /// Named types, and parameters.
+    Variable = 5,
+    /// Where it is defined, and calls of it.
     Function = 6,
-    Property = 7,
+    /// Markup tags, and the keys of JSON and YAML.
+    Tag = 7,
+    Quote = 8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,309 +39,541 @@ pub struct Span {
     pub style: Style,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lang {
-    Rust,
-    Script,
-    Json,
-    Css,
-    Markup,
-    Yaml,
-    Toml,
-    Python,
-    Go,
-    Shell,
-    C,
-    Plain,
-}
+/// Lines longer than this are left plain (and don't move the parse state): minified code
+/// would cost far more than it shows, as only the start of a line is drawn.
+const MAX_LINE: usize = 4096;
 
-impl Lang {
-    pub fn from_path(path: &str) -> Lang {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-        match ext.as_str() {
-            "rs" => Lang::Rust,
-            "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" | "vue" | "svelte" => Lang::Script,
-            "json" | "jsonc" | "json5" => Lang::Json,
-            "css" | "scss" | "sass" | "less" | "pcss" => Lang::Css,
-            "html" | "htm" | "xml" | "svg" | "md" | "mdx" => Lang::Markup,
-            "yml" | "yaml" => Lang::Yaml,
-            "toml" => Lang::Toml,
-            "py" => Lang::Python,
-            "go" => Lang::Go,
-            "sh" | "bash" | "zsh" => Lang::Shell,
-            "c" | "h" | "cc" | "cpp" | "hpp" | "m" | "mm" | "swift" | "java" | "kt" | "cs" => Lang::C,
-            _ => Lang::Plain,
-        }
-    }
+static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
-    fn keywords(self) -> &'static [&'static str] {
-        match self {
-            Lang::Rust => &["as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while"],
-            Lang::Script => &["as", "async", "await", "break", "case", "catch", "class", "const", "continue", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "from", "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "null", "of", "private", "protected", "public", "readonly", "return", "static", "super", "switch", "this", "throw", "true", "try", "type", "typeof", "undefined", "var", "void", "while", "yield"],
-            Lang::Python => &["and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "False", "finally", "for", "from", "if", "import", "in", "is", "lambda", "None", "not", "or", "pass", "raise", "return", "True", "try", "while", "with", "yield"],
-            Lang::Go => &["break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func", "go", "goto", "if", "import", "interface", "map", "package", "range", "return", "select", "struct", "switch", "type", "var", "nil", "true", "false"],
-            Lang::Shell => &["if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "case", "esac", "function", "return", "export", "local"],
-            Lang::C => &["auto", "break", "case", "char", "class", "const", "continue", "default", "do", "double", "else", "enum", "extern", "final", "float", "for", "func", "if", "import", "int", "let", "long", "new", "nil", "null", "private", "protected", "public", "return", "self", "short", "static", "struct", "switch", "this", "true", "false", "typedef", "var", "void", "while"],
-            Lang::Json | Lang::Yaml | Lang::Toml => &["true", "false", "null"],
-            Lang::Css => &["important", "media", "import", "keyframes"],
-            Lang::Markup | Lang::Plain => &[],
-        }
-    }
-
-    fn line_comment(self) -> Option<&'static str> {
-        match self {
-            Lang::Rust | Lang::Script | Lang::Go | Lang::C => Some("//"),
-            Lang::Python | Lang::Yaml | Lang::Toml | Lang::Shell => Some("#"),
-            _ => None,
-        }
-    }
-
-    fn has_block_comments(self) -> bool {
-        matches!(self, Lang::Rust | Lang::Script | Lang::Go | Lang::C | Lang::Css)
-    }
-}
-
-/// Tokenizes one line. `in_block` carries `/* … */` state between lines of one side.
-pub fn highlight_line(lang: Lang, text: &str, in_block: &mut bool, out: &mut Vec<Span>) {
-    if lang == Lang::Plain {
-        return;
-    }
-    let b = text.as_bytes();
-    let n = b.len();
-    let mut i = 0;
-    let push = |out: &mut Vec<Span>, s: usize, e: usize, style: Style| {
-        if e > s {
-            out.push(Span { start: s as u32, end: e as u32, style });
-        }
+/// The syntax of a file named `path`, by its name or extension, else by its first line (a
+/// shebang); `None` for plain text.
+pub fn syntax_for(path: &str, first_line: Option<&str>) -> Option<&'static SyntaxReference> {
+    let set = &*SYNTAXES;
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let ext = name.rsplit_once('.').map(|(_, e)| e).filter(|e| !e.is_empty());
+    // Extensions the syntaxes don't list, as one they do.
+    let alias = |e: &str| match e.to_ascii_lowercase().as_str() {
+        "cjs" | "mjs" => Some("js"),
+        "cts" | "mts" => Some("ts"),
+        "jsonc" | "json5" | "jsonl" | "ndjson" => Some("json"),
+        "dockerignore" | "npmignore" | "prettierignore" | "eslintignore" | "vscodeignore" => Some("gitignore"),
+        "containerfile" => Some("dockerfile"),
+        "yml" => Some("yaml"),
+        "htm" | "xhtml" => Some("html"),
+        "pyi" | "pyw" => Some("py"),
+        _ => None,
     };
-    if *in_block {
-        match find(b, 0, b"*/") {
-            Some(e) => {
-                push(out, 0, e + 2, Style::Comment);
-                *in_block = false;
-                i = e + 2;
-            }
-            None => {
-                push(out, 0, n, Style::Comment);
-                return;
-            }
+    set.find_syntax_by_extension(name)
+        .or_else(|| ext.and_then(|e| set.find_syntax_by_extension(e).or_else(|| set.find_syntax_by_extension(alias(e)?))))
+        .or_else(|| alias(name).and_then(|e| set.find_syntax_by_extension(e)))
+        .or_else(|| first_line.and_then(|l| set.find_syntax_by_first_line(l)))
+        .filter(|s| s.name != "Plain Text")
+}
+
+/// What a scope does to the style of the text it covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Style(Style),
+    /// Plain, whatever encloses it.
+    Plain,
+    /// A variable: plain, but stands out where it is filled into a string.
+    Name,
+    /// Up to the enclosing scopes.
+    Pass,
+}
+
+/// Scope prefixes and what they do, most specific first.
+const ACTS: &[(&str, Act)] = &[
+    ("comment", Act::Style(Style::Comment)),
+    ("string", Act::Style(Style::String)),
+    ("constant.character", Act::Style(Style::Keyword)),
+    ("constant.other.placeholder", Act::Style(Style::Keyword)),
+    ("constant", Act::Style(Style::Constant)),
+    ("keyword", Act::Style(Style::Keyword)),
+    ("storage", Act::Style(Style::Keyword)),
+    // Ignore files: patterns are paths, not strings.
+    ("entity.name.pattern.git", Act::Plain),
+    ("entity.name.function", Act::Style(Style::Function)),
+    ("entity.name.tag", Act::Style(Style::Tag)),
+    ("entity.name.section", Act::Style(Style::Constant)),
+    ("entity.name.constant", Act::Style(Style::Constant)),
+    ("entity.name", Act::Style(Style::Variable)),
+    ("entity", Act::Style(Style::Constant)),
+    ("support.function", Act::Style(Style::Function)),
+    ("support", Act::Style(Style::Constant)),
+    ("meta.property-name", Act::Style(Style::Constant)),
+    // Sublime's names for a call and a decorator.
+    ("variable.function", Act::Style(Style::Function)),
+    ("variable.annotation", Act::Style(Style::Function)),
+    ("variable.language", Act::Style(Style::Constant)),
+    // Properties are plain in the VS Code theme; github.com has them as constants.
+    ("variable.other.property", Act::Style(Style::Constant)),
+    ("variable.other.object.property", Act::Style(Style::Constant)),
+    ("variable.other.member", Act::Style(Style::Constant)),
+    ("variable.other.constant", Act::Style(Style::Constant)),
+    ("variable.other.enummember", Act::Style(Style::Constant)),
+    ("variable.other", Act::Name),
+    ("variable.parameter.function", Act::Name),
+    ("variable", Act::Style(Style::Variable)),
+    ("markup.heading", Act::Style(Style::Constant)),
+    ("markup.raw", Act::Style(Style::Constant)),
+    ("markup.underline.link", Act::Style(Style::String)),
+    ("markup.quote", Act::Style(Style::Quote)),
+];
+
+/// Scopes that decide the style wherever they are in the stack: a JSON key is a string
+/// inside a key.
+const OVERRIDES: &[(&str, Style)] = &[("meta.mapping.key", Style::Tag)];
+
+thread_local! {
+    /// What each scope does, worked out once per thread.
+    static ACT_CACHE: RefCell<HashMap<Scope, Act>> = RefCell::new(HashMap::new());
+    static OVERRIDE_CACHE: RefCell<HashMap<Scope, Option<Style>>> = RefCell::new(HashMap::new());
+}
+
+static ACT_SCOPES: LazyLock<Vec<(Scope, Act)>> =
+    LazyLock::new(|| ACTS.iter().map(|&(s, a)| (Scope::new(s).expect("valid scope"), a)).collect());
+static OVERRIDE_SCOPES: LazyLock<Vec<(Scope, Style)>> =
+    LazyLock::new(|| OVERRIDES.iter().map(|&(s, st)| (Scope::new(s).expect("valid scope"), st)).collect());
+
+fn act(scope: Scope) -> Act {
+    ACT_CACHE.with_borrow_mut(|c| {
+        *c.entry(scope).or_insert_with(|| ACT_SCOPES.iter().find(|(p, _)| p.is_prefix_of(scope)).map_or(Act::Pass, |&(_, a)| a))
+    })
+}
+
+fn override_of(scope: Scope) -> Option<Style> {
+    OVERRIDE_CACHE.with_borrow_mut(|c| {
+        *c.entry(scope).or_insert_with(|| OVERRIDE_SCOPES.iter().find(|(p, _)| p.is_prefix_of(scope)).map(|&(_, st)| st))
+    })
+}
+
+/// The style of text under the scopes of `stack`.
+fn style_of(stack: &ScopeStack) -> Option<Style> {
+    let scopes = stack.as_slice();
+    if let Some(st) = scopes.iter().find_map(|&s| override_of(s)) {
+        return Some(st);
+    }
+    for &s in scopes.iter().rev() {
+        match act(s) {
+            Act::Style(st) => return Some(st),
+            Act::Plain => return None,
+            Act::Name => return scopes.iter().any(|&s| act(s) == Act::Style(Style::String)).then_some(Style::Constant),
+            Act::Pass => {}
         }
     }
-    let kws = lang.keywords();
-    let lc = lang.line_comment().map(str::as_bytes);
-    while i < n {
-        let c = b[i];
-        if let Some(lc) = lc
-            && b[i..].starts_with(lc)
-            && (lc != b"#" || i == 0 || b[i - 1] == b' ' || b[i - 1] == b'\t')
-        {
-            push(out, i, n, Style::Comment);
+    None
+}
+
+/// One side of a hunk being highlighted: where the syntax's parser is, and the scopes open
+/// at the end of the last line.
+#[derive(Clone)]
+struct Side {
+    parse: ParseState,
+    stack: ScopeStack,
+}
+
+impl Side {
+    fn new(syntax: &SyntaxReference) -> Side {
+        Side { parse: ParseState::new(syntax), stack: ScopeStack::new() }
+    }
+
+    /// Highlights `text` (one line, without its newline) into `out`.
+    fn line(&mut self, text: &str, out: &mut Vec<Span>) {
+        if text.len() > MAX_LINE {
             return;
         }
-        if lang.has_block_comments() && b[i..].starts_with(b"/*") {
-            match find(b, i + 2, b"*/") {
-                Some(e) => {
-                    push(out, i, e + 2, Style::Comment);
-                    i = e + 2;
-                    continue;
-                }
-                None => {
-                    push(out, i, n, Style::Comment);
-                    *in_block = true;
-                    return;
-                }
+        let line = format!("{text}\n");
+        let Ok(ops) = self.parse.parse_line(&line, &SYNTAXES) else {
+            // A syntax the parser gives up on: the rest of the hunk is plain.
+            self.parse = ParseState::new(SYNTAXES.find_syntax_plain_text());
+            return;
+        };
+        let n = text.len();
+        let mut at = 0;
+        // `out` holds earlier lines' spans too: only this line's merge.
+        let first = out.len();
+        let emit = |stack: &ScopeStack, s: usize, e: usize, out: &mut Vec<Span>| {
+            let e = e.min(n);
+            if e <= s {
+                return;
+            }
+            let Some(style) = style_of(stack) else { return };
+            let mine = out.len() > first;
+            match out.last_mut() {
+                Some(last) if mine && last.style == style && last.end as usize == s => last.end = e as u32,
+                _ => out.push(Span { start: s as u32, end: e as u32, style }),
+            }
+        };
+        for (pos, op) in ops {
+            emit(&self.stack, at, pos, out);
+            at = at.max(pos);
+            if self.stack.apply(&op).is_err() {
+                self.stack = ScopeStack::new();
             }
         }
-        if c == b'"' || c == b'\'' || (c == b'`' && lang == Lang::Script) {
-            let s = i;
-            i += 1;
-            while i < n && b[i] != c {
-                if b[i] == b'\\' {
-                    i += 1;
-                }
-                i += 1;
-            }
-            i = (i + 1).min(n);
-            // JSON/YAML keys read as properties, values as strings.
-            let after = b[i..].iter().find(|&&x| x != b' ');
-            let style = if matches!(lang, Lang::Json | Lang::Yaml) && after == Some(&b':') { Style::Property } else { Style::String };
-            push(out, s, i, style);
-            continue;
-        }
-        if c.is_ascii_digit() && (i == 0 || !is_ident(b[i - 1])) {
-            let s = i;
-            while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'.' || b[i] == b'_') {
-                i += 1;
-            }
-            push(out, s, i, Style::Number);
-            continue;
-        }
-        if is_ident_start(c) {
-            let s = i;
-            while i < n && is_ident(b[i]) {
-                i += 1;
-            }
-            let word = &text[s..i];
-            if kws.contains(&word) {
-                push(out, s, i, Style::Keyword);
-            } else if b.get(i) == Some(&b'(') {
-                push(out, s, i, Style::Function);
-            } else if c.is_ascii_uppercase() && word.len() > 1 {
-                push(out, s, i, Style::Type);
-            } else if (matches!(lang, Lang::Yaml | Lang::Toml | Lang::Css) && b[i..].iter().find(|&&x| x != b' ') == Some(&b':'))
-                || (s > 0 && b[s - 1] == b'.' && lang != Lang::Plain)
-            {
-                push(out, s, i, Style::Property);
-            }
-            continue;
-        }
-        // Skip non-ASCII and punctuation (char-boundary safe: continuation bytes are skipped too).
-        i += 1;
+        emit(&self.stack, at, n, out);
     }
 }
 
-fn find(h: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
-    h.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|p| p + from)
-}
-
-fn is_ident_start(c: u8) -> bool {
-    c.is_ascii_alphabetic() || c == b'_' || c == b'$'
-}
-
-fn is_ident(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
-}
-
-/// Spans for every line of `diff`: `spans[index[i]..index[i + 1]]` belong to line `i`.
+/// Spans of every line of a diff. Files are highlighted in any order (and lines shown later
+/// are added), so each line points at its own run of spans.
+#[derive(Clone, Debug, Default)]
 pub struct Highlights {
-    /// Spans of all lines, line after line.
-    pub spans: Vec<Span>,
-    /// Start of each line's spans in `spans`, plus the end.
-    pub index: Vec<u32>,
+    spans: Vec<Span>,
+    /// Per line: where its spans start in `spans`, and how many there are.
+    lines: Vec<(u32, u32)>,
 }
 
 impl Highlights {
-    /// Spans of line `i`.
-    pub fn line(&self, i: usize) -> &[Span] {
-        &self.spans[self.index[i] as usize..self.index[i + 1] as usize]
+    /// `n` lines, all plain until highlighted.
+    pub fn plain(n: usize) -> Highlights {
+        Highlights { spans: Vec::new(), lines: vec![(0, 0); n] }
     }
 
-    /// Highlights `text` as a new last line, carrying `/* … */` state in `in_block`.
-    pub fn push_line(&mut self, lang: Lang, text: &str, in_block: &mut bool) {
-        highlight_line(lang, text, in_block, &mut self.spans);
-        self.index.push(self.spans.len() as u32);
+    /// Spans of line `i`.
+    pub fn line(&self, i: usize) -> &[Span] {
+        let (s, n) = self.lines[i];
+        &self.spans[s as usize..(s + n) as usize]
+    }
+
+    /// Number of lines.
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Number of spans stored.
+    pub fn span_count(&self) -> usize {
+        self.spans.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    /// Adds `n` plain lines at the end.
+    pub fn push_plain(&mut self, n: usize) {
+        self.lines.resize(self.lines.len() + n, (0, 0));
+    }
+
+    /// Takes a file's highlighting (its lines' old spans are dropped from use).
+    pub fn apply(&mut self, f: FileSpans) {
+        let mut at = self.spans.len() as u32;
+        self.spans.extend(f.spans);
+        for (k, n) in f.counts.into_iter().enumerate() {
+            if let Some(l) = self.lines.get_mut(f.first_line as usize + k) {
+                *l = (at, n);
+            }
+            at += n;
+        }
     }
 }
 
-/// Highlights all files in parallel. The old and new side of each hunk keep separate
-/// block-comment state; context lines advance both.
-pub fn highlight_diff(diff: &Diff) -> Highlights {
-    let per_file: Vec<(u32, Vec<Span>, Vec<u32>)> = diff
-        .files
-        .par_iter()
-        .map(|f| {
-            let lang = Lang::from_path(f.path());
-            let range = f.line_range();
-            let mut spans = Vec::new();
-            let mut counts = Vec::with_capacity((range.end - range.start) as usize);
-            for h in &f.hunks {
-                let (mut old_block, mut new_block) = (false, false);
-                for li in h.lines.clone() {
-                    let line = &diff.lines[li as usize];
-                    let before = spans.len();
-                    let text = diff.line_text(line);
-                    match line.kind {
-                        LineKind::Context => {
-                            highlight_line(lang, text, &mut new_block, &mut spans);
-                            old_block = new_block;
-                        }
-                        LineKind::Added => highlight_line(lang, text, &mut new_block, &mut spans),
-                        LineKind::Removed => highlight_line(lang, text, &mut old_block, &mut spans),
-                        LineKind::NoNewline => {}
+/// The spans of one file's lines: `counts[k]` of them for line `first_line + k`.
+#[derive(Debug)]
+pub struct FileSpans {
+    pub first_line: u32,
+    pub spans: Vec<Span>,
+    pub counts: Vec<u32>,
+}
+
+/// Lines to highlight: a file of the patch, or a run of its unchanged lines shown later
+/// (consecutive lines of `file`, at `lines` in `Diff::lines`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Work {
+    File(u32),
+    Lines { file: u32, lines: std::ops::Range<u32> },
+}
+
+impl Work {
+    /// How many lines it covers.
+    pub fn len(&self, diff: &Diff) -> u32 {
+        match self {
+            Work::File(f) => {
+                let r = diff.files[*f as usize].line_range();
+                r.end - r.start
+            }
+            Work::Lines { lines, .. } => lines.end - lines.start,
+        }
+    }
+}
+
+/// Highlights `work` of `diff` in parallel.
+pub fn highlight_work(diff: &Diff, work: &[Work]) -> Vec<FileSpans> {
+    work.par_iter()
+        .map(|w| match w {
+            Work::File(f) => highlight_file(diff, *f as usize),
+            Work::Lines { file, lines } => highlight_lines(diff, *file as usize, lines.clone()),
+        })
+        .collect()
+}
+
+/// Highlights `lines` of `diff`, consecutive lines of file `file`.
+fn highlight_lines(diff: &Diff, file: usize, lines: std::ops::Range<u32>) -> FileSpans {
+    let f = &diff.files[file];
+    let mut spans = Vec::new();
+    let mut counts = Vec::with_capacity((lines.end - lines.start) as usize);
+    let mut side = syntax_for(f.path(), first_line(diff, f)).map(Side::new);
+    for li in lines.clone() {
+        let before = spans.len();
+        if let Some(side) = side.as_mut() {
+            side.line(diff.line_text(&diff.lines[li as usize]), &mut spans);
+        }
+        counts.push((spans.len() - before) as u32);
+    }
+    FileSpans { first_line: lines.start, spans, counts }
+}
+
+/// The first line of `f` when its first hunk starts there (for a shebang).
+fn first_line<'a>(diff: &'a Diff, f: &crate::model::FileDiff) -> Option<&'a str> {
+    let h = f.hunks.first().filter(|h| h.new_start <= 1 || h.old_start <= 1)?;
+    let line = diff.lines.get(h.lines.start as usize).filter(|_| !h.lines.is_empty())?;
+    Some(diff.line_text(line))
+}
+
+/// Highlights file `file` of `diff`.
+pub fn highlight_file(diff: &Diff, file: usize) -> FileSpans {
+    highlight_file_head(diff, file, u32::MAX)
+}
+
+/// Highlights the first `limit` lines of file `file` of `diff`.
+pub fn highlight_file_head(diff: &Diff, file: usize, limit: u32) -> FileSpans {
+    let f = &diff.files[file];
+    let range = f.line_range();
+    let mut spans = Vec::new();
+    let mut counts = Vec::with_capacity((range.end - range.start).min(limit) as usize);
+    let syntax = syntax_for(f.path(), first_line(diff, f));
+    for h in &f.hunks {
+        let mut sides = syntax.map(|s| (Side::new(s), Side::new(s)));
+        for li in h.lines.clone() {
+            if counts.len() as u32 >= limit {
+                break;
+            }
+            let line = &diff.lines[li as usize];
+            let before = spans.len();
+            if let Some((old, new)) = sides.as_mut() {
+                let text = diff.line_text(line);
+                match line.kind {
+                    LineKind::Context => {
+                        new.line(text, &mut spans);
+                        *old = new.clone();
                     }
-                    counts.push((spans.len() - before) as u32);
+                    LineKind::Added => new.line(text, &mut spans),
+                    LineKind::Removed => old.line(text, &mut spans),
+                    LineKind::NoNewline => {}
                 }
             }
-            (range.start, spans, counts)
-        })
-        .collect();
+            counts.push((spans.len() - before) as u32);
+        }
+    }
+    FileSpans { first_line: range.start, spans, counts }
+}
 
-    let mut spans = Vec::with_capacity(per_file.iter().map(|p| p.1.len()).sum());
-    let mut index = Vec::with_capacity(diff.lines.len() + 1);
-    index.push(0u32);
-    let mut next_line = 0u32;
-    for (start, s, counts) in per_file {
-        // Lines not covered by any file (none in practice) get no spans.
-        while next_line < start {
-            index.push(spans.len() as u32);
-            next_line += 1;
-        }
-        let mut at = spans.len() as u32;
-        spans.extend(s);
-        for c in counts {
-            at += c;
-            index.push(at);
-            next_line += 1;
-        }
+/// Highlights `files` of `diff` in parallel.
+pub fn highlight_files(diff: &Diff, files: &[u32]) -> Vec<FileSpans> {
+    files.par_iter().map(|&f| highlight_file(diff, f as usize)).collect()
+}
+
+/// Highlights all of `diff`.
+pub fn highlight_diff(diff: &Diff) -> Highlights {
+    let mut h = Highlights::plain(diff.lines.len());
+    let all: Vec<u32> = (0..diff.files.len() as u32).collect();
+    for f in highlight_files(diff, &all) {
+        h.apply(f);
     }
-    while index.len() < diff.lines.len() + 1 {
-        index.push(spans.len() as u32);
-    }
-    Highlights { spans, index }
+    h
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn styles(lang: Lang, text: &str) -> Vec<(String, Style)> {
-        let mut out = Vec::new();
-        let mut blk = false;
-        highlight_line(lang, text, &mut blk, &mut out);
-        out.iter().map(|s| (text[s.start as usize..s.end as usize].to_owned(), s.style)).collect()
+    /// The styled pieces of `lines` of a file named `path`, highlighted in order.
+    fn styled(path: &str, lines: &[&str]) -> Vec<Vec<(String, Style)>> {
+        let syntax = syntax_for(path, lines.first().copied()).expect("a syntax");
+        let mut side = Side::new(syntax);
+        lines
+            .iter()
+            .map(|t| {
+                let mut out = Vec::new();
+                side.line(t, &mut out);
+                out.iter().map(|s| (t[s.start as usize..s.end as usize].to_owned(), s.style)).collect()
+            })
+            .collect()
+    }
+
+    fn has(pieces: &[(String, Style)], text: &str, style: Style) -> bool {
+        pieces.iter().any(|(t, s)| t == text && *s == style)
     }
 
     #[test]
-    fn script_line() {
-        assert_eq!(
-            styles(Lang::Script, "const fmt = new Intl.NumberFormat('en', 2); // cached"),
-            vec![
-                ("const".into(), Style::Keyword),
-                ("new".into(), Style::Keyword),
-                ("Intl".into(), Style::Type),
-                ("NumberFormat".into(), Style::Function),
-                ("'en'".into(), Style::String),
-                ("2".into(), Style::Number),
-                ("// cached".into(), Style::Comment),
-            ]
+    fn syntaxes_follow_names_extensions_and_shebangs() {
+        let name = |p: &str, first: Option<&str>| syntax_for(p, first).map(|s| s.name.as_str());
+        assert_eq!(name("src/app.ts", None), Some("TypeScript"));
+        assert_eq!(name("src/App.tsx", None), Some("TypeScriptReact"));
+        assert_eq!(name("agent/sandbox.py", None), Some("Python"));
+        assert_eq!(name("schemas/word/document.xsd", None), Some("XML"));
+        assert_eq!(name("README.md", None), Some("Markdown"));
+        assert_eq!(name("package.json", None), Some("JSON"));
+        assert_eq!(name("tsconfig.jsonc", None), Some("JSON"));
+        assert_eq!(name("scripts/run.sh", None), Some("Bourne Again Shell (bash)"));
+        assert_eq!(name("filters/table.lua", None), Some("Lua"));
+        assert_eq!(name("docker/Dockerfile", None), Some("Dockerfile"));
+        assert_eq!(name(".gitignore", None), Some("Git Ignore"));
+        assert_eq!(name("docker/.dockerignore", None), Some("Git Ignore"));
+        assert_eq!(name(".env.example", None), Some("DotENV"));
+        assert_eq!(name("requirements.in", None), Some("Requirements.txt"));
+        assert_eq!(name("eslint.config.cjs", None), name("x.js", None));
+        assert!(name("x.js", None).is_some());
+        assert_eq!(name("bin/soffice", Some("#!/bin/bash")), Some("Bourne Again Shell (bash)"));
+        assert_eq!(name("bin/image-for-model", Some("#!/usr/bin/env python3")), Some("Python"));
+        assert_eq!(name("NOTES.MD", None), Some("Markdown"), "any case");
+        assert_eq!(name("notes.txt", None), None, "plain text");
+        let ignore = styled(".gitignore", &["*.local", "# editors"]);
+        assert!(ignore[0].iter().all(|(t, _)| t == "*"), "patterns stay plain: {:?}", ignore[0]);
+        assert_eq!(ignore[1].first().map(|p| p.1), Some(Style::Comment));
+        assert_eq!(name("LICENSE", None), None);
+        assert_eq!(name("VERSION", Some("1.2.0")), None);
+    }
+
+    #[test]
+    fn python_gets_keywords_strings_comments_and_calls() {
+        let l = styled("a.py", &["@dataclass", "def run(self, n=3):", "    return format_path('x') # done", "x = None if not ok else True"]);
+        assert!(has(&l[0], "dataclass", Style::Function), "{:?}", l[0]);
+        assert!(has(&l[1], "def", Style::Keyword), "{:?}", l[1]);
+        assert!(has(&l[1], "run", Style::Function), "{:?}", l[1]);
+        assert!(has(&l[1], "3", Style::Constant), "{:?}", l[1]);
+        assert!(has(&l[2], "return", Style::Keyword), "{:?}", l[2]);
+        assert!(has(&l[2], "'x'", Style::String), "{:?}", l[2]);
+        assert!(has(&l[2], "# done", Style::Comment), "{:?}", l[2]);
+        assert!(has(&l[3], "None", Style::Constant) && has(&l[3], "True", Style::Constant), "{:?}", l[3]);
+        assert!(has(&l[3], "not", Style::Keyword) || has(&l[3], "if", Style::Keyword), "{:?}", l[3]);
+        assert!(has(&l[3], "=", Style::Keyword), "operators are like keywords: {:?}", l[3]);
+    }
+
+    #[test]
+    fn a_string_left_open_carries_to_the_next_line() {
+        let l = styled("a.py", &["doc = \"\"\"First", "second line", "\"\"\"", "value = 1"]);
+        assert!(l[1].iter().any(|(t, s)| t == "second line" && *s == Style::String), "{:?}", l[1]);
+        assert!(has(&l[3], "1", Style::Constant), "the string ended: {:?}", l[3]);
+    }
+
+    #[test]
+    fn typescript_xml_markdown_and_json() {
+        let ts = styled("a.ts", &["const fmt = new Intl.NumberFormat('en', 2); // cached", "const f = (a: string) => a;"]);
+        assert!(has(&ts[0], "const", Style::Keyword), "{:?}", ts[0]);
+        assert!(has(&ts[0], "'en'", Style::String), "{:?}", ts[0]);
+        assert!(has(&ts[0], "2", Style::Constant), "{:?}", ts[0]);
+        assert!(has(&ts[0], "// cached", Style::Comment), "{:?}", ts[0]);
+        assert!(has(&ts[1], "=>", Style::Keyword), "{:?}", ts[1]);
+
+        let xml = styled("a.xsd", &[r#"<xs:element name="body" minOccurs="0"/>"#]);
+        assert!(xml[0].iter().any(|(t, s)| t.contains("element") && *s == Style::Tag), "{:?}", xml[0]);
+        assert!(xml[0].iter().any(|(t, s)| t.contains("name") && *s == Style::Constant), "{:?}", xml[0]);
+        assert!(xml[0].iter().any(|(t, s)| t.contains("body") && *s == Style::String), "{:?}", xml[0]);
+
+        let md = styled("a.md", &["# Sandboxes", "Run `make up` first."]);
+        assert!(md[0].iter().any(|(t, s)| t.contains("Sandboxes") && *s == Style::Constant), "{:?}", md[0]);
+        assert!(md[1].iter().any(|(t, s)| t.contains("make up") && *s == Style::Constant), "{:?}", md[1]);
+
+        let json = styled("a.json", &[r#"{ "name": "dv", "n": 2 }"#]);
+        assert!(json[0].iter().any(|(t, s)| t.contains("name") && *s == Style::Tag), "keys: {:?}", json[0]);
+        assert!(json[0].iter().any(|(t, s)| t.contains("dv") && *s == Style::String), "values: {:?}", json[0]);
+    }
+
+    /// What GitHub's themes tell apart.
+    #[test]
+    fn names_have_githubs_roles() {
+        let l = styled(
+            "a.ts",
+            &[
+                "export function scale(value: Money, factor: number): Money {",
+                "  if (value.amount === null) return this.zero;",
+                "  return add(value, `off by ${factor}\\n`);",
+                "}",
+            ],
         );
+        for (line, text, style) in [
+            (0, "function", Style::Keyword),
+            (0, "scale", Style::Function),
+            (0, "value", Style::Variable),
+            (0, "Money", Style::Variable),
+            (0, "number", Style::Constant),
+            (1, "amount", Style::Constant),
+            (1, "===", Style::Keyword),
+            (1, "null", Style::Constant),
+            (1, "this", Style::Constant),
+            (2, "add", Style::Function),
+            (2, "factor", Style::Constant),
+            (2, "\\n", Style::Keyword),
+        ] {
+            assert!(has(&l[line], text, style), "{text} as {style:?}: {:?}", l[line]);
+        }
+        assert!(!l[2].iter().any(|(t, _)| t == "value"), "a variable is plain: {:?}", l[2]);
+        let yaml = styled("a.yaml", &["name: dv # the app"]);
+        assert!(has(&yaml[0], "name", Style::Tag), "{:?}", yaml[0]);
+        let md = styled("a.md", &["> quoted"]);
+        assert!(md[0].iter().any(|(t, s)| t.contains("quoted") && *s == Style::Quote), "{:?}", md[0]);
     }
 
     #[test]
-    fn block_comment_spans_lines() {
-        let mut blk = false;
-        let mut out = Vec::new();
-        highlight_line(Lang::Rust, "let a = 1; /* start", &mut blk, &mut out);
-        assert!(blk);
-        out.clear();
-        highlight_line(Lang::Rust, "still */ fn x()", &mut blk, &mut out);
-        assert!(!blk);
-        assert_eq!(out[0].style, Style::Comment);
-        assert_eq!(out.last().unwrap().style, Style::Function);
+    fn files_highlighted_later_replace_their_lines_only() {
+        let d = crate::parse::parse(
+            b"diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-let a = 1;\n+let a = 2;\ndiff --git a/b.py b/b.py\n--- a/b.py\n+++ b/b.py\n@@ -1 +1 @@\n-x = 1\n+def y(): pass\n",
+        )
+        .unwrap();
+        let mut h = Highlights::plain(d.lines.len());
+        assert!((0..d.lines.len()).all(|i| h.line(i).is_empty()));
+        for f in highlight_files(&d, &[1]) {
+            h.apply(f);
+        }
+        assert!(h.line(0).is_empty() && h.line(1).is_empty(), "a.ts not yet");
+        assert!(h.line(3).iter().any(|s| s.style == Style::Keyword), "b.py's def: {:?}", h.line(3));
+        for f in highlight_files(&d, &[0]) {
+            h.apply(f);
+        }
+        assert!(h.line(1).iter().any(|s| s.style == Style::Keyword));
+        assert_eq!(h.line(3), highlight_diff(&d).line(3), "b.py unchanged");
+        h.push_plain(2);
+        assert_eq!(h.len(), d.lines.len() + 2);
+        assert!(h.line(d.lines.len() + 1).is_empty());
     }
 
     #[test]
-    fn unicode_does_not_panic() {
-        let _ = styles(Lang::Script, "const s = 'héllo wörld ✓'; ünïcode(1)");
-    }
-
-    #[test]
-    fn index_covers_every_line() {
-        let d = crate::parse::parse(b"diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@\n const a = 1;\n-let b = 'x';\n+let b = 'y';\ndiff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-x\n+y\n").unwrap();
+    fn the_first_line_of_a_new_file_is_highlighted() {
+        let d = crate::parse::parse(b"diff --git a/bin/run b/bin/run\nnew file mode 100755\n--- /dev/null\n+++ b/bin/run\n@@ -0,0 +1,2 @@\n+#!/usr/bin/env python3\n+import os\n").unwrap();
         let h = highlight_diff(&d);
-        assert_eq!(h.index.len(), d.lines.len() + 1);
-        assert_eq!(h.line(0).len(), 2);
-        assert!(h.line(3).is_empty());
+        assert_eq!(h.line(0).first().map(|s| s.style), Some(Style::Comment), "{:?}", h.line(0));
+        assert_eq!(h.line(1).first().map(|s| s.style), Some(Style::Keyword), "{:?}", h.line(1));
+    }
+
+    #[test]
+    fn spans_never_merge_across_lines() {
+        // "pass" ends at 4 on the first line and starts at 4 on the second.
+        let d = crate::parse::parse(b"diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -0,0 +1,2 @@\n+pass\n+    pass\n").unwrap();
+        let h = highlight_diff(&d);
+        assert_eq!(h.line(0).iter().map(|s| (s.start, s.end, s.style)).collect::<Vec<_>>(), [(0, 4, Style::Keyword)]);
+        assert_eq!(h.line(1).iter().map(|s| (s.start, s.end, s.style)).collect::<Vec<_>>(), [(4, 8, Style::Keyword)]);
+    }
+
+    #[test]
+    fn unicode_and_long_lines_are_safe() {
+        let _ = styled("a.ts", &["const s = 'héllo wörld ✓'; ünïcode(1)"]);
+        let long = format!("const x = '{}';", "a".repeat(MAX_LINE));
+        assert!(styled("a.ts", &[&long, "let y = 1;"])[0].is_empty(), "too long to highlight");
+    }
+
+    #[test]
+    fn index_covers_every_line_and_sides_keep_their_own_state() {
+        let d = crate::parse::parse(
+            b"diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,3 +1,3 @@\n const a = 1;\n-let b = '/* x';\n+let b = 'y';\n let c = 2;\ndiff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-x\n+y\n",
+        )
+        .unwrap();
+        let h = highlight_diff(&d);
+        assert_eq!(h.len(), d.lines.len());
+        assert!(!h.line(0).is_empty());
+        // The context line after the change is code, not a comment.
+        assert!(h.line(3).iter().any(|s| s.style == Style::Keyword), "{:?}", h.line(3));
+        assert!(h.line(4).is_empty() && h.line(5).is_empty(), "plain text has no spans");
     }
 }

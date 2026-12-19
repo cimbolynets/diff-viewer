@@ -5,6 +5,7 @@ use crate::commits_view::{CommitsState, Panel, Selection, short, when};
 use crate::diff_pane::eid;
 use crate::review::Review;
 use crate::side_panel::excerpt;
+use crate::glass::Glass;
 use crate::theme::*;
 use crate::vlist::Layout;
 use dv_core::model::{Diff, LineKind};
@@ -15,6 +16,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, StyledText, Styled, div, font, prelude::FluentBuilder, px,
 };
+use futures::FutureExt;
 use std::sync::Arc;
 
 const H_COMMIT: f32 = 48.;
@@ -54,10 +56,19 @@ pub struct AllHits {
     pub layout: Layout,
     /// (hits entry, match index).
     pub current: Option<(usize, usize)>,
+    /// The search that found them ([`Review::hits_generation`]): until a newer search
+    /// finishes they stay listed, but can't be opened.
+    token: u64,
 }
 
+/// Every commit's patch in the range, oldest first.
+pub type Patches = Arc<Vec<Arc<dv_core::model::Diff>>>;
+
+/// [`Patches`] being read, shared by every search waiting for them.
+pub type PatchRead = futures::future::Shared<gpui::Task<Result<Patches, String>>>;
+
 impl AllHits {
-    fn new(hits: Vec<CommitHits>) -> AllHits {
+    fn new(hits: Vec<CommitHits>, token: u64) -> AllHits {
         let mut rows = Vec::new();
         for (k, ch) in hits.iter().enumerate() {
             rows.push(HitRow::Commit(k));
@@ -66,13 +77,22 @@ impl AllHits {
                 rows.extend((fm.start..fm.start + fm.count).map(|m| HitRow::Hit(k, m as usize)));
             }
         }
-        let layout = Layout::new(rows.iter().map(|r| match r {
-            HitRow::Commit(_) => H_COMMIT,
-            HitRow::File(..) => H_FILE,
-            HitRow::Hit(..) => H_HIT,
-        }));
+        let layout = Self::layout_of(&rows);
         let total = hits.iter().map(|h| h.result.matches.len()).sum();
-        AllHits { hits, total, rows, layout, current: None }
+        AllHits { hits, total, rows, layout, current: None, token }
+    }
+
+    fn layout_of(rows: &[HitRow]) -> Layout {
+        Layout::new(rows.iter().map(|r| match r {
+            HitRow::Commit(_) => ux(H_COMMIT),
+            HitRow::File(..) => ux(H_FILE),
+            HitRow::Hit(..) => ux(H_HIT),
+        }))
+    }
+
+    /// Row heights follow the interface size.
+    pub fn relayout(&mut self) {
+        self.layout = Self::layout_of(&self.rows);
     }
 
     fn row_of(&self, k: usize, m: usize) -> Option<usize> {
@@ -105,25 +125,46 @@ impl Review {
         let (base, target) = (cs.base_sha.clone(), cs.target_sha.clone());
         let cached = self.patches.clone().filter(|(g, _)| *g == self.generation).map(|(_, p)| p);
         let generation = self.generation;
+        // Reading the patches takes seconds on a long range: every query typed meanwhile
+        // waits for the one read.
+        let loading = match (&cached, &self.patches_loading) {
+            (Some(_), _) => None,
+            (None, Some((g, l))) if *g == generation => Some(l.clone()),
+            (None, _) => {
+                let repo = self.repo.clone();
+                let read = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut p = commits::patches(&repo, &base, &target, 3).map_err(|e| e.to_string())?;
+                        p.reverse();
+                        Ok::<Patches, String>(Arc::new(p.into_iter().map(Arc::new).collect()))
+                    })
+                    .shared();
+                self.patches_loading = Some((generation, read.clone()));
+                Some(read)
+            }
+        };
         let opts = self.search_opts;
-        let repo = self.repo.clone();
+        let filter = self.filter.clone();
         cx.spawn(async move |this, cx| {
+            let patches = match (cached, loading) {
+                (Some(p), _) => Ok(p),
+                (None, Some(read)) => read.await,
+                (None, None) => return,
+            };
             let found = cx
                 .background_executor()
                 .spawn(async move {
-                    let patches = match cached {
-                        Some(p) => p,
-                        None => {
-                            let mut p = commits::patches(&repo, &base, &target, 3).map_err(|e| e.to_string())?;
-                            p.reverse();
-                            Arc::new(p.into_iter().map(Arc::new).collect::<Vec<_>>())
-                        }
-                    };
+                    let patches = patches?;
                     let hits: Vec<CommitHits> = patches
                         .iter()
                         .enumerate()
                         .filter_map(|(commit, diff)| {
-                            let order: Vec<u32> = FileTree::build(diff).file_order(diff).into_iter().map(|i| i as u32).collect();
+                            let order: Vec<u32> = FileTree::build_with(diff, |f| filter.matches(&diff.files[f]))
+                                .file_order(diff)
+                                .into_iter()
+                                .map(|i| i as u32)
+                                .collect();
                             let result = search_diff(diff, &order, &re, opts);
                             (!result.matches.is_empty()).then(|| CommitHits { commit, diff: diff.clone(), result })
                         })
@@ -137,10 +178,14 @@ impl Review {
                 }
                 match found {
                     Ok((patches, hits)) => {
-                        this.patches = Some((generation, patches));
-                        this.all_hits = Some(AllHits::new(hits));
+                        if this.generation == generation {
+                            this.patches = Some((generation, patches));
+                        }
+                        this.all_hits = Some(AllHits::new(hits, token));
                     }
                     Err(e) => {
+                        // Read again next time.
+                        this.patches_loading = None;
                         this.all_hits = None;
                         this.notice = Some(e.into());
                     }
@@ -163,13 +208,20 @@ impl Review {
 
     /// Shows hit `m` of entry `k`: its commit, then the line.
     pub fn open_hit(&mut self, k: usize, m: usize, cx: &mut Context<Self>) {
-        let Some(all) = self.all_hits.as_mut() else { return };
+        let generation = self.hits_generation;
+        let Some(all) = self.all_hits.as_mut().filter(|a| a.token == generation) else { return };
         let Some(ch) = all.hits.get(k) else { return };
         let (commit, target) = (ch.commit, ch.result.matches[m]);
         all.current = Some((k, m));
         // Browsing these results: keep them when the hit's commit gets selected.
         self.commit_scope = CommitScope::All;
         if self.shown == Selection::Commit(commit) {
+            // Another commit may be on its way: this one stays.
+            if self.selection != self.shown {
+                self.selection = self.shown;
+                self.select_generation += 1;
+                self.pending_match = None;
+            }
             if let Some(ix) = self.search.matches.iter().position(|x| *x == target) {
                 self.select_match(ix, cx);
             }
@@ -184,14 +236,15 @@ impl Review {
 
     /// The next or previous hit across all commits.
     pub fn step_hit(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(all) = &self.all_hits else { return };
+        let Some(all) = self.all_hits.as_ref().filter(|a| a.token == self.hits_generation) else { return };
         if all.total == 0 {
             return;
         }
         let len = |k: usize| all.hits[k].result.matches.len();
         let n = all.hits.len();
         let (k, m) = match all.current {
-            None => (0, 0),
+            None if forward => (0, 0),
+            None => (n - 1, len(n - 1) - 1),
             Some((k, m)) if forward => {
                 if m + 1 < len(k) {
                     (k, m + 1)
@@ -217,7 +270,7 @@ impl Review {
         let top = all.layout.top(row);
         let y = f32::from(-self.side_scroll.offset().y);
         let h = f32::from(self.side_scroll.bounds().size.height).max(1.);
-        if top < y || top + H_HIT > y + h {
+        if top < y || top + ux(H_HIT) > y + h {
             self.side_scroll.set_offset(gpui::point(px(0.), px(-(top - h / 2.).max(0.))));
         }
     }
@@ -228,16 +281,18 @@ impl Review {
         if all.total == 0 {
             return Some("0 matches".into());
         }
-        let pos = all.current.map_or(0, |(k, m)| all.hits[..k].iter().map(|h| h.result.matches.len()).sum::<usize>() + m + 1);
-        let n = all.hits.len();
+        let total = dv_core::doc::fmt_thousands(all.total as u64);
         Some(
-            format!(
-                "{} / {} · {} {}",
-                dv_core::doc::fmt_thousands(pos as u64),
-                dv_core::doc::fmt_thousands(all.total as u64),
-                dv_core::doc::fmt_thousands(n as u64),
-                if n == 1 { "commit" } else { "commits" }
-            )
+            match all.current {
+                Some((k, m)) => {
+                    let pos = all.hits[..k].iter().map(|h| h.result.matches.len()).sum::<usize>() + m + 1;
+                    format!("{} / {total}", dv_core::doc::fmt_thousands(pos as u64))
+                }
+                None => {
+                    let n = all.hits.len();
+                    format!("{total} in {} {}", dv_core::doc::fmt_thousands(n as u64), if n == 1 { "commit" } else { "commits" })
+                }
+            }
             .into(),
         )
     }
@@ -245,7 +300,7 @@ impl Review {
     /// Selected commit | All commits, under the search field in the Commits tab.
     pub fn render_commit_scope(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let CommitsState::Ready(cs) = &self.commits else { return None };
-        if self.panel != Panel::Commits || self.query.is_empty() || cs.list.is_empty() {
+        if self.panel != Panel::Commits || !self.showing_results() || cs.list.is_empty() {
             return None;
         }
         let selected = match self.selection {
@@ -261,10 +316,9 @@ impl Review {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(5.))
-                .text_size(px(11.5))
-                .bg(if on { c(SEGMENT_ON) } else { ca(0) })
-                .text_color(c(if on { 0xffffff } else { FG_FAINT }))
+                .glass_segment(on)
+                .text_size(tx(11.5))
+                .text_color(c(if on { FG_ON } else { FG_FAINT }))
                 .when(disabled, |d| d.opacity(0.45))
                 .when(!disabled, |d| d.cursor_pointer())
                 .child(label)
@@ -274,10 +328,7 @@ impl Review {
                 .flex()
                 .gap(px(2.))
                 .p(px(2.))
-                .rounded(px(7.))
-                .bg(c(FIELD_BG))
-                .border_1()
-                .border_color(c(BORDER))
+                .glass_track()
                 .child(
                     seg("scope-commit", selected.clone().unwrap_or_else(|| "Selected commit".into()), !all, selected.is_none())
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_commit_scope(CommitScope::Selected, cx))),
@@ -292,13 +343,13 @@ impl Review {
 
     /// Results of the all-commits search.
     pub fn render_all_hits(&self, cx: &mut Context<Self>) -> AnyElement {
-        let message = |text: &'static str| div().p(px(10.)).text_size(px(12.5)).text_color(c(FG_FAINT)).child(text).into_any_element();
+        let message = |text: &'static str| div().p(px(10.)).text_size(tx(12.5)).text_color(c(FG_FAINT)).child(text).into_any_element();
         let (Some(all), CommitsState::Ready(cs)) = (&self.all_hits, &self.commits) else { return message("Searching…") };
         if all.total == 0 {
             return message("No matches.");
         }
         let mono = font(MONO_FONT);
-        let rail = || div().relative().w(px(16.)).flex_none().h_full().child(div().absolute().top_0().bottom_0().left(px(7.)).w(px(2.)).bg(c(BORDER)));
+        let rail = || div().relative().w(px(16.)).flex_none().h_full().child(div().absolute().top_0().bottom_0().left(px(7.)).w(px(2.)).bg(ca(RAIL)));
         let rows = |ix: usize| -> AnyElement {
             match all.rows[ix] {
                 HitRow::Commit(k) => {
@@ -312,13 +363,12 @@ impl Review {
                         .gap(px(10.))
                         .pl(px(8.))
                         .pr(px(10.))
-                        .rounded(px(6.))
-                        .bg(if on { ca(SELECTION) } else { ca(0) })
-                        .when(!on, |d| d.hover(|s| s.bg(ca(0xffffff0a))))
+                        .glass_row(on)
+                        .when(!on, |d| d.hover(|s| s.bg(ca(HOVER_FAINT))))
                         .cursor_pointer()
                         .child(
                             div().relative().w(px(16.)).flex_none().h_full().flex().justify_center().child(
-                                div().mt(px(11.)).size(px(10.)).rounded(px(5.)).border_2().border_color(c(if cs.is_unpushed(ch.commit) { WIP } else { 0x6cb4ff })).bg(c(PANEL_BG)),
+                                div().mt(px(11.)).size(px(10.)).rounded(px(5.)).border_2().border_color(c(if cs.is_unpushed(ch.commit) { WIP } else { PUSHED })),
                             ),
                         )
                         .child(
@@ -341,7 +391,7 @@ impl Review {
                                                 .overflow_hidden()
                                                 .text_ellipsis()
                                                 .whitespace_nowrap()
-                                                .text_size(px(12.5))
+                                                .text_size(tx(12.5))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .child(cm.subject.clone()),
                                         )
@@ -351,9 +401,9 @@ impl Review {
                                                 .px(px(6.))
                                                 .rounded(px(8.))
                                                 .bg(c(RESULT_MATCH_BG))
-                                                .text_size(px(10.5))
+                                                .text_size(tx(10.5))
                                                 .font_weight(FontWeight::BOLD)
-                                                .line_height(px(16.))
+                                                .line_height(tx(16.))
                                                 .text_color(c(MATCH_CURRENT_FG))
                                                 .child(dv_core::doc::fmt_thousands(ch.result.matches.len() as u64)),
                                         ),
@@ -362,7 +412,7 @@ impl Review {
                                     div()
                                         .flex()
                                         .gap(px(7.))
-                                        .text_size(px(11.))
+                                        .text_size(tx(11.))
                                         .text_color(c(FG_DIM))
                                         .child(div().font_family(MONO_FONT).child(short(&cm.sha).to_owned()))
                                         .child(when(cm.time)),
@@ -389,11 +439,11 @@ impl Review {
                         .gap(px(6.))
                         .pl(px(8.))
                         .pr(px(8.))
-                        .rounded(px(5.))
-                        .text_size(px(12.))
+                        .glass_row(false)
+                        .text_size(tx(12.))
                         .whitespace_nowrap()
                         .cursor_pointer()
-                        .hover(|s| s.bg(ca(0xffffff0a)))
+                        .hover(|s| s.bg(ca(HOVER_FAINT)))
                         .child(rail())
                         .child(
                             div()
@@ -401,14 +451,14 @@ impl Review {
                                 .flex_none()
                                 .text_center()
                                 .font_family(MONO_FONT)
-                                .text_size(px(10.5))
+                                .text_size(tx(10.5))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(c(status_color(f.status)))
                                 .child(f.status.letter().to_string()),
                         )
                         .child(div().flex_none().max_w(px(150.)).overflow_hidden().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
-                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(px(11.)).text_color(c(FG_DIM)).child(dir.to_owned()))
-                        .child(div().text_size(px(11.)).text_color(c(FG_HIT_COUNT)).child(fm.count.to_string()))
+                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(11.)).text_color(c(FG_DIM)).child(dir.to_owned()))
+                        .child(div().text_size(tx(11.)).text_color(c(FG_HIT_COUNT)).child(fm.count.to_string()))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_hit(k, first, cx)))
                         .into_any_element()
                 }
@@ -418,7 +468,7 @@ impl Review {
                     let line = &ch.diff.lines[hit.line as usize];
                     let colors = line_colors(line.kind);
                     let no = if line.kind == LineKind::Removed { line.old_no } else { line.new_no };
-                    let (shown, runs) = excerpt(ch.diff.line_text(line), ch.result.for_line(hit.line), &mono);
+                    let (shown, runs) = excerpt(ch.diff.line_text(line), ch.result.for_line(hit.line), &hit, &mono);
                     let selected = all.current == Some((k, m));
                     div()
                         .id(eid("hit-line", ix))
@@ -428,14 +478,14 @@ impl Review {
                         .gap(px(6.))
                         .pl(px(8.))
                         .pr(px(8.))
-                        .rounded(px(5.))
+                        .glass_row(false)
                         .font_family(MONO_FONT)
-                        .text_size(px(11.5))
+                        .text_size(tx(11.5))
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .cursor_pointer()
-                        .when(selected, |d| d.bg(ca(SELECTION)))
-                        .when(!selected, |d| d.hover(|s| s.bg(ca(0xffffff0f))))
+                        .when(selected, |d| d.glass_row(true))
+                        .when(!selected, |d| d.hover(|s| s.bg(ca(HOVER))))
                         .child(rail())
                         .child(div().w(px(34.)).flex_none().text_right().text_color(c(FG_LINE_NO)).child(no.to_string()))
                         .child(div().w(px(10.)).flex_none().text_color(c(colors.sign_color)).child(colors.sign))
@@ -445,6 +495,6 @@ impl Review {
                 }
             }
         };
-        self.side_list(&all.layout, rows).into_any_element()
+        self.side_list(&all.layout, rows, cx).into_any_element()
     }
 }

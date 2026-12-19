@@ -377,16 +377,59 @@ pub fn resolve(repo: &Repo, rev: &str) -> Result<Option<String>, GitError> {
     Ok(repo.run_allowing(&["rev-parse", "--verify", "-q", "--end-of-options", &commit], 1)?.map(|o| lossy(trim_newline(&o))))
 }
 
+/// What kind of ref a [`RefEntry`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RefKind {
+    Local,
+    Remote,
+    Tag,
+}
+
+/// A branch or tag that a comparison can name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefEntry {
+    /// Short name: `main`, `origin/main`, `v1.0.0`.
+    pub name: String,
+    pub kind: RefKind,
+    /// Commit (or annotated tag) time, Unix seconds.
+    pub time: i64,
+}
+
+/// Local and remote branches and tags, newest first (remotes' `HEAD` left out).
+pub fn list_refs(repo: &Repo) -> Result<Vec<RefEntry>, GitError> {
+    let out = repo.run(&["for-each-ref", "--format=%(refname)%00%(creatordate:unix)", "refs/heads", "refs/remotes", "refs/tags"])?;
+    let mut refs: Vec<RefEntry> = lossy(&out)
+        .lines()
+        .filter_map(|l| {
+            let (full, time) = l.split_once('\0')?;
+            let (kind, name) = if let Some(n) = full.strip_prefix("refs/heads/") {
+                (RefKind::Local, n)
+            } else if let Some(n) = full.strip_prefix("refs/remotes/") {
+                (RefKind::Remote, n)
+            } else {
+                (RefKind::Tag, full.strip_prefix("refs/tags/")?)
+            };
+            if kind == RefKind::Remote && (name.ends_with("/HEAD") || !name.contains('/')) {
+                return None;
+            }
+            Some(RefEntry { name: name.to_owned(), kind, time: time.trim().parse().unwrap_or(0) })
+        })
+        .collect();
+    refs.sort_by(|a, b| b.time.cmp(&a.time).then(a.kind.cmp(&b.kind)).then_with(|| a.name.cmp(&b.name)));
+    Ok(refs)
+}
+
 /// `git fetch --prune <remote>`: the only operation here that writes to the repository.
 /// It updates `remote`'s remote-tracking refs (removing those deleted on the remote) and,
 /// as git does by default, adds tags that point into the fetched history and writes
-/// `FETCH_HEAD` (whose time [`fetched_at`] reports). It leaves the index, working tree
-/// and local branches alone and skips automatic maintenance and submodules. Never
-/// prompts for credentials (fails instead).
+/// `FETCH_HEAD` (whose time [`fetched_at`] reports). It leaves the index, working tree,
+/// local branches and tags alone (even with `fetch.pruneTags`) and skips automatic
+/// maintenance and submodules. Never prompts for credentials (fails instead).
 pub fn fetch(repo: &Repo, remote: &str) -> Result<(), GitError> {
     repo.run(&[
         "fetch",
         "--prune",
+        "--no-prune-tags",
         "--no-auto-maintenance",
         "--no-recurse-submodules",
         "--end-of-options",
@@ -395,11 +438,14 @@ pub fn fetch(repo: &Repo, remote: &str) -> Result<(), GitError> {
     Ok(())
 }
 
-/// When the repository was last fetched (by anyone): the time of `FETCH_HEAD`.
+/// When the repository was last fetched: the time of `FETCH_HEAD`, the main worktree's or
+/// this one's (each worktree has its own), whichever is later.
 pub fn fetched_at(repo: &Repo) -> Option<std::time::SystemTime> {
-    let dir = repo.run(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?;
-    let dir = path_from(trim_newline(&dir));
-    std::fs::metadata(dir.join("FETCH_HEAD")).and_then(|m| m.modified()).ok()
+    let out = repo.run(&["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "FETCH_HEAD"]).ok()?;
+    let mut lines = out.split(|&b| b == b'\n').filter(|l| !l.is_empty());
+    let common = path_from(lines.next()?).join("FETCH_HEAD");
+    let own = lines.next().map(path_from);
+    [Some(common), own].into_iter().flatten().filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).max()
 }
 
 fn trim_newline(b: &[u8]) -> &[u8] {

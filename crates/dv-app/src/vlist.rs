@@ -60,9 +60,66 @@ impl Layout {
     }
 }
 
+/// The scroll position a list is drawn at, from its handle's offset (negative y). GPUI adds
+/// wheel deltas without clamping and clamps only when it lays the list out, after it has been
+/// rendered: rendering at the raw offset would draw the rows below the end.
+pub fn scroll_top(offset_y: f32, content: f32, viewport: f32) -> f32 {
+    (-offset_y).clamp(0., (content - viewport).max(0.))
+}
+
+/// An animated scroll: eases out from `from` to `to` over the glide duration setting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glide {
+    pub from: f32,
+    pub to: f32,
+    start: std::time::Instant,
+    /// The position last set (to notice the user scrolling meanwhile).
+    pub last: f32,
+}
+
+impl Glide {
+    /// `None` when there's nowhere to go.
+    pub fn new(from: f32, to: f32, start: std::time::Instant) -> Option<Glide> {
+        ((to - from).abs() >= 0.5).then_some(Glide { from, to, start, last: from })
+    }
+
+    /// The same glide, having set the position to `y`.
+    pub fn moved_to(self, y: f32) -> Glide {
+        Glide { last: y, ..self }
+    }
+
+    /// The position at `now`, and whether the glide is over.
+    pub fn at(&self, now: std::time::Instant) -> (f32, bool) {
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() / crate::smooth::GLIDE.as_secs_f32()).min(1.);
+        let eased = 1. - (1. - t).powi(3);
+        (self.from + (self.to - self.from) * eased, t >= 1.)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glides_ease_out_and_end_on_target() {
+        let t0 = std::time::Instant::now();
+        let g = Glide::new(100., 500., t0).unwrap();
+        assert_eq!(g.at(t0), (100., false));
+        let (mid, done) = g.at(t0 + crate::smooth::GLIDE / 2);
+        assert!(!done && mid > 300., "past halfway at half time: {mid}");
+        assert_eq!(g.at(t0 + crate::smooth::GLIDE), (500., true));
+        assert_eq!(g.at(t0 + crate::smooth::GLIDE * 3), (500., true));
+        assert!(Glide::new(10., 10.2, t0).is_none());
+    }
+
+    #[test]
+    fn scroll_position_stays_within_the_content() {
+        // 1,000 px of content in a 300 px viewport: the end is at 700.
+        assert_eq!(scroll_top(-250., 1000., 300.), 250.);
+        assert_eq!(scroll_top(-760., 1000., 300.), 700., "past the end");
+        assert_eq!(scroll_top(40., 1000., 300.), 0., "above the start");
+        assert_eq!(scroll_top(-50., 200., 300.), 0., "shorter than the viewport");
+    }
 
     #[test]
     fn rows_by_position() {

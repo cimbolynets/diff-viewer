@@ -55,22 +55,6 @@ impl SearchResult {
         &self.by_line[s..e]
     }
 
-    /// Index in `matches` of the first match at or after `line`'s display position, given the
-    /// display position of every file. Used to continue from the current scroll position.
-    /// `line` is a patch line: map a revealed line with [`DiffDocument::search_anchor`].
-    pub fn first_at_or_after(&self, position: &[u32], file: u32, line: u32) -> usize {
-        let pos = position[file as usize];
-        let slot = self.files.partition_point(|f| position[f.file as usize] < pos);
-        match self.files.get(slot) {
-            None => self.matches.len(),
-            Some(f) if f.file != file => f.start as usize,
-            Some(f) => {
-                let ms = &self.matches[f.start as usize..(f.start + f.count) as usize];
-                f.start as usize + ms.partition_point(|m| m.line < line)
-            }
-        }
-    }
-
     /// The file entry containing match `ix`.
     pub fn file_of(&self, ix: usize) -> FileMatches {
         self.files[self.files.partition_point(|f| (f.start + f.count) as usize <= ix)]
@@ -101,7 +85,8 @@ pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOp
         .par_iter()
         .map(|&fi| {
             let mut out = Vec::new();
-            for li in diff.files[fi as usize].line_range() {
+            let lines = diff.files.get(fi as usize).map_or(0..0, |f| f.line_range());
+            for li in lines {
                 let line = &diff.lines[li as usize];
                 let wanted = match line.kind {
                     LineKind::Added => opts.added,
@@ -165,18 +150,6 @@ mod tests {
         assert_eq!(search_diff(&d.diff, &d.order, &re, opts), search(&d, "format", opts).unwrap());
         assert!(matcher("", opts).unwrap().is_none());
         assert!(matcher("(", SearchOptions { regex: true, ..opts }).is_err());
-    }
-
-    #[test]
-    fn continues_from_a_position() {
-        let d = doc();
-        let r = search(&d, "format", SearchOptions::default()).unwrap();
-        // From the top of a.ts (displayed second): its first match.
-        assert_eq!(r.first_at_or_after(&d.position, 0, 0), 1);
-        // From line 2 of a.ts: the match on line 2.
-        assert_eq!(r.first_at_or_after(&d.position, 0, 2), 4);
-        // Past the end.
-        assert_eq!(r.first_at_or_after(&d.position, 0, 99), 5);
     }
 
     #[test]

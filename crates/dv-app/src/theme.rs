@@ -1,88 +1,396 @@
-//! Colors, fonts and sizes from the approved mockups.
+//! Colors, fonts and sizes. Colours are made from the theme in effect (`themes.rs`).
 
+use crate::themes::{ColorTheme, Roles};
 use dv_core::highlight::Style;
 use dv_core::model::{FileStatus, LineKind};
 use gpui::{App, Hsla, px, rgb, rgba};
 use gpui_component::{Theme, ThemeMode};
 
-pub fn c(hex: u32) -> Hsla {
-    rgb(hex).into()
+thread_local! {
+    static ROLES: std::cell::Cell<&'static Roles> = std::cell::Cell::new(ColorTheme::GitHub.roles(false));
+}
+
+/// The colours in effect (set with Kit's theme by [`set_mode`]).
+fn roles() -> &'static Roles {
+    ROLES.get()
+}
+
+/// Whether light mode is in effect.
+pub fn is_light() -> bool {
+    roles().light
+}
+
+/// A theme without Kit (tests: there's no App).
+#[cfg(test)]
+pub(crate) fn set_roles(theme: ColorTheme, light: bool) {
+    ROLES.set(theme.roles(light));
+}
+
+/// A colour of the interface: `0xRRGGBB` (for [`c`]) or `0xRRGGBBAA` (for [`ca`]).
+#[derive(Clone, Copy)]
+pub enum Tone {
+    /// The same in every theme.
+    Fixed { dark: u32, light: u32 },
+    /// Made from the theme's colours.
+    Role(fn(&Roles) -> u32),
+}
+
+pub const fn t(dark: u32, light: u32) -> Tone {
+    Tone::Fixed { dark, light }
+}
+
+pub const fn role(f: fn(&Roles) -> u32) -> Tone {
+    Tone::Role(f)
+}
+
+impl Tone {
+    /// The value in the theme in effect.
+    pub fn get(self) -> u32 {
+        self.of(roles())
+    }
+
+    pub fn of(self, r: &Roles) -> u32 {
+        match self {
+            Tone::Fixed { dark, light } => if r.light { light } else { dark },
+            Tone::Role(f) => f(r),
+        }
+    }
+}
+
+/// `a` with `share` of `b`.
+fn mix(a: u32, b: u32, share: f32) -> u32 {
+    let ch = |s: u32| (((a >> s) & 0xff) as f32 * (1. - share) + ((b >> s) & 0xff) as f32 * share).round() as u32;
+    ch(16) << 16 | ch(8) << 8 | ch(0)
+}
+
+/// `0xRRGGBB` as `0xRRGGBBAA`.
+fn alpha(x: u32, a: f32) -> u32 {
+    x << 8 | (a * 255.).round() as u32
+}
+
+/// The accent washed over the code's background, opaque.
+fn tint(r: &Roles, dark: f32, light: f32) -> u32 {
+    mix(r.base, r.fill, if r.light { light } else { dark })
+}
+
+/// The accent, see-through.
+fn wash(r: &Roles, dark: f32, light: f32) -> u32 {
+    alpha(r.fill, if r.light { light } else { dark })
+}
+
+/// The accent as text on its own wash.
+fn strong(r: &Roles) -> u32 {
+    if r.light { mix(r.accent, r.fg, 0.35) } else { mix(r.accent, 0xffffff, 0.6) }
+}
+
+fn hovered(r: &Roles) -> u32 {
+    mix(r.raised, r.fg, 0.05)
+}
+
+/// What [`c`] and [`ca`] take: a [`Tone`], or a value that is data (a repository's colour).
+/// A bare literal doesn't compile: name it below, with both values.
+pub trait Hex {
+    fn hex(self) -> u32;
+}
+
+impl Hex for u32 {
+    fn hex(self) -> u32 {
+        self
+    }
+}
+
+/// Never used: with two integer types to choose from, a bare literal in `c()` or `ca()` has
+/// no type, so it doesn't compile (it would be dark-only).
+impl Hex for u64 {
+    fn hex(self) -> u32 {
+        self as u32
+    }
+}
+
+impl Hex for Tone {
+    fn hex(self) -> u32 {
+        self.get()
+    }
+}
+
+pub fn c(x: impl Hex) -> Hsla {
+    rgb(x.hex()).into()
 }
 
 /// `0xRRGGBBAA`.
-pub fn ca(hex: u32) -> Hsla {
-    rgba(hex).into()
+pub fn ca(x: impl Hex) -> Hsla {
+    rgba(x.hex()).into()
 }
 
 pub const UI_FONT: &str = ".SystemUIFont";
 pub const MONO_FONT: &str = "Menlo";
 
-pub const WINDOW_BG: u32 = 0x1e1e20;
-pub const TITLE_BG: u32 = 0x2c2c30;
-pub const BAR_BG: u32 = 0x252528;
-pub const PANEL_BG: u32 = 0x212124;
-pub const FIELD_BG: u32 = 0x1a1a1c;
-pub const CHIP_BG: u32 = 0x2e2e32;
-pub const BUTTON_BG: u32 = 0x2a2a2e;
-pub const BORDER: u32 = 0x3a3a3f;
-pub const CHIP_BORDER: u32 = 0x45454b;
-pub const SEGMENT_ON: u32 = 0x46464d;
-pub const SELECTION: u32 = 0x0a84ff4d;
+// Surfaces.
+pub const WINDOW_BG: Tone = role(|r| r.base);
+pub const TITLE_BG: Tone = role(|r| r.chrome);
+/// Floating panels: find bar, palettes, pickers, tooltips.
+pub const POPOVER_BG: Tone = role(|r| r.popover);
+pub const PANEL_BG: Tone = role(|r| r.panel);
+pub const BORDER: Tone = role(|r| r.border);
+pub const CHIP_BORDER: Tone = role(|r| r.edge);
+pub const SELECTION: Tone = role(|r| r.selection);
+/// Under the current file of the shown commit in the commits list.
+pub const FILE_UNDERLINE: Tone = role(|r| r.violet);
 
-pub const FG: u32 = 0xececf0;
-pub const FG_CODE: u32 = 0xe6e6ea;
-pub const FG_MUTED: u32 = 0xc9c9d0;
-pub const FG_DIM: u32 = 0xa8a8b0;
-pub const FG_FAINT: u32 = 0xb4b4bc;
-pub const FG_LINE_NO: u32 = 0x8a8a94;
-pub const FG_ADD: u32 = 0x5fd17a;
-pub const FG_DEL: u32 = 0xff8a80;
-pub const FG_HIT_COUNT: u32 = 0xffcf8a;
-pub const WIP: u32 = 0xffb340;
+// Glass (RGBA): see `glass.rs`.
+/// Over the blurred desktop, under everything.
+pub const GROUND: Tone = role(|r| alpha(r.ground, 0.8));
+/// The panels.
+pub const SHEET: Tone = role(|r| if r.light { alpha(r.base, 0.5) } else { alpha(mix(r.panel, 0xffffff, 0.06), 0.5) });
+/// Over the blurred background, in a panel, around a control on it, and in what floats.
+pub const FROST_PANEL: Tone = role(|r| if r.light { alpha(r.base, 0.55) } else { alpha(r.panel, 0.4) });
+pub const FROST_CAPSULE: Tone = role(|r| if r.light { alpha(r.base, 0.55) } else { alpha(r.panel, 0.45) });
+pub const FROST_POPOVER: Tone = role(|r| if r.light { alpha(r.popover, 0.68) } else { alpha(r.popover, 0.5) });
+/// The bright edge of a panel.
+pub const GLASS_EDGE: Tone = t(0xffffff1f, 0xffffffd9);
+pub const GLASS_SHINE: Tone = t(0xffffff24, 0xffffffe6);
+pub const ROW_SHINE: Tone = t(0xffffff1a, 0xffffffb3);
+pub const GLASS_BUTTON: Tone = t(0xffffff17, 0xffffff99);
+pub const GLASS_BUTTON_EDGE: Tone = role(|r| if r.light { alpha(r.fg, 0.11) } else { 0xffffff21 });
+pub const GLASS_BUTTON_HOVER: Tone = t(0xffffff29, 0xfffffff2);
+pub const GLASS_FIELD: Tone = t(0x00000038, 0xffffff8c);
+pub const GLASS_FIELD_EDGE: Tone = role(|r| if r.light { alpha(r.fg, 0.1) } else { 0xffffff1a });
+pub const GLASS_TRACK: Tone = t(0x0000003d, 0x36496317);
+pub const GLASS_TRACK_EDGE: Tone = t(0xffffff17, 0xffffff99);
+/// A selected segment or tab.
+pub const GLASS_ON: Tone = t(0xffffff2a, 0xfffffff2);
+pub const GLASS_KEY: Tone = t(0xffffff14, 0xffffff8c);
+pub const GLASS_KEY_EDGE: Tone = role(|r| if r.light { alpha(r.fg, 0.1) } else { 0xffffff1a });
+pub const POPOVER_EDGE: Tone = t(0xffffff29, 0xffffffe6);
+/// Lines between things: on glass, on cards and in popovers.
+pub const HAIRLINE: Tone = role(|r| alpha(r.fg, if r.light { 0.1 } else { 0.11 }));
+/// The commit graph's line.
+pub const RAIL: Tone = role(|r| alpha(r.fg, if r.light { 0.2 } else { 0.18 }));
+pub const SHADOW_CONTROL: Tone = t(0x0000004d, 0x1b293724);
+pub const SHADOW_CARD: Tone = t(0x00000073, 0x1b293729);
+pub const SHADOW_POPOVER: Tone = t(0x000000bf, 0x1b29374d);
 
-pub const FILE_HEADER_BG: u32 = 0x2a2a2e;
-pub const HUNK_BG: u32 = 0x1f2633;
-pub const HUNK_BORDER: u32 = 0x2a3343;
-pub const HUNK_GUTTER_BG: u32 = 0x243049;
-/// Between the two columns of a split row.
-pub const SPLIT_DIVIDER: u32 = 0x333337;
+// Text.
+pub const FG: Tone = role(|r| r.fg);
+/// Plain code: GitHub's foreground, as its themes' syntax colours are made for it.
+pub const FG_CODE: Tone = t(0xf0f6fc, 0x1f2328);
+pub const FG_MUTED: Tone = role(|r| r.fg_soft);
+pub const FG_DIM: Tone = role(|r| r.fg_dim);
+pub const FG_FAINT: Tone = role(|r| mix(r.fg_soft, r.fg_dim, 0.6));
+pub const FG_LINE_NO: Tone = role(|r| r.faint);
+pub const FG_ADD: Tone = role(|r| r.add);
+pub const FG_DEL: Tone = role(|r| r.del);
+pub const FG_HIT_COUNT: Tone = role(|r| mix(r.amber, r.fg, 0.25));
+pub const WIP: Tone = role(|r| r.amber);
+
+// The diff.
+pub const FILE_HEADER_BG: Tone = role(|r| r.raised);
+pub const FILE_HEADER_HOVER: Tone = role(hovered);
+/// Selected text.
+pub const SELECT_BG: Tone = role(|r| alpha(tint(r, 0.45, 0.22), 1.));
+pub const HUNK_BG: Tone = role(|r| tint(r, 0.13, 0.07));
+pub const HUNK_BORDER: Tone = role(|r| tint(r, 0.22, 0.16));
+pub const HUNK_GUTTER_BG: Tone = role(|r| tint(r, 0.21, 0.13));
 /// The empty side of a split row (RGBA).
-pub const SPLIT_EMPTY_BG: u32 = 0xffffff06;
-pub const HUNK_FG: u32 = 0x9cbcf0;
-pub const CARD_BG: u32 = 0x1c1c1e;
-pub const TAG_BORDER: u32 = 0x4a4a50;
+pub const SPLIT_EMPTY_BG: Tone = t(0xffffff06, 0x1729420b);
+pub const HUNK_FG: Tone = role(|r| mix(r.fg_dim, r.accent, 0.5));
+pub const CARD_BG: Tone = role(|r| r.base);
+pub const TAG_BORDER: Tone = role(|r| r.edge);
 
-pub const MATCH_BG: u32 = 0xff9f0a6b;
-pub const MATCH_CURRENT_BG: u32 = 0xff9f0aff;
-pub const MATCH_CURRENT_FG: u32 = 0x1a1a1a;
-pub const RESULT_MATCH_BG: u32 = 0xffb340;
+// Interaction.
+pub const ACCENT: Tone = role(|r| r.fill);
+/// White on [`ACCENT`]: check marks, switch knobs.
+pub const ON_ACCENT: Tone = t(0xffffff, 0xffffff);
+/// Text in a selected segment, tab or row (brighter than [`FG`] in dark mode).
+pub const FG_ON: Tone = role(|r| if r.light { r.fg } else { 0xffffff });
+pub const INPUT_SELECTION: Tone = role(|r| wash(r, 0.4, 0.25));
+pub const HOVER_FAINT: Tone = t(0xffffff0a, 0x14223a0a);
+pub const HOVER_SOFT: Tone = t(0xffffff0d, 0x14223a0d);
+pub const HOVER: Tone = t(0xffffff0f, 0x14223a0f);
+pub const HOVER_STRONG: Tone = t(0xffffff14, 0x14223a14);
+pub const PRESSED: Tone = t(0xffffff1a, 0x14223a1a);
+/// Transparent.
+pub const CLEAR: Tone = t(0, 0);
+/// Text and icons of an active filter or search scope.
+pub const FG_ACTIVE: Tone = role(strong);
+pub const ICON_ACTIVE: Tone = role(|r| r.accent);
+pub const FG_DISABLED: Tone = role(|r| r.disabled);
+/// Folder names in the tree.
+pub const FG_FOLDER: Tone = role(|r| r.fg_soft);
+/// Comparison ranges, the recent-comparison badge.
+pub const FG_RANGE: Tone = role(|r| r.fg_soft);
+/// An unchecked checkbox or radio's ring.
+pub const CHECK_BORDER: Tone = role(|r| mix(r.faint, r.edge, 0.25));
+pub const SWITCH_OFF: Tone = role(|r| if r.light { r.faint } else { r.edge });
+/// Previous/next and the panel's header buttons.
+pub const NAV_HOVER: Tone = role(hovered);
+pub const MUTED_BG: Tone = role(|r| if r.light { r.track } else { r.segment });
+pub const THUMB: Tone = t(0xffffff2e, 0x26344694);
+pub const THUMB_HOVER: Tone = t(0xffffff5c, 0x263446bd);
+pub const RESIZE_HOVER: Tone = role(|r| wash(r, 0.4, 0.25));
+pub const PUSHED: Tone = role(|r| r.info);
+pub const ERROR_FG: Tone = role(|r| r.del);
+pub const ERROR_BORDER: Tone = role(|r| alpha(r.red, 0.35));
+pub const TOAST_BG: Tone = role(|r| mix(r.popover, r.red, if r.light { 0.08 } else { 0.15 }));
+pub const TOAST_BORDER: Tone = role(|r| alpha(r.red, 0.35));
+pub const ACTIVE_SCOPE: Tone = role(|r| wash(r, 0.22, 0.13));
+pub const ACTIVE_CHIP: Tone = role(|r| wash(r, 0.14, 0.08));
+pub const ACTIVE_BORDER: Tone = role(|r| alpha(r.fill, 0.67));
+pub const FIND_TOGGLE_ON: Tone = role(|r| wash(r, 0.4, 0.25));
+pub const WORKTREE_ICON: Tone = role(|r| r.amber);
+pub const BRANCH_ICON: Tone = role(|r| mix(r.fg_dim, r.info, 0.35));
+pub const UNPUSHED_BORDER: Tone = role(|r| alpha(r.amber, 0.55));
+pub const FG_CUSTOM_OFF: Tone = role(|r| r.fg_dim);
+pub const HEADER_SHADOW: Tone = t(0x000000c0, 0x14233830);
+/// The local and remote parts of a compared ref, and their text.
+pub const LOCAL_BG: Tone = role(|r| wash(r, 0.22, 0.11));
+pub const LOCAL_FG: Tone = role(strong);
+pub const REMOTE_BG: Tone = role(|r| alpha(r.violet, if r.light { 0.11 } else { 0.2 }));
+pub const REMOTE_FG: Tone = role(|r| mix(r.violet, r.fg, if r.light { 0.2 } else { 0.6 }));
+/// Behind dialogs: the switcher, the command palette, the comparison options.
+pub const SCRIM: Tone = t(0x00000066, 0x11182740);
+pub const SCRIM_SOFT: Tone = t(0x00000033, 0x11182726);
+pub const SCRIM_FAINT: Tone = t(0x00000024, 0x1118271a);
+
+/// A repository's colour as shown: what's stored (`workspace.json`) identifies it in
+/// both modes; light mode shows a darker shade. Unknown colours show as they are.
+pub fn repo_display(stored: u32) -> u32 {
+    const LIGHT: [(u32, u32); 8] = [
+        (0x5aa9ff, 0x266bc0),
+        (0xffb340, 0xa86108),
+        (0xc49bff, 0x7c4dbb),
+        (0x5fd17a, 0x23814c),
+        (0xff8a80, 0xc1454e),
+        (0x6bdfff, 0x00819e),
+        (0xf2a7d6, 0xad437f),
+        (0xd9c97c, 0x867109),
+    ];
+    if !is_light() {
+        return stored;
+    }
+    LIGHT.iter().find(|(d, _)| *d == stored).map_or(stored, |(_, l)| *l)
+}
+
+pub const RULER_ADD: Tone = role(|r| alpha(if r.light { r.green } else { r.add }, 0.8));
+pub const RULER_DEL: Tone = role(|r| alpha(if r.light { r.red } else { r.del }, 0.8));
+/// Matched characters in the command and file palettes.
+pub const FUZZY_HIT: Tone = role(|r| if r.light { r.accent } else { 0xffffff });
+/// The current search match's edge stripe and its ruler mark.
+pub const MATCH_EDGE: Tone = t(0xff9f0a, 0xc06300);
+pub const HUNK_HOVER: Tone = role(|r| tint(r, 0.34, 0.22));
+
+pub const MATCH_BG: Tone = t(0xff9f0a6b, 0xffbc005c);
+pub const MATCH_CURRENT_BG: Tone = t(0xff9f0aff, 0xffae32ff);
+pub const MATCH_CURRENT_FG: Tone = t(0x1a1a1a, 0x332000);
+pub const RESULT_MATCH_BG: Tone = t(0xffb340, 0xffd16a);
 
 pub const TITLE_BAR_H: f32 = 48.;
 pub const COMPARE_BAR_H: f32 = 46.;
 pub const STATUS_BAR_H: f32 = 26.;
-pub const SIDE_PANEL_W: f32 = 300.;
-pub const GUTTER_W: f32 = 44.;
-pub const SIGN_W: f32 = 20.;
+/// Between the panels and the status bar.
+pub const PANEL_FOOT: f32 = 4.;
 
-pub fn status_color(s: FileStatus) -> u32 {
-    match s {
-        FileStatus::Added => 0x5fd17a,
-        FileStatus::Modified => 0xffb340,
-        FileStatus::Deleted => 0xff8a80,
-        FileStatus::Renamed | FileStatus::Copied => 0x6cb4ff,
+/// Sizes that follow the font-size settings, shared by layout and rendering. Set by
+/// `settings::apply`; read with [`metrics`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    /// The diff's text size.
+    pub code: f32,
+    /// Width of one character of the diff's font.
+    pub char_w: f32,
+    /// A diff line's height.
+    pub line_h: f32,
+    pub hunk_h: f32,
+    /// A file header's height (its text follows the interface size).
+    pub file_h: f32,
+    /// One line-number column.
+    pub gutter_w: f32,
+    /// The +/− column.
+    pub sign_w: f32,
+    /// Interface text scale: 1 at 13 pt.
+    pub ui: f32,
+}
+
+impl Metrics {
+    pub fn new(code: f32, ui_font: f32, char_w: f32) -> Metrics {
+        let line_h = (code * 5. / 3.).round();
+        let ui = ui_font / 13.;
+        Metrics {
+            code,
+            char_w,
+            line_h,
+            hunk_h: (line_h + 6.).max(22.),
+            file_h: (38. * ui).round(),
+            gutter_w: (char_w * 5. + 8.).round(),
+            sign_w: (char_w * 2. + 5.5).round(),
+            ui,
+        }
     }
 }
 
+impl Default for Metrics {
+    fn default() -> Metrics {
+        // Menlo's advance is 0.602 em.
+        Metrics::new(12., 13., 12. * 0.60205)
+    }
+}
+
+thread_local! {
+    static METRICS: std::cell::Cell<Metrics> = std::cell::Cell::new(Metrics::default());
+}
+
+pub fn metrics() -> Metrics {
+    METRICS.get()
+}
+
+pub fn set_metrics(m: Metrics) {
+    METRICS.set(m);
+}
+
+/// An interface length (designed at 13 pt), such as a list row's height, scaled with the
+/// interface font size.
+pub fn ux(v: f32) -> f32 {
+    (v * metrics().ui).round()
+}
+
+/// An interface text size (designed at 13 pt), scaled by the interface font-size setting.
+pub fn tx(size: f32) -> gpui::Pixels {
+    px((size * metrics().ui * 2.).round() / 2.)
+}
+
+/// File-kind glyphs: gray, so status keeps the only color.
+pub const GLYPH: Tone = role(|r| r.faint);
+
+pub const STATUS_ADDED: Tone = role(|r| r.add);
+pub const STATUS_MODIFIED: Tone = role(|r| r.amber);
+pub const STATUS_DELETED: Tone = role(|r| r.del);
+pub const STATUS_RENAMED: Tone = role(|r| r.info);
+
+/// `0xRRGGBB`, in the theme in effect.
+pub fn status_color(s: FileStatus) -> u32 {
+    match s {
+        FileStatus::Added => STATUS_ADDED,
+        FileStatus::Modified => STATUS_MODIFIED,
+        FileStatus::Deleted => STATUS_DELETED,
+        FileStatus::Renamed | FileStatus::Copied => STATUS_RENAMED,
+    }
+    .get()
+}
+
+/// `0xRRGGBB`, in the mode in effect: GitHub's light and dark themes
+/// (`--prettylights-syntax-*` of @primer/primitives 11).
 pub fn syntax(style: Style) -> u32 {
     match style {
-        Style::Keyword => 0xff7ab2,
-        Style::String => 0xff8170,
-        Style::Comment => 0x9aa7b3,
-        Style::Number => 0xd9c97c,
-        Style::Type => 0xdabaff,
-        Style::Function => 0x67b7a4,
-        Style::Property => 0x6bdfff,
+        Style::Keyword => t(0xff7b72, 0xcf222e),
+        Style::String => t(0xa5d6ff, 0x0a3069),
+        Style::Comment => t(0x9198a1, 0x59636e),
+        Style::Constant => t(0x79c0ff, 0x0550ae),
+        Style::Variable => t(0xffa657, 0x953800),
+        Style::Function => t(0xd2a8ff, 0x6639ba),
+        Style::Tag => t(0x7ee787, 0x0550ae),
+        Style::Quote => t(0x7ee787, 0x116329),
     }
+    .get()
 }
 
 pub struct LineColors {
@@ -95,26 +403,28 @@ pub struct LineColors {
     pub emphasis: u32,
 }
 
+/// A line's colours, in the theme in effect.
 pub fn line_colors(kind: LineKind) -> LineColors {
+    let r = roles();
     match kind {
         LineKind::Added => LineColors {
-            bg: Some(0x34c7591f),
-            gutter_bg: Some(0x34c75929),
-            number: 0x8fd19e,
-            sign_color: 0x5fd17a,
+            bg: Some(r.add_line[0]),
+            gutter_bg: Some(r.add_line[1]),
+            number: mix(r.add, r.fg, 0.3),
+            sign_color: r.add,
             sign: "+",
-            emphasis: 0x34c75957,
+            emphasis: r.add_line[2],
         },
         LineKind::Removed => LineColors {
-            bg: Some(0xff453a1f),
-            gutter_bg: Some(0xff453a29),
-            number: 0xf0a19b,
-            sign_color: 0xff8a80,
+            bg: Some(r.del_line[0]),
+            gutter_bg: Some(r.del_line[1]),
+            number: mix(r.del, r.fg, 0.3),
+            sign_color: r.del,
             sign: "−",
-            emphasis: 0xff453a57,
+            emphasis: r.del_line[2],
         },
         LineKind::Context | LineKind::NoNewline => {
-            LineColors { bg: None, gutter_bg: None, number: FG_LINE_NO, sign_color: FG_LINE_NO, sign: "", emphasis: 0 }
+            LineColors { bg: None, gutter_bg: None, number: FG_LINE_NO.get(), sign_color: FG_LINE_NO.get(), sign: "", emphasis: 0 }
         }
     }
 }
@@ -137,6 +447,7 @@ pub fn runs(
     emphasis_color: u32,
     matches: &[dv_core::Match],
     current: Option<dv_core::Match>,
+    selected: Option<std::ops::Range<u32>>,
 ) -> Vec<Run> {
     let n = text.len() as u32;
     let mut cuts: Vec<u32> = Vec::with_capacity(spans.len() * 2 + matches.len() * 2 + 4);
@@ -150,6 +461,9 @@ pub fn runs(
     }
     for m in matches {
         cuts.extend([m.start.min(n), m.end.min(n)]);
+    }
+    if let Some(r) = &selected {
+        cuts.extend([r.start.min(n), r.end.min(n)]);
     }
     cuts.sort_unstable();
     cuts.dedup();
@@ -166,18 +480,19 @@ pub fn runs(
         }
         let mut fg = match spans.get(si) {
             Some(sp) if sp.start <= s && sp.end >= e => syntax(sp.style) << 8 | 0xff,
-            _ => FG_CODE << 8 | 0xff,
+            _ => FG_CODE.get() << 8 | 0xff,
         };
         let hit = matches.iter().find(|m| m.start <= s && m.end >= e);
         let bg = match hit {
             Some(m) if current == Some(*m) => {
-                fg = MATCH_CURRENT_FG << 8 | 0xff;
-                Some(MATCH_CURRENT_BG)
+                fg = MATCH_CURRENT_FG.get() << 8 | 0xff;
+                Some(MATCH_CURRENT_BG.get())
             }
-            Some(_) => Some(MATCH_BG),
+            Some(_) => Some(MATCH_BG.get()),
             None if emph && emphasis[0] <= s && emphasis[1] >= e => Some(emphasis_color),
             None => None,
         };
+        let bg = if selected.as_ref().is_some_and(|r| r.start <= s && e <= r.end) { Some(SELECT_BG.get()) } else { bg };
         match out.last_mut() {
             Some(r) if r.fg == fg && r.bg == bg && r.end == s => r.end = e,
             _ => out.push(Run { start: s, end: e, fg, bg }),
@@ -186,32 +501,41 @@ pub fn runs(
     out
 }
 
-/// Dark Kit theme with the mockup's surfaces, so Kit controls match our own.
-pub fn apply(cx: &mut App) {
-    Theme::change(ThemeMode::Dark, None, cx);
-    let t = Theme::global_mut(cx);
-    t.font_family = UI_FONT.into();
-    t.font_size = px(13.);
-    t.mono_font_family = MONO_FONT.into();
-    t.mono_font_size = px(12.);
-    let k = &mut t.colors;
-    k.background = c(WINDOW_BG);
-    k.foreground = c(FG);
-    k.border = c(BORDER);
-    k.input = c(BORDER);
-    k.ring = c(0x0a84ff);
-    k.muted_foreground = c(FG_DIM);
-    k.popover = c(TITLE_BG);
-    k.popover_foreground = c(FG);
-    k.list = c(PANEL_BG);
-    k.list_hover = ca(0xffffff0f);
-    k.list_active = ca(SELECTION);
-    k.accent = ca(0xffffff14);
-    k.accent_foreground = c(FG);
-    k.selection = ca(0x0a84ff59);
-    k.caret = c(FG);
-    k.title_bar = c(TITLE_BG);
-    k.title_bar_border = c(BORDER);
+/// A theme in light or dark, with Kit's to match (our surfaces and fonts, so Kit controls
+/// look like our own). `ui` and `code` are the font sizes.
+pub fn set_mode(theme: ColorTheme, light: bool, ui: f32, code: f32, cx: &mut App) {
+    let mode = if light { ThemeMode::Light } else { ThemeMode::Dark };
+    ROLES.set(theme.roles(light));
+    // Loading a mode resets Kit's colours and fonts: only when it changes.
+    if !cx.has_global::<Theme>() || Theme::global(cx).mode != mode {
+        Theme::change(mode, None, cx);
+    }
+    Theme::update(cx, |t| {
+        t.font_family = UI_FONT.into();
+        t.font_size = px(ui);
+        t.mono_font_family = MONO_FONT.into();
+        t.mono_font_size = px(code);
+        let k = &mut t.colors;
+        // The window is see-through: the workspace paints its ground, Kit's root nothing.
+        k.background = ca(CLEAR);
+        k.foreground = c(FG);
+        k.border = c(BORDER);
+        k.input = c(BORDER);
+        k.ring = c(ACCENT);
+        k.muted_foreground = c(FG_DIM);
+        k.popover = c(POPOVER_BG);
+        k.popover_foreground = c(FG);
+        k.list = c(PANEL_BG);
+        k.list_hover = ca(HOVER);
+        k.list_active = ca(SELECTION);
+        k.accent = ca(HOVER_STRONG);
+        k.accent_foreground = c(FG);
+        k.selection = ca(INPUT_SELECTION);
+        k.caret = c(FG);
+        k.title_bar = c(TITLE_BG);
+        k.title_bar_border = c(BORDER);
+        t.radius = px(9.);
+    });
 }
 
 #[cfg(test)]
@@ -219,29 +543,256 @@ mod tests {
     use super::*;
     use dv_core::Match;
 
+    const STYLES: [Style; 8] = [
+        Style::Keyword,
+        Style::String,
+        Style::Comment,
+        Style::Constant,
+        Style::Variable,
+        Style::Function,
+        Style::Tag,
+        Style::Quote,
+    ];
+    const STATUSES: [FileStatus; 5] = [FileStatus::Added, FileStatus::Modified, FileStatus::Deleted, FileStatus::Renamed, FileStatus::Copied];
+
+    const MODES: [bool; 2] = [false, true];
+
+    #[test]
+    fn colours_follow_the_theme_and_the_mode() {
+        set_roles(ColorTheme::GitHub, false);
+        assert_eq!((WINDOW_BG.get(), FG.get(), status_color(FileStatus::Added)), (0x0d1117, 0xf0f6fc, 0x3fb950));
+        assert_eq!(syntax(Style::Keyword), 0xff7b72);
+        assert_eq!(line_colors(LineKind::Added).bg, Some(0x2ea04326));
+        assert_eq!(c(FG), c(0xf0f6fc_u32));
+        let colours = || -> Vec<u32> { STYLES.iter().map(|&s| syntax(s)).chain(STATUSES.iter().map(|&s| status_color(s))).collect() };
+        let dark = colours();
+        set_roles(ColorTheme::GitHub, true);
+        for (d, l) in dark.iter().zip(&colours()) {
+            assert_ne!(d, l);
+        }
+        assert_eq!((WINDOW_BG.get(), FG.get()), (0xffffff, 0x1f2328));
+        assert_eq!(runs("x", &[], [0, 0], 0, &[], None, None)[0].fg, 0x1f2328ff);
+        set_roles(ColorTheme::Sand, true);
+        assert_eq!(WINDOW_BG.get(), 0xfffefc);
+        assert_eq!(syntax(Style::Keyword), 0xcf222e, "code keeps GitHub's colours in every theme");
+    }
+
+    #[test]
+    fn mixes_and_washes() {
+        assert_eq!((mix(0x000000, 0xffffff, 0.5), mix(0x102030, 0xffffff, 0.), mix(0x102030, 0xff00ff, 1.)), (0x808080, 0x102030, 0xff00ff));
+        assert_eq!((alpha(0x123456, 1.), alpha(0x123456, 0.5)), (0x123456ff, 0x12345680));
+    }
+
+    /// `0xRRGGBBAA` over an opaque `0xRRGGBB`.
+    fn over(top: u32, under: u32) -> u32 {
+        let a = (top & 0xff) as f32 / 255.;
+        let ch = |v: u32, s: u32| (((v >> s) & 0xff) as f32 * a + ((under >> (s - 8)) & 0xff) as f32 * (1. - a)).round() as u32;
+        ch(top, 24) << 16 | ch(top, 16) << 8 | ch(top, 8)
+    }
+
+    fn contrast(a: u32, b: u32) -> f32 {
+        let lum = |x: u32| {
+            let ch = |s: u32| {
+                let v = ((x >> s) & 0xff) as f32 / 255.;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn code_is_readable_on_every_line_background() {
+        for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
+            set_roles(theme, light);
+            let base = WINDOW_BG.get();
+            let (add, del) = (line_colors(LineKind::Added), line_colors(LineKind::Removed));
+            let (added, removed) = (over(add.bg.unwrap(), base), over(del.bg.unwrap(), base));
+            // On its own changed words GitHub's red is at 3.8 in light mode, its comments at
+            // 2.9 in dark.
+            let marked = [over(add.emphasis, added), over(del.emphasis, removed)];
+            let grounds = [base, added, removed].map(|g| (g, 4.5)).into_iter().chain(marked.map(|g| (g, if light { 3.6 } else { 2.7 })));
+            let texts: Vec<u32> = STYLES.iter().map(|&s| syntax(s)).chain([FG_CODE.get()]).collect();
+            for (g, least) in grounds {
+                for &t in &texts {
+                    assert!(contrast(t, g) >= least, "{theme:?} light={light}: {t:06x} on {g:06x}: {:.2}", contrast(t, g));
+                }
+            }
+            for (l, ground) in [(&add, base), (&del, base)] {
+                let g = over(l.gutter_bg.unwrap(), ground);
+                assert!(contrast(l.number, g) >= 4.5, "{theme:?} light={light}: number {:.2}", contrast(l.number, g));
+            }
+        }
+    }
+
+    #[test]
+    fn the_interface_is_readable_in_every_theme() {
+        for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
+            set_roles(theme, light);
+            let check = |what: &str, text: Tone, ground: u32, least: f32| {
+                let got = contrast(text.get(), ground);
+                assert!(got >= least, "{theme:?} light={light}: {what} {got:.2}");
+            };
+            let (panel, chrome) = (PANEL_BG.get(), TITLE_BG.get());
+            let rows = [panel, chrome].map(|g| over(SELECTION.get(), g));
+            let grounds = [WINDOW_BG.get(), panel, chrome, FILE_HEADER_BG.get(), FILE_HEADER_HOVER.get(), POPOVER_BG.get(), rows[0], rows[1]];
+            for g in grounds {
+                for (what, text) in [
+                    ("text", FG),
+                    ("soft text", FG_MUTED),
+                    ("dim text", FG_DIM),
+                    ("faint text", FG_FAINT),
+                    ("added", FG_ADD),
+                    ("deleted", FG_DEL),
+                    ("modified", WIP),
+                    ("renamed", STATUS_RENAMED),
+                ] {
+                    check(what, text, g, 4.5);
+                }
+                check("glyph", GLYPH, g, 3.);
+                check("active icon", ICON_ACTIVE, g, 3.);
+            }
+            check("line number", FG_LINE_NO, WINDOW_BG.get(), 4.5);
+            check("hunk header", HUNK_FG, HUNK_BG.get(), 4.5);
+            check("white on the accent", ON_ACCENT, ACCENT.get(), 3.);
+            check("error", ERROR_FG, TOAST_BG.get(), 4.5);
+            for (what, text, wash) in [("active", FG_ACTIVE, ACTIVE_SCOPE), ("local", LOCAL_FG, LOCAL_BG), ("remote", REMOTE_FG, REMOTE_BG)] {
+                check(what, text, over(wash.get(), panel), 4.5);
+            }
+            // Selected code, under its own colours.
+            let least = if light { 3.6 } else { 2.5 };
+            for s in STYLES {
+                let got = contrast(syntax(s), SELECT_BG.get() >> 8);
+                assert!(got >= least, "{theme:?} light={light}: selected {s:?} {got:.2}");
+            }
+        }
+    }
+
+    /// The window is see-through: whatever is behind it, text stays readable. Blurred, a
+    /// desktop is rarely all white under the dark look or all black under the light one.
+    #[test]
+    fn glass_is_readable_over_any_desktop() {
+        let mut weak = Vec::new();
+        for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
+            set_roles(theme, light);
+            for (desktop, main, minor) in [(0x808080, 4.5, 4.5), (if light { 0x000000 } else { 0xffffff }, 4.5, 3.)] {
+                let ground = over(GROUND.get(), desktop);
+                let sheet = over(SHEET.get(), ground);
+                let [on, button, track] = [GLASS_ON, GLASS_BUTTON, GLASS_TRACK].map(|g| over(g.get(), ground));
+                for (what, text, behind, least) in [
+                    ("text on a panel", FG, sheet, main),
+                    ("text on a selected row", FG, over(SELECTION.get(), sheet), main),
+                    ("a selected segment", FG_ON, on, main),
+                    ("a button", FG, button, main),
+                    ("soft text on a panel", FG_MUTED, sheet, main),
+                    ("a segment", FG_MUTED, track, main),
+                    ("dim text on the ground", FG_DIM, ground, minor),
+                    ("dim text on a panel", FG_DIM, sheet, minor),
+                    ("faint text on a panel", FG_FAINT, sheet, minor),
+                    ("added", FG_ADD, sheet, minor),
+                    ("deleted", FG_DEL, sheet, minor),
+                    ("modified", WIP, sheet, minor),
+                ] {
+                    let got = contrast(text.get(), behind);
+                    if got < least {
+                        weak.push(format!("{theme:?} light={light}, over {desktop:06x}: {what} {got:.2}"));
+                    }
+                }
+            }
+        }
+        assert!(weak.is_empty(), "{weak:#?}");
+    }
+
+    /// Whatever the background, pattern or image, text on the glass over it is readable.
+    #[test]
+    fn glass_is_readable_over_any_background() {
+        use crate::backdrop::{Background, behind_glass};
+        // The darkest and the lightest of each pattern, and of any image.
+        let behind = MODES.map(|light| {
+            let patterns = Background::patterns(light).iter().map(|&p| Some(p)).chain([None]);
+            patterns.flat_map(|p| behind_glass(p, light).map(|c| (p, c))).collect::<Vec<_>>()
+        });
+        let mut weak = Vec::new();
+        for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
+            set_roles(theme, light);
+            for &(what, behind) in &behind[usize::from(light)] {
+                let [panel, capsule, popover] = [FROST_PANEL, FROST_CAPSULE, FROST_POPOVER].map(|t| over(t.get(), behind));
+                let [on, button, track] = [GLASS_ON, GLASS_BUTTON, GLASS_TRACK].map(|g| over(g.get(), capsule));
+                for (which, text, ground) in [
+                    ("text on a panel", FG, panel),
+                    ("text on a selected row", FG, over(SELECTION.get(), panel)),
+                    ("a tab", FG_MUTED, capsule),
+                    ("a selected segment", FG_ON, on),
+                    ("a button", FG, button),
+                    ("a segment", FG_MUTED, track),
+                    ("soft text on a panel", FG_MUTED, panel),
+                    ("dim text on a panel", FG_DIM, panel),
+                    ("dim text in a dialog", FG_DIM, popover),
+                    ("faint text on a panel", FG_FAINT, panel),
+                    ("a button's caption", FG_MUTED, button),
+                    ("soft text on a tab", FG_MUTED, on),
+                    ("dim text in a capsule", FG_DIM, capsule),
+                    ("added", FG_ADD, panel),
+                    ("deleted", FG_DEL, panel),
+                    ("modified", WIP, panel),
+                ] {
+                    let got = contrast(text.get(), ground);
+                    if got < 4.5 {
+                        weak.push(format!("{theme:?} light={light}, {what:?}: {which} {got:.2}"));
+                    }
+                }
+            }
+        }
+        assert!(weak.is_empty(), "{weak:#?}");
+    }
+
+    #[test]
+    fn repositories_keep_their_colour_and_light_shows_a_darker_shade() {
+        set_roles(ColorTheme::GitHub, false);
+        assert_eq!(repo_display(0x5aa9ff), 0x5aa9ff);
+        set_roles(ColorTheme::GitHub, true);
+        assert_eq!(repo_display(0x5aa9ff), 0x266bc0);
+        assert_eq!(repo_display(0xd9c97c), 0x867109);
+        assert_eq!(repo_display(0x123456), 0x123456);
+    }
+
     #[test]
     fn runs_layer_matches_over_emphasis_and_mark_the_current_one() {
         let text = "let total = 1;";
         let m1 = Match { line: 0, start: 4, end: 9 };
-        let rs = runs(text, &[], [4, 14], 0x11, &[m1], Some(m1));
+        let rs = runs(text, &[], [4, 14], 0x11, &[m1], Some(m1), None);
         assert_eq!(
             rs,
             vec![
-                Run { start: 0, end: 4, fg: FG_CODE << 8 | 0xff, bg: None },
-                Run { start: 4, end: 9, fg: MATCH_CURRENT_FG << 8 | 0xff, bg: Some(MATCH_CURRENT_BG) },
-                Run { start: 9, end: 14, fg: FG_CODE << 8 | 0xff, bg: Some(0x11) },
+                Run { start: 0, end: 4, fg: FG_CODE.get() << 8 | 0xff, bg: None },
+                Run { start: 4, end: 9, fg: MATCH_CURRENT_FG.get() << 8 | 0xff, bg: Some(MATCH_CURRENT_BG.get()) },
+                Run { start: 9, end: 14, fg: FG_CODE.get() << 8 | 0xff, bg: Some(0x11) },
             ]
         );
-        let rs = runs(text, &[], [0, 0], 0, &[m1], None);
-        assert_eq!(rs[1].bg, Some(MATCH_BG));
+        let rs = runs(text, &[], [0, 0], 0, &[m1], None, None);
+        assert_eq!(rs[1].bg, Some(MATCH_BG.get()));
     }
 
     #[test]
     fn run_boundaries_respect_chars() {
         let text = "café ok";
         let m = Match { line: 0, start: 4, end: 7 }; // starts inside "é"
-        for r in runs(text, &[], [0, 0], 0, &[m], None) {
+        for r in runs(text, &[], [0, 0], 0, &[m], None, None) {
             assert!(text.is_char_boundary(r.start as usize) && text.is_char_boundary(r.end as usize));
         }
+    }
+
+    #[test]
+    fn metrics_follow_the_font_sizes() {
+        // The defaults reproduce the sizes the layout was designed with.
+        let m = Metrics::new(12., 13., 7.2246);
+        assert_eq!((m.line_h, m.hunk_h, m.file_h, m.gutter_w, m.sign_w, m.ui), (20., 26., 38., 44., 20., 1.));
+        assert_eq!(Metrics::default(), m);
+        let big = Metrics::new(16., 15., 9.633);
+        assert_eq!((big.line_h, big.hunk_h, big.gutter_w), (27., 33., 56.));
+        assert!(big.file_h > m.file_h && big.ui > 1.);
+        let small = Metrics::new(9., 11., 5.418);
+        assert_eq!((small.line_h, small.hunk_h), (15., 22.), "hunk headers keep room for their button");
     }
 }

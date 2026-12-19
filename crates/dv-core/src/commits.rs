@@ -197,10 +197,12 @@ fn parse_log(out: &[u8]) -> Option<Vec<Commit>> {
                 } else {
                     path
                 };
-                let at = if files.get(k).is_some_and(|c: &CommitFile| c.path.as_bytes() == path) {
+                // Compared as the raw paths were read (lossily, when not UTF-8).
+                let path = String::from_utf8_lossy(path);
+                let at = if files.get(k).is_some_and(|c: &CommitFile| c.path == path) {
                     Some(k)
                 } else {
-                    files.iter().position(|c| c.path.as_bytes() == path)
+                    files.iter().position(|c| c.path == path)
                 };
                 if let Some(c) = at.map(|i| &mut files[i]) {
                     if added == b"-" {
@@ -252,6 +254,17 @@ mod tests {
         assert_eq!((c.parents.len(), c.time, c.subject.as_str(), c.files.len()), (0, -5, "empty", 0));
         assert!(parse_log(b"\0aaa\0\0Ann\0not a time\0s\0").is_none());
         assert_eq!(parse_log(b""), Some(Vec::new()));
+    }
+
+    #[test]
+    fn counts_files_whose_names_are_not_utf8() {
+        let out = b"\0aaa\0\0Ann\x00100\0s\0\n:000000 100644 0 1 A\0x\xff.txt\0:000000 100644 0 2 A\0y\xfe.bin\0\
+10\t0\tx\xff.txt\0\
+-\t-\ty\xfe.bin\0";
+        let commits = parse_log(out).unwrap();
+        let f = &commits[0].files;
+        assert_eq!((f[0].additions, f[0].binary), (10, false));
+        assert!(f[1].binary);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 /target/
 **/target/
 /bench/repos/
-/bench/results/raw/
+/bench/results/
 .DS_Store

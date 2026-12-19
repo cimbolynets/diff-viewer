@@ -12,6 +12,9 @@ fn main() {
     let t = Instant::now();
     let (mut doc, timings) = DiffDocument::load(&repo, &spec).expect("load fixture");
     let total = t.elapsed();
+    let t = Instant::now();
+    doc.highlight_all();
+    let highlight = t.elapsed();
     let lines = doc.rows.iter().filter(|r| r.kind == RowKind::Line).count();
     let cards = doc.cards.iter().filter(|c| c.is_some()).count();
     println!("{} {}", repo.path().display(), spec.range());
@@ -24,14 +27,15 @@ fn main() {
         lines,
         cards,
         doc.diff.text.len() as f64 / 1e6,
-        doc.highlights.spans.len()
+        doc.highlights.span_count()
     );
     println!(
-        "git {:.0} ms  parse {:.0} ms  prepare {:.0} ms  total {:.0} ms",
+        "git {:.0} ms  parse {:.0} ms  prepare {:.0} ms  total {:.0} ms  highlight (background in the app) {:.0} ms",
         timings.git.as_secs_f64() * 1e3,
         timings.parse.as_secs_f64() * 1e3,
         timings.prepare.as_secs_f64() * 1e3,
-        total.as_secs_f64() * 1e3
+        total.as_secs_f64() * 1e3,
+        highlight.as_secs_f64() * 1e3
     );
     let t = Instant::now();
     let r = search(&doc, dv_bench::SEARCH_QUERY, SearchOptions::default()).unwrap();

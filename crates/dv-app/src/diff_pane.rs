@@ -2,9 +2,11 @@
 
 use crate::actions::DIFF;
 use crate::review::{LoadState, Review, app_icon};
+use crate::glass;
 use crate::theme::*;
+use crate::ui::TipExt;
 use crate::vlist::Layout;
-use dv_core::doc::{FileDisplay, Layout as DocLayout, NO_ROW};
+use dv_core::doc::{FileDisplay, NO_ROW};
 use dv_core::model::LineKind;
 use dv_core::{DiffDocument, RowKind};
 use gpui::{
@@ -12,42 +14,412 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, StyledText, Styled, TextRun, Window, div, font,
     prelude::FluentBuilder, px,
 };
+use gpui::AppContext;
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, IconName};
 
-pub const H_FILE: f32 = 38.;
-pub const H_HUNK: f32 = 26.;
-pub const H_LINE: f32 = 20.;
 pub const H_CARD: f32 = 50.;
 /// The strip under a file's last line that shows the lines after its last hunk.
 pub const H_EXPAND: f32 = 24.;
 /// Empty space after the last file.
 pub const BOTTOM_PAD: f32 = 160.;
 
+/// Each file is a solid card on the window's glass: inset from the sides, a gap above its
+/// header, rounded corners, and a strip at its bottom that holds its horizontal scrollbar (and
+/// keeps rows, which paint their own backgrounds, clear of the rounded corners).
+pub const CARD_INSET: f32 = glass::GAP;
+pub const CARD_GAP: f32 = glass::GAP;
+pub const CARD_RADIUS: f32 = 12.;
+pub const CARD_FOOT: f32 = 12.;
+/// Where a row's content starts: the inset and the card's border.
+pub const ROW_X0: f32 = CARD_INSET + 1.;
+
+/// Space above the first line of a file in its own tab.
+const FILE_PAD: f32 = 8.;
+
+/// Height of a file header's row: the gap above the card, and the header.
+pub fn head_h() -> f32 {
+    metrics().file_h + CARD_GAP
+}
+
+/// Whether `row` is the last of its file's card (not the header of a folded file).
+pub fn ends_card(doc: &DiffDocument, row: usize) -> bool {
+    doc.rows[row].kind != RowKind::FileHeader && doc.rows.get(row + 1).is_none_or(|n| n.kind == RowKind::FileHeader)
+}
+
 pub fn row_height(kind: RowKind) -> f32 {
+    let m = metrics();
     match kind {
-        RowKind::FileHeader => H_FILE,
-        RowKind::HunkHeader => H_HUNK,
-        RowKind::Line => H_LINE,
+        RowKind::FileHeader => head_h(),
+        RowKind::HunkHeader => m.hunk_h,
+        RowKind::Line => m.line_h,
         RowKind::Card => H_CARD,
     }
 }
 
 /// Row positions; with `only`, rows of every other file take no space (one file at a time).
 /// Rows in `trailing` (sorted) also hold the strip that shows lines after the last hunk.
-pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32]) -> Layout {
+/// With `wrap`, a long line's row is as tall as its wrapped text. `whole`: a file in its own
+/// tab, which is only its lines.
+pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], wrap: Option<Wrap<'_>>, whole: bool) -> Layout {
     let mut next = trailing.iter().peekable();
-    Layout::new(doc.rows.iter().enumerate().map(|(ix, r)| {
-        let extra = if next.peek().is_some_and(|&&t| t as usize == ix) {
+    let line_h = metrics().line_h;
+    Layout::new(doc.rows.iter().enumerate().map(move |(ix, r)| {
+        let mut extra = if next.peek().is_some_and(|&&t| t as usize == ix) {
             next.next();
             H_EXPAND
         } else {
             0.
         };
+        if whole {
+            match r.kind {
+                RowKind::FileHeader => return 0.,
+                RowKind::HunkHeader => return FILE_PAD,
+                _ => {}
+            }
+        } else if ends_card(doc, ix) {
+            extra += CARD_FOOT;
+        }
         match only {
             Some(f) if r.file as usize != f => 0.,
-            _ => row_height(r.kind) + extra,
+            _ => match wrap {
+                Some(w) if r.kind == RowKind::Line => line_h * line_rows(doc, r, w) as f32 + extra,
+                _ => row_height(r.kind) + extra,
+            },
         }
     }))
+}
+
+/// Wrapping for [`layout`]: the columns of a side of a split row and of a one-column row,
+/// and every line's width in columns.
+#[derive(Clone, Copy)]
+pub struct Wrap<'a> {
+    pub split: usize,
+    pub full: usize,
+    pub line_cols: &'a [u32],
+}
+
+/// Rows a line row takes when wrapped: its longer side's.
+pub fn line_rows(doc: &DiffDocument, r: &dv_core::doc::Row, w: Wrap<'_>) -> usize {
+    let cols = if doc.split_file(r.file as usize) { w.split } else { w.full };
+    [r.index, r.right]
+        .into_iter()
+        .filter(|&l| l != NO_ROW)
+        .map(|l| match w.line_cols.get(l as usize) {
+            Some(&n) if n as usize <= cols => 1,
+            Some(_) => crate::wrap::long_rows(doc.display_text(l as usize), cols),
+            None => crate::wrap::rows(doc.display_text(l as usize), cols),
+        })
+        .max()
+        .unwrap_or(1)
+}
+
+/// Every line's width in columns (tabs expanded), extended to lines added since `known`.
+pub fn line_columns(doc: &DiffDocument, known: &mut Vec<u32>) {
+    let n = doc.diff.lines.len();
+    if known.len() > n {
+        known.clear();
+    }
+    let from = known.len();
+    known.extend((from..n).map(|l| crate::wrap::columns(doc.display_text(l)) as u32));
+}
+
+/// How line cells draw their text: scrolled sideways by `x`, or wrapped at `cols`.
+#[derive(Clone, Copy)]
+pub struct LineView {
+    pub x: f32,
+    pub cols: Option<usize>,
+}
+
+/// How far one line of a mouse wheel scrolls (before the speed setting).
+/// Height of a file's horizontal scrollbar strip.
+const HBAR_H: f32 = 12.;
+
+/// A drag of a file's horizontal scrollbar thumb: the file, and the track's geometry
+/// (`x0` in window coordinates).
+#[derive(Clone, Copy)]
+pub struct HScrollDrag {
+    file: usize,
+    x0: f32,
+    track: f32,
+    view: f32,
+    content: f32,
+    thumb: f32,
+}
+/// Space after a line's text.
+const CODE_PAD: f32 = 16.;
+
+impl Review {
+    /// Height of what is pinned over the top of the view: the file's header (none in a file's
+    /// own tab).
+    pub fn head_h(&self) -> f32 {
+        if self.file.is_some() { 0. } else { head_h() }
+    }
+
+    /// Where a row's content starts: after the card's inset and border.
+    pub fn row_x0(&self) -> f32 {
+        if self.file.is_some() { 0. } else { ROW_X0 }
+    }
+
+    /// Width of a row's content.
+    pub fn row_w(&self) -> f32 {
+        self.area_w - 2. * self.row_x0()
+    }
+
+    /// Width of the line numbers of a one-column row: both sides', or the file's.
+    pub fn numbers_w(&self) -> f32 {
+        metrics().gutter_w * if self.file.is_some() { 1. } else { 2. }
+    }
+
+    /// Width of the code column of a line row: of a side of a split row, or of a one-column
+    /// row.
+    fn code_w(&self, split: bool) -> f32 {
+        let m = metrics();
+        let (side, numbers) = if split { ((self.row_w() - 1.) / 2., m.gutter_w) } else { (self.row_w(), self.numbers_w()) };
+        (side - numbers - m.sign_w - CODE_PAD).max(m.char_w * 8.)
+    }
+
+    /// Whether `file`'s line rows are split in two sides.
+    pub fn split_file(&self, file: usize) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.split_file(file))
+    }
+
+    /// Width the code column of `file`'s lines has.
+    pub fn code_width(&self, file: usize) -> f32 {
+        self.code_w(self.split_file(file))
+    }
+
+    /// Columns the lines of split rows (or one-column rows) wrap at, when wrapping and the
+    /// area's width is known.
+    pub fn wrap_cols(&self, split: bool) -> Option<usize> {
+        (self.wrap && self.area_w > 0.).then(|| (self.code_w(split) / metrics().char_w).floor().max(8.) as usize)
+    }
+
+    /// Columns `file`'s lines wrap at.
+    pub fn file_wrap_cols(&self, file: usize) -> Option<usize> {
+        self.wrap_cols(self.split_file(file))
+    }
+
+    /// Widest line of `file`, in columns.
+    fn file_columns(&mut self, file: usize) -> u32 {
+        let Some(doc) = &self.doc else { return 0 };
+        if self.file_cols.len() != doc.diff.files.len() {
+            self.file_cols = vec![u32::MAX; doc.diff.files.len()];
+        }
+        if self.file_cols[file] == u32::MAX {
+            let span = file_span(doc, file);
+            line_columns(doc, &mut self.line_cols);
+            self.file_cols[file] = doc.rows[span]
+                .iter()
+                .filter(|r| r.kind == RowKind::Line)
+                .flat_map(|r| [r.index, r.right])
+                .filter(|&l| l != NO_ROW)
+                .map(|l| self.line_cols[l as usize])
+                .max()
+                .unwrap_or(0);
+        }
+        self.file_cols[file]
+    }
+
+    /// How far `file`'s lines are scrolled sideways.
+    pub fn file_x(&self, file: usize) -> f32 {
+        if self.wrap { 0. } else { self.scroll_x.get(&file).copied().unwrap_or(0.) }
+    }
+
+    /// How far `file`'s lines can scroll sideways: its widest line's end in view.
+    pub fn max_x(&mut self, file: usize) -> f32 {
+        if self.wrap || self.area_w <= 0. {
+            return 0.;
+        }
+        let w = self.code_width(file);
+        (self.file_columns(file) as f32 * metrics().char_w - w).max(0.)
+    }
+
+    /// Scrolls `file`'s lines sideways to `x` (clamped).
+    pub fn set_file_x(&mut self, file: usize, x: f32) {
+        let x = x.clamp(0., self.max_x(file));
+        if x > 0. {
+            self.scroll_x.insert(file, x);
+        } else {
+            self.scroll_x.remove(&file);
+        }
+    }
+
+    /// The file under window point `p`: the pinned header's, or the one whose rows are there.
+    pub fn file_under(&self, p: gpui::Point<gpui::Pixels>) -> Option<usize> {
+        let doc = self.doc.as_ref().filter(|d| !d.rows.is_empty())?;
+        let ly = f32::from(p.y - self.diff_scroll.bounds().origin.y);
+        let (file, push) = self.sticky_header();
+        if ly < push + self.head_h() {
+            return Some(file);
+        }
+        let row = self.layout.row_at(ly + self.scroll_y());
+        Some(if self.one_file { self.view_file } else { doc.file_at_row(row) })
+    }
+
+    /// The file whose header is pinned at the top, and how far the next file's header has
+    /// pushed it up (0 or less).
+    pub fn sticky_header(&self) -> (usize, f32) {
+        let Some(doc) = self.doc.as_ref().filter(|d| !d.rows.is_empty()) else { return (0, 0.) };
+        let y = self.scroll_y();
+        let first = self.layout.row_at(y);
+        let file = if self.one_file { self.view_file } else { doc.file_at_row(first) };
+        let push = doc
+            .order
+            .get(doc.position[file] as usize + 1)
+            .filter(|_| !self.one_file)
+            .map(|&f| self.layout.top(doc.file_rows[f as usize] as usize) - y - self.head_h())
+            .filter(|&d| d < 0.)
+            .unwrap_or(0.);
+        (file, push)
+    }
+
+    /// Mouse wheel and trackpad, scaled by the speed setting. Sideways (a trackpad swipe,
+    /// or shift with a wheel) scrolls the long lines of the file under the pointer, unless
+    /// lines wrap.
+    fn wheel(&mut self, ev: &gpui::ScrollEvent, cx: &mut Context<Self>) {
+        let (mut dx, mut dy, lines) = match ev.delta {
+            gpui::ScrollDelta::Lines(p) => {
+                let p = crate::smooth::wheel_lines(p);
+                (p.x, p.y, true)
+            }
+            gpui::ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y), false),
+        };
+        if ev.modifiers.shift && dx == 0. {
+            (dx, dy) = (dy, 0.);
+        }
+        if dx.abs() > dy.abs() {
+            if !self.wrap
+                && let Some(file) = self.file_under(ev.position)
+            {
+                let step = if lines { crate::smooth::WHEEL_LINE * crate::smooth::tuning().wheel_speed } else { 1. };
+                let x = self.file_x(file) - dx * step;
+                self.set_file_x(file, x);
+                cx.notify();
+            }
+            return;
+        }
+        if dy == 0. {
+            return;
+        }
+        if lines {
+            self.wheel_input.wheel(std::time::Instant::now(), -dy);
+        } else {
+            self.wheel_input.trackpad(crate::smooth::event_time(), -dy);
+        }
+        cx.notify();
+    }
+
+    /// A thin horizontal scrollbar at the bottom of the visible part of each file on screen
+    /// whose lines are wider than the view (one per side, split).
+    fn render_hbars(&mut self, on_screen: &[usize], cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.wrap || self.area_w <= 0. {
+            return Vec::new();
+        }
+        let m = metrics();
+        let (y, h) = (self.scroll_y(), self.viewport_height());
+        let origin_x = f32::from(self.diff_scroll.bounds().origin.x);
+        let mut out = Vec::new();
+        for &file in on_screen {
+            let split = self.split_file(file);
+            let view = self.code_width(file);
+            let max = self.max_x(file);
+            let Some(doc) = &self.doc else { break };
+            if max <= 0. || doc.display(file) == FileDisplay::Folded {
+                continue;
+            }
+            let header = doc.file_rows[file] as usize;
+            let span = file_span(doc, file);
+            // In the card's bottom strip, or at the bottom of the view while the card goes on.
+            let top = (self.layout.top(header + 1) - y).max(self.head_h());
+            let bottom = (self.layout.top(span.end) - y).min(h);
+            if bottom - top < HBAR_H * 2. {
+                continue;
+            }
+            let content = view + max;
+            let x = self.file_x(file);
+            let sides: &[crate::selection::SelSide] = if split {
+                &[crate::selection::SelSide::Old, crate::selection::SelSide::New]
+            } else {
+                &[crate::selection::SelSide::Unified]
+            };
+            for (k, &side) in sides.iter().enumerate() {
+                let x0 = self.code_x0(side);
+                let track = if split { (self.row_w() - 1.) / 2. - m.gutter_w - m.sign_w } else { self.area_w - self.row_x0() - x0 } - 6.;
+                let (left, thumb) = crate::ui::thumb(track, view, content, x);
+                let group: SharedString = format!("hbar-{file}-{k}").into();
+                let drag = HScrollDrag { file, x0: origin_x + x0, track, view, content, thumb };
+                out.push(
+                    div()
+                        .id(eid("hbar", file * 2 + k))
+                        .group(group.clone())
+                        .absolute()
+                        .top(px(bottom - HBAR_H))
+                        .left(px(x0))
+                        .w(px(track))
+                        .h(px(HBAR_H))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let at = f32::from(ev.position.x) - drag.x0;
+                                this.hgrab = if (left..=left + thumb).contains(&at) { at - left } else { thumb / 2. };
+                                let x = crate::ui::thumb_scroll(track, view, content, thumb, at - this.hgrab);
+                                this.set_file_x(file, x);
+                                cx.notify();
+                            }),
+                        )
+                        .on_drag(drag, |_, _, _, cx| cx.new(|_| crate::ui::Nothing))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(left))
+                                .w(px(thumb))
+                                .bottom(px(2.))
+                                .h(px(6.))
+                                .rounded(px(5.))
+                                .bg(ca(THUMB))
+                                .group_hover(group, |s| s.h(px(9.)).bg(ca(THUMB_HOVER))),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        out
+    }
+
+    /// What a right-click at window point `p` acts on: the file there, and the line (in the
+    /// new file) when on one.
+    pub fn target_at(&self, p: gpui::Point<gpui::Pixels>) -> Option<crate::review::MenuTarget> {
+        let file = self.file_under(p)?;
+        let doc = self.doc.as_ref()?;
+        let ly = f32::from(p.y - self.diff_scroll.bounds().origin.y);
+        let row = self.layout.row_at(ly + self.scroll_y());
+        let line = doc.rows.get(row).filter(|r| r.kind == RowKind::Line && r.file as usize == file).and_then(|r| {
+            let l = if r.right != NO_ROW { r.right } else { r.index };
+            let n = doc.diff.lines.get(l as usize)?.new_no;
+            (n > 0).then_some(n)
+        });
+        Some(crate::review::MenuTarget::File { path: doc.diff.files[file].path().to_owned(), file, line })
+    }
+
+    /// Scrolls `line`'s file sideways so its text `start..end` (byte offsets) is in view.
+    pub fn reveal_x(&mut self, line: u32, start: u32, end: u32) {
+        let Some(doc) = &self.doc else { return };
+        if self.wrap || self.area_w <= 0. {
+            return;
+        }
+        let Some(row) = doc.line_row(line) else { return };
+        let file = doc.rows[row as usize].file as usize;
+        let text = doc.display_text(line as usize);
+        let at = |o: u32| crate::wrap::columns(&text[..(o as usize).min(text.len())]) as f32 * metrics().char_w;
+        let (x0, x1) = (at(start), at(end));
+        let w = self.code_width(file);
+        let x = self.file_x(file);
+        if x0 < x || x1 > x + w {
+            self.set_file_x(file, x0 - w / 3.);
+        }
+    }
 }
 
 /// Rows of `file`: its header to the next file's header.
@@ -61,7 +433,7 @@ pub fn file_span(doc: &DiffDocument, file: usize) -> std::ops::Range<usize> {
 fn expand_button(id: ElementId, on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .w(px(GUTTER_W * 2.))
+        .w(px(metrics().gutter_w * 2.))
         .h_full()
         .flex_none()
         .flex()
@@ -70,9 +442,10 @@ fn expand_button(id: ElementId, on_click: impl Fn(&ClickEvent, &mut Window, &mut
         .bg(c(HUNK_GUTTER_BG))
         .text_color(c(HUNK_FG))
         .cursor_pointer()
-        .hover(|s| s.bg(c(0x2c3a58)))
+        .hover(|s| s.bg(c(HUNK_HOVER)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(app_icon("unfold-vertical").size(px(14.)))
+        .tip_keys("Show more lines", Some("⌥-click: all"))
         .on_click(on_click)
 }
 
@@ -97,30 +470,48 @@ pub fn counts(add: u64, del: u64, size: f32) -> impl IntoElement {
         .flex_none()
         .gap(px(6.))
         .font_family(MONO_FONT)
-        .text_size(px(size))
+        .text_size(tx(size))
         .child(div().text_color(c(FG_ADD)).child(fmt("+", add)))
         .child(div().text_color(c(FG_DEL)).child(fmt("−", del)))
 }
 
-pub fn tag(label: &'static str, fg: u32, border: Hsla) -> impl IntoElement {
+pub fn tag(label: &'static str, fg: Tone, border: Hsla) -> impl IntoElement {
     div()
         .flex_none()
         .px(px(5.))
         .rounded(px(4.))
         .border_1()
         .border_color(border)
-        .text_size(px(10.5))
-        .line_height(px(16.))
+        .text_size(tx(10.5))
+        .line_height(tx(16.))
         .text_color(c(fg))
         .child(label)
 }
 
 use gpui::Hsla;
 
-/// Replaces tabs with four spaces; returns the new text and, when tabs were found, the
-/// new offset of every original byte offset (plus the end).
-fn expand_tabs(text: &str) -> (std::borrow::Cow<'_, str>, Option<Vec<u32>>) {
-    if !text.contains('\t') {
+/// Columns a tab takes: it becomes this many spaces.
+pub const TAB_WIDTH: usize = 4;
+
+/// What is drawn for a character that draws nothing or reorders the text around it: code
+/// must not read differently from what it is. Always one character for one, as wrapping
+/// counts them.
+const fn shown_as(ch: char) -> Option<char> {
+    match ch {
+        '\t'..='\r' => None,
+        '\0'..='\x1f' => char::from_u32(0x2400 + ch as u32),
+        '\x7f' => Some('\u{2421}'),
+        '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}' => Some('\u{fffd}'),
+        _ => None,
+    }
+}
+
+/// Replaces tabs with spaces and hidden characters with visible ones; returns the new text
+/// and, when there were any, the new offset of every original byte offset (plus the end).
+pub(crate) fn expand_tabs(text: &str) -> (std::borrow::Cow<'_, str>, Option<Vec<u32>>) {
+    // Most code is plain ASCII.
+    let plain = text.bytes().all(|b| (0x20..0x7f).contains(&b));
+    if plain || !text.chars().any(|ch| ch == '\t' || shown_as(ch).is_some()) {
         return (text.into(), None);
     }
     let mut out = String::with_capacity(text.len() + 16);
@@ -129,9 +520,9 @@ fn expand_tabs(text: &str) -> (std::borrow::Cow<'_, str>, Option<Vec<u32>>) {
         let start = out.len() as u32;
         map.extend((0..ch.len_utf8() as u32).map(|k| start + k));
         if ch == '\t' {
-            out.push_str("    ");
+            out.push_str(&" ".repeat(TAB_WIDTH));
         } else {
-            out.push(ch);
+            out.push(shown_as(ch).unwrap_or(ch));
         }
     }
     map.push(out.len() as u32);
@@ -140,6 +531,16 @@ fn expand_tabs(text: &str) -> (std::borrow::Cow<'_, str>, Option<Vec<u32>>) {
 
 impl Review {
     pub fn render_diff_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.hl_after_frame) {
+            // The document's first frame: highlight the rest once it is drawn, so that the
+            // work doesn't slow it down.
+            let serial = self.doc_serial;
+            cx.on_next_frame(window, move |this, _, cx| {
+                if this.doc_serial == serial {
+                    this.highlight(cx);
+                }
+            });
+        }
         #[cfg(feature = "bench")]
         if self.doc.is_some()
             && let Some(s) = crate::bench_hook::frame()
@@ -148,11 +549,40 @@ impl Review {
                 std::process::exit(0);
             }
             let row = (s.top_row.floor() as usize).min(self.layout.len().saturating_sub(1));
-            let y = self.layout.top(row) + (s.top_row.fract() as f32) * self.layout.height(row);
+            let within = if self.layout.is_empty() { 0. } else { (s.top_row.fract() as f32) * self.layout.height(row) };
+            let y = self.layout.top(row) + within;
             self.diff_scroll.set_offset(gpui::point(px(0.), px(-y)));
             if s.query != self.query {
                 self.set_query_text(s.query, window, cx);
             }
+            window.request_animation_frame();
+        }
+        // An animated scroll: the next step, unless the user scrolled meanwhile.
+        if let Some(g) = self.glide {
+            if (self.scroll_y() - g.last).abs() > 1. {
+                self.glide = None;
+            } else {
+                let (y, done) = g.at(std::time::Instant::now());
+                self.diff_scroll.set_offset(gpui::point(px(0.), px(-y)));
+                self.glide = (!done).then_some(g.moved_to(y));
+                window.request_animation_frame();
+            }
+        }
+        // Empty strips that scrolled away go (keeping what is on screen in place).
+        if !self.trailing_idle.is_empty() {
+            self.drop_idle_trailing();
+        }
+        // Wrapped rows follow the area's width: wrap again when it changes.
+        let measured = self.diff_scroll.bounds().size;
+        let area_w = f32::from(measured.width);
+        if area_w > 0. {
+            self.area_w = area_w;
+        }
+        if self.wrap && self.area_w > 0. && (self.area_w - self.wrapped_w).abs() >= 0.5 {
+            self.relayout(|_| {});
+        }
+        // Dragging a selection past the top or bottom edge scrolls toward the pointer.
+        if self.drag_autoscroll() {
             window.request_animation_frame();
         }
         let pane = div()
@@ -161,23 +591,52 @@ impl Review {
             .flex_1()
             .min_h_0()
             .w_full()
-            .bg(c(WINDOW_BG))
             .key_context(DIFF)
             .track_focus(&self.diff_focus)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.diff_focus, cx)));
         let message = |text: SharedString| {
-            div().size_full().flex().items_center().justify_center().text_color(c(FG_FAINT)).child(text)
+            div().size_full().flex().items_center().justify_center().text_color(c(FG_FAINT)).child(glass::label(text))
         };
         let Some(doc) = &self.doc else {
             return pane.child(match &self.state {
-                LoadState::Failed(e) => message(e.clone()),
+                LoadState::Failed(e) => {
+                    let gone = !self.repo.path().exists();
+                    let (title, detail): (&str, SharedString) = if gone {
+                        ("Worktree not found", crate::workspace::display_path(self.repo.path()).into())
+                    } else {
+                        (if self.file.is_some() { "Can't show this file" } else { "Can't load this comparison" }, e.trim().to_owned().into())
+                    };
+                    let mut actions = vec![crate::ui::text_button("close-failed-tab", "Close Tab")
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(crate::review::ReviewEvent::CloseRequested)))
+                        .into_any_element()];
+                    if !gone {
+                        actions.insert(
+                            0,
+                            crate::ui::text_button("retry", "Retry").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.retry(cx))).into_any_element(),
+                        );
+                    }
+                    crate::ui::error_panel(title, detail, actions)
+                }
                 _ => message("Loading…".into()),
             });
         };
         if doc.diff.files.is_empty() {
             return pane.child(message("No changes".into()));
         }
+        if doc.order.is_empty() {
+            return pane.child(
+                div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.)).text_color(c(FG_FAINT)).child(glass::label("No file matches the filter")).child(
+                    crate::ui::text_button("clear-filter-empty", "Clear Filter")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear_filter(window, cx))),
+                ),
+            );
+        }
 
+        if self.file.is_some() && doc.diff.lines.is_empty() {
+            return pane.child(message("Empty file".into()));
+        }
+
+        self.header_text.borrow_mut().clear();
         let y = self.scroll_y();
         let mut h = self.viewport_height();
         if h <= 1. {
@@ -188,114 +647,320 @@ impl Review {
             let span = file_span(doc, self.view_file);
             range = range.start.max(span.start)..range.end.min(span.end).max(range.start.max(span.start));
         }
+        // Each file on screen scrolls sideways on its own, as far as its widest line needs.
+        let on_screen: Vec<usize> = {
+            let mut v: Vec<usize> = range.clone().map(|ix| doc.rows[ix].file as usize).collect();
+            v.dedup();
+            v
+        };
+        let wrapping = self.wrapped_w > 0.;
+        let views: Vec<(usize, LineView)> = on_screen
+            .iter()
+            .map(|&f| match self.file_wrap_cols(f).filter(|_| wrapping) {
+                Some(cols) => (f, LineView { x: 0., cols: Some(cols) }),
+                None => {
+                    let x = self.file_x(f);
+                    self.set_file_x(f, x);
+                    (f, LineView { x: self.file_x(f), cols: None })
+                }
+            })
+            .collect();
+        // Every row drawn is of a file on screen.
+        let view_of = |f: usize| views.iter().find(|(g, _)| *g == f).map_or(LineView { x: 0., cols: None }, |(_, v)| *v);
+        let hbars = self.render_hbars(&on_screen, cx);
+        let Some(doc) = &self.doc else { return pane };
         let mono = font(MONO_FONT);
-        let current = self.current();
-        // Files whose "more lines below" strip is on screen: read them to learn whether
-        // anything is hidden there.
-        let to_read: Vec<usize> = range
-            .clone()
+        let current = self.highlights().1;
+        // Files whose "more lines below" strip is on screen or within a screen of it: read them
+        // to learn whether anything is hidden there, before a strip that hides nothing shows.
+        let to_read: Vec<usize> = self
+            .layout
+            .visible((y - h).max(0.), h * 3., 0)
+            .filter(|&ix| !self.one_file || doc.rows[ix].file as usize == self.view_file)
             .filter(|&ix| self.trailing.binary_search(&(ix as u32)).is_ok())
             .map(|ix| doc.rows[ix].file as usize)
             .filter(|f| !self.file_texts.contains_key(f))
             .collect();
+        // A row is a slice of its file's card: the card's sides, and under its last row the
+        // card's rounded bottom.
+        let card_side = |d: gpui::Div| d.flex_none().border_l_1().border_r_1().border_color(ca(HAIRLINE)).bg(c(WINDOW_BG));
+        let whole = self.file.is_some();
+        // Rows start under the pinned header: what is above shows the glass, and the next
+        // file's card, which pushes the header up.
+        let (sticky_file, push) = self.sticky_header();
+        let clip = if whole { y } else { y + self.head_h() + push };
+        // A card is drawn in slices; its shadow is one, around the part of it near the view.
+        let shadows: Vec<AnyElement> = on_screen
+            .iter()
+            .filter(|_| !whole)
+            .map(|&f| {
+                let span = file_span(doc, f);
+                let top = (self.layout.top(doc.file_rows[f] as usize) + CARD_GAP).max(y - 100.);
+                let bottom = self.layout.top(span.end).min(y + h + 100.);
+                div()
+                    .absolute()
+                    .top(px(top - clip))
+                    .left(px(CARD_INSET))
+                    .right(px(CARD_INSET))
+                    .h(px((bottom - top).max(0.)))
+                    .rounded(px(CARD_RADIUS))
+                    .shadow(glass::card_shadow())
+                    .into_any_element()
+            })
+            .collect();
         let rows: Vec<AnyElement> = range
             .map(|ix| {
-                let row = div().absolute().top(px(self.layout.top(ix))).left_0().right_0().h(px(self.layout.height(ix)));
-                if self.trailing.binary_search(&(ix as u32)).is_ok() {
-                    let file = doc.rows[ix].file as usize;
-                    let gap = doc.diff.files[file].hunks.len();
-                    row.flex()
-                        .flex_col()
-                        .child(div().h(px(row_height(RowKind::Line))).flex_none().child(self.render_row(doc, ix, &mono, current, cx)))
-                        .child(
-                            div()
-                                .h(px(H_EXPAND))
-                                .flex_none()
-                                .flex()
-                                .bg(c(HUNK_BG))
-                                .border_t_1()
-                                .border_color(c(HUNK_BORDER))
-                                .child(expand_button(eid("expand-end", file), cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                                    this.expand(file, gap, ev.modifiers().alt, cx)
-                                }))),
-                        )
-                        .into_any_element()
-                } else {
-                    row.child(self.render_row(doc, ix, &mono, current, cx)).into_any_element()
+                let h = self.layout.height(ix);
+                if whole {
+                    let line = doc.rows[ix].kind == RowKind::Line;
+                    return div()
+                        .absolute()
+                        .top(px(self.layout.top(ix) - clip))
+                        .left_0()
+                        .right_0()
+                        .h(px(h))
+                        .when(line, |d| d.child(self.render_row(doc, ix, &mono, current, view_of(0), cx)))
+                        .into_any_element();
                 }
+                let row = div()
+                    .absolute()
+                    .top(px(self.layout.top(ix) - clip))
+                    .left(px(CARD_INSET))
+                    .right(px(CARD_INSET))
+                    .h(px(h))
+                    .flex()
+                    .flex_col();
+                let file = doc.rows[ix].file as usize;
+                if doc.rows[ix].kind == RowKind::FileHeader {
+                    return row
+                        .child(div().h(px(CARD_GAP)).flex_none())
+                        .child(div().flex_1().child(self.file_header(doc, file, None, cx)))
+                        .into_any_element();
+                }
+                let view = view_of(file);
+                let trailing = self.trailing.binary_search(&(ix as u32)).is_ok();
+                let idle = self.trailing_idle.contains(&file);
+                let foot = ends_card(doc, ix);
+                let content_h = h - if trailing { H_EXPAND } else { 0. } - if foot { CARD_FOOT } else { 0. };
+                let gap = doc.diff.files[file].hunks.len();
+                row.child(card_side(div()).h(px(content_h)).child(self.render_row(doc, ix, &mono, current, view, cx)))
+                    // A strip that turned out to hide nothing is plain card space until it goes.
+                    .when(trailing, |d| {
+                        d.child(card_side(div()).h(px(H_EXPAND)).when(!idle, |d| {
+                            d.child(
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .bg(c(HUNK_BG))
+                                    .border_t_1()
+                                    .border_color(c(HUNK_BORDER))
+                                    .child(expand_button(eid("expand-end", file), cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                        this.expand(file, gap, ev.modifiers().alt, cx)
+                                    }))),
+                            )
+                        }))
+                    })
+                    .when(foot, |d| {
+                        d.child(
+                            div()
+                                .h(px(CARD_FOOT))
+                                .flex_none()
+                                .border_l_1()
+                                .border_r_1()
+                                .border_b_1()
+                                .border_color(ca(HAIRLINE))
+                                .rounded_b(px(CARD_RADIUS))
+                                .bg(c(WINDOW_BG)),
+                        )
+                    })
+                    .into_any_element()
             })
             .collect();
 
-        // The header of the file at the top stays pinned; the next file's header pushes it up.
-        let first = self.layout.row_at(y);
-        let sticky_file = if self.one_file { self.view_file } else { doc.file_at_row(first) };
-        let next_pos = doc.position[sticky_file] as usize + 1;
-        let push = doc
-            .order
-            .get(next_pos)
-            .filter(|_| !self.one_file)
-            .map(|&f| self.layout.top(doc.file_rows[f as usize] as usize) - y - H_FILE)
-            .filter(|&d| d < 0.)
-            .unwrap_or(0.);
-        let sticky = div().absolute().top(px(push)).left_0().right_0().h(px(H_FILE)).child(self.file_header(doc, sticky_file, true, cx));
+        // The header of the file at the top stays pinned; the next file's card pushes it up.
+        let sticky = (!whole).then(|| div()
+            .absolute()
+            .top(px(push))
+            .left_0()
+            .right_0()
+            .h(px(head_h()))
+            .pt(px(CARD_GAP))
+            .px(px(CARD_INSET))
+            .child(
+                div()
+                    .size_full()
+                    .rounded_t(px(CARD_RADIUS))
+                    // Over its card's rows; pushed up, it is all that shows of the card.
+                    .map(|d| if push < 0. {
+                        d.rounded_b(px(CARD_RADIUS)).shadow(glass::card_shadow())
+                    } else {
+                        d.shadow(vec![gpui::BoxShadow {
+                            color: ca(HEADER_SHADOW),
+                            offset: gpui::point(px(0.), px(7.)),
+                            blur_radius: px(12.),
+                            spread_radius: px(-5.),
+                            inset: false,
+                        }])
+                    })
+                    .child(self.file_header(doc, sticky_file, Some(push), cx)),
+            ));
 
         let all_folded = doc.folded_count() == doc.diff.files.len();
         let none_folded = doc.folded_count() == 0;
-        let tool = |id: &'static str, icon: &str, disabled: bool| {
+        let tool = |id: &'static str, icon: &str, disabled: bool, tip: &'static str, keys: &'static str| {
             div()
                 .id(id)
+                .tip_keys(tip, Some(keys))
                 .size(px(28.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(6.))
-                .text_color(c(if disabled { 0x6a6a72 } else { FG_MUTED }))
-                .when(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(ca(0xffffff14))))
+                .rounded_full()
+                .text_color(c(if disabled { FG_DISABLED } else { FG_MUTED }))
+                .when(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(ca(HOVER_STRONG))))
                 .child(app_icon(icon).size(px(16.)))
         };
-        let toolbar = div()
+        let toolbar = (!whole).then(|| glass::bar(div()
+            .occlude()
             .absolute()
             .bottom(px(16.))
             .right(px(30.))
             .flex()
             .gap(px(2.))
             .p(px(3.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(c(CHIP_BORDER))
-            .bg(c(TITLE_BG))
-            .shadow_md()
             .child(
-                tool("collapse-all", "list-chevrons-down-up", all_folded)
+                tool("collapse-all", "list-chevrons-down-up", all_folded, "Collapse all files", "⌥⌘[")
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_all_folded(true, cx))),
             )
             .child(
-                tool("expand-all", "list-chevrons-up-down", none_folded)
+                tool("expand-all", "list-chevrons-up-down", none_folded, "Expand all files", "⌥⌘]")
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_all_folded(false, cx))),
-            );
+            )));
 
+        // While a selection is being dragged, the pointer is followed anywhere in the window.
+        let follow = self.selecting.then(|| {
+            let review = cx.entity().downgrade();
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    let r = review.clone();
+                    window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Bubble {
+                            r.update(cx, |this, cx| match ev.pressed_button {
+                                Some(MouseButton::Left) => this.select_drag(ev.position, cx),
+                                _ => this.select_release(cx),
+                            })
+                            .ok();
+                        }
+                    });
+                    let r = review.clone();
+                    window.on_mouse_event(move |ev: &gpui::MouseUpEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Bubble && ev.button == MouseButton::Left {
+                            r.update(cx, |this, cx| this.select_release(cx)).ok();
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
+        // `measured` is the last frame's. When this one turns out another size (a panel opened
+        // or closed, the window was resized), draw again for it: nothing else would, until the
+        // pointer moves.
+        let resized = {
+            let (review, scroll) = (cx.entity().downgrade(), self.diff_scroll.clone());
+            gpui::canvas(
+                move |_, window, cx| {
+                    if scroll.bounds().size != measured {
+                        window.defer(cx, move |_, cx| {
+                            review.update(cx, |_, cx| cx.notify()).ok();
+                        });
+                    }
+                },
+                |_, _, _, _| (),
+            )
+            .absolute()
+            .size_0()
+        };
         let area = div()
+            .id("diff-area")
             .relative()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .mb(px(PANEL_FOOT))
+            // A file in its own tab is one card.
+            .when(whole, |d| {
+                d.mx(px(CARD_INSET))
+                    .mt(px(CARD_GAP))
+                    .rounded(px(CARD_RADIUS))
+                    .border_1()
+                    .border_color(ca(HAIRLINE))
+                    .bg(c(WINDOW_BG))
+                    .shadow(glass::card_shadow())
+            })
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| this.select_press(ev, cx)))
+            // Over the diff; past its edges the listeners in `follow` take over.
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    this.select_drag(ev.position, cx);
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.select_release(cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| this.menu_target = this.target_at(ev.position)))
             .child(
                 div()
                     .id("diff-scroll")
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.diff_scroll)
-                    .child(div().relative().w_full().h(px(self.layout.total() + BOTTOM_PAD)).children(rows)),
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(self.layout.total() + BOTTOM_PAD))
+                            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.wheel(ev, cx);
+                            }))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(clip))
+                                    .left_0()
+                                    .right_0()
+                                    .h(px((y + h - clip).max(0.)))
+                                    .overflow_hidden()
+                                    .children(shadows)
+                                    .children(rows),
+                            ),
+                    ),
             )
-            .child(sticky)
-            .child(toolbar);
+            .child(resized)
+            .children(hbars)
+            .children(sticky)
+            .children(toolbar)
+            .children(self.render_find_bar(cx))
+            .children(follow)
+            .context_menu(crate::menus::diff_menu(cx.entity().downgrade()));
         let ruler = self.render_ruler(cx);
         for f in to_read {
             self.ensure_text(f, cx);
         }
         pane.flex()
-            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| this.ruler_drag(ev, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.ruler.dragging = false))
+            .on_drag_move(cx.listener(|this, ev: &gpui::DragMoveEvent<crate::ruler::RulerDrag>, _, cx| {
+                this.ruler_drag_to(ev.event.position.y, cx)
+            }))
+            .on_drag_move(cx.listener(|this, ev: &gpui::DragMoveEvent<HScrollDrag>, _, cx| {
+                let d = *ev.drag(cx);
+                let at = f32::from(ev.event.position.x) - d.x0;
+                let x = crate::ui::thumb_scroll(d.track, d.view, d.content, d.thumb, at - this.hgrab);
+                this.set_file_x(d.file, x);
+                cx.notify();
+            }))
+            .on_drop(cx.listener(|this, _: &crate::ruler::RulerDrag, _, cx| {
+                this.ruler.grab = None;
+                cx.notify();
+            }))
             .child(area)
             .child(ruler)
     }
@@ -306,12 +971,13 @@ impl Review {
         ix: usize,
         mono: &gpui::Font,
         current: Option<dv_core::Match>,
+        view: LineView,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let row = doc.rows[ix];
         let file = row.file as usize;
         match row.kind {
-            RowKind::FileHeader => self.file_header(doc, file, false, cx).into_any_element(),
+            RowKind::FileHeader => self.file_header(doc, file, None, cx).into_any_element(),
             RowKind::HunkHeader => {
                 let section = doc.row_text(&row);
                 let label = if section.is_empty() { doc.hunk_label(&row) } else { format!("{} {}", doc.hunk_label(&row), section) };
@@ -324,7 +990,7 @@ impl Review {
                     .border_b_1()
                     .border_color(c(HUNK_BORDER))
                     .font_family(MONO_FONT)
-                    .text_size(px(11.5))
+                    .text_size(px(metrics().code - 0.5))
                     .text_color(c(HUNK_FG))
                     .whitespace_nowrap()
                     .overflow_hidden()
@@ -333,7 +999,7 @@ impl Review {
                         expand_button(eid("expand", ix), cx.listener(move |this, ev: &ClickEvent, _, cx| this.expand(file, gap, ev.modifiers().alt, cx)))
                             .into_any_element()
                     } else {
-                        div().w(px(GUTTER_W * 2.)).h_full().flex_none().bg(c(HUNK_GUTTER_BG)).into_any_element()
+                        div().w(px(metrics().gutter_w * 2.)).h_full().flex_none().bg(c(HUNK_GUTTER_BG)).into_any_element()
                     })
                     .child(div().pl(px(12.)).child(label))
                     .into_any_element()
@@ -350,7 +1016,7 @@ impl Review {
                     .pl(px(46.))
                     .pr(px(16.))
                     .bg(c(CARD_BG))
-                    .text_size(px(12.5))
+                    .text_size(tx(12.5))
                     .text_color(c(FG_FAINT))
                     .child(div().flex_1().child(doc.card_label(file)))
                     .when(can_open, |d| {
@@ -364,18 +1030,18 @@ impl Review {
                                 .rounded(px(6.))
                                 .border_1()
                                 .border_color(c(CHIP_BORDER))
-                                .bg(c(TITLE_BG))
-                                .text_size(px(12.))
+                                .bg(c(POPOVER_BG))
+                                .text_size(tx(12.))
                                 .text_color(c(FG))
                                 .cursor_pointer()
-                                .hover(|s| s.bg(c(0x36363b)))
+                                .hover(|s| s.bg(c(NAV_HOVER)))
                                 .child(if open { "Hide" } else { "Show" })
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_card(file, cx))),
                         )
                     })
                     .into_any_element()
             }
-            RowKind::Line if doc.layout() == DocLayout::Split => {
+            RowKind::Line if doc.split_file(file) => {
                 let cell = |li: u32| (li != NO_ROW).then_some(li);
                 div()
                     .size_full()
@@ -386,19 +1052,29 @@ impl Review {
                             .min_w_0()
                             .h_full()
                             .border_r_1()
-                            .border_color(c(SPLIT_DIVIDER))
-                            .child(self.line_cell(doc, cell(row.index), Side::Old, mono, current)),
+                            .border_color(ca(HAIRLINE))
+                            .child(self.line_cell(doc, ix, cell(row.index), Side::Old, mono, current, view)),
                     )
-                    .child(div().flex_1().min_w_0().h_full().child(self.line_cell(doc, cell(row.right), Side::New, mono, current)))
+                    .child(div().flex_1().min_w_0().h_full().child(self.line_cell(doc, ix, cell(row.right), Side::New, mono, current, view)))
                     .into_any_element()
             }
-            RowKind::Line => self.line_cell(doc, Some(row.index), Side::Both, mono, current),
+            RowKind::Line => self.line_cell(doc, ix, Some(row.index), Side::Both, mono, current, view),
         }
     }
 
     /// One side of a line row (or the whole row, unified). `None`: the empty side of a
     /// split row.
-    fn line_cell(&self, doc: &DiffDocument, line: Option<u32>, side: Side, mono: &gpui::Font, current: Option<dv_core::Match>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn line_cell(
+        &self,
+        doc: &DiffDocument,
+        row: usize,
+        line: Option<u32>,
+        side: Side,
+        mono: &gpui::Font,
+        current: Option<dv_core::Match>,
+        view: LineView,
+    ) -> AnyElement {
         let Some(l) = line else {
             return div().size_full().bg(ca(SPLIT_EMPTY_BG)).into_any_element();
         };
@@ -406,12 +1082,19 @@ impl Review {
         let line = &doc.diff.lines[li];
         let colors = line_colors(line.kind);
         let text = doc.display_text(li);
-        let matches = self.search.for_line(l);
+        let matches = self.highlights().0.for_line(l);
         let is_current = current.is_some_and(|m| m.line == l);
-        let runs = runs(text, doc.highlights.line(li), doc.emphasis[li], colors.emphasis, matches, current);
+        let sel_side = match side {
+            Side::Both => crate::selection::SelSide::Unified,
+            Side::Old => crate::selection::SelSide::Old,
+            Side::New => crate::selection::SelSide::New,
+        };
+        let sel = if line.kind == LineKind::NoNewline { None } else { self.selected_in_row(row, sel_side) };
+        let selected = sel.as_ref().map(|(r, _)| r.start as u32..r.end as u32);
+        let runs = runs(text, doc.highlights.line(li), doc.emphasis[li], colors.emphasis, matches, current, selected);
         let (shown, map) = expand_tabs(text);
         let at = |o: u32| map.as_ref().map_or(o, |m| m[o as usize]);
-        let text_runs: Vec<TextRun> = runs
+        let mut text_runs: Vec<TextRun> = runs
             .iter()
             .map(|r| TextRun {
                 len: (at(r.end) - at(r.start)) as usize,
@@ -422,43 +1105,84 @@ impl Review {
                 strikethrough: None,
             })
             .collect();
+        let m = metrics();
+        // Gutters fill the row's height; their text sits on its first line.
+        let first_line = || div().h(px(m.line_h)).flex().items_center();
         let number = |n: u32| {
             div()
-                .w(px(GUTTER_W))
+                .w(px(m.gutter_w))
                 .h_full()
                 .flex_none()
                 .flex()
-                .items_center()
                 .justify_end()
                 .pr(px(8.))
                 .text_color(c(colors.number))
                 .when_some(colors.gutter_bg, |d, bg| d.bg(ca(bg)))
-                .when(n > 0, |d| d.child(n.to_string()))
+                .child(first_line().when(n > 0, |d| d.child(n.to_string())))
         };
+        let cuts = match view.cols {
+            Some(cols) if line.kind != LineKind::NoNewline => crate::wrap::breaks(&shown, cols),
+            _ => Vec::new(),
+        };
+        let mut shown = shown.into_owned();
+        // A selection that goes on to the next line covers this one's end.
+        if sel.as_ref().is_some_and(|(_, more)| *more) {
+            shown.push(' ');
+            text_runs.push(TextRun {
+                len: 1,
+                font: mono.clone(),
+                color: ca(CLEAR),
+                background_color: Some(ca(SELECT_BG)),
+                underline: None,
+                strikethrough: None,
+            });
+        }
         let code: AnyElement = if line.kind == LineKind::NoNewline {
-            div().text_color(c(FG_LINE_NO)).italic().child("No newline at end of file").into_any_element()
+            first_line().text_color(c(FG_LINE_NO)).italic().child("No newline at end of file").into_any_element()
+        } else if cuts.is_empty() {
+            first_line()
+                .relative()
+                .left(px(-view.x))
+                .child(StyledText::new(SharedString::from(shown)).with_runs(text_runs))
+                .into_any_element()
         } else {
-            StyledText::new(SharedString::from(shown.into_owned())).with_runs(text_runs).into_any_element()
+            // One element per wrapped row, each with its share of the runs.
+            let runs: Vec<(usize, TextRun)> = text_runs.into_iter().map(|r| (r.len, r)).collect();
+            let mut starts = vec![0];
+            starts.extend(cuts.iter().copied());
+            starts.push(shown.len());
+            let rows = crate::wrap::split_runs(&runs, &cuts);
+            div()
+                .flex()
+                .flex_col()
+                .children(rows.into_iter().enumerate().map(|(k, rr)| {
+                    let piece = SharedString::from(shown[starts[k]..starts[k + 1]].to_owned());
+                    let runs: Vec<TextRun> = rr.into_iter().map(|(len, r)| TextRun { len, ..r }).collect();
+                    first_line().child(StyledText::new(piece).with_runs(runs))
+                }))
+                .into_any_element()
         };
         div()
             .relative()
             .size_full()
             .flex()
-            .items_center()
+            .items_start()
             .font_family(MONO_FONT)
-            .text_size(px(12.))
+            .text_size(px(m.code))
             .whitespace_nowrap()
             .overflow_hidden()
             .when_some(colors.bg, |d, bg| d.bg(ca(bg)))
-            .when(side != Side::New, |d| d.child(number(line.old_no)))
+            .when(side != Side::New && self.file.is_none(), |d| d.child(number(line.old_no)))
             .when(side != Side::Old, |d| d.child(number(line.new_no)))
-            .child(div().w(px(SIGN_W)).flex_none().flex().justify_center().text_color(c(colors.sign_color)).child(colors.sign))
-            .child(div().flex_1().min_w_0().overflow_hidden().pr(px(16.)).child(code))
-            .when(is_current, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(c(0xff9f0a))))
+            .child(first_line().w(px(m.sign_w)).flex_none().justify_center().text_color(c(colors.sign_color)).child(colors.sign))
+            .child(div().flex_1().min_w_0().h_full().overflow_hidden().pr(px(CODE_PAD)).cursor_text().child(code))
+            .when(is_current, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(c(MATCH_EDGE))))
             .into_any_element()
     }
 
-    pub fn file_header(&self, doc: &DiffDocument, file: usize, sticky: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `pinned`: at the top of the view, and how far pushed up (see [`Review::sticky_header`]).
+    pub fn file_header(&self, doc: &DiffDocument, file: usize, pinned: Option<f32>, cx: &mut Context<Self>) -> impl IntoElement {
+        let sticky = pinned.is_some();
         let f = &doc.diff.files[file];
         let path = f.path();
         let (dir, name) = match path.rfind('/') {
@@ -468,7 +1192,18 @@ impl Review {
         let folded = doc.display(file) == FileDisplay::Folded;
         let generated = doc.cards[file].is_some_and(|c| c.is_generated());
         let renamed_from = f.old_path.as_deref().filter(|o| *o != path && f.new_path.is_some());
+        // The path is selectable text; the rest of the header folds the file.
+        let row = doc.file_rows[file];
+        let sel = self.selected_in_row(row as usize, crate::selection::SelSide::Unified).map(|(r, _)| r);
+        let text = path_text(path, dir.len(), f.status, sel);
+        let painted = std::rc::Rc::new(std::cell::Cell::new(false));
+        self.header_text.borrow_mut().push(crate::selection::HeaderText { row, sticky, layout: text.layout().clone(), painted: painted.clone() });
+        let _ = name;
+        // The card's top; all of a folded file's card, or of one pushed out of view.
+        let alone = pinned.is_some_and(|push| push < 0.) || !doc.rows.get(row as usize + 1).is_some_and(|n| n.kind != RowKind::FileHeader);
         div()
+            .id(eid(if sticky { "sticky-header" } else { "header" }, file))
+            .relative()
             .size_full()
             .flex()
             .items_center()
@@ -476,68 +1211,120 @@ impl Review {
             .pl(px(6.))
             .pr(px(12.))
             .bg(c(FILE_HEADER_BG))
-            .border_t_1()
-            .border_b_1()
-            .border_color(c(BORDER))
-            .text_size(px(12.5))
+            .border_1()
+            .border_color(ca(HAIRLINE))
+            .rounded_t(px(CARD_RADIUS))
+            .when(alone, |d| d.rounded_b(px(CARD_RADIUS)))
+            .text_size(tx(13.))
             .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                // At the top the pinned header lies over the file's own: one fold per click.
+                cx.stop_propagation();
+                if let ClickEvent::Mouse(m) = ev {
+                    let d = m.up.position - m.down.position;
+                    let dragged = f32::from(d.x).abs() + f32::from(d.y).abs() > 4.;
+                    if dragged || this.on_header_text(m.down.position) {
+                        return;
+                    }
+                }
+                this.toggle_fold(file, cx);
+            }))
             .child(
                 div()
-                    .id(eid(if sticky { "sticky-fold" } else { "fold" }, file))
                     .size(px(24.))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(5.))
                     .text_color(c(FG_DIM))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(0xffffff14)))
-                    .child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).size(px(14.)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_fold(file, cx))),
+                    .child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).size(px(14.))),
             )
+            .child(crate::file_mark::edge_bar(f.status, 9., 3.))
+            .child(crate::file_mark::letter(f.status).w(px(14.)).text_size(tx(11.)))
+            .child(crate::file_mark::glyph(path))
             .child(
                 div()
-                    .w(px(14.))
-                    .flex_none()
-                    .text_center()
-                    .font_family(MONO_FONT)
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(c(status_color(f.status)))
-                    .child(f.status.letter().to_string()),
-            )
-            .child(
-                div()
-                    .flex()
+                    .relative()
                     .min_w_0()
                     .overflow_hidden()
-                    .child(div().flex_none().text_color(c(FG_DIM)).child(dir.to_owned()))
-                    .child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned())),
+                    .cursor_text()
+                    .child(text)
+                    .child(gpui::canvas(|_, _, _| (), move |_, _, _, _| painted.set(true)).absolute().size_0()),
             )
-            .when_some(renamed_from, |d, from| d.child(div().text_size(px(11.5)).text_color(c(FG_DIM)).child(format!("← {from}"))))
+            .when_some(renamed_from, |d, from| d.child(div().text_size(tx(11.5)).text_color(c(FG_DIM)).child(format!("← {from}"))))
             .when(generated, |d| d.child(tag("generated", FG_FAINT, c(TAG_BORDER))))
             .child(div().flex_1())
             .child(counts(f.additions as u64, f.deletions as u64, 11.5))
+            .when(!f.binary, |d| {
+                d.child(header_icon(if sticky { "open-sticky" } else { "open" }, file, "file-text").tip("Open in new tab").on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_file(file, None, cx)
+                    },
+                )))
+            })
             .when(self.editor_path(file).is_some(), |d| {
                 d.child(
-                    div()
-                        .id(eid(if sticky { "editor-sticky" } else { "editor" }, file))
-                        .size(px(26.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(5.))
-                        .text_color(c(FG_MUTED))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca(0xffffff14)))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(app_icon("square-arrow-out-up-right").size(px(14.)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_in_editor(file, None, cx))),
+                    header_icon(if sticky { "editor-sticky" } else { "editor" }, file, "square-arrow-out-up-right")
+                        .tip_keys("Open in editor", Some("⌘E"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_in_editor(file, None, cx)
+                        })),
                 )
             })
     }
+}
+
+/// An icon button at the end of a file's header.
+fn header_icon(id: &'static str, file: usize, icon: &str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(eid(id, file))
+        .debug_selector(move || format!("{id}-{file}"))
+        .size(px(26.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .text_color(c(FG_MUTED))
+        .cursor_pointer()
+        .hover(|s| s.bg(ca(HOVER_STRONG)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(app_icon(icon).size(px(14.)))
+}
+
+/// A header's path: the folder dim, the name in its status color (struck through and faded
+/// when deleted), the selected part highlighted.
+fn path_text(path: &str, dir_len: usize, status: dv_core::model::FileStatus, sel: Option<std::ops::Range<usize>>) -> StyledText {
+    let ui = font(UI_FONT);
+    let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..ui.clone() };
+    let deleted = status == dv_core::model::FileStatus::Deleted;
+    let name_color = if deleted { ca(status_color(status) << 8 | if is_light() { 0xeb } else { 0x9e }) } else { c(status_color(status)) };
+    let mut cuts = vec![0, dir_len, path.len()];
+    if let Some(r) = &sel {
+        cuts.extend([r.start, r.end]);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let runs = cuts
+        .windows(2)
+        .filter(|w| w[0] < w[1])
+        .map(|w| {
+            let name = w[0] >= dir_len;
+            TextRun {
+                len: w[1] - w[0],
+                font: if name { bold.clone() } else { ui.clone() },
+                color: if name { name_color } else { c(FG_DIM) },
+                background_color: sel.as_ref().filter(|r| r.start <= w[0] && w[1] <= r.end).map(|_| ca(SELECT_BG)),
+                underline: None,
+                strikethrough: (name && deleted).then(|| gpui::StrikethroughStyle { thickness: px(1.), color: Some(name_color) }),
+            }
+        })
+        .collect();
+    StyledText::new(SharedString::from(path.to_owned())).with_runs(runs)
 }
 
 #[cfg(test)]
@@ -558,8 +1345,24 @@ mod tests {
     }
 
     #[test]
+    fn characters_that_hide_or_reorder_code_are_shown() {
+        // Right-to-left override, zero-width space, escape.
+        let (s, map) = expand_tabs("a\u{202e}b\u{200b}c\x1b");
+        assert_eq!(s, "a\u{fffd}b\u{fffd}c\u{241b}");
+        let map = map.unwrap();
+        assert_eq!((map[0], map[1], map[4], map[8], map[9]), (0, 1, 4, 8, 9));
+        assert_eq!(*map.last().unwrap() as usize, s.len());
+        // A carriage return, emoji joiners and right-to-left text itself are left alone.
+        for plain in ["a\r", "\u{1f468}\u{200d}\u{1f469}", "\u{5e9}\u{5dc}\u{5d5}\u{5dd}", "a → b…"] {
+            assert!(expand_tabs(plain).1.is_none(), "{plain:?}");
+        }
+    }
+
+    #[test]
     fn heights_follow_row_kinds() {
-        assert_eq!(row_height(RowKind::FileHeader), H_FILE);
-        assert_eq!(row_height(RowKind::Line), H_LINE);
+        let m = metrics();
+        assert_eq!(row_height(RowKind::FileHeader), m.file_h + CARD_GAP);
+        assert_eq!(row_height(RowKind::Line), m.line_h);
+        assert_eq!(row_height(RowKind::HunkHeader), m.hunk_h);
     }
 }

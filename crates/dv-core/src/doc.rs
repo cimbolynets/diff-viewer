@@ -6,7 +6,7 @@
 
 use crate::commits;
 use crate::git::{DiffSpec, GitError, Repo};
-use crate::highlight::{self, Highlights, Lang};
+use crate::highlight::{self, Highlights};
 use crate::model::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::parse::{self, ParseError};
 use crate::tree::FileTree;
@@ -159,6 +159,21 @@ pub fn card_for(diff: &Diff, file: usize) -> Option<Card> {
     }
 }
 
+/// The card file `file` is shown as in a document: [`card_for`]'s, except that deleted
+/// files are folded instead, and open to their lines unless there are too many.
+fn shown_card(diff: &Diff, file: usize) -> Option<Card> {
+    match card_for(diff, file) {
+        Some(Card::Deleted) => (diff.files[file].deletions > LARGE_FILE_LINES).then_some(Card::Large),
+        card => card,
+    }
+}
+
+/// Whether a file starts folded, and stays folded when every file is unfolded: deleted
+/// files.
+fn folds_by_default(f: &FileDiff) -> bool {
+    f.status == FileStatus::Deleted
+}
+
 /// Time spent loading a document.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LoadTimings {
@@ -192,18 +207,25 @@ pub struct DiffDocument {
     pub cards: Vec<Option<Card>>,
     /// Changed byte range of each line against its paired line (`worddiff::NONE`: none).
     pub emphasis: Vec<[u32; 2]>,
-    /// Syntax highlighting of each line.
+    /// Syntax highlighting of each line: plain until [`DiffDocument::apply_highlights`]
+    /// fills it in.
     pub highlights: Highlights,
-    /// File indices in display order.
+    /// Files not highlighted yet.
+    unhighlighted: Vec<bool>,
+    /// Revealed runs not highlighted yet.
+    unhighlighted_runs: Vec<highlight::Work>,
+    /// Indices of the shown files, in display order.
     pub order: Vec<u32>,
-    /// Display position of each file (inverse of `order`).
+    /// Display position of each file (inverse of `order`); `NO_ROW` for hidden files.
     pub position: Vec<u32>,
+    /// Every file in tree order (`order` before [`DiffDocument::set_shown`]).
+    tree_order: Vec<u32>,
     folded: Vec<bool>,
     /// Card files whose lines the user asked to see.
     card_open: Vec<bool>,
     /// Visible rows.
     pub rows: Vec<Row>,
-    /// Row of each file's header.
+    /// Row of each file's header; `NO_ROW` for hidden files.
     pub file_rows: Vec<u32>,
     /// Row of each line, `NO_ROW` when hidden.
     line_rows: Vec<u32>,
@@ -216,6 +238,8 @@ pub struct DiffDocument {
     reveals: Vec<Reveal>,
     /// Indices into `reveals` of each file, in display order (so by gap).
     file_reveals: Vec<Vec<u32>>,
+    /// Lines of context the diff was made with; `None` when unknown.
+    pub context: Option<u32>,
 }
 
 /// Why a document could not be loaded.
@@ -238,7 +262,8 @@ impl DiffDocument {
         let diff = parse::parse(&raw)?;
         drop(raw);
         let t2 = Instant::now();
-        let doc = DiffDocument::new(diff);
+        let mut doc = DiffDocument::new(diff);
+        doc.context = Some(spec.context);
         let t3 = Instant::now();
         Ok((doc, LoadTimings { git: t1 - t0, parse: t2 - t1, prepare: t3 - t2 }))
     }
@@ -255,16 +280,50 @@ impl DiffDocument {
         };
         drop(raw);
         let t2 = Instant::now();
-        let doc = DiffDocument::new(diff);
+        let mut doc = DiffDocument::new(diff);
+        doc.context = Some(context);
         let t3 = Instant::now();
         Ok((doc, LoadTimings { git: t1 - t0, parse: t2 - t1, prepare: t3 - t2 }))
     }
 
-    /// Prepares `diff` for display: nothing folded, unified layout.
+    /// The whole of one file, every line unchanged: to read it rather than a change to it.
+    pub fn of_file(path: &str, text: &str) -> DiffDocument {
+        let mut diff = Diff { text: String::with_capacity(text.len()), ..Diff::default() };
+        let n = count_lines(text);
+        for (no, line) in (1..=n).zip(text.split('\n')) {
+            let start = diff.text.len() as u32;
+            diff.text.push_str(line.strip_suffix('\r').unwrap_or(line));
+            diff.lines.push(Line { kind: LineKind::Context, old_no: no, new_no: no, text: start..diff.text.len() as u32 });
+        }
+        let hunk = Hunk { old_start: 1, old_count: n, new_start: 1, new_count: n, section: 0..0, lines: 0..n };
+        diff.files.push(FileDiff {
+            old_path: Some(path.to_owned()),
+            new_path: Some(path.to_owned()),
+            status: FileStatus::Modified,
+            binary: false,
+            similarity: None,
+            old_mode: None,
+            new_mode: None,
+            hunks: vec![hunk],
+            additions: 0,
+            deletions: 0,
+        });
+        let mut doc = DiffDocument::new(diff);
+        // It was asked for: never a card, whatever kind of file it is.
+        doc.cards = vec![None];
+        doc.rebuild_rows();
+        doc
+    }
+
+    /// Prepares `diff` for display: deleted files folded, unified layout, not highlighted yet
+    /// (see [`DiffDocument::highlight_batch`]).
     pub fn new(diff: Diff) -> DiffDocument {
-        let (emphasis, highlights) = rayon::join(|| worddiff::emphasis(&diff), || highlight::highlight_diff(&diff));
+        let emphasis = worddiff::emphasis(&diff);
+        let highlights = Highlights::plain(diff.lines.len());
+        let unhighlighted = diff.files.iter().map(|f| !f.line_range().is_empty()).collect();
         let n = diff.files.len();
-        let cards: Vec<Option<Card>> = (0..n).map(|i| card_for(&diff, i)).collect();
+        let cards: Vec<Option<Card>> = (0..n).map(|i| shown_card(&diff, i)).collect();
+        let folded = diff.files.iter().map(folds_by_default).collect();
         let order: Vec<u32> = FileTree::build(&diff).file_order(&diff).into_iter().map(|i| i as u32).collect();
         let mut position = vec![0u32; n];
         for (pos, &f) in order.iter().enumerate() {
@@ -281,9 +340,12 @@ impl DiffDocument {
             cards,
             emphasis,
             highlights,
+            unhighlighted,
+            unhighlighted_runs: Vec::new(),
+            tree_order: order.clone(),
             order,
             position,
-            folded: vec![false; n],
+            folded,
             card_open: vec![false; n],
             rows: Vec::new(),
             file_rows: vec![0; n],
@@ -292,10 +354,27 @@ impl DiffDocument {
             patch_lines,
             file_starts,
             reveals: Vec::new(),
+            context: None,
             file_reveals: vec![Vec::new(); n],
         };
         doc.rebuild_rows();
         doc
+    }
+
+    /// Shows only the files `keep` accepts (by index into `diff.files`); the others leave
+    /// `order` and get no rows (`position` and `file_rows` are `NO_ROW` for them).
+    pub fn set_shown(&mut self, keep: impl Fn(usize) -> bool) {
+        self.order = self.tree_order.iter().copied().filter(|&f| keep(f as usize)).collect();
+        self.position.fill(NO_ROW);
+        for (pos, &f) in self.order.iter().enumerate() {
+            self.position[f as usize] = pos as u32;
+        }
+        self.rebuild_rows();
+    }
+
+    /// Whether file `file` is shown (see [`DiffDocument::set_shown`]).
+    pub fn is_shown(&self, file: usize) -> bool {
+        self.position.get(file).is_some_and(|&p| p != NO_ROW)
     }
 
     /// How file `file` is shown.
@@ -307,6 +386,28 @@ impl DiffDocument {
         } else {
             FileDisplay::Lines
         }
+    }
+
+    /// Whether `other` shows the same patch: the same files with the same lines, whatever
+    /// context either has revealed.
+    pub fn same_patch(&self, other: &DiffDocument) -> bool {
+        let (a, b) = (&self.diff, &other.diff);
+        a.files.len() == b.files.len()
+            && a.files.iter().zip(&b.files).all(|(f, g)| {
+                f.old_path == g.old_path
+                    && f.new_path == g.new_path
+                    && f.status == g.status
+                    && f.binary == g.binary
+                    && f.similarity == g.similarity
+                    && f.old_mode == g.old_mode
+                    && f.new_mode == g.new_mode
+                    && f.hunks.len() == g.hunks.len()
+                    && f.line_range().len() == g.line_range().len()
+                    && f.line_range().zip(g.line_range()).all(|(x, y)| {
+                        let (l, m) = (&a.lines[x as usize], &b.lines[y as usize]);
+                        l.kind == m.kind && l.old_no == m.old_no && l.new_no == m.new_no && a.line_text(l) == b.line_text(m)
+                    })
+            })
     }
 
     /// Whether file `file` shows only its header.
@@ -328,9 +429,19 @@ impl DiffDocument {
     }
 
     /// Folds or unfolds every file.
+    /// Unfolding leaves deleted files folded (one at a time still unfolds them).
     pub fn set_all_folded(&mut self, folded: bool) {
-        self.folded.fill(folded);
+        for (f, file) in self.folded.iter_mut().zip(&self.diff.files) {
+            *f = folded || folds_by_default(file);
+        }
         self.rebuild_rows();
+    }
+
+    /// Whether `file`'s line rows show the two sides apart: split layout, and the file both
+    /// removes and adds lines (otherwise its rows are one column, as unified).
+    pub fn split_file(&self, file: usize) -> bool {
+        let f = &self.diff.files[file];
+        self.layout == Layout::Split && f.additions > 0 && f.deletions > 0
     }
 
     /// Shows (or hides again) the lines of a file that is shown as a card.
@@ -398,18 +509,6 @@ impl DiffDocument {
         self.reveal_of(line).is_some()
     }
 
-    /// Patch line to continue a search from when the view is at `line` (for
-    /// [`SearchResult::first_at_or_after`](crate::SearchResult::first_at_or_after)): `line`
-    /// itself, or for revealed context the next patch line below it (the following hunk's
-    /// first line; after the last hunk, the end of its file's lines).
-    pub fn search_anchor(&self, line: u32) -> u32 {
-        let Some(r) = self.reveal_of(line) else {
-            return line;
-        };
-        let f = &self.diff.files[r.file as usize];
-        f.hunks.get(r.gap as usize).map_or(f.line_range().end, |h| h.lines.start)
-    }
-
     fn reveal_of(&self, line: u32) -> Option<&Reveal> {
         if line < self.patch_lines {
             return None;
@@ -439,11 +538,27 @@ impl DiffDocument {
             }
             // After the last hunk they touch it: what's hidden starts below them.
             None => {
+                if self.ends_with_last_hunk(file) {
+                    return None;
+                }
                 let last = f.hunks.last()?;
                 (revealed.last().map_or(new_after(last), |i| new_no(i, true) + 1), file_lines? as i64)
             }
         };
         (1 <= lo && lo <= hi).then_some(lo as u32..=hi as u32)
+    }
+
+    /// Whether the diff shows that `file`'s new side ends with its last hunk: fewer unchanged
+    /// lines follow the hunk's last change than the diff's context, or the hunk marks the
+    /// missing final newline of the new side.
+    pub fn ends_with_last_hunk(&self, file: usize) -> bool {
+        let Some(h) = self.diff.files[file].hunks.last() else { return false };
+        let lines = &self.diff.lines[h.lines.start as usize..h.lines.end as usize];
+        let new_side_end = lines
+            .windows(2)
+            .any(|w| w[1].kind == LineKind::NoNewline && matches!(w[0].kind, LineKind::Context | LineKind::Added));
+        let trailing = lines.iter().rev().filter(|l| l.kind != LineKind::NoNewline).take_while(|l| l.kind == LineKind::Context).count();
+        new_side_end || self.context.is_some_and(|c| (trailing as u32) < c)
     }
 
     /// Reveals up to `count` hidden lines of gap `gap` (`None` = all of them) from `text`, the
@@ -477,9 +592,7 @@ impl DiffDocument {
             Some(h) => new_first(h) - old_first(h),
             None => f.hunks.last().map_or(0, |h| new_after(h) - old_after(h)),
         };
-        let lang = Lang::from_path(f.path());
         let start = self.diff.lines.len() as u32;
-        let mut in_block = false;
         for (new_no, t) in (first..=last).zip(text.split('\n').skip(first as usize - 1)) {
             let t = t.strip_suffix('\r').unwrap_or(t);
             let s = self.diff.text.len() as u32;
@@ -487,11 +600,12 @@ impl DiffDocument {
             let old_no = u32::try_from(new_no as i64 - shift).unwrap_or(0);
             let range = s..self.diff.text.len() as u32;
             self.diff.lines.push(Line { kind: LineKind::Context, old_no, new_no, text: range });
-            self.highlights.push_line(lang, t, &mut in_block);
             self.emphasis.push(worddiff::NONE);
             self.line_rows.push(NO_ROW);
         }
         let end = self.diff.lines.len() as u32;
+        self.highlights.push_plain((end - start) as usize);
+        self.unhighlighted_runs.push(highlight::Work::Lines { file: file as u32, lines: start..end });
         let ri = self.reveals.len() as u32;
         self.reveals.push(Reveal { file: file as u32, gap: gap as u32, lines: start..end });
         let ix = &self.file_reveals[file];
@@ -505,6 +619,96 @@ impl DiffDocument {
         end - start
     }
 
+    /// Whether some lines still wait for highlighting.
+    pub fn highlight_pending(&self) -> bool {
+        !self.unhighlighted_runs.is_empty() || self.unhighlighted.contains(&true)
+    }
+
+    /// The next lines to highlight, about `max_lines` of them (at least one piece): revealed
+    /// runs first, then whole files from `near` on in display order (then those before it),
+    /// unfolded files before folded ones. Hand them to [`highlight::highlight_work`], then
+    /// to [`DiffDocument::apply_highlights`].
+    pub fn highlight_batch(&self, near: usize, max_lines: u32) -> Vec<highlight::Work> {
+        let mut batch: Vec<highlight::Work> = Vec::new();
+        let mut total = 0u32;
+        let add = |w: highlight::Work, total: &mut u32, batch: &mut Vec<highlight::Work>| {
+            if !batch.is_empty() && *total >= max_lines {
+                return false;
+            }
+            *total += w.len(&self.diff);
+            batch.push(w);
+            true
+        };
+        for w in &self.unhighlighted_runs {
+            if !add(w.clone(), &mut total, &mut batch) {
+                return batch;
+            }
+        }
+        let n = self.order.len();
+        let start = self.position.get(near).copied().filter(|&p| p != NO_ROW).unwrap_or(0) as usize;
+        for folded in [false, true] {
+            for k in 0..n {
+                let f = self.order[(start + k) % n] as usize;
+                if self.unhighlighted[f] && self.folded[f] == folded && !add(highlight::Work::File(f as u32), &mut total, &mut batch) {
+                    return batch;
+                }
+            }
+        }
+        // Files the filter hides come last.
+        for f in 0..self.unhighlighted.len() {
+            if self.unhighlighted[f] && self.position[f] == NO_ROW && !add(highlight::Work::File(f as u32), &mut total, &mut batch) {
+                return batch;
+            }
+        }
+        batch
+    }
+
+    /// Takes the highlighting of `work` (as [`highlight::highlight_work`] returned it).
+    pub fn apply_highlights(&mut self, work: &[highlight::Work], spans: Vec<highlight::FileSpans>) {
+        for (w, s) in work.iter().zip(spans) {
+            match w {
+                highlight::Work::File(f) => self.unhighlighted[*f as usize] = false,
+                run => self.unhighlighted_runs.retain(|r| r != run),
+            }
+            self.highlights.apply(s);
+        }
+    }
+
+    /// Highlights everything still pending, here and now.
+    pub fn highlight_all(&mut self) {
+        while self.highlight_pending() {
+            let batch = self.highlight_batch(0, u32::MAX);
+            let spans = highlight::highlight_work(&self.diff, &batch);
+            self.apply_highlights(&batch, spans);
+        }
+    }
+
+    /// Highlights the first `max_lines` lines that show (in display order), here and now:
+    /// the first screen, before it is shown. A file cut short stays pending.
+    pub fn highlight_head(&mut self, max_lines: u32) {
+        let mut left = max_lines;
+        for k in 0..self.order.len() {
+            let f = self.order[k] as usize;
+            if left == 0 {
+                break;
+            }
+            if self.display(f) != FileDisplay::Lines {
+                continue;
+            }
+            let n = highlight::Work::File(f as u32).len(&self.diff);
+            if n <= left {
+                if self.unhighlighted[f] {
+                    let spans = highlight::highlight_file(&self.diff, f);
+                    self.apply_highlights(&[highlight::Work::File(f as u32)], vec![spans]);
+                }
+                left -= n;
+            } else {
+                self.highlights.apply(highlight::highlight_file_head(&self.diff, f, left));
+                left = 0;
+            }
+        }
+    }
+
     /// Indices into `reveals` of gap `gap` of `file`, in display order.
     fn gap_reveals(&self, file: usize, gap: usize) -> &[u32] {
         let ix = &self.file_reveals[file];
@@ -516,9 +720,10 @@ impl DiffDocument {
     fn rebuild_rows(&mut self) {
         self.rows.clear();
         self.line_rows.fill(NO_ROW);
-        let split = self.layout == Layout::Split;
+        self.file_rows.fill(NO_ROW);
         for &fi in &self.order {
             let fi = fi as usize;
+            let split = self.split_file(fi);
             let f = &self.diff.files[fi];
             self.file_rows[fi] = self.rows.len() as u32;
             let mut out = RowSink { rows: &mut self.rows, line_rows: &mut self.line_rows, file: fi as u32 };
@@ -731,6 +936,34 @@ mod tests {
     const SRC: &[u8] = b"diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@ fn\n const a = 1;\n-let b = 'x';\n+let b = 'y';\ndiff --git a/pnpm-lock.yaml b/pnpm-lock.yaml\n--- a/pnpm-lock.yaml\n+++ b/pnpm-lock.yaml\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n";
 
     #[test]
+    fn a_modified_file_that_only_loses_lines_starts_open() {
+        let d = DiffDocument::new(parse::parse(b"diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1 @@\n keep\n-gone\n").unwrap());
+        assert!(!d.is_folded(0));
+        assert_eq!(d.display(0), FileDisplay::Lines);
+    }
+
+    #[test]
+    fn the_same_patch_is_the_same_whatever_was_revealed() {
+        let mut a = DiffDocument::new(parse::parse(SRC).unwrap());
+        let b = DiffDocument::new(parse::parse(SRC).unwrap());
+        assert!(a.same_patch(&b));
+        a.reveal_context(0, 1, "const a = 1;\nlet b = 'y';\nmore\n", None);
+        assert!(a.same_patch(&b) && b.same_patch(&a), "revealed lines aren't the patch");
+        let other = String::from_utf8_lossy(SRC).replace("'y'", "'z'");
+        assert!(!a.same_patch(&DiffDocument::new(parse::parse(other.as_bytes()).unwrap())));
+        let fewer = String::from_utf8_lossy(SRC).replace("diff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n", "");
+        assert!(!a.same_patch(&DiffDocument::new(parse::parse(fewer.as_bytes()).unwrap())));
+    }
+
+    #[test]
+    fn an_empty_diff_shows_no_file() {
+        let d = DiffDocument::new(parse::parse(b"").unwrap());
+        assert!(!d.is_shown(0));
+        let re = regex::Regex::new("x").unwrap();
+        assert!(crate::search::search_diff(&d.diff, &[0], &re, crate::SearchOptions::default()).matches.is_empty());
+    }
+
+    #[test]
     fn rows_and_cards() {
         let d = DiffDocument::new(parse::parse(SRC).unwrap());
         let kinds: Vec<_> = d.rows.iter().map(|r| (r.kind, r.file)).collect();
@@ -764,20 +997,114 @@ mod tests {
     }
 
     #[test]
-    fn files_follow_tree_order_with_cards_for_deleted_and_generated() {
-        let d = DiffDocument::new(parse::parse(MIXED).unwrap());
+    fn files_follow_tree_order_with_deleted_files_folded_and_generated_ones_as_cards() {
+        let mut d = DiffDocument::new(parse::parse(MIXED).unwrap());
         assert_eq!(d.order, vec![2, 1, 0]);
         assert_eq!(d.position, vec![2, 1, 0]);
-        assert_eq!(d.cards, vec![None, Some(Card::Deleted), Some(Card::Generated)]);
-        assert_eq!(d.card_label(1), "Deleted · 2 lines");
+        assert_eq!(d.cards, vec![None, None, Some(Card::Generated)]);
+        assert_eq!(card_for(&d.diff, 1), Some(Card::Deleted), "how the app collapses it");
         assert_eq!(d.card_label(2), "Generated · 2 lines");
+        assert!(d.is_folded(1));
         assert_eq!(
             kinds(&d),
-            vec![(RowKind::FileHeader, 2), (RowKind::Card, 2), (RowKind::FileHeader, 1), (RowKind::Card, 1), (RowKind::FileHeader, 0), (RowKind::HunkHeader, 0), (RowKind::Line, 0), (RowKind::Line, 0)]
+            vec![(RowKind::FileHeader, 2), (RowKind::Card, 2), (RowKind::FileHeader, 1), (RowKind::FileHeader, 0), (RowKind::HunkHeader, 0), (RowKind::Line, 0), (RowKind::Line, 0)]
         );
-        assert_eq!(d.file_rows, vec![4, 2, 0]);
-        assert_eq!(d.line_row(0), Some(6));
+        assert_eq!(d.file_rows, vec![3, 2, 0]);
+        assert_eq!(d.line_row(0), Some(5));
         assert_eq!(d.line_row(2), None);
+        // Unfolding every file leaves it folded; unfolding it shows its lines.
+        d.set_all_folded(true);
+        d.set_all_folded(false);
+        assert!(d.is_folded(1) && !d.is_folded(0) && !d.is_folded(2));
+        d.set_folded(1, false);
+        assert_eq!(kinds(&d)[2..6], [(RowKind::FileHeader, 1), (RowKind::HunkHeader, 1), (RowKind::Line, 1), (RowKind::Line, 1)]);
+    }
+
+    #[test]
+    fn a_last_hunk_shows_where_its_file_ends() {
+        let doc = |hunk: &str, context: Option<u32>| {
+            let src = format!("diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n{hunk}");
+            let mut d = DiffDocument::new(parse::parse(src.as_bytes()).unwrap());
+            d.context = context;
+            d
+        };
+        // Fewer unchanged lines after the change than the context: the file ends there.
+        let short = doc("@@ -8,4 +8,4 @@\n k1\n k2\n-x\n+y\n k3\n", Some(3));
+        assert!(short.ends_with_last_hunk(0));
+        assert_eq!(short.hidden_lines(0, 1, None), None);
+        assert_eq!(short.hidden_lines(0, 0, None), Some(1..=7), "above the hunk still hides lines");
+        // As many as the context: more lines may follow.
+        let full = doc("@@ -8,7 +8,7 @@\n k1\n k2\n k3\n-x\n+y\n k4\n k5\n k6\n", Some(3));
+        assert!(!full.ends_with_last_hunk(0));
+        assert_eq!(full.hidden_lines(0, 1, Some(20)), Some(15..=20));
+        // Without knowing the context, only a missing final newline on the new side tells.
+        assert!(!doc("@@ -8,4 +8,4 @@\n k1\n k2\n-x\n+y\n k3\n", None).ends_with_last_hunk(0));
+        assert!(doc("@@ -8,4 +8,4 @@\n k1\n k2\n k3\n-x\n+y\n\\ No newline at end of file\n", None).ends_with_last_hunk(0));
+        assert!(!doc("@@ -8,4 +8,4 @@\n k1\n k2\n k3\n-x\n\\ No newline at end of file\n+y\n", None).ends_with_last_hunk(0), "the old side's end");
+    }
+
+    #[test]
+    fn split_rows_are_one_column_for_files_that_only_add_or_only_remove() {
+        let src = b"diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,3 @@\n k\n+x\n+y\n k2\ndiff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -1 +1 @@\n-p\n+q\ndiff --git a/c.ts b/c.ts\nnew file mode 100644\n--- /dev/null\n+++ b/c.ts\n@@ -0,0 +1 @@\n+n\n";
+        let mut d = DiffDocument::new(parse::parse(src).unwrap());
+        d.set_layout(Layout::Split);
+        assert_eq!((d.split_file(0), d.split_file(1), d.split_file(2)), (false, true, false));
+        let pairs = |d: &DiffDocument, f: u32| {
+            d.rows.iter().filter(|r| r.file == f && r.kind == RowKind::Line).map(|r| (r.index, r.right)).collect::<Vec<_>>()
+        };
+        assert_eq!(pairs(&d, 0), [(0, NO_ROW), (1, NO_ROW), (2, NO_ROW), (3, NO_ROW)]);
+        assert_eq!(pairs(&d, 1), [(4, 5)]);
+        assert_eq!(pairs(&d, 2), [(6, NO_ROW)]);
+        d.set_layout(Layout::Unified);
+        assert!(!d.split_file(1));
+    }
+
+    #[test]
+    fn highlighting_starts_near_the_view_with_revealed_runs_first() {
+        let mut d = DiffDocument::new(parse::parse(MIXED).unwrap());
+        assert!(d.highlight_pending());
+        assert!(d.highlights.line(0).is_empty(), "plain until highlighted");
+        // Display order 2, 1, 0; the deleted file 1 is folded, so it comes last.
+        assert_eq!(d.highlight_batch(0, 1), [highlight::Work::File(0)]);
+        assert_eq!(d.highlight_batch(2, 100), [2, 0, 1].map(highlight::Work::File));
+        let batch = d.highlight_batch(0, 1);
+        let spans = highlight::highlight_work(&d.diff, &batch);
+        d.apply_highlights(&batch, spans);
+        assert_eq!(d.highlight_batch(0, 100), [2, 1].map(highlight::Work::File), "wraps around");
+        d.highlight_all();
+        assert!(!d.highlight_pending());
+        assert!(d.highlight_batch(0, 100).is_empty());
+    }
+
+    #[test]
+    fn the_first_screen_is_highlighted_ahead_and_a_file_cut_short_stays_pending() {
+        // a.ts: 4 lines, b.ts: 3 lines; display order a, b.
+        let src = b"diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,3 +1,3 @@\n let a = 1;\n-let b = 2;\n+let b = 3;\n let c = 4;\ndiff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -1 +1,2 @@\n-let x;\n+let y;\n+let z;\n";
+        let mut d = DiffDocument::new(parse::parse(src).unwrap());
+        d.highlight_head(5);
+        assert!((0..5).all(|l| !d.highlights.line(l).is_empty()), "a.ts whole, b.ts's first line");
+        assert!(d.highlights.line(5).is_empty() && d.highlights.line(6).is_empty());
+        assert_eq!(d.highlight_batch(0, 100), [highlight::Work::File(1)], "b.ts was cut short");
+    }
+
+    #[test]
+    fn hidden_files_have_no_rows_and_no_place_in_the_order() {
+        let mut d = DiffDocument::new(parse::parse(MIXED).unwrap());
+        d.set_shown(|f| f != 1);
+        assert_eq!(d.order, vec![2, 0]);
+        assert_eq!(d.position, vec![1, NO_ROW, 0]);
+        assert!(!d.is_shown(1) && d.is_shown(0));
+        assert_eq!(kinds(&d), vec![(RowKind::FileHeader, 2), (RowKind::Card, 2), (RowKind::FileHeader, 0), (RowKind::HunkHeader, 0), (RowKind::Line, 0), (RowKind::Line, 0)]);
+        assert_eq!(d.file_rows, vec![2, NO_ROW, 0]);
+        assert_eq!(d.line_row(0), Some(4));
+        // Folding and layout changes keep the filter.
+        d.set_all_folded(true);
+        assert_eq!(kinds(&d), vec![(RowKind::FileHeader, 2), (RowKind::FileHeader, 0)]);
+        d.set_all_folded(false);
+        d.set_shown(|_| true);
+        assert_eq!(d.order, vec![2, 1, 0]);
+        assert_eq!(d.position, vec![2, 1, 0]);
+        assert_eq!(d.file_rows, vec![3, 2, 0]);
     }
 
     #[test]
@@ -785,16 +1112,13 @@ mod tests {
         let mut d = DiffDocument::new(parse::parse(MIXED).unwrap());
         d.set_folded(0, true);
         assert_eq!(d.display(0), FileDisplay::Folded);
-        assert_eq!(d.rows.len(), 5);
+        assert_eq!(d.rows.len(), 4);
         assert_eq!(d.line_row(0), None);
-        d.set_card_open(1, true);
-        assert_eq!(d.display(1), FileDisplay::Lines);
-        assert_eq!(
-            kinds(&d)[2..7],
-            [(RowKind::FileHeader, 1), (RowKind::Card, 1), (RowKind::HunkHeader, 1), (RowKind::Line, 1), (RowKind::Line, 1)]
-        );
         // Revealing a line in a folded file unfolds it.
-        assert_eq!(d.reveal_line(1), 10);
+        assert_eq!(d.reveal_line(2), 4);
+        assert_eq!(d.display(1), FileDisplay::Lines);
+        assert_eq!(kinds(&d)[2..6], [(RowKind::FileHeader, 1), (RowKind::HunkHeader, 1), (RowKind::Line, 1), (RowKind::Line, 1)]);
+        assert_eq!(d.reveal_line(1), 9);
         assert!(!d.is_folded(0));
         // Revealing a line hidden by a card opens the card.
         let gen_line = d.diff.files[2].line_range().start;

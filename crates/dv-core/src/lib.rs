@@ -4,6 +4,7 @@
 pub mod commits;
 pub mod compare;
 pub mod doc;
+pub mod filter;
 pub mod git;
 pub mod highlight;
 pub mod model;

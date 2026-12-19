@@ -1,24 +1,61 @@
-//! ⌘P: go to a changed file. With a `>` prefix (⇧⌘P): run a command.
+//! ⌘P: go to a file, the changed ones first. With a `>` prefix (⇧⌘P): run a command.
 
 use crate::actions::*;
 use crate::diff_pane::{counts, eid};
 use crate::review::{Review, kbd};
+use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::vlist::Layout;
-use dv_core::DiffDocument;
 use dv_core::compare::Preset;
+use dv_core::doc::fmt_thousands;
 use dv_core::model::FileStatus;
+use dv_core::{DiffDocument, Repo};
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, StyledText, Styled,
     Subscription, TextRun, Window, div, font, point, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Icon, IconName};
+use std::collections::HashMap;
 
 const ROW_H: f32 = 30.;
-const MAX_FILE_RESULTS: usize = 500;
+const HEADING_H: f32 = 28.;
+/// Results listed of a kind.
+const MAX_RESULTS: usize = 500;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Files,
+    Commands,
+}
+
+impl Mode {
+    fn prefix(self) -> &'static str {
+        match self {
+            Mode::Files => "",
+            Mode::Commands => ">",
+        }
+    }
+
+    /// What `text` asks for, and the query in it.
+    fn of(text: &str) -> (Mode, &str) {
+        match text.strip_prefix(Mode::Commands.prefix()) {
+            Some(q) => (Mode::Commands, q.trim()),
+            None => (Mode::Files, text.trim()),
+        }
+    }
+}
+
+/// What a palette looks through.
+pub struct Source {
+    pub repo: Repo,
+    /// The version its files are of (the working tree: `Some(None)`), if known.
+    pub rev: Option<Option<String>>,
+    pub changed: Vec<FileEntry>,
+    /// Opened over a comparison, not a file.
+    pub comparison: bool,
+}
 
 pub struct FileEntry {
     pub file: usize,
@@ -35,7 +72,11 @@ pub enum Command {
     CollapseAllFolders,
     ExpandAllFolders,
     Search,
+    FindInFile,
+    FilterFiles,
     GoToFile,
+    CopyPath,
+    CopyRelativePath,
     CompareOptions,
     Fetch,
     Swap,
@@ -56,6 +97,8 @@ pub enum WindowCommand {
     LayoutScroll,
     ViewUnified,
     ViewSplit,
+    ToggleSidePanel,
+    Settings,
 }
 
 impl Command {
@@ -81,9 +124,15 @@ impl Command {
         Command::Window(WindowCommand::NewTab),
         Command::Window(WindowCommand::CloseTab),
         Command::Window(WindowCommand::ToggleSidebar),
+        Command::Window(WindowCommand::ToggleSidePanel),
+        Command::Window(WindowCommand::Settings),
         Command::Window(WindowCommand::AddRepository),
         Command::Search,
+        Command::FindInFile,
+        Command::FilterFiles,
         Command::GoToFile,
+        Command::CopyPath,
+        Command::CopyRelativePath,
     ];
 
     pub fn label(self) -> &'static str {
@@ -101,13 +150,19 @@ impl Command {
             Command::ExpandAllFiles => "Expand all files",
             Command::CollapseAllFolders => "Collapse all folders",
             Command::ExpandAllFolders => "Expand all folders",
-            Command::Search => "Search",
+            Command::Search => "Search all files",
+            Command::FindInFile => "Find in file",
+            Command::FilterFiles => "Filter files",
             Command::GoToFile => "Go to file",
+            Command::CopyPath => "Copy path of current file",
+            Command::CopyRelativePath => "Copy relative path of current file",
             Command::Window(w) => match w {
                 WindowCommand::Switcher => "Switch branch or worktree",
                 WindowCommand::NewTab => "New tab",
                 WindowCommand::CloseTab => "Close tab",
                 WindowCommand::ToggleSidebar => "Toggle workspace sidebar",
+                WindowCommand::ToggleSidePanel => "Toggle files panel",
+                WindowCommand::Settings => "Settings",
                 WindowCommand::AddRepository => "Add repository…",
                 WindowCommand::OpenInEditor => "Open in editor",
                 WindowCommand::LayoutOneFile => "Layout: one file at a time",
@@ -118,12 +173,24 @@ impl Command {
         }
     }
 
+    /// Whether it acts on a comparison, so not in a file's own tab.
+    fn needs_comparison(self) -> bool {
+        use Command::*;
+        matches!(
+            self,
+            CollapseAllFiles | ExpandAllFiles | CollapseAllFolders | ExpandAllFolders | Search | FilterFiles | CompareOptions | Swap | Preset(_)
+        ) || self == Window(WindowCommand::ToggleSidePanel)
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             Command::CollapseAllFiles => "⌥⌘[",
             Command::ExpandAllFiles => "⌥⌘]",
             Command::Search => "⇧⌘F",
+            Command::FindInFile => "⌘F",
             Command::GoToFile => "⌘P",
+            Command::CopyPath => "⌥⌘C",
+            Command::CopyRelativePath => "⌥⇧⌘C",
             Command::CompareOptions => "⌘L",
             Command::Fetch => "⌥⌘F",
             Command::Preset(p) => crate::compare_bar::preset_key(p),
@@ -131,6 +198,8 @@ impl Command {
             Command::Window(WindowCommand::NewTab) => "⌘T",
             Command::Window(WindowCommand::CloseTab) => "⌘W",
             Command::Window(WindowCommand::ToggleSidebar) => "⌘0",
+            Command::Window(WindowCommand::ToggleSidePanel) => "⌘B",
+            Command::Window(WindowCommand::Settings) => "⌘,",
             Command::Window(WindowCommand::AddRepository) => "⌘O",
             Command::Window(WindowCommand::OpenInEditor) => "⌘E",
             _ => "",
@@ -144,7 +213,11 @@ impl Command {
             Command::CollapseAllFolders => review.set_all_dirs_collapsed(true, cx),
             Command::ExpandAllFolders => review.set_all_dirs_collapsed(false, cx),
             Command::Search => window.dispatch_action(Box::new(FocusSearch), cx),
+            Command::FindInFile => window.dispatch_action(Box::new(FindInFile), cx),
+            Command::FilterFiles => review.set_search_mode(crate::file_filter::SearchMode::Files, window, cx),
             Command::GoToFile => window.dispatch_action(Box::new(GoToFile), cx),
+            Command::CopyPath => review.copy_path(true, cx),
+            Command::CopyRelativePath => review.copy_path(false, cx),
             Command::CompareOptions => review.toggle_compare(cx),
             Command::Fetch => review.fetch(cx),
             Command::Swap => review.swap(cx),
@@ -155,6 +228,8 @@ impl Command {
                     WindowCommand::NewTab => Box::new(NewTab),
                     WindowCommand::CloseTab => Box::new(CloseTab),
                     WindowCommand::ToggleSidebar => Box::new(ToggleSidebar),
+                    WindowCommand::ToggleSidePanel => Box::new(ToggleSidePanel),
+                    WindowCommand::Settings => Box::new(OpenSettings),
                     WindowCommand::AddRepository => Box::new(AddRepository),
                     WindowCommand::OpenInEditor => Box::new(OpenInEditor),
                     WindowCommand::LayoutOneFile => Box::new(LayoutOneFile),
@@ -169,29 +244,38 @@ impl Command {
 }
 
 pub enum PaletteEvent {
+    /// A changed file.
     File(usize),
-    /// ⌘↵ on a file: open it in the editor.
-    OpenInEditor(usize),
+    /// Another file of the version.
+    Other(String),
+    /// ⌘↵: open it in the editor.
+    OpenInEditor(String),
     Command(Command),
     Dismissed,
 }
 
+/// `hits`: char indices of the matched query characters.
 enum Item {
-    /// `hits`: char indices of the matched query characters in the path.
+    Heading(String),
     File { entry: usize, hits: Vec<usize> },
+    Other { path: usize, hits: Vec<usize> },
     Command { cmd: Command, hits: Vec<usize> },
 }
 
 pub struct Palette {
     pub input: Entity<InputState>,
-    files: Vec<FileEntry>,
+    source: Source,
+    /// Status of each changed file, by path.
+    status: HashMap<String, FileStatus>,
+    /// The version's other files, once read; asked for when first needed.
+    others: Vec<String>,
+    others_asked: bool,
     items: Vec<Item>,
-    /// Files matched (may exceed the items shown).
-    matched: usize,
-    commands: bool,
+    mode: Mode,
     selected: usize,
     done: bool,
     scroll: ScrollHandle,
+    wheel_input: crate::smooth::Smooth,
     _sub: Subscription,
 }
 
@@ -209,18 +293,18 @@ impl Palette {
             .collect()
     }
 
-    pub fn new(files: Vec<FileEntry>, commands: bool, window: &mut Window, cx: &mut Context<Self>) -> Palette {
+    pub fn new(source: Source, mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Palette {
         let input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder("Go to changed file…");
-            if commands {
-                s.set_value(">", window, cx);
+            let mut s = InputState::new(window, cx).placeholder("Go to file…");
+            if mode != Mode::Files {
+                s.set_value(mode.prefix(), window, cx);
             }
             s
         });
         let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, _, cx| match ev {
             InputEvent::Change => {
                 let q = input.read(cx).value().to_string();
-                this.refilter(&q);
+                this.refilter(&q, cx);
                 cx.notify();
             }
             InputEvent::PressEnter { secondary, .. } => this.confirm(*secondary, cx),
@@ -228,57 +312,92 @@ impl Palette {
         });
         let mut p = Palette {
             input,
-            files,
+            status: source.changed.iter().map(|f| (f.path.clone(), f.status)).collect(),
+            source,
+            others: Vec::new(),
+            others_asked: false,
             items: Vec::new(),
-            matched: 0,
-            commands,
+            mode,
             selected: 0,
             done: false,
             scroll: ScrollHandle::new(),
+            wheel_input: Default::default(),
             _sub: sub,
         };
-        p.refilter(if commands { ">" } else { "" });
+        p.refilter(mode.prefix(), cx);
         p
     }
 
-    pub fn refilter(&mut self, query: &str) {
-        self.selected = 0;
+    /// Lists what matches `text`, from the top.
+    pub fn refilter(&mut self, text: &str, cx: &mut Context<Self>) {
         self.scroll.set_offset(point(px(0.), px(0.)));
-        if let Some(rest) = query.strip_prefix('>') {
-            self.commands = true;
-            let q: Vec<char> = rest.trim().to_lowercase().chars().collect();
-            let mut scored: Vec<(f32, Item)> = Command::ALL
-                .iter()
-                .filter_map(|&cmd| {
-                    let label: Vec<char> = cmd.label().chars().collect();
-                    let (score, hits) = if q.is_empty() { (0., Vec::new()) } else { fuzzy_from(&q, &label, 0)? };
-                    Some((score, Item::Command { cmd, hits }))
-                })
-                .collect();
-            scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-            self.matched = scored.len();
-            self.items = scored.into_iter().map(|(_, i)| i).collect();
+        self.fill(text);
+        self.selected = 0;
+        self.settle_selection(1);
+        self.load(cx);
+    }
+
+    /// Lists the version's files, the first time they are looked through.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let Some(rev) = self.source.rev.clone() else { return };
+        if self.mode != Mode::Files || std::mem::replace(&mut self.others_asked, true) {
             return;
         }
-        self.commands = false;
-        let q: Vec<char> = query.trim().to_lowercase().chars().collect();
-        if q.is_empty() {
-            self.matched = self.files.len();
-            self.items = (0..self.files.len().min(MAX_FILE_RESULTS)).map(|entry| Item::File { entry, hits: Vec::new() }).collect();
-            return;
-        }
-        let mut scored: Vec<(f32, usize, Vec<usize>)> = self
-            .files
-            .iter()
-            .enumerate()
-            .filter_map(|(i, f)| {
-                let path: Vec<char> = f.path.chars().collect();
-                fuzzy_path(&q, &path).map(|(s, hits)| (s, i, hits))
+        let repo = self.source.repo.clone();
+        cx.spawn(async move |this, cx| {
+            let listed = cx.background_executor().spawn(async move { repo.list_files(rev.as_deref()) }).await;
+            this.update(cx, |this, cx| {
+                this.others = listed.unwrap_or_default().into_iter().filter(|p| !this.status.contains_key(p)).collect();
+                this.loaded(cx);
             })
-            .collect();
-        scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        self.matched = scored.len();
-        self.items = scored.into_iter().take(MAX_FILE_RESULTS).map(|(_, entry, hits)| Item::File { entry, hits }).collect();
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Lists again, with what was read since; the selection stays.
+    fn loaded(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        self.fill(&text);
+        self.selected = self.selected.min(self.items.len().saturating_sub(1));
+        self.settle_selection(1);
+        cx.notify();
+    }
+
+    fn fill(&mut self, text: &str) {
+        let (mode, query) = Mode::of(text);
+        let q: Vec<char> = query.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+        self.mode = mode;
+        self.items = match mode {
+            Mode::Commands => self.commands(&q),
+            Mode::Files => self.files(&q),
+        };
+    }
+
+    fn commands(&self, q: &[char]) -> Vec<Item> {
+        let all = Command::ALL.iter().copied().filter(|c| self.source.comparison || !c.needs_comparison());
+        let found = matching(all, q, |cmd, buf| {
+            buf.extend(cmd.label().chars());
+            fuzzy_from(q, buf, 0)
+        });
+        section("COMMANDS".into(), found.into_iter().map(|(cmd, hits)| Item::Command { cmd, hits }))
+    }
+
+    fn files(&self, q: &[char]) -> Vec<Item> {
+        let path_score = |path: &str, buf: &mut Vec<char>| {
+            if !has_letters(path, q) {
+                return None;
+            }
+            buf.extend(path.chars());
+            fuzzy_path(q, buf)
+        };
+        let changed = matching(0..self.source.changed.len(), q, |&i, buf| path_score(&self.source.changed[i].path, buf));
+        let others = matching(0..self.others.len(), q, |&i, buf| path_score(&self.others[i], buf));
+        let title = |what: &str, n: usize| heading(what, n, q.is_empty());
+        let mut items = section(title("CHANGED FILES", changed.len()), changed.into_iter().map(|(entry, hits)| Item::File { entry, hits }));
+        let what = if self.source.comparison { "OTHER FILES" } else { "FILES" };
+        items.extend(section(title(what, others.len()), others.into_iter().map(|(path, hits)| Item::Other { path, hits })));
+        items
     }
 
     fn confirm(&mut self, secondary: bool, cx: &mut Context<Self>) {
@@ -286,10 +405,14 @@ impl Palette {
             return;
         }
         let ev = match self.items.get(self.selected) {
-            Some(Item::File { entry, .. }) if secondary => PaletteEvent::OpenInEditor(self.files[*entry].file),
-            Some(Item::File { entry, .. }) => PaletteEvent::File(self.files[*entry].file),
+            Some(Item::File { entry, .. }) => match &self.source.changed[*entry] {
+                f if secondary => PaletteEvent::OpenInEditor(f.path.clone()),
+                f => PaletteEvent::File(f.file),
+            },
+            Some(Item::Other { path, .. }) if secondary => PaletteEvent::OpenInEditor(self.others[*path].clone()),
+            Some(Item::Other { path, .. }) => PaletteEvent::Other(self.others[*path].clone()),
             Some(Item::Command { cmd, .. }) => PaletteEvent::Command(*cmd),
-            None => return,
+            Some(Item::Heading(_)) | None => return,
         };
         self.done = true;
         cx.emit(ev);
@@ -307,34 +430,63 @@ impl Palette {
         }
     }
 
+    /// Moves the selection on past a heading.
+    fn settle_selection(&mut self, delta: isize) {
+        let n = self.items.len() as isize;
+        while matches!(self.items.get(self.selected), Some(Item::Heading(_))) {
+            self.selected = (self.selected as isize + delta).rem_euclid(n) as usize;
+        }
+    }
+
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let n = self.items.len();
         if n == 0 {
             return;
         }
         self.selected = (self.selected as isize + delta).rem_euclid(n as isize) as usize;
-        let top = self.selected as f32 * ROW_H;
+        self.settle_selection(delta);
+        let layout = self.layout();
+        // The heading over the first one of its kind comes into view with it.
+        let first = self.selected.checked_sub(1).filter(|&i| matches!(self.items[i], Item::Heading(_))).unwrap_or(self.selected);
+        let (top, bottom) = (layout.top(first), layout.top(self.selected) + layout.height(self.selected));
         let y = f32::from(-self.scroll.offset().y);
-        let h = f32::from(self.scroll.bounds().size.height).max(ROW_H);
+        let h = f32::from(self.scroll.bounds().size.height).max(ux(ROW_H));
         if top < y {
             self.scroll.set_offset(point(px(0.), px(-top)));
-        } else if top + ROW_H > y + h {
-            self.scroll.set_offset(point(px(0.), px(-(top + ROW_H - h))));
+        } else if bottom > y + h {
+            self.scroll.set_offset(point(px(0.), px(h - bottom)));
         }
         cx.notify();
     }
 
-    fn header(&self, query_empty: bool) -> String {
-        if self.commands {
-            "COMMANDS".into()
-        } else if query_empty {
-            format!("CHANGED FILES · {}", dv_core::doc::fmt_thousands(self.files.len() as u64))
-        } else {
-            format!("CHANGED FILES · {} {}", dv_core::doc::fmt_thousands(self.matched as u64), if self.matched == 1 { "MATCH" } else { "MATCHES" })
+    fn layout(&self) -> Layout {
+        Layout::new(self.items.iter().map(|i| if matches!(i, Item::Heading(_)) { ux(HEADING_H) } else { ux(ROW_H) }))
+    }
+
+    /// What the list says when it is empty.
+    fn nothing(&self, text: &str) -> &'static str {
+        match self.mode {
+            Mode::Commands => "No command matches",
+            Mode::Files if self.others_asked && self.others.is_empty() && text.is_empty() => "",
+            Mode::Files => "No file matches",
         }
     }
 
     fn render_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        if let Item::Heading(text) = &self.items[ix] {
+            return div()
+                .size_full()
+                .px(px(8.))
+                .pb(px(5.))
+                .flex()
+                .items_end()
+                .whitespace_nowrap()
+                .text_size(tx(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(FG_DIM))
+                .child(text.clone())
+                .into_any_element();
+        }
         let selected = ix == self.selected;
         let row = div()
             .id(eid("palette", ix))
@@ -343,51 +495,97 @@ impl Palette {
             .items_center()
             .gap(px(8.))
             .px(px(12.))
-            .rounded(px(6.))
+            .glass_row(selected)
             .whitespace_nowrap()
             .overflow_hidden()
             .cursor_pointer()
-            .when(selected, |d| d.bg(ca(SELECTION)))
-            .when(!selected, |d| d.hover(|s| s.bg(ca(0xffffff0f))))
+            .text_size(tx(13.))
+            .when(!selected, |d| d.hover(|s| s.bg(ca(HOVER))))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick(ix, cx)));
         match &self.items[ix] {
+            Item::Heading(_) => row.into_any_element(),
             Item::Command { cmd, hits } => row
-                .text_size(px(13.))
-                .child(div().flex_1().child(highlighted(cmd.label(), hits, c(FG), c(0xffffff), false)))
+                .child(div().flex_1().child(highlighted(cmd.label(), hits, c(FG), c(FUZZY_HIT), false)))
                 .when(!cmd.key().is_empty(), |d| d.child(kbd(cmd.key())))
                 .into_any_element(),
             Item::File { entry, hits } => {
-                let f = &self.files[*entry];
-                let cut = f.path.rfind('/').map_or(0, |i| i + 1);
-                let cut_chars = f.path[..cut].chars().count();
-                let name_hits: Vec<usize> = hits.iter().filter(|&&h| h >= cut_chars).map(|h| h - cut_chars).collect();
-                let dir_hits: Vec<usize> = hits.iter().copied().filter(|&h| h < cut_chars).collect();
-                let dir = f.path[..cut].trim_end_matches('/');
-                row.text_size(px(13.))
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .flex_none()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(c(status_color(f.status)))
-                            .child(f.status.letter().to_string()),
-                    )
-                    .child(div().flex_none().child(highlighted(&f.path[cut..], &name_hits, c(FG), c(0xffffff), true)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_size(px(11.5))
-                            .child(highlighted(dir, &dir_hits, c(FG_DIM), c(FG), true)),
-                    )
-                    .child(counts(f.additions as u64, f.deletions as u64, 11.))
-                    .into_any_element()
+                let f = &self.source.changed[*entry];
+                row.child(file_row(Some(f.status), &f.path, hits)).child(counts(f.additions as u64, f.deletions as u64, 11.)).into_any_element()
             }
+            Item::Other { path, hits } => row.child(file_row(None, &self.others[*path], hits)).into_any_element(),
         }
     }
+}
+
+/// A file's status when it changed, its name, and the directory it is in.
+fn file_row(status: Option<FileStatus>, path: &str, hits: &[usize]) -> impl IntoElement {
+    let cut = path.rfind('/').map_or(0, |i| i + 1);
+    let cut_chars = path[..cut].chars().count();
+    let name_hits: Vec<usize> = hits.iter().filter(|&&h| h >= cut_chars).map(|h| h - cut_chars).collect();
+    let dir_hits: Vec<usize> = hits.iter().copied().filter(|&h| h < cut_chars).collect();
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(div().w(px(12.)).flex_none().when_some(status, |d, s| d.child(crate::file_mark::letter(s))))
+        .child(div().flex_none().child(highlighted(&path[cut..], &name_hits, c(FG), c(FUZZY_HIT), true)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_size(tx(11.5))
+                .child(highlighted(path[..cut].trim_end_matches('/'), &dir_hits, c(FG_DIM), c(FG), true)),
+        )
+}
+
+/// "CHANGED FILES · 12", or "· 3 MATCHES".
+fn heading(what: &str, n: usize, all: bool) -> String {
+    let matches = match n {
+        _ if all => "",
+        1 => " MATCH",
+        _ => " MATCHES",
+    };
+    format!("{what} · {}{matches}", fmt_thousands(n as u64))
+}
+
+/// `items` under a heading; nothing when there are none.
+fn section(heading: String, items: impl Iterator<Item = Item>) -> Vec<Item> {
+    let mut out = vec![Item::Heading(heading)];
+    out.extend(items.take(MAX_RESULTS));
+    if out.len() == 1 { Vec::new() } else { out }
+}
+
+/// Those of `all` that `score` (given a buffer to use) lets through, best first; all of them,
+/// in order, for an empty query.
+fn matching<T>(
+    all: impl Iterator<Item = T>,
+    q: &[char],
+    mut score: impl FnMut(&T, &mut Vec<char>) -> Option<(f32, Vec<usize>)>,
+) -> Vec<(T, Vec<usize>)> {
+    if q.is_empty() {
+        return all.map(|t| (t, Vec::new())).collect();
+    }
+    let mut buf = Vec::new();
+    let mut found: Vec<(f32, T, Vec<usize>)> = all
+        .filter_map(|t| {
+            buf.clear();
+            score(&t, &mut buf).map(|(s, hits)| (s, t, hits))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    found.into_iter().map(|(_, t, hits)| (t, hits)).collect()
+}
+
+/// Whether `text` has the letters of `q` in order: most names don't, and this is cheap.
+fn has_letters(text: &str, q: &[char]) -> bool {
+    if !text.is_ascii() {
+        return true;
+    }
+    let mut bytes = text.bytes();
+    q.iter().all(|&c| bytes.any(|b| b.to_ascii_lowercase() as char == c))
 }
 
 /// Text with the chars at `hits` emphasized.
@@ -397,23 +595,31 @@ pub(crate) fn highlighted(text: &str, hits: &[usize], fg: Hsla, hit_fg: Hsla, bo
     if bold {
         strong.weight = FontWeight::BOLD;
     }
-    let mut runs: Vec<TextRun> = Vec::new();
+    let runs = hit_runs(text, hits)
+        .into_iter()
+        .map(|(len, hit)| TextRun {
+            len,
+            font: if hit { strong.clone() } else { base.clone() },
+            color: if hit { hit_fg } else { fg },
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        })
+        .collect();
+    StyledText::new(SharedString::from(text.to_owned())).with_runs(runs)
+}
+
+/// `text` as runs of hit and other chars: (bytes, hit).
+fn hit_runs(text: &str, hits: &[usize]) -> Vec<(usize, bool)> {
+    let mut runs: Vec<(usize, bool)> = Vec::new();
     for (ci, ch) in text.chars().enumerate() {
         let hit = hits.contains(&ci);
-        let len = ch.len_utf8();
         match runs.last_mut() {
-            Some(r) if (r.color == hit_fg) == hit => r.len += len,
-            _ => runs.push(TextRun {
-                len,
-                font: if hit { strong.clone() } else { base.clone() },
-                color: if hit { hit_fg } else { fg },
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }),
+            Some((len, h)) if *h == hit => *len += ch.len_utf8(),
+            _ => runs.push((ch.len_utf8(), hit)),
         }
     }
-    StyledText::new(SharedString::from(text.to_owned())).with_runs(runs)
+    runs
 }
 
 /// Greedy fuzzy match of lowercase `q` in `s` from `start`; scores consecutive runs and
@@ -455,18 +661,18 @@ fn fuzzy_path(q: &[char], path: &[char]) -> Option<(f32, Vec<usize>)> {
 }
 
 impl Render for Palette {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = Layout::new(std::iter::repeat_n(ROW_H, self.items.len()));
-        let y = f32::from(-self.scroll.offset().y).max(0.);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::smooth::apply(&mut self.wheel_input, &self.scroll, window);
+        let layout = self.layout();
+        let y = crate::vlist::scroll_top(f32::from(self.scroll.offset().y), layout.total(), f32::from(self.scroll.bounds().size.height));
         let h = f32::from(self.scroll.bounds().size.height).max(400.);
         let rows: Vec<AnyElement> = layout
             .visible(y, h, 4)
-            .map(|ix| div().absolute().top(px(layout.top(ix))).left_0().right_0().h(px(ROW_H)).child(self.render_item(ix, cx)).into_any_element())
+            .map(|ix| div().absolute().top(px(layout.top(ix))).left_0().right_0().h(px(layout.height(ix))).child(self.render_item(ix, cx)).into_any_element())
             .collect();
-        let empty = self.items.is_empty();
-        let header = self.header(self.input.read(cx).value().trim().is_empty());
+        let nothing = self.items.is_empty().then(|| self.nothing(&self.input.read(cx).value()));
         let hint = |k: &'static str, label: &'static str| div().flex().items_center().gap(px(5.)).child(kbd(k)).child(label);
-        let panel = div()
+        let panel = glass::popover(div()
             .id("palette")
             .occlude()
             .mt(px(24.))
@@ -474,11 +680,6 @@ impl Render for Palette {
             .h(px(440.))
             .flex()
             .flex_col()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(c(CHIP_BORDER))
-            .bg(c(TITLE_BG))
-            .shadow_lg()
             .overflow_hidden()
             .key_context(PALETTE)
             .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_selection(-1, cx)))
@@ -495,40 +696,39 @@ impl Render for Palette {
                     .gap(px(10.))
                     .px(px(14.))
                     .border_b_1()
-                    .border_color(c(BORDER))
+                    .border_color(ca(HAIRLINE))
                     .child(Icon::new(IconName::Search).size(px(16.)).text_color(c(FG_DIM)))
-                    .child(div().flex_1().child(Input::new(&self.input).appearance(false).text_size(px(14.))))
+                    .child(div().flex_1().child(Input::new(&self.input).appearance(false).text_size(tx(14.))))
                     .child(kbd("esc")),
             )
             .child(
                 div()
-                    .px(px(14.))
-                    .pt(px(10.))
-                    .pb(px(4.))
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(FG_DIM))
-                    .child(header),
-            )
-            .child(
-                div()
-                    .id("palette-list")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .px(px(6.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(div().relative().w_full().h(px(layout.total())).children(rows))
-                    .when(empty, |d| {
-                        d.child(
-                            div()
-                                .p(px(10.))
-                                .text_size(px(12.5))
-                                .text_color(c(FG_FAINT))
-                                .child(if self.commands { "No commands." } else { "No changed file matches." }),
-                        )
-                    })
-                    .vertical_scrollbar(&self.scroll),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("palette-list")
+                            .flex_1()
+                            .min_h_0()
+                            .px(px(6.))
+                            .pt(px(4.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(crate::smooth::content(div(), cx, |v| Some(&mut v.wheel_input)).relative().w_full().h(px(layout.total())).children(rows))
+                            .when_some(nothing, |d, text| {
+                                d.child(
+                                    div()
+                                        .p(px(10.))
+                                        .text_size(tx(12.5))
+                                        .text_color(c(FG_FAINT))
+                                        .child(text),
+                                )
+                            })
+                    )
+                    .child(crate::ui::scrollbar("palette-scrollbar", &self.scroll)),
             )
             .child(
                 div()
@@ -539,13 +739,13 @@ impl Render for Palette {
                     .gap(px(14.))
                     .px(px(14.))
                     .border_t_1()
-                    .border_color(c(BORDER))
-                    .text_size(px(11.5))
+                    .border_color(ca(HAIRLINE))
+                    .text_size(tx(11.5))
                     .text_color(c(FG_DIM))
-                    .child(hint("↵", if self.commands { "Run" } else { "Open" }))
+                    .child(hint("↵", if self.mode == Mode::Commands { "Run" } else { "Open" }))
                     .child(hint("↑↓", "Move"))
-                    .when(!self.commands, |d| d.child(hint(">", "Commands"))),
-            );
+                    .when(self.mode != Mode::Commands, |d| d.child(hint(">", "Commands"))),
+            ));
         div()
             .absolute()
             .inset_0()
@@ -557,7 +757,7 @@ impl Render for Palette {
                     .id("palette-backdrop")
                     .absolute()
                     .inset_0()
-                    .bg(ca(0x00000033))
+                    .bg(ca(SCRIM_SOFT))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss(cx))),
             )
             .child(panel)
@@ -568,8 +768,28 @@ impl Render for Palette {
 mod tests {
     use super::*;
 
+    #[test]
+    fn hit_runs_split_on_hits_not_colours() {
+        assert_eq!(hit_runs("abcd", &[1, 2]), vec![(1, false), (2, true), (1, false)]);
+        assert_eq!(hit_runs("éx", &[0]), vec![(2, true), (1, false)]);
+        assert_eq!(hit_runs("", &[]), vec![]);
+    }
+
     fn chars(s: &str) -> Vec<char> {
         s.chars().collect()
+    }
+
+    #[test]
+    fn letters_are_looked_for_in_order_whatever_their_case() {
+        assert!(has_letters("orderTotal", &chars("otl")));
+        assert!(!has_letters("orderTotal", &chars("lt")));
+        assert!(has_letters("Größe", &chars("ö")));
+    }
+
+    #[test]
+    fn the_prefix_picks_the_mode() {
+        assert_eq!(Mode::of(">fetch"), (Mode::Commands, "fetch"));
+        assert_eq!(Mode::of(" a.ts"), (Mode::Files, "a.ts"));
     }
 
     #[test]

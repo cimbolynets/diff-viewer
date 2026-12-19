@@ -222,19 +222,19 @@ fn revealed_lines_are_highlighted_but_not_searched() {
     let before = search(&d, "const", SearchOptions::default()).unwrap().matches.len();
     assert_eq!(d.reveal_context(0, 1, &text, None), 5);
     assert_eq!(d.reveal_context(0, 2, &text, None), 13);
-    assert_eq!(d.highlights.index.len(), d.diff.lines.len() + 1);
+    assert_eq!(d.highlights.len(), d.diff.lines.len());
     assert_eq!(d.emphasis.len(), d.diff.lines.len());
+    assert!(d.highlight_pending());
+    assert!(d.highlights.line(13).is_empty(), "highlighted when asked");
+    d.highlight_all();
+    assert!(!d.highlight_pending());
     for li in 13..d.diff.lines.len() {
         assert_eq!(d.highlights.line(li).first().map(|s| s.style), Some(Style::Keyword), "line {li}");
         assert_eq!(d.emphasis[li], worddiff::NONE);
     }
-    // Search covers the patch only, and revealed lines continue from the next patch line.
+    // Search covers the patch only.
     assert_eq!(search(&d, "const", SearchOptions::default()).unwrap().matches.len(), before);
     assert!(search(&d, "v9 ", SearchOptions::default()).unwrap().matches.is_empty());
-    let f = &d.diff.files[0];
-    assert_eq!(d.search_anchor(13), f.hunks[1].lines.start);
-    assert_eq!(d.search_anchor(20), f.line_range().end);
-    assert_eq!(d.search_anchor(3), 3);
 }
 
 /// a.ts (lines 0-2), three binary files, z.ts (lines 3-4).
@@ -271,4 +271,16 @@ fn added_and_deleted_files_have_no_gaps() {
             assert_eq!(d.reveal_context(file, gap, "a\nb\nc\nd\ne\n", None), 0);
         }
     }
+}
+
+#[test]
+fn a_whole_file_is_one_run_of_unchanged_lines() {
+    let mut d = DiffDocument::of_file("src/generated/Cargo.lock", "a = 1\r\n\nlast");
+    assert_eq!(kinds(&d), [(RowKind::FileHeader, 0), (RowKind::HunkHeader, 0), (RowKind::Line, 0), (RowKind::Line, 1), (RowKind::Line, 2)], "lines, not a card");
+    assert_eq!(numbers(&d), (vec![1, 2, 3], vec![1, 2, 3]));
+    assert_eq!((d.display_text(0), d.display_text(1), d.display_text(2)), ("a = 1", "", "last"));
+    d.set_layout(Layout::Split);
+    assert!(!d.split_file(0), "one column in split view too");
+    let d = DiffDocument::of_file("empty.rs", "");
+    assert_eq!((d.diff.lines.len(), d.line_count()), (0, 0));
 }

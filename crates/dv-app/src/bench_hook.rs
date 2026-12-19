@@ -1,5 +1,5 @@
-//! `--features bench`: lets `bench-run` drive the app through the same scripted scenario
-//! as the UI prototypes (scroll, fling, jumps, search) and record frame timings.
+//! `--features bench`: lets `bench-run` drive the app through a scripted scenario (scroll,
+//! fling, jumps, search) and record frame timings.
 
 use dv_bench::{Bench, FrameState};
 use dv_core::doc::LoadTimings;

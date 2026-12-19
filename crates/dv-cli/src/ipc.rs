@@ -35,17 +35,27 @@ const MAX_LINE: u64 = 1 << 20;
 /// How long the server waits for a connected client's request line.
 const SERVER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// `$DV_SOCKET`, else `~/Library/Application Support/Diff Viewer/dv.sock`.
+/// The app's state directory when not the usual one (the app keeps its socket there too).
+pub const STATE_DIR_ENV: &str = "DV_STATE_DIR";
+
+/// `$DV_SOCKET`, else `dv.sock` in the app's state directory: `$DV_STATE_DIR`, or
+/// `~/Library/Application Support/Diff Viewer`. The app listens where this says.
 pub fn socket_path() -> PathBuf {
-    socket_path_from(std::env::var_os(SOCKET_ENV).map(PathBuf::from), std::env::home_dir())
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    socket_path_from(var(SOCKET_ENV), var(STATE_DIR_ENV), std::env::home_dir())
 }
 
-/// [`socket_path`] for the given `$DV_SOCKET` and home directory (empty values count as unset).
-pub fn socket_path_from(dv_socket: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
-    if let Some(p) = dv_socket.filter(|p| !p.as_os_str().is_empty()) {
+/// [`socket_path`] for the given `$DV_SOCKET`, `$DV_STATE_DIR` and home directory (empty
+/// values count as unset).
+pub fn socket_path_from(dv_socket: Option<PathBuf>, state_dir: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    let set = |p: &PathBuf| !p.as_os_str().is_empty();
+    if let Some(p) = dv_socket.filter(set) {
         return p;
     }
-    home.filter(|h| !h.as_os_str().is_empty())
+    if let Some(d) = state_dir.filter(set) {
+        return d.join("dv.sock");
+    }
+    home.filter(set)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join("Library/Application Support/Diff Viewer/dv.sock")
 }

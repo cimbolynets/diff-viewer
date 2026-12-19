@@ -9,7 +9,8 @@
 //! Steps: `wait:<ms>`, `query:<text>`, `palette:<text>` (type into the open palette),
 //! `action:<name>`, `scroll:<px>`, `wip` (toggle the working tree), `loc:base|target`
 //! (toggle local/remote), `mode:mb|direct`, `switch:<text>` (type into the ⌘K switcher),
-//! `log:<label>` (print the ms since the previous `log`), `layout:file|scroll`, `panel:files|commits`, `commit:all|wip|<n>` (1-based, oldest
+//! `log:<label>` (print the ms since the previous `log`), `layout:file|scroll`, `come-back` (as
+//! when the app is activated again), `panel:files|commits`, `commit:all|wip|<n>` (1-based, oldest
 //! first), `file:<path>[:<line>]`, `expand:<gap>|end[:all]` (more context in the current
 //! file), `shot:<path.png>`, `quit`. Steps act on the active tab. The script starts once it
 //! has loaded; steps that change the comparison or the commit wait for the new diff.
@@ -17,7 +18,7 @@
 use crate::actions::*;
 use crate::review::{LoadState, Review};
 use crate::workspace::Workspace;
-use gpui::{Action, App, Entity, Window};
+use gpui::{Action, App, Entity, Focusable, Window};
 use std::time::Duration;
 
 fn action(name: &str) -> Option<Box<dyn Action>> {
@@ -63,9 +64,9 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
     })
 }
 
-/// Whether the active tab is still loading (no tab: not loading).
+/// Whether the active tab is still loading (no tab: not loading), or the background.
 fn loading(ws: &Entity<Workspace>, cx: &App) -> bool {
-    ws.read(cx).active_review().is_some_and(|r| {
+    crate::backdrop::drawing(cx) || ws.read(cx).active_review().is_some_and(|r| {
         let r = r.read(cx);
         r.started()
             && (matches!(r.state, LoadState::Loading)
@@ -73,6 +74,24 @@ fn loading(ws: &Entity<Workspace>, cx: &App) -> bool {
                 || r.selection != r.shown
                 || (r.searching_all_commits() && r.all_hits.is_none()))
     })
+}
+
+/// Keeps a scripted run's window out of the user's way: transparent, click-through, behind
+/// every other window and out of window cycling. It still renders (screenshots come from
+/// `render_to_image`, not the screen).
+pub fn hide_window(window: &Window) {
+    use objc2_app_kit::{NSView, NSWindowCollectionBehavior};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    // SAFETY: GPUI's AppKit handle points at the window's live NSView, used on the main thread.
+    let view: &NSView = unsafe { h.ns_view.cast::<NSView>().as_ref() };
+    let Some(w) = view.window() else { return };
+    w.setAlphaValue(0.);
+    w.setHasShadow(false);
+    w.setIgnoresMouseEvents(true);
+    w.setCollectionBehavior(NSWindowCollectionBehavior::Transient | NSWindowCollectionBehavior::IgnoresCycle);
+    w.orderBack(None);
 }
 
 pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
@@ -93,6 +112,10 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                     // Time since the previous `log` step (the steps between, and their loads).
                     eprintln!("dv script: {arg} {} ms", last.elapsed().as_millis());
                     last = std::time::Instant::now();
+                    continue;
+                }
+                if cmd == "fling" {
+                    fling(arg, cx).await;
                     continue;
                 }
                 let arg = arg.to_owned();
@@ -120,13 +143,15 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                                 input.update(cx, |s, cx| s.set_value(arg.as_str(), window, cx));
                                 // `set_value` doesn't emit the change event typing does.
                                 p.update(cx, |p, cx| {
-                                    p.refilter(&arg);
+                                    p.refilter(&arg, cx);
                                     cx.notify();
                                 });
                             }
                         }),
                         "action" => window.dispatch_action(action(&arg).ok_or(format!("unknown action {arg}"))?, cx),
                         "layout" => ws.update(cx, |w, cx| w.set_one_file(arg == "file", cx)),
+                        // What coming back to the app does (a scripted window never activates).
+                        "come-back" => ws.update(cx, |w, cx| w.refresh_tabs(cx)),
                         "wip" => review()?.update(cx, |r, cx| r.toggle_wip(cx)),
                         // file:<path>[:<new-side line>]
                         "file" => review()?.update(cx, |r, cx| {
@@ -169,12 +194,117 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                             window.refresh();
                         }
                         "quit" => cx.quit(),
+                        // Real input, as the platform delivers it (window coordinates).
+                        "click" | "click2" | "click3" | "rclick" | "hover" | "drag" | "down" | "move" | "up" | "wheel" | "wheel-lines" | "key" => {
+                            input(cmd, &arg, window, cx)?
+                        }
+                        "clipboard" => {
+                            let text = crate::menus::SCRIPT_CLIPBOARD.lock().unwrap().clone();
+                            eprintln!("dv script: clipboard {text:?}");
+                        }
+                        "filter" => review()?.update(cx, |r, cx| r.set_filter_for_script(&arg, window, cx)),
+                        // `setting:word_wrap=true`: any field of settings.json, as JSON.
+                        "setting" => {
+                            let (k, v) = arg.split_once('=').ok_or("setting needs key=value")?;
+                            let mut j = serde_json::to_value(crate::settings::settings(cx)).map_err(|e| e.to_string())?;
+                            j[k] = serde_json::from_str(v).unwrap_or_else(|_| serde_json::Value::String(v.to_owned()));
+                            let next: crate::persist::Settings = serde_json::from_value(j).map_err(|e| e.to_string())?;
+                            crate::settings::update(cx, |s| *s = next);
+                        }
+                        "settings" => ws.update(cx, |w, cx| w.open_settings(window, cx)),
+                        // `resize:1920,972`
+                        "resize" => {
+                            let (w, h) = arg.split_once(',').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).ok_or("resize needs w,h")?;
+                            window.resize(gpui::size(gpui::px(w), gpui::px(h)));
+                        }
+                        "find" => review()?.update(cx, |r, cx| r.set_find_text(&arg, window, cx)),
+                        "pick" => review()?.update(cx, |r, cx| r.set_picker_text(&arg, window, cx)),
+                        // A key, then the diff's scroll position every ~16 ms (see below).
+                        "trace-key" => input("key", &arg, window, cx)?,
+                        // `type:<text>`: each character as typed, the way the keyboard does it
+                        // (key bindings first, then the focused field).
+                        "type" => {
+                            for ch in arg.chars() {
+                                let name = match ch {
+                                    ' ' => "space".to_owned(),
+                                    c if c.is_ascii_uppercase() => format!("shift-{}", c.to_ascii_lowercase()),
+                                    c => c.to_string(),
+                                };
+                                let k = gpui::Keystroke::parse_with_os(&name, gpui::OperatingSystem::Mac).map_err(|e| format!("{e:?}"))?;
+                                window.dispatch_keystroke(k, cx);
+                            }
+                        }
+                        "dump" => {
+                            let b = window.bounds();
+                            eprintln!(
+                                "dv script: window at {:.0},{:.0} {:.0}×{:.0} active={} light={} system={:?}",
+                                f32::from(b.origin.x),
+                                f32::from(b.origin.y),
+                                f32::from(b.size.width),
+                                f32::from(b.size.height),
+                                window.is_window_active(),
+                                crate::theme::is_light(),
+                                cx.window_appearance(),
+                            );
+                            let r = review()?;
+                            let r = r.read(cx);
+                            let focus = if r.diff_focus.is_focused(window) {
+                                "diff"
+                            } else if r.search_input.read(cx).focus_handle(cx).is_focused(window) {
+                                "search"
+                            } else if window.focused(cx).is_some() {
+                                "other"
+                            } else {
+                                "none"
+                            };
+                            let w = ws.read(cx);
+                            eprintln!(
+                                "dv script: dump sel={:?} xs={:?} spec={:?} picker={:?} find={:?} focus={focus} query={:?} diff_y={:.0} side_y={:.0} tabs={:?} active={} panels={:?} mode={:?} filter={:?} shown={} matches={} x={:.0} total_h={:.0} area_w={:.0} wrap={:?} hl={:?} cur_top={:?}",
+                                r.selection_text().map(|t| t.chars().take(80).collect::<String>()),
+                                {
+                                    let mut xs: Vec<(usize, i64)> = r.scroll_x.iter().map(|(&f, &x)| (f, x.round() as i64)).collect();
+                                    xs.sort_unstable();
+                                    xs
+                                },
+                                r.spec().map(|s| format!("{}{}{:?}", s.base, if s.merge_base { "..." } else { ".." }, s.target)),
+                                r.ref_picker.as_ref().map(|p| (p.side, p.items.len(), p.selected, p.error.clone())),
+                                r.find.as_ref().map(|f| (f.file, f.query.clone(), f.current, f.result.matches.len())),
+                                r.query,
+                                r.scroll_y(),
+                                f32::from(-r.side_scroll.offset().y),
+                                w.tab_labels(cx),
+                                w.active,
+                                crate::ui::panels(cx),
+                                r.search_mode,
+                                r.filter_text,
+                                r.doc.as_ref().map_or(0, |d| d.order.len()),
+                                r.search.matches.len(),
+                                r.current_file().map_or(0., |f| r.file_x(f)),
+                                r.layout.total(),
+                                r.area_w,
+                                r.current_file().and_then(|f| r.file_wrap_cols(f)),
+                                // Still highlighting, and the current file's spans.
+                                r.doc.as_ref().map(|d| (
+                                    d.highlight_pending(),
+                                    r.current_file().and_then(|f| d.diff.files.get(f)).map_or(0, |f| f.line_range().map(|l| d.highlights.line(l as usize).len()).sum::<usize>()),
+                                )),
+                                r.current_file().and_then(|f| r.doc.as_ref().map(|d| (f, r.layout.top(d.file_rows[f] as usize)))),
+                            );
+                        }
                         other => return Err(format!("unknown step {other}")),
                     }
                     Ok(())
                 });
                 if let Ok(Err(e)) = result {
                     eprintln!("dv script: {e}");
+                }
+                if cmd == "trace-key" {
+                    let mut ys = Vec::new();
+                    for _ in 0..16 {
+                        timer(16, cx).await;
+                        ys.push(cx.update(|_, cx| ws.read(cx).active_review().map_or(0., |r| r.read(cx).scroll_y())).unwrap_or(0.));
+                    }
+                    eprintln!("dv script: trace {:?}", ys.iter().map(|y| y.round() as i64).collect::<Vec<_>>());
                 }
                 let ms = if cmd == "wait" { step[5..].parse().unwrap_or(0) } else { 250 };
                 timer(ms, cx).await;
@@ -197,4 +327,134 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
             }
         })
         .detach();
+}
+
+/// `fling:x,y,speed,ms,hz[,lines]`: a scroll gesture at (x, y) as a trackpad sends it: an
+/// event every 1/hz s for `ms`, at `speed` px/s held for the first third, then easing off
+/// like momentum. With `lines`, the deltas are mouse-wheel lines (of 40 px) instead.
+async fn fling(arg: &str, cx: &mut gpui::AsyncWindowContext) {
+    use gpui::{PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, point, px};
+    let n: Vec<f32> = arg.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    let [x, y, speed, ms, hz] = n[..5] else {
+        eprintln!("dv script: fling needs x,y,speed,ms,hz");
+        return;
+    };
+    let lines = arg.ends_with("lines");
+    let _ = cx.update(|window, cx| {
+        let pointer = gpui::MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Default::default() };
+        window.dispatch_event(PlatformInput::MouseMove(pointer), cx);
+    });
+    let start = std::time::Instant::now();
+    let dt = 1. / hz;
+    let mut v = speed;
+    let mut k = 0u32;
+    loop {
+        let t = k as f32 * dt;
+        if t * 1000. > ms {
+            break;
+        }
+        if t * 1000. > ms / 3. {
+            v *= 0.5f32.powf(dt / 0.12);
+        }
+        let d = v * dt;
+        let delta = if lines { ScrollDelta::Lines(point(0., -d / 40.)) } else { ScrollDelta::Pixels(point(px(0.), px(-d))) };
+        let phase = if k == 0 { TouchPhase::Started } else { TouchPhase::Moved };
+        // Stamped when it was due, as AppKit stamps real events.
+        let due = start + std::time::Duration::from_secs_f32(t);
+        crate::smooth::SCRIPT_EVENT_TIME.set(Some(due));
+        let _ = cx.update(|window, cx| {
+            window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position: point(px(x), px(y)), delta, touch_phase: phase, ..Default::default() }), cx);
+        });
+        crate::smooth::SCRIPT_EVENT_TIME.set(None);
+        k += 1;
+        let next = start + std::time::Duration::from_secs_f32(k as f32 * dt);
+        if let Some(wait) = next.checked_duration_since(std::time::Instant::now()) {
+            cx.background_executor().timer(wait).await;
+        }
+    }
+}
+
+/// `click:x,y[,cmd|shift|alt]`, `hover:x,y`, `drag:x1,y1,x2,y2`, `wheel:x,y,dy` (pixels, like a trackpad),
+/// `wheel-lines:x,y,lines` (like a mouse wheel), `key:<keystroke>` (e.g. `j`, `cmd-b`).
+fn input(cmd: &str, arg: &str, window: &mut Window, cx: &mut App) -> Result<(), String> {
+    use gpui::{
+        Keystroke, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+        PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, point, px,
+    };
+    let nums: Vec<f32> = arg.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    let at = |i: usize| point(px(nums[i]), px(nums[i + 1]));
+    let mods = Modifiers {
+        platform: arg.contains("cmd"),
+        shift: arg.contains("shift"),
+        alt: arg.contains("alt"),
+        ..Default::default()
+    };
+    let need = |n: usize| if nums.len() < n { Err(format!("{cmd} needs {n} numbers")) } else { Ok(()) };
+    let send = |e: PlatformInput, window: &mut Window, cx: &mut App| {
+        window.dispatch_event(e, cx);
+    };
+    match cmd {
+        "hover" => {
+            need(2)?;
+            send(PlatformInput::MouseMove(MouseMoveEvent { position: at(0), pressed_button: None, modifiers: mods }), window, cx);
+        }
+        "click" | "click2" | "click3" | "rclick" => {
+            need(2)?;
+            let p = at(0);
+            let (button, n) = match cmd {
+                "click2" => (MouseButton::Left, 2),
+                "click3" => (MouseButton::Left, 3),
+                "rclick" => (MouseButton::Right, 1),
+                _ => (MouseButton::Left, 1),
+            };
+            send(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: None, modifiers: mods }), window, cx);
+            for k in 1..=n {
+                send(PlatformInput::MouseDown(MouseDownEvent { button, position: p, modifiers: mods, click_count: k, first_mouse: false }), window, cx);
+                send(PlatformInput::MouseUp(MouseUpEvent { button, position: p, modifiers: mods, click_count: k }), window, cx);
+            }
+        }
+        "drag" => {
+            need(4)?;
+            let (a, b) = (at(0), at(2));
+            send(PlatformInput::MouseMove(MouseMoveEvent { position: a, pressed_button: None, modifiers: mods }), window, cx);
+            send(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: a, modifiers: mods, click_count: 1, first_mouse: false }), window, cx);
+            for k in 1..=12 {
+                let t = k as f32 / 12.;
+                let p = point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+                send(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: Some(MouseButton::Left), modifiers: mods }), window, cx);
+            }
+            send(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: b, modifiers: mods, click_count: 1 }), window, cx);
+        }
+        // A press, a held move and a release as separate steps, so frames render between them.
+        "down" => {
+            need(2)?;
+            send(PlatformInput::MouseMove(MouseMoveEvent { position: at(0), pressed_button: None, modifiers: mods }), window, cx);
+            send(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: at(0), modifiers: mods, click_count: 1, first_mouse: false }), window, cx);
+        }
+        "move" => {
+            need(2)?;
+            send(PlatformInput::MouseMove(MouseMoveEvent { position: at(0), pressed_button: Some(MouseButton::Left), modifiers: mods }), window, cx);
+        }
+        "up" => {
+            need(2)?;
+            send(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: at(0), modifiers: mods, click_count: 1 }), window, cx);
+        }
+        "wheel" | "wheel-lines" => {
+            need(3)?;
+            let delta = if cmd == "wheel" { ScrollDelta::Pixels(point(px(0.), px(-nums[2]))) } else { ScrollDelta::Lines(point(0., -nums[2])) };
+            send(PlatformInput::MouseMove(MouseMoveEvent { position: at(0), pressed_button: None, modifiers: mods }), window, cx);
+            send(
+                PlatformInput::Scroll(ScrollEvent { position: at(0), delta, modifiers: mods, touch_phase: TouchPhase::Moved, ..Default::default() }),
+                window,
+                cx,
+            );
+        }
+        _ => {
+            let k = Keystroke::parse_with_os(arg, gpui::OperatingSystem::Mac).map_err(|e| format!("{e:?}"))?;
+            send(PlatformInput::KeyDown(KeyDownEvent { keystroke: k.clone(), is_held: false, prefer_character_input: false }), window, cx);
+            send(PlatformInput::KeyUp(KeyUpEvent { keystroke: k }), window, cx);
+        }
+    }
+    window.refresh();
+    Ok(())
 }

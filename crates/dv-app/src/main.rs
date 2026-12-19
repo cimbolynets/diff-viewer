@@ -2,6 +2,7 @@
 
 mod actions;
 mod assets;
+mod backdrop;
 #[cfg(feature = "bench")]
 mod bench_hook;
 mod commit_search;
@@ -11,18 +12,34 @@ mod context;
 #[cfg(feature = "dev-tools")]
 mod dev;
 mod diff_pane;
+#[cfg(all(test, feature = "dev-tools"))]
+mod e2e;
 mod editor;
+mod file_filter;
+mod file_mark;
+mod file_tab;
+mod find;
+mod glass;
+mod menus;
 mod palette;
+mod patterns;
 mod persist;
+mod ref_picker;
 mod requests;
 mod review;
 mod ruler;
+mod selection;
+mod settings;
 mod side_panel;
 mod sidebar;
+mod smooth;
 mod switcher;
 mod theme;
+mod themes;
+mod ui;
 mod vlist;
 mod workspace;
+mod wrap;
 
 use gpui::{App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::Root;
@@ -48,10 +65,8 @@ fn main() {
 
     // Later `dv` calls reach this app through its socket.
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<dv_cli::OpenRequest>();
-    let socket = match std::env::var_os(dv_cli::ipc::SOCKET_ENV) {
-        Some(p) if !p.is_empty() => p.into(),
-        _ => persist::dir().join("dv.sock"),
-    };
+    // Where the CLI looks for it.
+    let socket = dv_cli::ipc::socket_path();
     let listen_tx = tx.clone();
     let server = if bench || foreground {
         None
@@ -98,6 +113,10 @@ fn main() {
     let mut open: Option<TabSpec> = None;
     #[cfg(feature = "bench")]
     let state = if bench_hook::install() {
+        // Its own state: a benchmark never saves over the user's workspace or settings.
+        if std::env::var_os(dv_cli::ipc::STATE_DIR_ENV).is_none_or(|d| d.is_empty()) {
+            persist::set_dir(std::env::temp_dir().join(format!("dv-bench-{}", std::process::id())));
+        }
         let (repo, spec) = dv_bench::fixture();
         open = Some(TabSpec { path: repo.path().to_owned(), explicit: Some(spec), ..TabSpec::default() });
         persist::State::default()
@@ -106,8 +125,23 @@ fn main() {
     };
 
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
+        // Scripted and benchmark runs stay in the background: no Dock icon, never the
+        // active app or the key window, so they don't take the keyboard from the user.
+        #[cfg(feature = "dev-tools")]
+        let background = std::env::var_os("DV_SCRIPT").is_some();
+        #[cfg(not(feature = "dev-tools"))]
+        let background = false;
+        #[cfg(feature = "bench")]
+        let background = background || bench_hook::active();
+        if background {
+            cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+            BACKGROUND.store(true, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            dock_icon_from_bundle();
+        }
         gpui_component::init(cx);
-        theme::apply(cx);
+        // Light or dark (and Kit's theme) before the first window.
+        settings::init(cx);
         actions::bind(cx);
         cx.on_action(|_: &actions::Quit, cx| cx.quit());
         // The saved frame, if it is still on a connected display.
@@ -120,6 +154,7 @@ fn main() {
         };
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
+            window_min_size: Some(size(px(800.), px(480.))),
             titlebar: Some(TitlebarOptions {
                 title: None,
                 appears_transparent: true,
@@ -127,8 +162,12 @@ fn main() {
             }),
             // The title bar is ours: it starts window moves itself.
             app_owns_titlebar_drag: true,
-            focus: true,
+            focus: !background,
             show: true,
+            // A notched wheel never counts as GPUI's "high-rate input", so an unfocused
+            // window under the pointer would scroll at 30 fps. It only draws on demand.
+            inactive_frame_interval: None,
+            window_background: backdrop::window_background(settings::settings(cx).background(theme::is_light())),
             ..Default::default()
         };
         #[cfg(feature = "bench")]
@@ -142,8 +181,11 @@ fn main() {
         let script = std::env::var("DV_SCRIPT").ok();
         #[cfg(feature = "dev-tools")]
         let options = if script.is_some() {
-            // Stay above other windows so frames keep rendering while scripted.
-            WindowOptions { kind: gpui::WindowKind::PopUp, inactive_frame_interval: None, ..options }
+            // Off every screen, at the normal level: never in the user's way (screenshots
+            // render offscreen), and never throttled for not being the active window.
+            let right = cx.displays().iter().map(|d| f32::from(d.bounds().right())).fold(0., f32::max);
+            let bounds = Bounds::new(point(px(right + 400.), px(0.)), size(px(1440.), px(900.)));
+            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), inactive_frame_interval: None, show: false, ..options }
         } else {
             options
         };
@@ -157,6 +199,8 @@ fn main() {
         })
         .detach();
         cx.open_window(options, move |window, cx| {
+            // Light or dark with the system (when the setting says so).
+            window.observe_window_appearance(|_, cx| settings::appearance_changed(cx)).detach();
             let workspace = cx.new(|cx| Workspace::new(state.clone(), open.clone(), window, cx));
             let ws = workspace.clone();
             window
@@ -169,11 +213,33 @@ fn main() {
                 .detach();
             #[cfg(feature = "dev-tools")]
             if let Some(s) = script.clone() {
+                dev::hide_window(window);
+                // Again once shown: opening a window brings it to the front.
+                window.on_next_frame(|window, _| dev::hide_window(window));
                 dev::run(s, workspace.clone(), window, cx);
             }
             cx.new(|cx| Root::new(workspace, window, cx))
         })
         .detach_and_log_err(cx);
-        cx.activate(true);
+        if !background {
+            cx.activate(true);
+        }
     });
+}
+
+/// Set for scripted and benchmark runs (see `main`): nothing may activate the app.
+pub static BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The Dock shows the icon in the bundle, not one macOS cached for an earlier build.
+fn dock_icon_from_bundle() {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::{MainThreadMarker, NSBundle, NSString};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(path) = NSBundle::mainBundle().pathForResource_ofType(Some(&NSString::from_str("AppIcon")), Some(&NSString::from_str("icns"))) else {
+        return;
+    };
+    let Some(image) = NSImage::initWithContentsOfFile(NSImage::alloc(), &path) else { return };
+    // SAFETY: on the main thread, with a valid image.
+    unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
 }

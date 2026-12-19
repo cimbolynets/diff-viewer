@@ -1,0 +1,225 @@
+//! Whole files in tabs of their own, and what opens files outside the app.
+
+use super::*;
+use crate::file_tab::FileRef;
+use crate::review::{LoadState, ReviewEvent};
+use gpui::MouseButton;
+
+const MONEY: &str = "export interface Money {\n  amount: number;\n}\n\nexport const zero = { amount: 0 };\n";
+
+/// `pricing.ts` is changed at its end only; `money.ts` isn't changed; `legacy.ts` is deleted.
+fn shop() -> Fixture {
+    let pricing = |tail: &str| format!("// prices\n{}{tail}", lines(80, |i| format!("// note {i}")));
+    let repo = Fixture::new(&[
+        ("src/money.ts", MONEY.into(), MONEY.into()),
+        ("src/pricing.ts", pricing("old();\n"), pricing("total();\n")),
+        ("src/refund.ts", "export {};\n".into(), "export const refund = 1;\n".into()),
+        ("src/legacy.ts", "export const a = 1;\nexport const b = 2;\n".into(), String::new()),
+    ]);
+    git(&repo.path, &["rm", "-q", "-f", "src/legacy.ts"]);
+    git(&repo.path, &["commit", "-q", "--amend", "-m", "change"]);
+    repo
+}
+
+/// The tabs, files by name, and which is shown.
+fn tabs(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Vec<String>, usize) {
+    ws.read_with(cx, |w, cx| {
+        let name = |r: &Review| r.file.as_ref().map_or("diff".to_owned(), |f| f.name().to_owned());
+        (w.tabs.iter().map(|t| name(t.read(cx))).collect(), w.active)
+    })
+}
+
+/// The shown tab's lines.
+fn text(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    active(ws, cx).read_with(cx, |r, _| {
+        let d = &r.doc.as_ref().expect("read").diff;
+        d.lines.iter().map(|l| d.line_text(l).to_owned()).collect()
+    })
+}
+
+fn go_to(cx: &mut VisualTestContext, query: &str) {
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input(query);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+fn open_path(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str, line: Option<u32>) {
+    review.update(cx, |r, cx| {
+        let f = file_index(r, path);
+        r.open_file(f, line, cx)
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_headers_icon_opens_the_whole_file_where_it_was_read(cx: &mut TestAppContext) {
+    let repo = shop();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let file = diff.read_with(cx, |r, _| file_index(r, "src/pricing.ts"));
+    diff.update(cx, |r, cx| r.go_to_file(file, cx));
+    cx.run_until_parked();
+    let y = diff.read_with(cx, |r, _| r.scroll_y());
+    click(cx, &format!("open-{file}"));
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "pricing.ts".into()], 1));
+    let all = text(&ws, cx);
+    assert_eq!((all.len(), all[0].as_str(), all[81].as_str()), (82, "// prices", "total();"));
+    active(&ws, cx).read_with(cx, |r, _| {
+        assert!(r.scroll_y() > 0., "not at the top: the change is near the end");
+        let last = r.doc.as_ref().unwrap().line_row(81).unwrap() as usize;
+        assert!(on_screen(r, last));
+    });
+    // Again from the diff: the same tab. Closing it returns there.
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    cx.run_until_parked();
+    diff.read_with(cx, |r, _| assert_eq!(r.scroll_y(), y));
+    click(cx, &format!("open-{file}"));
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "pricing.ts".into()], 1));
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into()], 0));
+}
+
+#[gpui::test]
+fn a_file_opens_next_to_its_diff_and_closes_onto_it(cx: &mut TestAppContext) {
+    let repo = shop();
+    let (ws, cx) = open(cx, &repo.path);
+    let other = TabSpec { path: repo.path.clone(), explicit: Some(DiffSpec::direct("main", "feature")), ..TabSpec::default() };
+    cx.update(|window, cx| ws.update(cx, |w, cx| w.background_tab(other, window, cx)));
+    let diff = active(&ws, cx);
+    open_path(&diff, cx, "src/refund.ts", None);
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "refund.ts".into(), "diff".into()], 1));
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "diff".into()], 0));
+}
+
+#[gpui::test]
+fn a_deleted_file_opens_as_it_was(cx: &mut TestAppContext) {
+    let repo = shop();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    open_path(&diff, cx, "src/legacy.ts", None);
+    assert_eq!(text(&ws, cx), ["export const a = 1;", "export const b = 2;"]);
+    active(&ws, cx).read_with(cx, |r, _| {
+        let v = &r.file.as_ref().unwrap().version;
+        assert_eq!((v.label.as_str(), v.base), ("main", true));
+    });
+}
+
+#[gpui::test]
+fn go_to_file_lists_every_file_of_the_version(cx: &mut TestAppContext) {
+    let repo = shop();
+    // Not in the version that is shown.
+    std::fs::write(repo.path.join("src/money-notes.ts"), "").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    go_to(cx, "money");
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "money.ts".into()], 1));
+    assert_eq!(text(&ws, cx), MONEY.lines().collect::<Vec<_>>());
+    // From there, another: a tab of its own too, changed or not.
+    go_to(cx, "refund");
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "money.ts".into(), "refund.ts".into()], 2));
+    // A changed one, from the diff: its place there.
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    go_to(cx, "refund");
+    assert_eq!(tabs(&ws, cx).1, 0);
+    active(&ws, cx).read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, "src/refund.ts"))));
+    // An unchanged one that is open already.
+    go_to(cx, "money");
+    assert_eq!((tabs(&ws, cx).0.len(), tabs(&ws, cx).1), (3, 1));
+}
+
+#[gpui::test]
+fn find_and_copy_work_in_a_file_and_a_comparisons_keys_do_nothing(cx: &mut TestAppContext) {
+    let repo = shop();
+    let (ws, cx) = open(cx, &repo.path);
+    go_to(cx, "money");
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("amount");
+    cx.simulate_keystrokes("enter");
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.find.as_ref().unwrap().result.matches.len(), MONEY.matches("amount").count());
+        assert_eq!(current_text(r).as_deref(), Some("  amount: number;"));
+    });
+    cx.simulate_keystrokes("escape cmd-a");
+    review.read_with(cx, |r, _| assert_eq!(r.selection_text().as_deref().map(str::trim_end), Some(MONEY.trim_end())));
+    cx.simulate_keystrokes("j k cmd-l cmd-shift-f");
+    review.read_with(cx, |r, _| assert!(!r.compare_open && r.file.is_some()));
+}
+
+/// A click puts the selection at the character that is drawn there, in both view modes.
+#[gpui::test]
+fn a_double_click_takes_the_word_under_the_pointer(cx: &mut TestAppContext) {
+    let repo = shop();
+    let (ws, cx) = open(cx, &repo.path);
+    go_to(cx, "money");
+    for split in [false, true] {
+        ws.update(cx, |w, cx| w.set_split(split, cx));
+        cx.run_until_parked();
+        let review = active(&ws, cx);
+        // The `n` of `number` in `  amount: number;`.
+        let p = review.read_with(cx, |r, _| {
+            let row = r.doc.as_ref().unwrap().line_row(1).unwrap() as usize;
+            let (m, o) = (crate::theme::metrics(), r.diff_scroll.bounds().origin);
+            o + gpui::point(px(m.gutter_w + m.sign_w + 10.5 * m.char_w), px(r.layout.top(row) - r.scroll_y() + 5.))
+        });
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent { position: p, click_count, button: MouseButton::Left, ..Default::default() });
+            cx.simulate_event(gpui::MouseUpEvent { position: p, click_count, button: MouseButton::Left, ..Default::default() });
+        }
+        review.read_with(cx, |r, _| assert_eq!(r.selection_text().as_deref(), Some("number"), "split: {split}"));
+    }
+}
+
+#[gpui::test]
+fn a_file_of_the_working_tree_follows_the_disk(cx: &mut TestAppContext) {
+    let repo = shop();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", true));
+    go_to(cx, "money");
+    come_back(cx, || std::fs::write(repo.path.join("src/money.ts"), format!("// moved\n{MONEY}")).unwrap());
+    assert_eq!(text(&ws, cx)[0], "// moved");
+}
+
+#[gpui::test]
+fn a_file_tab_is_there_after_a_restart(cx: &mut TestAppContext) {
+    let repo = shop();
+    let (ws, cx) = open(cx, &repo.path);
+    go_to(cx, "money");
+    let state = ws.read_with(cx, |w, cx| w.state(cx));
+    let state: State = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+    let (again, cx) = cx.add_window_view(|window, cx| Workspace::new(state, None, window, cx));
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    assert_eq!(tabs(&again, cx), (vec!["diff".into(), "money.ts".into()], 1));
+    assert_eq!(text(&again, cx).len(), MONEY.lines().count());
+}
+
+#[gpui::test]
+fn a_comparison_opened_from_a_file_gets_its_own_tab(cx: &mut TestAppContext) {
+    let repo = shop();
+    let (ws, cx) = open(cx, &repo.path);
+    go_to(cx, "money");
+    let spec = TabSpec { path: repo.path.clone(), branch: Some("main".into()), ..TabSpec::default() };
+    cx.update(|window, cx| ws.update(cx, |w, cx| w.open(spec, None, false, true, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "money.ts".into(), "diff".into()], 2));
+}
+
+#[gpui::test]
+fn a_file_that_cant_be_shown_says_why(cx: &mut TestAppContext) {
+    let repo = shop();
+    std::fs::write(repo.path.join("logo.bin"), [1, 0, 2]).unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", true));
+    let review = active(&ws, cx);
+    let version = review.read_with(cx, |r, _| r.version(false)).unwrap();
+    for (path, why) in [("logo.bin", "Binary file"), ("src/gone.ts", "Not in working tree")] {
+        let file = FileRef { path: path.into(), version: version.clone() };
+        review.update(cx, |_, cx| cx.emit(ReviewEvent::OpenFile { file, line: Some(1) }));
+        cx.run_until_parked();
+        active(&ws, cx).read_with(cx, |r, _| match &r.state {
+            LoadState::Failed(e) => assert_eq!(e.as_ref(), why),
+            _ => panic!("{path} is shown"),
+        });
+    }
+}

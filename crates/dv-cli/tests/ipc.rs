@@ -231,13 +231,16 @@ fn socket_paths_over_the_macos_limit_fail_clearly() {
 fn socket_path_location() {
     let home = Some(PathBuf::from("/Users/u"));
     assert_eq!(
-        ipc::socket_path_from(None, home.clone()),
+        ipc::socket_path_from(None, None, home.clone()),
         PathBuf::from("/Users/u/Library/Application Support/Diff Viewer/dv.sock")
     );
-    assert_eq!(ipc::socket_path_from(Some("/tmp/x.sock".into()), home.clone()), PathBuf::from("/tmp/x.sock"));
+    assert_eq!(ipc::socket_path_from(Some("/tmp/x.sock".into()), None, home.clone()), PathBuf::from("/tmp/x.sock"));
     assert_eq!(
-        ipc::socket_path_from(Some(PathBuf::new()), home),
+        ipc::socket_path_from(Some(PathBuf::new()), None, home.clone()),
         PathBuf::from("/Users/u/Library/Application Support/Diff Viewer/dv.sock")
     );
+    // With the app's state elsewhere (`DV_STATE_DIR`), its socket is there too.
+    assert_eq!(ipc::socket_path_from(None, Some("/tmp/state".into()), home.clone()), PathBuf::from("/tmp/state/dv.sock"));
+    assert_eq!(ipc::socket_path_from(Some("/tmp/x.sock".into()), Some("/tmp/state".into()), home), PathBuf::from("/tmp/x.sock"));
     assert!(ipc::socket_path().ends_with("dv.sock") || std::env::var_os(ipc::SOCKET_ENV).is_some());
 }

@@ -2,11 +2,14 @@
 //! and the ⌘K switcher.
 
 use crate::actions::*;
+use crate::file_tab::FileRef;
 use crate::persist::{self, Recent, RepoState, State, WindowState};
 use crate::review::{FetchState, Review, ReviewEvent, TabSpec, app_icon, icon_button};
 use crate::sidebar::Sidebar;
 use crate::switcher::{SwitchEntry, Switcher, SwitcherEvent};
+use crate::glass::{self, Glass};
 use crate::theme::*;
+use crate::ui::TipExt;
 use dv_core::RepoInfo;
 use dv_core::compare::Preset;
 use dv_core::repo::{self, Head};
@@ -96,7 +99,10 @@ impl RepoEntry {
         let base = info.base.as_deref();
         let branch = |name: &str| info.branches.iter().find(|b| b.name == name);
         let mut out: Vec<(i64, bool, Feature)> = Vec::new();
-        for w in &info.worktrees {
+        // Worktrees whose directory is gone (git lists them as prunable) can't be opened; a
+        // branch checked out only there is listed as a branch of its own.
+        let gone = |p: &Path| info.worktrees.iter().any(|w| w.prunable && w.path == p);
+        for w in info.worktrees.iter().filter(|w| !w.prunable) {
             let (name, detached) = match &w.head {
                 Head::Branch(b) | Head::Unborn(b) => (b.clone(), false),
                 Head::Detached(sha) => (format!("HEAD@{}", &sha[..sha.len().min(7)]), true),
@@ -118,7 +124,7 @@ impl RepoEntry {
                 },
             ));
         }
-        for b in info.branches.iter().filter(|b| b.worktree.is_none()) {
+        for b in info.branches.iter().filter(|b| b.worktree.as_deref().is_none_or(gone)) {
             out.push((
                 b.time,
                 Some(b.name.as_str()) == base,
@@ -184,7 +190,6 @@ pub struct Workspace {
     pub repos: Vec<RepoEntry>,
     pub tabs: Vec<Entity<Review>>,
     pub active: usize,
-    pub sidebar_open: bool,
     pub one_file: bool,
     pub split: bool,
     pub recents: Vec<Recent>,
@@ -195,6 +200,8 @@ pub struct Workspace {
     refresh_pending: bool,
     sidebar: Entity<Sidebar>,
     switcher: Option<Entity<Switcher>>,
+    /// The settings, while they are open over the window.
+    settings: Option<Entity<crate::settings::SettingsView>>,
     state_path: PathBuf,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -207,6 +214,7 @@ impl Workspace {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.refresh_repos(cx);
+                this.refresh_tabs(cx);
             }
         });
         let bounds = cx.observe_window_bounds(window, |this, window, _| this.window = Some(window_state(window)));
@@ -214,6 +222,7 @@ impl Workspace {
             this.save(cx);
             async {}
         });
+        cx.set_global(crate::ui::Panels { sidebar_open: state.sidebar, sidebar_w: state.sidebar_w, side_w: state.side_panel_w, side_open: state.side_panel });
         let mut ws = Workspace {
             repos: state
                 .repos
@@ -230,7 +239,6 @@ impl Workspace {
                 .collect(),
             tabs: Vec::new(),
             active: 0,
-            sidebar_open: state.sidebar,
             one_file: state.one_file,
             split: state.split,
             recents: state.recents.clone(),
@@ -239,6 +247,7 @@ impl Workspace {
             active_key: None,
             sidebar,
             switcher: None,
+            settings: None,
             state_path: persist::dir().join("workspace.json"),
             focus: cx.focus_handle(),
             _subscriptions: vec![activation, bounds, quit],
@@ -289,6 +298,11 @@ impl Workspace {
         self.switcher.as_ref()
     }
 
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub fn settings(&self) -> Option<&Entity<crate::settings::SettingsView>> {
+        self.settings.as_ref()
+    }
+
     // ---- tabs --------------------------------------------------------------------------
 
     /// Shows `spec`: in a tab that already reviews `key` (unless `new_tab`), else in the
@@ -305,7 +319,7 @@ impl Workspace {
         if !new_tab {
             let existing = self.tabs.iter().position(|t| {
                 let r = t.read(cx);
-                match &key {
+                r.file.is_none() && match &key {
                     Some(k) => r.feature_key().as_ref() == Some(k),
                     None => match_path && r.spec_path() == spec.path && r.branch_override() == spec.branch.as_deref(),
                 }
@@ -318,7 +332,9 @@ impl Workspace {
             }
         }
         let review = self.make_review(spec, true, window, cx);
-        if new_tab || self.tabs.is_empty() {
+        // A file isn't replaced by a comparison.
+        let on_file = self.active_review().is_some_and(|r| is_file_tab(r, cx));
+        if new_tab || self.tabs.is_empty() || on_file {
             self.tabs.push(review);
             self.activate(self.tabs.len() - 1, window, cx);
         } else {
@@ -327,13 +343,38 @@ impl Workspace {
         }
     }
 
+    /// A tab added behind the others, not read until shown.
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub fn background_tab(&mut self, spec: TabSpec, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
+        let review = self.make_review(spec, false, window, cx);
+        self.tabs.push(review.clone());
+        review
+    }
+
+    /// Back in the app: the repositories may have changed meanwhile. The tab shown reads
+    /// its comparison again now, the others when they are shown.
+    pub fn refresh_tabs(&mut self, cx: &mut Context<Self>) {
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            tab.update(cx, |r, cx| if ix == self.active { r.refresh(cx) } else { r.stale = true });
+        }
+    }
+
     pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(review) = self.tabs.get(ix).cloned() else { return };
+        self.close_overlays(cx);
         self.active = ix;
-        review.update(cx, |r, cx| r.ensure_loaded(cx));
+        review.update(cx, |r, cx| {
+            r.ensure_loaded(cx);
+            if r.stale {
+                r.refresh(cx);
+            }
+        });
         let r = review.read(cx);
         self.active_key = r.feature_key();
-        window.focus(&r.diff_focus.clone(), cx);
+        // Behind the open settings, a tab changes without taking the keys from them.
+        if self.settings.is_none() {
+            window.focus(&r.diff_focus.clone(), cx);
+        }
         self.save(cx);
         cx.notify();
     }
@@ -342,17 +383,119 @@ impl Workspace {
         if ix >= self.tabs.len() {
             return;
         }
-        self.tabs.remove(ix);
+        let closed = self.tabs.remove(ix);
+        // A file closes onto the tab it was opened from.
+        let opener = closed.read(cx).opener.as_ref().and_then(|o| o.upgrade()).filter(|_| ix == self.active);
         if self.tabs.is_empty() {
             self.active = 0;
             self.active_key = None;
+            self.switcher = None;
             window.focus(&self.focus, cx);
             self.save(cx);
             cx.notify();
         } else {
-            let next = if ix < self.active || self.active >= self.tabs.len() { self.active.saturating_sub(1) } else { self.active };
+            let next = opener.and_then(|o| self.tabs.iter().position(|t| *t == o)).unwrap_or({
+                if ix < self.active || self.active >= self.tabs.len() { self.active.saturating_sub(1) } else { self.active }
+            });
             self.activate(next.min(self.tabs.len() - 1), window, cx);
         }
+    }
+
+    /// Shows `file` in a tab of its own, at `line`: the one it has already, else a new one
+    /// right after the tab it is opened from.
+    fn open_file(&mut self, from: &Entity<Review>, file: &FileRef, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.tabs.iter().position(|t| t == from) else { return };
+        let root = from.read(cx).root();
+        let same = |t: &Entity<Review>| {
+            let r = t.read(cx);
+            r.file.as_ref().is_some_and(|f| f.path == file.path && f.version.rev == file.version.rev) && r.root() == root
+        };
+        let ix = match self.tabs.iter().position(same) {
+            Some(ix) => ix,
+            None => {
+                let r = from.read(cx);
+                let (branch, title) = (r.branch_override().map(str::to_owned), r.tab_state().title);
+                let spec = TabSpec { path: root, branch, title, file: Some(file.clone()), ..TabSpec::default() };
+                let review = self.make_review(spec, true, window, cx);
+                self.tabs.insert(at + 1, review);
+                if self.active > at {
+                    self.active += 1;
+                }
+                at + 1
+            }
+        };
+        self.tabs[ix].clone().update(cx, |r, cx| {
+            if r.file.is_some() && ix != at {
+                r.opener = Some(from.downgrade());
+            }
+            if line.is_some() {
+                r.show_file(file.path.clone(), line, cx);
+            }
+        });
+        self.activate(ix, window, cx);
+    }
+
+    /// Closes what is open over the tab shown (but the settings), as something else takes
+    /// the keys.
+    fn close_overlays(&mut self, cx: &mut Context<Self>) {
+        self.switcher = None;
+        if let Some(r) = self.active_review().cloned() {
+            r.update(cx, |r, cx| r.close_overlays(cx));
+        }
+    }
+
+    /// Opens the settings over the window.
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_overlays(cx);
+        if self.settings.is_none() {
+            let view = cx.new(|cx| crate::settings::SettingsView::new(window, cx));
+            let sub = cx.subscribe_in(&view, window, |this, _, _: &crate::settings::Closed, window, cx| this.close_settings(window, cx));
+            self._subscriptions.push(sub);
+            window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx), cx);
+            self.settings = Some(view);
+        }
+        cx.notify();
+    }
+
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.take().is_some() {
+            self.focus_active(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// For a request from the command line: what it shows isn't left behind the settings.
+    pub fn uncover(&mut self, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.close_overlays(cx);
+    }
+
+    /// ⌘, opens the settings and closes them again.
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() { self.close_settings(window, cx) } else { self.open_settings(window, cx) }
+    }
+
+    /// ⌘W: the settings, else the tab that is shown.
+    fn close_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            self.close_settings(window, cx);
+        } else {
+            self.close_tab(self.active, window, cx);
+        }
+    }
+
+    /// Moves tab `from` to position `to` (the active tab stays active).
+    pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let n = self.tabs.len();
+        if from == to || from >= n || to >= n {
+            return;
+        }
+        let active = self.tabs[self.active].clone();
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.tabs.iter().position(|t| *t == active).unwrap_or(0);
+        self.save(cx);
+        cx.notify();
     }
 
     fn step_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -363,7 +506,16 @@ impl Workspace {
         }
     }
 
-    fn on_review_event(&mut self, review: &Entity<Review>, ev: &ReviewEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_review_event(&mut self, review: &Entity<Review>, ev: &ReviewEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let ReviewEvent::CloseRequested = ev {
+            if let Some(ix) = self.tabs.iter().position(|t| t == review) {
+                self.close_tab(ix, window, cx);
+            }
+            return;
+        }
+        if let ReviewEvent::OpenFile { file, line } = ev {
+            return self.open_file(review, file, *line, window, cx);
+        }
         let is_active = self.active_review() == Some(review);
         match ev {
             ReviewEvent::Loaded { first } => {
@@ -392,6 +544,7 @@ impl Workspace {
                     self.refresh_repos(cx);
                 }
             }
+            ReviewEvent::CloseRequested | ReviewEvent::OpenFile { .. } => {}
         }
         self.save(cx);
         cx.notify();
@@ -401,8 +554,12 @@ impl Workspace {
     fn remember(&mut self, review: &Entity<Review>, cx: &mut Context<Self>) {
         let r = review.read(cx);
         let (Some(info), Some(subject)) = (&r.info, &r.subject) else { return };
+        if r.file.is_some() {
+            return;
+        }
         let preset = if r.explicit.is_some() { Preset::Custom } else { r.cmp.preset };
         let state = r.tab_state();
+        let (comparison, explicit) = (state.comparison, state.explicit.clone());
         State::push_recent(
             &mut self.recents,
             Recent {
@@ -411,6 +568,8 @@ impl Workspace {
                 branch: state.branch,
                 label: format!("{} › {}", info.name, subject.branch),
                 preset,
+                comparison,
+                explicit,
                 at: persist::now(),
             },
         );
@@ -434,8 +593,11 @@ impl Workspace {
             .copied()
             .find(|c| !self.repos.iter().any(|r| r.color == *c))
             .unwrap_or(REPO_COLORS[self.repos.len() % REPO_COLORS.len()]);
+        // Read through the main worktree: linked ones come and go. (A bare repository has
+        // none; then the one it was opened in.)
+        let path = info.worktrees.iter().find(|w| w.is_main && !w.prunable).map_or_else(|| info.root.clone(), |w| w.path.clone());
         self.repos.push(RepoEntry {
-            path: info.root.clone(),
+            path,
             name: info.name.clone().into(),
             color,
             collapsed: false,
@@ -531,6 +693,12 @@ impl Workspace {
         .detach();
     }
 
+    /// Branch label of each tab, in order (for development scripts).
+    #[cfg(feature = "dev-tools")]
+    pub fn tab_labels(&self, cx: &gpui::App) -> Vec<String> {
+        self.tabs.iter().map(|t| t.read(cx).branch.to_string()).collect()
+    }
+
     /// Drops a repository from the sidebar (tabs on it stay open).
     pub fn remove_repo(&mut self, repo: usize, cx: &mut Context<Self>) {
         if repo < self.repos.len() {
@@ -573,7 +741,14 @@ impl Workspace {
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_open = !self.sidebar_open;
+        crate::ui::set_panels(cx, |p| p.sidebar_open = !p.sidebar_open);
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Shows or hides the Files/Commits panel of every tab.
+    pub fn toggle_side_panel(&mut self, cx: &mut Context<Self>) {
+        crate::ui::set_panels(cx, |p| p.side_open = !p.side_open);
         self.save(cx);
         cx.notify();
     }
@@ -581,6 +756,8 @@ impl Workspace {
     // ---- switcher ----------------------------------------------------------------------
 
     pub fn open_switcher(&mut self, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.close_overlays(cx);
         let mut entries = Vec::new();
         for (ri, r) in self.repos.iter().enumerate() {
             for f in r.features(ri) {
@@ -596,15 +773,7 @@ impl Workspace {
             this.switcher = None;
             match ev {
                 SwitcherEvent::Feature(f, new_tab) => this.open_feature(f, *new_tab, window, cx),
-                SwitcherEvent::Recent(rc, new_tab) => {
-                    let spec = TabSpec {
-                        path: rc.path.clone(),
-                        branch: rc.branch.clone(),
-                        comparison: (rc.preset != Preset::Custom).then(|| dv_core::compare::Comparison::new(rc.preset)),
-                        ..TabSpec::default()
-                    };
-                    this.open(spec, None, *new_tab, true, window, cx);
-                }
+                SwitcherEvent::Recent(rc, new_tab) => this.open(recent_spec(rc), None, *new_tab, true, window, cx),
                 SwitcherEvent::Dismissed => this.focus_active(window, cx),
             }
             cx.notify();
@@ -637,11 +806,14 @@ impl Workspace {
                 .collect(),
             tabs: self.tabs.iter().map(|t| t.read(cx).tab_state()).collect(),
             active: self.active,
-            sidebar: self.sidebar_open,
+            sidebar: crate::ui::panels(cx).sidebar_open,
             one_file: self.one_file,
             split: self.split,
             recents: self.recents.clone(),
             window: self.window,
+            sidebar_w: crate::ui::panels(cx).sidebar_w,
+            side_panel_w: crate::ui::panels(cx).side_w,
+            side_panel: crate::ui::panels(cx).side_open,
         }
     }
 
@@ -660,27 +832,31 @@ impl Workspace {
             let color = match (&r.info, &r.title_repo) {
                 (Some(info), _) => self.repo_color(&info.main_root),
                 (None, Some(repo)) => self.repo_color(repo),
-                _ => 0x8a8a94,
+                _ => FG_LINE_NO.get(),
             };
             let project = if r.project.is_empty() { SharedString::from(r.spec_name()) } else { r.project.clone() };
-            div()
+            let group: SharedString = format!("tab-{i}").into();
+            let name: SharedString = r.file.as_ref().map_or_else(|| r.branch.clone(), |f| f.name().to_owned().into());
+            let file = r.file.as_ref().map(|f| f.path.clone());
+            let project = if file.is_some() { SharedString::default() } else { project };
+            let dragged = DraggedTab { ix: i, color, file: file.clone(), project: project.clone(), name: name.clone() };
+            glass::capsule(div()
                 .id(crate::diff_pane::eid("tab", i))
+                .group(group.clone())
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .h(px(30.))
                 .min_w(px(60.))
-                .max_w(px(250.))
-                .px(px(12.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(if on { c(CHIP_BORDER) } else { ca(0) })
-                .bg(if on { c(WINDOW_BG) } else { ca(0) })
-                .text_size(px(12.5))
+                .max_w(px(270.))
+                .pl(px(12.))
+                .pr(px(5.))
+                .glass_tab(on)
+                .text_size(tx(12.5))
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .cursor_pointer()
-                .when(!on, |d| d.hover(|s| s.bg(ca(0xffffff0d))))
+                .when(!on, |d| d.hover(|s| s.bg(ca(HOVER_SOFT))))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Middle,
@@ -690,18 +866,45 @@ impl Workspace {
                     }),
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(i, window, cx)))
-                .child(div().size(px(8.)).flex_none().rounded(px(4.)).bg(c(color)))
-                .child(div().flex_none().text_color(c(FG_DIM)).child(project))
+                .on_drag(dragged, |t: &DraggedTab, _, _, cx| cx.new(|_| t.clone()))
+                .drag_over::<DraggedTab>(|s, _, _, _| s.border_color(c(ACCENT)))
+                .on_drop(cx.listener(move |this, t: &DraggedTab, _, cx| this.move_tab(t.ix, i, cx)))
+                .child(match &file {
+                    Some(path) => crate::file_mark::glyph(path).into_any_element(),
+                    None => div().size(px(8.)).flex_none().rounded(px(4.)).bg(c(repo_display(color))).into_any_element(),
+                })
+                .when(file.is_none(), |d| d.child(div().flex_none().text_color(c(FG_MUTED)).child(project)))
                 .child(
                     div()
                         .min_w_0()
                         .overflow_hidden()
                         .text_ellipsis()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(if on { 0xffffff } else { FG_MUTED }))
-                        .child(r.branch.clone()),
+                        .text_color(c(if on { FG_ON } else { FG_MUTED }))
+                        .child(name),
                 )
-                .into_any_element()
+                // Always there (so the tab doesn't change width), visible on the active or
+                // hovered tab.
+                .child(
+                    div()
+                        .id(crate::diff_pane::eid("tab-close", i))
+                        .size(px(18.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .text_color(if on { c(FG_DIM) } else { ca(CLEAR) })
+                        .group_hover(group, |s| s.text_color(c(FG_DIM)))
+                        .hover(|s| s.bg(ca(PRESSED)).text_color(c(FG)))
+                        .child(Icon::new(IconName::Close).size(px(11.)))
+                        .tip_keys("Close tab", Some("⌘W"))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(i, window, cx);
+                        })),
+                )).into_any_element()
         }).collect();
         let fetch_state = self.active_review().map(|r| r.read(cx)).filter(|r| r.info.as_ref().is_some_and(|i| i.remote.is_some())).map(|r| r.fetch.clone());
         let fetch = fetch_state.map(|f| self.render_fetch_button(&f, cx));
@@ -714,9 +917,6 @@ impl Workspace {
             .gap(px(6.))
             .pl(px(86.))
             .pr(px(12.))
-            .bg(c(TITLE_BG))
-            .border_b_1()
-            .border_color(c(BORDER))
             .on_mouse_down(MouseButton::Left, |ev, window, _| {
                 if ev.click_count == 1 {
                     window.start_window_move();
@@ -724,95 +924,96 @@ impl Workspace {
             })
             .on_double_click(|_, window, _| window.titlebar_double_click())
             .child(
-                icon_button("toggle-sidebar", app_icon("panel-left"), "Toggle workspace sidebar (⌘0)")
-                    .when(self.sidebar_open, |d| d.bg(ca(0xffffff14)))
+                glass::capsule(icon_button("toggle-sidebar", app_icon("panel-left"), "Workspace sidebar", Some("⌘0"))
+                    .when(crate::ui::panels(cx).sidebar_open, |d| d.bg(ca(HOVER_STRONG)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_sidebar(cx))),
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_sidebar(cx)))),
             )
             .child(
                 div()
+                    .h_full()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
-                    .ml(px(8.))
+                    .gap(px(6.))
+                    .px(px(8.))
                     .min_w_0()
                     .overflow_hidden()
                     .children(tabs)
                     .child(
-                        icon_button("new-tab", Icon::new(IconName::Plus), "New tab (⌘T)")
+                        glass::capsule(icon_button("new-tab", Icon::new(IconName::Plus), "New tab", Some("⌘T"))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_switcher(true, window, cx))),
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_switcher(true, window, cx)))),
                     ),
             )
             .child(div().flex_1())
             .children(fetch)
             .when(!self.tabs.is_empty(), |d| {
-                let seg = |id: &'static str, icon: &str, on: bool| {
+                let seg = |id: &'static str, icon: &str, on: bool, tip: &'static str| {
                     div()
                         .id(id)
+                        .tip(tip)
                         .w(px(30.))
                         .h(px(24.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(5.))
-                        .bg(if on { c(SEGMENT_ON) } else { ca(0) })
-                        .text_color(c(if on { 0xffffff } else { FG_MUTED }))
+                        .glass_segment(on)
+                        .text_color(c(if on { FG_ON } else { FG_MUTED }))
                         .cursor_pointer()
-                        .when(!on, |d| d.hover(|s| s.bg(ca(0xffffff0f))))
+                        .when(!on, |d| d.hover(|s| s.bg(ca(HOVER))))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(app_icon(icon).size(px(15.)))
                 };
                 d.child(
-                    div()
+                    glass::capsule(div()
                         .flex()
                         .gap(px(2.))
                         .p(px(2.))
                         .ml(px(6.))
-                        .rounded(px(7.))
-                        .bg(c(0x222225))
-                        .border_1()
-                        .border_color(c(BORDER))
+                        .glass_track()
                         .child(
-                            seg("layout-scroll", "layout-scroll", !self.one_file)
+                            seg("layout-scroll", "layout-scroll", !self.one_file, "All files in one scroll")
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_one_file(false, cx))),
                         )
                         .child(
-                            seg("layout-file", "layout-file", self.one_file)
+                            seg("layout-file", "layout-file", self.one_file, "One file at a time")
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_one_file(true, cx))),
-                        ),
+                        )),
                 )
                 .child(
-                    div()
+                    glass::capsule(div()
                         .flex()
                         .gap(px(2.))
                         .p(px(2.))
                         .ml(px(6.))
-                        .rounded(px(7.))
-                        .bg(c(0x222225))
-                        .border_1()
-                        .border_color(c(BORDER))
+                        .glass_track()
                         .child(
-                            seg("view-unified", "view-unified", !self.split)
+                            seg("view-unified", "view-unified", !self.split, "Unified")
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_split(false, cx))),
                         )
                         .child(
-                            seg("view-split", "view-split", self.split)
+                            seg("view-split", "view-split", self.split, "Side by side")
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_split(true, cx))),
-                        ),
+                        )),
                 )
             })
             .when(!self.tabs.is_empty(), |d| {
                 d.child(
-                    icon_button("go-to-file", Icon::new(IconName::Search), "Go to file (⌘P)")
+                    glass::capsule(icon_button("go-to-file", Icon::new(IconName::Search), "Go to file", Some("⌘P"))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             if let Some(r) = this.active_review().cloned() {
-                                r.update(cx, |r, cx| r.open_palette(false, window, cx));
+                                r.update(cx, |r, cx| r.open_palette(crate::palette::Mode::Files, window, cx));
                             }
-                        })),
+                        }))),
                 )
             })
+            .child(
+                glass::capsule(icon_button("open-settings", app_icon("settings"), "Settings", Some("⌘,"))
+                    .when(self.settings.is_some(), |d| d.bg(ca(HOVER_STRONG)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_settings(window, cx)))),
+            )
     }
 
     fn render_fetch_button(&self, fetch: &FetchState, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -823,31 +1024,27 @@ impl Workspace {
             FetchState::Idle(None) => ("Fetch", String::new()),
         };
         let failed = matches!(fetch, FetchState::Failed(_));
-        div()
+        glass::capsule(div()
             .id("fetch")
             .h(px(28.))
             .px(px(10.))
             .flex()
             .items_center()
             .gap(px(7.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(c(CHIP_BORDER))
-            .bg(c(0x333338))
-            .text_size(px(12.5))
+            .glass_button()
+            .text_size(tx(12.5))
             .cursor_pointer()
-            .hover(|s| s.bg(c(0x3a3a40)))
+            .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(app_icon("download").size(px(14.)).text_color(c(FG_MUTED)))
             .child(label)
-            .when(!note.is_empty(), |d| d.child(div().text_color(c(if failed { FG_DEL } else { FG_DIM })).child(note)))
+            .when(!note.is_empty(), |d| d.child(div().text_color(c(if failed { FG_DEL } else { FG_MUTED })).child(note)))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 if let Some(r) = this.active_review().cloned() {
                     r.update(cx, |r, cx| r.fetch(cx));
                 }
                 cx.notify();
-            }))
-            .into_any_element()
+            }))).into_any_element()
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -858,45 +1055,59 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap(px(12.))
-            .text_size(px(13.))
+            .text_size(tx(13.))
             .text_color(c(FG_FAINT))
             .child(
-                div()
+                glass::capsule(div()
                     .id("empty-add")
                     .h(px(30.))
                     .px(px(14.))
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(c(CHIP_BORDER))
-                    .bg(c(BUTTON_BG))
+                    .glass_button()
                     .text_color(c(FG))
                     .cursor_pointer()
-                    .hover(|s| s.bg(c(0x333338)))
+                    .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
                     .child(Icon::new(IconName::Plus).size(px(14.)))
                     .child("Add repository…")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.prompt_add_repo(window, cx))),
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.prompt_add_repo(window, cx)))),
             )
             .when(!self.repos.is_empty(), |d| {
                 d.child(
-                    div()
+                    glass::label(div()
                         .flex()
                         .items_center()
                         .gap(px(6.))
                         .child(crate::review::kbd("⌘K"))
-                        .child("Open a branch or worktree"),
+                        .child("Open a branch or worktree")),
                 )
             })
     }
 }
 
+fn is_file_tab(tab: &Entity<Review>, cx: &gpui::App) -> bool {
+    tab.read(cx).file.is_some()
+}
+
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.active_review() {
             Some(r) => div().flex_1().min_h_0().flex().child(r.clone()),
-            None => div().flex_1().min_h_0().flex().child(self.sidebar.clone()).child(self.render_empty(cx)),
+            None => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .on_drag_move(cx.listener(|_, ev: &gpui::DragMoveEvent<crate::ui::Resize>, window, cx| {
+                    let p = crate::ui::panels(cx);
+                    let next = crate::ui::resized(p, ev.drag(cx).0, f32::from(ev.event.position.x), 0., f32::from(window.viewport_size().width));
+                    if next != p {
+                        cx.set_global(next);
+                        cx.notify();
+                    }
+                }))
+                .child(self.sidebar.clone())
+                .child(self.render_empty(cx)),
         };
         div()
             .id("workspace")
@@ -905,25 +1116,146 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
-            .bg(c(WINDOW_BG))
             .text_color(c(FG))
             .font_family(UI_FONT)
-            .text_size(px(13.))
+            .text_size(tx(13.))
             .key_context(WORKSPACE)
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_switcher(true, window, cx)))
             .on_action(cx.listener(|this, _: &OpenSwitcher, window, cx| this.open_switcher(false, window, cx)))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_tab(this.active, window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_current(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(true, window, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, window, cx| this.step_tab(false, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidePanel, _, cx| this.toggle_side_panel(cx)))
             .on_action(cx.listener(|this, _: &AddRepository, window, cx| this.prompt_add_repo(window, cx)))
             .on_action(cx.listener(|this, _: &LayoutOneFile, _, cx| this.set_one_file(true, cx)))
             .on_action(cx.listener(|this, _: &LayoutScroll, _, cx| this.set_one_file(false, cx)))
             .on_action(cx.listener(|this, _: &ViewUnified, _, cx| this.set_split(false, cx)))
             .on_action(cx.listener(|this, _: &ViewSplit, _, cx| this.set_split(true, cx)))
-            .child(self.render_title_bar(cx))
-            .child(body)
+            .child(glass::ground(window, cx))
+            .child(
+                // A click nothing focusable takes (search fields and palettes do) returns
+                // focus to the diff, so its keys keep working after clicking around.
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            if window.default_prevented() {
+                                return;
+                            }
+                            if let Some(r) = this.active_review() {
+                                let focus = r.read(cx).diff_focus.clone();
+                                window.focus(&focus, cx);
+                                window.prevent_default();
+                            }
+                        }),
+                    )
+                    .child(self.render_title_bar(cx))
+                    .child(body),
+            )
+            .when_some(self.settings.clone(), |d, s| d.child(s))
             .when_some(self.switcher.clone(), |d, s| d.child(s))
+    }
+}
+
+
+/// A tab being dragged to another place in the title bar (also what the drag shows).
+#[derive(Clone)]
+pub struct DraggedTab {
+    ix: usize,
+    color: u32,
+    /// A file's path: its name is shown with its kind.
+    file: Option<String>,
+    project: SharedString,
+    name: SharedString,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        glass::bar(div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(30.))
+            .px(px(12.))
+            .opacity(0.9)
+            .font_family(UI_FONT)
+            .text_size(tx(12.5))
+            .whitespace_nowrap()
+            .child(match &self.file {
+                Some(path) => crate::file_mark::glyph(path).into_any_element(),
+                None => div().size(px(8.)).rounded(px(4.)).bg(c(repo_display(self.color))).into_any_element(),
+            })
+            .when(self.file.is_none(), |d| d.child(div().text_color(c(FG_DIM)).child(self.project.clone())))
+            .child(div().font_weight(FontWeight::MEDIUM).text_color(c(FG_ON)).child(self.name.clone())))
+    }
+}
+
+/// What reopening `rc` shows: its refs, or its comparison with the options it had.
+pub fn recent_spec(rc: &Recent) -> TabSpec {
+    let comparison = rc.comparison.or_else(|| (rc.preset != Preset::Custom).then(|| dv_core::compare::Comparison::new(rc.preset)));
+    TabSpec {
+        path: rc.path.clone(),
+        branch: rc.branch.clone(),
+        comparison: if rc.explicit.is_some() { None } else { comparison },
+        explicit: rc.explicit.as_ref().map(persist::Explicit::spec),
+        ..TabSpec::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git").arg("-C").arg(dir).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn worktrees_whose_directory_is_gone_are_not_listed() {
+        let tmp = std::env::temp_dir().join(format!("dv-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let main = tmp.join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        let main = main.canonicalize().unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        std::fs::write(main.join("a"), "a\n").unwrap();
+        git(&main, &["add", "."]);
+        git(&main, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a"]);
+        git(&main, &["worktree", "add", "-q", "--detach", "../gone-detached"]);
+        git(&main, &["worktree", "add", "-q", "-b", "feat", "../gone-branch"]);
+        git(&main, &["worktree", "add", "-q", "-b", "kept", "../kept"]);
+        std::fs::remove_dir_all(tmp.join("gone-detached")).unwrap();
+        std::fs::remove_dir_all(tmp.join("gone-branch")).unwrap();
+
+        let info = RepoInfo::load(&main).unwrap();
+        let entry = RepoEntry {
+            path: main.clone(),
+            name: "main".into(),
+            color: 0,
+            collapsed: false,
+            info: Some(info),
+            dirty: HashMap::new(),
+            error: None,
+        };
+        let listed: Vec<(String, Option<String>)> = entry
+            .features(0)
+            .into_iter()
+            .map(|f| (f.branch, f.worktree.map(|w| w.file_name().unwrap().to_string_lossy().into_owned())))
+            .collect();
+        // The detached one is gone; `feat` is still a branch, read without its worktree.
+        assert!(listed.iter().all(|(b, _)| b != "HEAD"), "{listed:?}");
+        assert!(listed.contains(&("feat".to_owned(), None)), "{listed:?}");
+        assert!(listed.contains(&("kept".to_owned(), Some("kept".to_owned()))), "{listed:?}");
+        assert!(listed.contains(&("main".to_owned(), Some("main".to_owned()))), "{listed:?}");
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 }

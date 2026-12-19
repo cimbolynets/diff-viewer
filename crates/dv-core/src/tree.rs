@@ -36,8 +36,13 @@ pub struct TreeRow {
 
 impl FileTree {
     pub fn build(diff: &Diff) -> FileTree {
+        FileTree::build_with(diff, |_| true)
+    }
+
+    /// The tree of the files `keep` accepts (by index into `diff.files`).
+    pub fn build_with(diff: &Diff, keep: impl Fn(usize) -> bool) -> FileTree {
         let mut root = Dir::default();
-        for (i, f) in diff.files.iter().enumerate() {
+        for (i, f) in diff.files.iter().enumerate().filter(|&(i, _)| keep(i)) {
             let path = f.path();
             let parts: Vec<&str> = path.split('/').collect();
             let (a, d) = (f.additions as u64, f.deletions as u64);
@@ -166,6 +171,15 @@ mod tests {
         assert_eq!(rows[1].kind, TreeRowKind::Dir { path: "src/a/b".into(), open: false });
         assert_eq!(t.file_order(&d), vec![0, 1, 2]);
         assert_eq!(t.dir_paths(), vec!["src".to_owned(), "src/a/b".to_owned()]);
+    }
+
+    #[test]
+    fn a_tree_of_some_files_counts_only_those() {
+        let d = parse(b"diff --git a/src/a/b/x.ts b/src/a/b/x.ts\n--- a/src/a/b/x.ts\n+++ b/src/a/b/x.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/src/c.ts b/src/c.ts\n--- a/src/c.ts\n+++ b/src/c.ts\n@@ -1 +1,2 @@\n-a\n+b\n+c\ndiff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-a\n+b\n").unwrap();
+        let t = FileTree::build_with(&d, |f| f != 0);
+        let view: Vec<_> = t.rows(&d, &HashSet::new()).iter().map(|r| (r.depth, r.label.clone(), r.additions, r.file_count)).collect();
+        assert_eq!(view, vec![(0, "src".to_owned(), 2, 1), (1, "c.ts".to_owned(), 2, 1), (0, "README.md".to_owned(), 1, 1)]);
+        assert_eq!(t.file_order(&d), vec![1, 2]);
     }
 
     #[test]

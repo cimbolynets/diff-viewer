@@ -1,8 +1,7 @@
-//! Framework-independent benchmark harness for UI prototypes.
-//!
-//! A prototype calls [`Bench::frame`] once per rendered frame and applies the returned
-//! [`FrameState`] (scroll position in rows, search query). When the scenario ends the
-//! harness writes a JSON report and the prototype exits.
+//! The benchmark harness: the app (built with `--features bench`) calls [`Bench::frame`]
+//! once per rendered frame and applies the returned [`FrameState`] (scroll position in
+//! rows, search query). When the scenario ends the harness writes a JSON report and the
+//! app exits.
 //!
 //! Environment:
 //! - `DV_BENCH_OUT`: report path. Without it there is no benchmark (normal interactive run).
@@ -10,17 +9,11 @@
 //! - `DV_BENCH_LABEL`: free-form label copied into the report (e.g. the throttle tier).
 //! - `DV_REPO`, `DV_BASE`, `DV_TARGET`: the diff to load (see [`fixture`]).
 
-pub mod theme;
-
 use dv_core::{DiffSpec, LoadTimings, Repo};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Uniform row height every prototype uses, in logical pixels.
-pub const ROW_HEIGHT: f32 = 20.0;
-/// Window size every prototype opens with, in logical pixels.
-pub const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
 /// Query used during the search phase.
 pub const SEARCH_QUERY: &str = "const";
 
@@ -177,7 +170,7 @@ impl Bench {
         FrameState { top_row: top_row.min(max_top).max(0.0), query, done: false }
     }
 
-    /// Optional: time the prototype spent building/painting the last frame.
+    /// Optional: time the app spent building/painting the last frame.
     pub fn record_work(&mut self, d: Duration) {
         self.work.push((self.phase_now, d.as_secs_f64() * 1000.0));
     }

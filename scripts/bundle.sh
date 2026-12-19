@@ -9,6 +9,9 @@ cd "$(dirname "$0")/.."
 name="Diff Viewer"
 out="target/bundle/$name.app"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# A new build number every build: macOS caches app icons by bundle id and version, so a
+# changed icon only shows up under a version it hasn't seen.
+build=$(date +%s)
 
 cargo build --release -p dv-app
 bin="${CARGO_TARGET_DIR:-target}/release/dv"
@@ -40,7 +43,7 @@ cat > "$out/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
-  <key>CFBundleVersion</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$build</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -56,12 +59,23 @@ echo "built $out"
 if [ "${1:-}" = "--install" ]; then
   rm -rf "/Applications/$name.app"
   cp -R "$out" /Applications/
+  # Tell Launch Services now, so the Dock and Finder pick up the new icon.
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/$name.app" || true
+  linked=""
   for d in /opt/homebrew/bin /usr/local/bin; do
     if [ -d "$d" ] && [ -w "$d" ]; then
       ln -sf "/Applications/$name.app/Contents/MacOS/dv" "$d/dv"
-      echo "installed /Applications/$name.app, linked $d/dv"
-      exit 0
+      linked="$d/dv"
+      break
     fi
   done
-  echo "installed /Applications/$name.app (no writable bin directory for the dv link)"
+  if [ -n "$linked" ]; then
+    echo "installed /Applications/$name.app, linked $linked"
+  else
+    echo "installed /Applications/$name.app (no writable bin directory for the dv link)"
+  fi
+  # A running app keeps the old build (and `dv` opens tabs in it) until it is restarted.
+  if pgrep -x dv >/dev/null 2>&1; then
+    echo "$name is still running the previous build: quit it (⌘Q) and open it again"
+  fi
 fi

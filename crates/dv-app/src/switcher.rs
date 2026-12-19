@@ -7,6 +7,7 @@ use crate::diff_pane::eid;
 use crate::palette::{fuzzy_from, highlighted};
 use crate::persist::Recent;
 use crate::review::{app_icon, kbd};
+use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::vlist::Layout;
 use crate::workspace::{Feature, display_path};
@@ -16,7 +17,6 @@ use gpui::{
     Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::Icon;
 
 pub enum SwitchEntry {
@@ -49,6 +49,7 @@ pub struct Switcher {
     new_tab: bool,
     done: bool,
     scroll: ScrollHandle,
+    wheel_input: crate::smooth::Smooth,
     _subscription: Subscription,
 }
 
@@ -74,6 +75,7 @@ impl Switcher {
             new_tab,
             done: false,
             scroll: ScrollHandle::new(),
+            wheel_input: Default::default(),
             _subscription: sub,
         };
         s.refilter("");
@@ -120,11 +122,11 @@ impl Switcher {
 
     fn height(&self, item: &Item) -> f32 {
         match item {
-            Item::Title(_) => TITLE_H,
+            Item::Title(_) => ux(TITLE_H),
             Item::Entry(i, _) => match &self.entries[*i] {
-                SwitchEntry::Feature { feature, .. } if feature.worktree.is_some() => ROW_H,
-                SwitchEntry::Feature { .. } => RECENT_H,
-                SwitchEntry::Recent { .. } => RECENT_H,
+                SwitchEntry::Feature { feature, .. } if feature.worktree.is_some() => ux(ROW_H),
+                SwitchEntry::Feature { .. } => ux(RECENT_H),
+                SwitchEntry::Recent { .. } => ux(RECENT_H),
             },
         }
     }
@@ -183,7 +185,7 @@ impl Switcher {
                     .h_full()
                     .px(px(10.))
                     .pt(px(10.))
-                    .text_size(px(11.))
+                    .text_size(tx(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(FG_DIM))
                     .child(*t)
@@ -200,10 +202,9 @@ impl Switcher {
             .items_center()
             .gap(px(12.))
             .px(px(10.))
-            .rounded(px(7.))
-            .bg(if on { ca(0x0a84ff4d) } else { ca(0) })
+            .glass_row(on)
             .cursor_pointer()
-            .when(!on, |d| d.hover(|s| s.bg(ca(0xffffff0a))))
+            .when(!on, |d| d.hover(|s| s.bg(ca(HOVER_FAINT))))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.pick(ix, ev.modifiers().platform, cx)));
         match &self.entries[i] {
             SwitchEntry::Feature { project, current, feature, .. } => {
@@ -217,9 +218,9 @@ impl Switcher {
                 });
                 let ab = feature.ahead_behind();
                 row.child(if feature.worktree.is_some() {
-                    app_icon("folder-git-2").size(px(16.)).text_color(c(0xd8b56a))
+                    app_icon("folder-git-2").size(px(16.)).text_color(c(WORKTREE_ICON))
                 } else {
-                    Icon::empty().path(icon("git-branch")).size(px(16.)).text_color(c(0x9ab0c8))
+                    Icon::empty().path(icon("git-branch")).size(px(16.)).text_color(c(BRANCH_ICON))
                 })
                 .child(
                     div()
@@ -231,16 +232,16 @@ impl Switcher {
                         .child(
                             div()
                                 .flex()
-                                .text_size(px(13.))
+                                .text_size(tx(13.))
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .child(div().flex_none().text_color(c(FG_FAINT)).child(format!("{project} › ")))
-                                .child(highlighted(&label, hits, c(FG), c(0x7cbcff), true)),
+                                .child(highlighted(&label, hits, c(FG), c(ICON_ACTIVE), true)),
                         )
                         .when_some(sub, |d, s| {
                             d.child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(tx(11.5))
                                     .text_color(c(FG_FAINT))
                                     .overflow_hidden()
                                     .text_ellipsis()
@@ -256,13 +257,13 @@ impl Switcher {
                             .flex_none()
                             .items_center()
                             .gap(px(4.))
-                            .text_size(px(11.5))
+                            .text_size(tx(11.5))
                             .text_color(c(FG_HIT_COUNT))
                             .child(div().size(px(6.)).rounded(px(3.)).bg(c(WIP)))
                             .child(feature.dirty.to_string()),
                     )
                 })
-                .when(!ab.is_empty(), |d| d.child(div().flex_none().font_family(MONO_FONT).text_size(px(11.)).text_color(c(FG_FAINT)).child(ab)))
+                .when(!ab.is_empty(), |d| d.child(div().flex_none().font_family(MONO_FONT).text_size(tx(11.)).text_color(c(FG_FAINT)).child(ab)))
                 .when(*current, |d| {
                     d.child(
                         div()
@@ -270,29 +271,29 @@ impl Switcher {
                             .px(px(5.))
                             .rounded(px(4.))
                             .border_1()
-                            .border_color(ca(0x0a84ff99))
-                            .text_size(px(10.5))
-                            .text_color(c(0xcfe3ff))
+                            .border_color(ca(ACTIVE_BORDER))
+                            .text_size(tx(10.5))
+                            .text_color(c(FG_ACTIVE))
                             .child("current tab"),
                     )
                 })
                 .into_any_element()
             }
             SwitchEntry::Recent { color, recent, .. } => row
-                .text_size(px(12.5))
-                .child(div().size(px(8.)).mx(px(4.)).flex_none().rounded(px(4.)).bg(c(*color)))
+                .text_size(tx(12.5))
+                .child(div().size(px(8.)).mx(px(4.)).flex_none().rounded(px(4.)).bg(c(repo_display(*color))))
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(recent.label.clone()))
                 .child(
                     div()
                         .flex_none()
                         .px(px(6.))
                         .rounded(px(4.))
-                        .bg(c(0x3a3a40))
-                        .text_size(px(11.5))
-                        .text_color(c(0xdedee4))
+                        .bg(c(MUTED_BG))
+                        .text_size(tx(11.5))
+                        .text_color(c(FG_RANGE))
                         .child(recent.preset.label()),
                 )
-                .child(div().w(px(76.)).flex_none().text_right().text_size(px(11.5)).text_color(c(FG_FAINT)).child(ago_secs(recent.at)))
+                .child(div().w(px(76.)).flex_none().text_right().text_size(tx(11.5)).text_color(c(FG_FAINT)).child(ago_secs(recent.at)))
                 .into_any_element(),
         }
     }
@@ -304,9 +305,10 @@ fn ago_secs(at: u64) -> String {
 }
 
 impl Render for Switcher {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::smooth::apply(&mut self.wheel_input, &self.scroll, window);
         let layout = self.layout();
-        let y = f32::from(-self.scroll.offset().y).max(0.);
+        let y = crate::vlist::scroll_top(f32::from(self.scroll.offset().y), layout.total(), f32::from(self.scroll.bounds().size.height));
         let h = f32::from(self.scroll.bounds().size.height).max(470.);
         let rows: Vec<AnyElement> = layout
             .visible(y, h, 4)
@@ -319,18 +321,13 @@ impl Render for Switcher {
         let hint = |k: &'static str, label: &'static str| div().flex().items_center().gap(px(5.)).child(kbd(k)).child(label);
         let up_layout = layout.clone();
         let down_layout = layout.clone();
-        let panel = div()
+        let panel = glass::popover(div()
             .id("switcher")
             .occlude()
             .mt(px(104.))
             .w(px(680.))
             .flex()
             .flex_col()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(c(TAG_BORDER))
-            .bg(c(0x2f2f33))
-            .shadow_lg()
             .overflow_hidden()
             .key_context(PALETTE)
             .on_action(cx.listener(move |this, _: &PaletteUp, _, cx| this.move_selection(-1, &up_layout, cx)))
@@ -347,23 +344,28 @@ impl Render for Switcher {
                     .gap(px(10.))
                     .px(px(16.))
                     .border_b_1()
-                    .border_color(c(0x424248))
-                    .child(div().flex_1().child(Input::new(&self.input).appearance(false).text_size(px(16.))))
+                    .border_color(ca(HAIRLINE))
+                    .child(div().flex_1().child(Input::new(&self.input).appearance(false).text_size(tx(16.))))
                     .child(kbd("esc")),
             )
             .child(
                 div()
-                    .id("switcher-list")
-                    .h(px(list_h))
-                    .px(px(6.))
-                    .py(px(6.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(div().relative().w_full().h(px(layout.total())).children(rows))
-                    .when(empty, |d| {
-                        d.child(div().p(px(10.)).text_size(px(12.5)).text_color(c(FG_FAINT)).child("No branch or worktree matches."))
-                    })
-                    .vertical_scrollbar(&self.scroll),
+                    .relative()
+                    .flex_none()
+                    .child(
+                        div()
+                            .id("switcher-list")
+                            .h(px(list_h))
+                            .px(px(6.))
+                            .py(px(6.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(crate::smooth::content(div(), cx, |v| Some(&mut v.wheel_input)).relative().w_full().h(px(layout.total())).children(rows))
+                            .when(empty, |d| {
+                                d.child(div().p(px(10.)).text_size(tx(12.5)).text_color(c(FG_FAINT)).child("No branch or worktree matches."))
+                            })
+                    )
+                    .child(crate::ui::scrollbar("switcher-scrollbar", &self.scroll)),
             )
             .child(
                 div()
@@ -372,12 +374,12 @@ impl Render for Switcher {
                     .px(px(16.))
                     .py(px(8.))
                     .border_t_1()
-                    .border_color(c(0x424248))
-                    .text_size(px(11.5))
+                    .border_color(ca(HAIRLINE))
+                    .text_size(tx(11.5))
                     .text_color(c(FG_FAINT))
                     .child(hint("↵", if self.new_tab { "Open in a new tab" } else { "Open in this tab" }))
                     .when(!self.new_tab, |d| d.child(hint("⌘↵", "Open in a new tab"))),
-            );
+            ));
         div()
             .absolute()
             .inset_0()
@@ -389,7 +391,7 @@ impl Render for Switcher {
                     .id("switcher-backdrop")
                     .absolute()
                     .inset_0()
-                    .bg(ca(0x00000066))
+                    .bg(ca(SCRIM))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss(cx))),
             )
             .child(panel)

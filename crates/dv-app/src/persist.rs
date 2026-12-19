@@ -2,14 +2,38 @@
 //! user's settings. Everything lives in `~/Library/Application Support/Diff Viewer/`
 //! (`DV_STATE_DIR` overrides it, for development).
 
+use crate::backdrop::Background;
+use crate::themes::ColorTheme;
 use dv_core::compare::{Comparison, Preset};
 use dv_core::{DiffSpec, Target};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+thread_local! {
+    /// This test's state directory (tests run in parallel, each on its own thread).
+    pub static TEST_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A state directory set for this run (benchmarks keep theirs apart from the user's).
+static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Keeps this run's state in `dir` (before anything reads or saves it).
+#[cfg_attr(not(feature = "bench"), allow(dead_code))]
+pub fn set_dir(dir: PathBuf) {
+    let _ = DIR.set(dir);
+}
+
 /// The app's state directory.
 pub fn dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("DV_STATE_DIR") {
+    if let Some(d) = DIR.get() {
+        return d.clone();
+    }
+    #[cfg(test)]
+    if let Some(d) = TEST_DIR.with_borrow(|d| d.clone()) {
+        return d;
+    }
+    if let Some(d) = std::env::var_os(dv_cli::ipc::STATE_DIR_ENV).filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
     }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
@@ -29,6 +53,10 @@ pub struct State {
     /// Newest first.
     pub recents: Vec<Recent>,
     pub window: Option<WindowState>,
+    /// Widths of the workspace sidebar and the Files/Commits panel.
+    pub sidebar_w: f32,
+    pub side_panel_w: f32,
+    pub side_panel: bool,
 }
 
 /// Window frame in screen points.
@@ -53,6 +81,9 @@ impl Default for State {
             split: false,
             recents: Vec::new(),
             window: None,
+            sidebar_w: crate::ui::SIDEBAR_W,
+            side_panel_w: crate::ui::SIDE_PANEL_W,
+            side_panel: true,
         }
     }
 }
@@ -85,6 +116,9 @@ pub struct TabState {
     /// read, and is redone only if the comparison now resolves differently.
     #[serde(default)]
     pub last: Option<Explicit>,
+    /// The tab shows this file rather than a comparison.
+    #[serde(default)]
+    pub file: Option<crate::file_tab::FileRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -132,6 +166,12 @@ pub struct Recent {
     pub branch: Option<String>,
     pub label: String,
     pub preset: Preset,
+    /// The comparison with its options (direct, swapped, working tree), for a preset.
+    #[serde(default)]
+    pub comparison: Option<Comparison>,
+    /// The refs, for explicit ones.
+    #[serde(default)]
+    pub explicit: Option<Explicit>,
     /// Unix seconds.
     pub at: u64,
 }
@@ -153,35 +193,148 @@ impl State {
         }
     }
 
-    /// Writes atomically (temp file + rename).
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(tmp, path)
+        write_atomic(path, &serde_json::to_vec_pretty(self)?)
     }
 
     /// Puts `recent` first, dropping an older entry for the same review.
     pub fn push_recent(recents: &mut Vec<Recent>, recent: Recent) {
-        recents.retain(|r| !(r.path == recent.path && r.branch == recent.branch && r.preset == recent.preset));
+        recents.retain(|r| !(r.path == recent.path && r.branch == recent.branch && r.preset == recent.preset && r.explicit == recent.explicit));
         recents.insert(0, recent);
         recents.truncate(MAX_RECENTS);
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// What the settings view edits, kept in `settings.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Command that opens a file in an editor: `{file}` and `{line}` are replaced.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+    /// Bundle identifier of the app that opens files, rather than the command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor_app: Option<String>,
+    /// The diff's text, in points.
+    pub code_font_size: f32,
+    /// Everything else's text, in points.
+    pub ui_font_size: f32,
+    /// Long lines wrap instead of scrolling sideways.
+    pub word_wrap: bool,
+    /// Multiplies mouse-wheel scrolling.
+    pub scroll_speed: f32,
+    /// Keyboard jumps and wheel steps glide instead of jumping.
+    pub smooth_scroll: bool,
+    /// Light or dark.
+    pub appearance: Appearance,
+    /// The colours.
+    pub theme: ColorTheme,
+    /// What is behind the glass, in the light look and in the dark one.
+    pub background_light: Background,
+    pub background_dark: Background,
+}
+
+/// Light or dark: the system's, or set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+
+pub const CODE_FONT_SIZES: std::ops::RangeInclusive<f32> = 9.0..=20.0;
+pub const UI_FONT_SIZES: std::ops::RangeInclusive<f32> = 11.0..=16.0;
+pub const SCROLL_SPEEDS: std::ops::RangeInclusive<f32> = 0.5..=4.0;
+
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            editor: None,
+            editor_app: None,
+            code_font_size: 12.,
+            ui_font_size: 13.,
+            word_wrap: false,
+            scroll_speed: 1.5,
+            smooth_scroll: false,
+            appearance: Appearance::System,
+            theme: ColorTheme::GitHub,
+            background_light: Background::default_for(true),
+            background_dark: Background::default_for(false),
+        }
+    }
 }
 
 impl Settings {
+    /// The saved settings: a value that doesn't fit takes its default and the others stay;
+    /// a file that can't be read at all is kept aside as `<name>.bad`.
     pub fn load(path: &Path) -> Settings {
-        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let Ok(bytes) = std::fs::read(path) else { return Settings::default() };
+        let s = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(serde_json::Value::Object(saved)) => Settings::from_fields(saved),
+            Ok(_) | Err(_) => {
+                eprintln!("dv: ignoring {}", path.display());
+                let _ = std::fs::rename(path, path.with_extension("json.bad"));
+                Settings::default()
+            }
+        };
+        s.clamped()
     }
+
+    /// The defaults, with each of `saved`'s fields that has the right type.
+    fn from_fields(saved: serde_json::Map<String, serde_json::Value>) -> Settings {
+        let serde_json::Value::Object(mut merged) = serde_json::to_value(Settings::default()).unwrap_or_default() else {
+            return Settings::default();
+        };
+        for (key, value) in saved {
+            let mut trial = merged.clone();
+            trial.insert(key, value);
+            if serde_json::from_value::<Settings>(serde_json::Value::Object(trial.clone())).is_ok() {
+                merged = trial;
+            }
+        }
+        serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        write_atomic(path, &serde_json::to_vec_pretty(self)?)
+    }
+
+    pub fn background(&self, light: bool) -> &Background {
+        if light { &self.background_light } else { &self.background_dark }
+    }
+
+    pub fn background_mut(&mut self, light: bool) -> &mut Background {
+        if light { &mut self.background_light } else { &mut self.background_dark }
+    }
+
+    /// Values pulled into the ranges the app supports.
+    pub fn clamped(self) -> Settings {
+        let clamp = |v: f32, r: &std::ops::RangeInclusive<f32>, d: f32| if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { d };
+        let d = Settings::default();
+        Settings {
+            code_font_size: clamp(self.code_font_size, &CODE_FONT_SIZES, d.code_font_size),
+            ui_font_size: clamp(self.ui_font_size, &UI_FONT_SIZES, d.ui_font_size),
+            scroll_speed: clamp(self.scroll_speed, &SCROLL_SPEEDS, d.scroll_speed),
+            background_light: self.background_light.fitting(true),
+            background_dark: self.background_dark.fitting(false),
+            ..self
+        }
+    }
+}
+
+/// Writes `path` through a temporary file and a rename, so it is never half written. The
+/// temporary name is this process's: two apps saving at once don't mix their writes.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(tmp, path)
 }
 
 pub fn now() -> u64 {
@@ -191,6 +344,46 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bad_setting_keeps_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"editor":"zed {file}:{line}","code_font_size":"12","word_wrap":true,"scroll_speed":2.5}"#).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.editor.as_deref(), Some("zed {file}:{line}"));
+        assert!(s.word_wrap);
+        assert_eq!(s.scroll_speed, 2.5);
+        assert_eq!(s.code_font_size, Settings::default().code_font_size, "the bad one takes its default");
+    }
+
+    #[test]
+    fn a_settings_file_that_cant_be_read_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+        assert_eq!(std::fs::read_to_string(path.with_extension("json.bad")).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn a_recent_comparison_keeps_its_refs_and_options() {
+        let recent = Recent {
+            repo: "/r".into(),
+            path: "/r".into(),
+            branch: None,
+            label: "r › feat".into(),
+            preset: Preset::Custom,
+            comparison: None,
+            explicit: Some(Explicit { base: "abc123".into(), target: Some("def456".into()), merge_base: false }),
+            at: 1,
+        };
+        let back: Recent = serde_json::from_str(&serde_json::to_string(&recent).unwrap()).unwrap();
+        assert_eq!(back, recent);
+        // Saved before refs were kept.
+        let old: Recent = serde_json::from_str(r#"{"repo":"/r","path":"/r","label":"x","preset":"local-base","at":1}"#).unwrap();
+        assert_eq!((old.comparison, old.explicit), (None, None));
+    }
 
     #[test]
     fn round_trip_and_bad_files() {
@@ -206,6 +399,10 @@ mod tests {
                 explicit: None,
                 title: None,
                 last: Some(Explicit { base: "origin/main".into(), target: Some("feat".into()), merge_base: true }),
+                file: Some(crate::file_tab::FileRef {
+                    path: "src/a.rs".into(),
+                    version: crate::file_tab::Version { rev: Some("feat".into()), label: "feat".into(), base: false },
+                }),
             }],
             active: 0,
             sidebar: false,
@@ -213,6 +410,9 @@ mod tests {
             split: false,
             recents: Vec::new(),
             window: Some(WindowState { x: 10., y: 20., w: 1200., h: 800., maximized: false }),
+            sidebar_w: 300.,
+            side_panel_w: 420.,
+            side_panel: false,
         };
         state.save(&path).unwrap();
         assert_eq!(State::load(&path), state);
@@ -228,8 +428,61 @@ mod tests {
     }
 
     #[test]
+    fn appearance_defaults_to_the_system_and_a_bad_value_keeps_the_rest() {
+        let parse = |j: &str| Settings::from_fields(serde_json::from_str(j).unwrap());
+        assert_eq!(Settings::default().appearance, Appearance::System);
+        assert_eq!(parse(r#"{"code_font_size": 15}"#).appearance, Appearance::System);
+        for (j, a) in [("system", Appearance::System), ("light", Appearance::Light), ("dark", Appearance::Dark)] {
+            let s = parse(&format!(r#"{{"appearance": "{j}"}}"#));
+            assert_eq!(s.appearance, a);
+            assert_eq!(parse(&serde_json::to_string(&s).unwrap()), s);
+        }
+        let s = parse(r#"{"code_font_size": 15, "appearance": "purple"}"#);
+        assert_eq!((s.code_font_size, s.appearance), (15., Appearance::System));
+    }
+
+    #[test]
+    fn the_theme_is_githubs_unless_set() {
+        let parse = |j: &str| Settings::from_fields(serde_json::from_str(j).unwrap());
+        assert_eq!(parse(r#"{"appearance": "dark"}"#).theme, ColorTheme::GitHub);
+        for p in ColorTheme::ALL {
+            let s = parse(&format!(r#"{{"theme": "{}"}}"#, p.name().to_lowercase()));
+            assert_eq!(s.theme, p);
+            assert_eq!(parse(&serde_json::to_string(&s).unwrap()), s);
+        }
+        let s = parse(r#"{"appearance": "dark", "theme": "neon"}"#);
+        assert_eq!((s.appearance, s.theme), (Appearance::Dark, ColorTheme::GitHub));
+    }
+
+    #[test]
+    fn settings_default_clamp_and_round_trip() {
+        let dir = std::env::temp_dir().join(format!("dv-settings-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let d = Settings::load(&path);
+        assert_eq!(d, Settings::default(), "missing file");
+        assert_eq!((d.code_font_size, d.ui_font_size, d.scroll_speed, d.word_wrap, d.smooth_scroll), (12., 13., 1.5, false, false));
+
+        // A file from before these settings existed keeps its editor and gets the defaults.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, br#"{"editor":"zed {file}:{line}"}"#).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.editor.as_deref(), Some("zed {file}:{line}"));
+        assert_eq!(s.code_font_size, 12.);
+
+        // Out-of-range values are pulled into range.
+        std::fs::write(&path, br#"{"code_font_size":99,"ui_font_size":2,"scroll_speed":-1}"#).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!((s.code_font_size, s.ui_font_size, s.scroll_speed), (*CODE_FONT_SIZES.end(), *UI_FONT_SIZES.start(), *SCROLL_SPEEDS.start()));
+
+        let s = Settings { word_wrap: true, smooth_scroll: true, code_font_size: 14., ..Settings::default() };
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn recents_dedupe_and_cap() {
-        let r = |p: &str, preset| Recent { repo: "/r".into(), path: p.into(), branch: None, label: p.into(), preset, at: 0 };
+        let r = |p: &str, preset| Recent { repo: "/r".into(), path: p.into(), branch: None, label: p.into(), preset, comparison: None, explicit: None, at: 0 };
         let mut v = Vec::new();
         for i in 0..10 {
             State::push_recent(&mut v, r(&format!("/w{i}"), Preset::LocalBase));

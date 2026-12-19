@@ -1,0 +1,279 @@
+//! The settings, over the window.
+
+use super::*;
+use crate::backdrop::{self, Background};
+use crate::patterns::Pattern;
+
+/// The backgrounds of the light and the dark look.
+fn backgrounds(cx: &mut VisualTestContext) -> (Background, Background) {
+    let s = cx.update(|_, cx| crate::settings::settings(cx));
+    (s.background(true).clone(), s.background(false).clone())
+}
+
+fn set_appearance(cx: &mut VisualTestContext, a: crate::persist::Appearance) {
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.appearance = a));
+    cx.run_until_parked();
+}
+
+/// Whether the settings are open, and the tab behind them.
+fn shown(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (bool, usize) {
+    (cx.debug_bounds("settings-close").is_some(), ws.read_with(cx, |w, _| w.active))
+}
+
+/// Scrolls the open settings to their end, where the editors are.
+fn to_the_end(ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    let view = ws.read_with(cx, |w, _| w.settings().cloned()).expect("open");
+    view.update(cx, |v, cx| {
+        v.scroll.set_offset(gpui::point(px(0.), -v.scroll.max_offset().y));
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_settings_open_over_the_tabs_and_close_again(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let spec = TabSpec { path: repo.path.clone(), explicit: Some(DiffSpec::merge_base("main", "feature")), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.background_tab(spec, window, cx));
+    cx.run_until_parked();
+    assert_eq!(shown(&ws, cx), (false, 0));
+    // Every way to close them leaves the tabs alone and gives the diff its keys back.
+    for close in ["cmd-w", "escape", "cmd-,"] {
+        cx.simulate_keystrokes("cmd-,");
+        cx.run_until_parked();
+        assert_eq!(shown(&ws, cx), (true, 0), "before {close}");
+        cx.simulate_keystrokes(close);
+        cx.run_until_parked();
+        assert_eq!((shown(&ws, cx), ws.read_with(cx, |w, _| w.tabs.len())), ((false, 0), 2), "{close}");
+        let review = active(&ws, cx);
+        assert!(cx.update(|window, cx| review.read(cx).diff_focus.is_focused(window)), "{close}");
+    }
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    // The tabs behind are switched through, none skipped, and the settings keep the keys.
+    for tab in [1, 0, 1] {
+        cx.simulate_keystrokes("ctrl-tab");
+        cx.run_until_parked();
+        assert_eq!(shown(&ws, cx), (true, tab));
+    }
+    click(cx, "settings-close");
+    assert_eq!(shown(&ws, cx), (false, 1));
+    // From a text field too, and by a click beside them.
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    to_the_end(&ws, cx);
+    click(cx, "editor-command");
+    assert_eq!(shown(&ws, cx), (true, 1));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(shown(&ws, cx), (false, 1));
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    cx.simulate_click(gpui::point(px(20.), px(450.)), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(shown(&ws, cx), (false, 1));
+    // Once closed, ⌘W closes the tab.
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 1);
+}
+
+#[gpui::test]
+fn each_look_has_its_own_background_behind_the_glass(cx: &mut TestAppContext) {
+    use crate::persist::Appearance;
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let pattern = Background::Pattern;
+    let drawn = |cx: &mut VisualTestContext| cx.update(|_, cx| backdrop::shown(cx).map(|(frost, sharp)| (frost.size(0), sharp.size(0), sharp.as_bytes(0).map(<[u8]>::to_vec))));
+    set_appearance(cx, Appearance::Dark);
+    let (light, dark) = (Background::default_for(true), Background::default_for(false));
+    assert_eq!(backgrounds(cx), (light.clone(), dark));
+    let first = drawn(cx).expect("the first background");
+    assert!(first.1.width > first.0.width, "the sharp one took the blurred one's place");
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    // The dark look is in effect: its backgrounds are offered, and only those.
+    assert!(cx.debug_bounds("background-paper").is_none());
+    click(cx, "background-embers");
+    assert_eq!(backgrounds(cx), (light, pattern(Pattern::Embers)));
+    let embers = drawn(cx).unwrap();
+    assert_ne!(embers.2, first.2, "shown at once");
+    // The other look's can be chosen too, without leaving this one.
+    let section = cx.debug_bounds("background-for-dark").unwrap().origin;
+    click(cx, "background-for-light");
+    assert_eq!(cx.debug_bounds("background-for-dark").unwrap().origin, section);
+    assert!(cx.debug_bounds("background-embers").is_none());
+    click(cx, "background-paper");
+    assert_eq!(backgrounds(cx), (pattern(Pattern::Paper), pattern(Pattern::Embers)));
+    assert_eq!(drawn(cx).unwrap().2, embers.2);
+    let saved = std::fs::read_to_string(crate::persist::dir().join("settings.json")).unwrap();
+    for pattern in ["paper", "embers"] {
+        assert!(saved.contains(&format!("\"pattern\": \"{pattern}\"")), "{saved}");
+    }
+    set_appearance(cx, Appearance::Light);
+    assert_ne!(drawn(cx).unwrap().2, embers.2, "each is shown in its look");
+    click(cx, "background-desktop");
+    assert_eq!((backgrounds(cx), drawn(cx)), ((Background::Desktop, pattern(Pattern::Embers)), None));
+    set_appearance(cx, Appearance::Dark);
+    assert_eq!(drawn(cx).unwrap().2, embers.2);
+    assert!(cx.debug_bounds("background-embers").is_some(), "the choice follows the look");
+}
+
+#[gpui::test]
+fn the_users_own_images_are_backgrounds_until_removed(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    set_appearance(cx, crate::persist::Appearance::Dark);
+    let dir = tempfile::tempdir().unwrap();
+    let photo = dir.path().join("Lake.png");
+    image::RgbImage::from_fn(1000, 500, |x, _| image::Rgb([x as u8, 80, 200])).save(&photo).unwrap();
+    let text = dir.path().join("notes.txt");
+    std::fs::write(&text, "x").unwrap();
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    let view = ws.read_with(cx, |w, _| w.settings().cloned()).expect("open");
+    // One that isn't an image doesn't stop the others.
+    view.update(cx, |v, cx| v.add_images(vec![photo.clone(), text], cx));
+    cx.run_until_parked();
+    let own = Background::Image("Lake.jpg".into());
+    assert_eq!(backgrounds(cx), (Background::default_for(true), own.clone()));
+    assert_eq!(view.read_with(cx, |v, _| v.image_error.clone()), Some("Can't read notes.txt".into()));
+    // The app has its own copy.
+    std::fs::remove_file(&photo).unwrap();
+    click(cx, "background-smoke");
+    click(cx, "background-Lake.jpg");
+    // The same one in both looks.
+    click(cx, "background-for-light");
+    click(cx, "background-Lake.jpg");
+    assert_eq!(backgrounds(cx), (own.clone(), own.clone()));
+    cx.update(|_, cx| {
+        let (_, sharp) = backdrop::shown(cx).expect("drawn");
+        assert_eq!(sharp.size(0).width.0, 2 * sharp.size(0).height.0, "as wide as the image is");
+        assert!(backdrop::thumb(&own, crate::theme::is_light(), cx).is_some());
+    });
+    click(cx, "remove-Lake.jpg");
+    assert_eq!(backgrounds(cx), (Background::default_for(true), Background::default_for(false)));
+    assert_eq!(backdrop::images(), Vec::<String>::new());
+    assert!(cx.debug_bounds("background-Lake.jpg").is_none());
+}
+
+#[gpui::test]
+fn the_editor_is_picked_from_the_installed_ones(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let editor = |cx: &mut VisualTestContext| {
+        let s = cx.update(|_, cx| crate::settings::settings(cx));
+        (s.editor_app, s.editor)
+    };
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    to_the_end(&ws, cx);
+    assert_eq!(editor(cx), (None, None));
+    click(cx, "editor-com.apple.TextEdit");
+    assert_eq!(editor(cx), (Some("com.apple.TextEdit".into()), None));
+    // With no command yet, its tile only lets the user type one; that picks it.
+    click(cx, "editor-command");
+    assert_eq!(editor(cx).0.as_deref(), Some("com.apple.TextEdit"));
+    cx.simulate_input("vi {file}");
+    assert_eq!(editor(cx), (None, Some("vi {file}".into())));
+    // An app keeps the command for later.
+    click(cx, "editor-com.apple.TextEdit");
+    assert_eq!(editor(cx), (Some("com.apple.TextEdit".into()), Some("vi {file}".into())));
+    click(cx, "editor-command");
+    assert_eq!(editor(cx), (None, Some("vi {file}".into())));
+    click(cx, "editor-default");
+    assert_eq!(editor(cx), (None, None));
+}
+
+#[gpui::test]
+fn the_theme_is_picked_in_settings_and_kept(cx: &mut TestAppContext) {
+    use crate::theme::{WINDOW_BG, is_light};
+    use crate::themes::ColorTheme;
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    let theme = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::settings::settings(cx).theme);
+    assert_eq!(theme(cx), ColorTheme::GitHub);
+    for t in [ColorTheme::Sand, ColorTheme::Classic, ColorTheme::GitHub] {
+        click(cx, &format!("theme-{}", t.name().to_lowercase()));
+        assert_eq!(theme(cx), t);
+        assert_eq!(WINDOW_BG.get(), t.roles(is_light()).base, "shown at once");
+        let saved = std::fs::read_to_string(crate::persist::dir().join("settings.json")).unwrap();
+        assert!(saved.contains(&format!("\"theme\": \"{}\"", t.name().to_lowercase())), "{saved}");
+    }
+}
+
+/// Whether the keys go to the diff that is shown.
+fn diff_has_keys(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    let review = active(ws, cx);
+    cx.update(|window, cx| review.read(cx).diff_focus.is_focused(window))
+}
+
+#[gpui::test]
+fn a_request_from_the_command_line_is_not_shown_under_what_is_open(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    for open in ["cmd-,", "cmd-k", "cmd-p"] {
+        cx.simulate_keystrokes(open);
+        cx.run_until_parked();
+        assert!(!diff_has_keys(&ws, cx), "{open}");
+        let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), file: Some("src/c.ts".into()), ..Default::default() };
+        ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
+        cx.run_until_parked();
+        assert!(!shown(&ws, cx).0, "{open}: the settings are closed");
+        assert!(ws.read_with(cx, |w, cx| w.switcher().is_none() && w.active_review().unwrap().read(cx).palette.is_none()), "{open}: nothing is over the diff");
+        assert!(diff_has_keys(&ws, cx), "{open}");
+    }
+}
+
+#[gpui::test]
+fn nothing_is_left_open_without_the_keys(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let spec = TabSpec { path: repo.path.clone(), explicit: Some(DiffSpec::merge_base("main", "feature")), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.background_tab(spec, window, cx));
+    cx.run_until_parked();
+    let palette = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| active(ws, cx).read_with(cx, |r, _| (r.palette.is_some(), r.ref_picker.is_some()));
+    // The settings, the switcher and another tab each take the keys from the palette.
+    for (there, back) in [("cmd-,", "escape"), ("cmd-k", "escape"), ("ctrl-tab", "ctrl-shift-tab")] {
+        cx.simulate_keystrokes("cmd-p");
+        cx.run_until_parked();
+        assert_eq!(palette(&ws, cx), (true, false));
+        cx.simulate_keystrokes(there);
+        cx.run_until_parked();
+        cx.simulate_keystrokes(back);
+        cx.run_until_parked();
+        assert_eq!((palette(&ws, cx), diff_has_keys(&ws, cx)), ((false, false), true), "{there}");
+    }
+    for there in ["cmd-,", "cmd-k", "cmd-f"] {
+        let review = active(&ws, cx);
+        review.update_in(cx, |r, window, cx| r.toggle_ref_picker(crate::ref_picker::PickSide::Base, window, cx));
+        cx.run_until_parked();
+        assert_eq!(palette(&ws, cx), (false, true));
+        cx.simulate_keystrokes(there);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!((palette(&ws, cx), diff_has_keys(&ws, cx)), ((false, false), true), "{there} over the ref picker");
+    }
+}
+
+#[gpui::test]
+fn the_palette_closes_when_a_search_takes_the_keys(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    for there in ["cmd-f", "cmd-shift-f", "cmd-shift-p"] {
+        cx.simulate_keystrokes("cmd-p");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(there);
+        cx.run_until_parked();
+        let again = there == "cmd-shift-p";
+        assert_eq!(active(&ws, cx).read_with(cx, |r, _| r.palette.is_some()), again, "{there}");
+    }
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(active(&ws, cx).read_with(cx, |r, _| r.palette.is_none()));
+    assert!(diff_has_keys(&ws, cx));
+}

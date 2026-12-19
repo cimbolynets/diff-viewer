@@ -273,3 +273,55 @@ fn reading_never_writes_the_index() {
     repo::resolve(&repo, "feat").unwrap();
     assert_eq!(index_snapshot(&r), before);
 }
+
+#[test]
+fn an_unreadable_untracked_file_is_still_listed() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    commit_all(&r, "init", 100);
+    write(&r, "secret.txt", b"s\n");
+    std::fs::set_permissions(r.join("secret.txt"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let raw = Repo::new(&r).diff(&DiffSpec::working_tree("HEAD", false)).unwrap();
+    std::fs::set_permissions(r.join("secret.txt"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let files = summary(&raw);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!((files[0].0.as_str(), files[0].1, files[0].4), ("secret.txt", 'A', true));
+}
+
+#[test]
+fn a_binary_diff_driver_makes_untracked_files_binary() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    write(&r, ".gitattributes", b"*.dat diff=opaque\n*.txt diff=plain\n");
+    git(&r, &["config", "diff.opaque.binary", "true"]);
+    commit_all(&r, "init", 100);
+    write(&r, "x.dat", b"ascii\n");
+    write(&r, "y.txt", b"text\n");
+    let files = summary(&Repo::new(&r).diff(&DiffSpec::working_tree("HEAD", false)).unwrap());
+    let binary = |p: &str| files.iter().find(|f| f.0 == p).unwrap().4;
+    assert!(binary("x.dat"));
+    assert!(!binary("y.txt"), "a driver without binary: by content");
+    // As git sees it once tracked.
+    git(&r, &["add", "x.dat"]);
+    assert!(summary(&Repo::new(&r).diff(&DiffSpec::working_tree("HEAD", false)).unwrap()).iter().any(|f| f.0 == "x.dat" && f.4));
+}
+
+#[test]
+fn viewing_never_writes_the_textconv_cache() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    write(&r, ".gitattributes", b"*.up diff=upper\n");
+    git(&r, &["config", "diff.upper.textconv", "tr a-z A-Z <"]);
+    git(&r, &["config", "diff.upper.cachetextconv", "true"]);
+    write(&r, "a.up", b"hello\n");
+    commit_all(&r, "init", 100);
+    git(&r, &["checkout", "-q", "-b", "feat"]);
+    write(&r, "a.up", b"world\n");
+    let sha = commit_all(&r, "feat", 200);
+    let repo = Repo::new(&r);
+    let raw = repo.diff(&DiffSpec::merge_base("main", "feat")).unwrap();
+    assert!(String::from_utf8_lossy(&raw).contains("+WORLD"), "textconv still applies");
+    dv_core::commits::patches(&repo, "main", "feat", 3).unwrap();
+    dv_core::DiffDocument::load_commit(&repo, &sha, 3).unwrap();
+    assert_eq!(git(&r, &["for-each-ref", "refs/notes"]), "");
+}

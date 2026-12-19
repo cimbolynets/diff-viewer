@@ -98,3 +98,29 @@ fn symlinks_read_as_their_target() {
     assert_eq!(repo.read_file(Some("HEAD"), "link").unwrap().as_deref(), Some(&b"a.txt"[..]));
     assert_eq!(repo.read_file(None, "link").unwrap().as_deref(), Some(&b"a.txt"[..]));
 }
+
+#[test]
+fn lists_the_files_of_a_revision_and_of_the_working_tree() {
+    let sb = Sandbox::new();
+    let lib = sb.init("lib");
+    write(&lib, "l.txt", b"l\n");
+    commit_all(&lib, "l", 1_000);
+    let r = sb.init("r");
+    write(&r, ".gitignore", b"out/\n");
+    write(&r, "b.txt", b"b\n");
+    write(&r, "sub/ünï x.txt", b"u\n");
+    write(&r, "gone.txt", b"g\n");
+    git(&r, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib.to_str().unwrap(), "mod"]);
+    let c1 = commit_all(&r, "c1", 1_000);
+    write(&r, "a new.txt", b"n\n");
+    write(&r, "out/built.txt", b"o\n");
+    std::fs::remove_file(r.join("gone.txt")).unwrap();
+    std::os::unix::fs::symlink("nowhere", r.join("link")).unwrap();
+
+    // From a directory inside it too.
+    for repo in [Repo::new(&r), Repo::new(r.join("sub"))] {
+        assert_eq!(repo.list_files(Some(&c1)).unwrap(), [".gitignore", ".gitmodules", "b.txt", "gone.txt", "sub/ünï x.txt"]);
+        assert_eq!(repo.list_files(None).unwrap(), [".gitignore", ".gitmodules", "a new.txt", "b.txt", "link", "sub/ünï x.txt"]);
+    }
+    assert!(Repo::new(&r).list_files(Some("nope")).is_err());
+}

@@ -42,14 +42,17 @@ impl Workspace {
     /// Brings the window up and shows what `req` asks for: the tab already reviewing that
     /// worktree (or branch) unless a new one is asked for, then the file and line.
     pub fn handle_request(&mut self, req: OpenRequest, window: &mut Window, cx: &mut Context<Self>) {
-        window.activate_window();
-        cx.activate(true);
+        if !crate::BACKGROUND.load(std::sync::atomic::Ordering::Relaxed) {
+            window.activate_window();
+            cx.activate(true);
+        }
         let Some(path) = req.path.clone() else { return };
+        self.uncover(cx);
         let spec = tab_spec(&req, path);
         let existing = !req.new_tab
             && self.tabs.iter().any(|t| {
                 let r = t.read(cx);
-                r.spec_path() == spec.path && r.branch_override() == spec.branch.as_deref()
+                r.file.is_none() && r.spec_path() == spec.path && r.branch_override() == spec.branch.as_deref()
             });
         // Never replace the tab the user is on: reuse a matching one or add a tab.
         self.open(spec, None, !existing, true, window, cx);

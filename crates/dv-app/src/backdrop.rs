@@ -1,0 +1,499 @@
+//! What lies behind the glass: a pattern of the app's or an image of the user's, filling the
+//! window, and a blurred copy of it, which is what shows through a pane of glass (GPUI can't
+//! blur what it has drawn). Both are made off the main thread. The light and the dark look have
+//! a background each; the user's images are toned for the look they are in, so that text on the
+//! glass stays readable.
+
+use crate::patterns::{self, ASPECT, Painter, Pattern, Tone};
+use gpui::{App, Bounds, Global, Pixels, RenderImage, Window, WindowBackgroundAppearance, point, size};
+use image::{DynamicImage, ImageDecoder, RgbaImage};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// What is behind the glass, as `settings.json` has it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Background {
+    /// The window is see-through.
+    Desktop,
+    Pattern(Pattern),
+    /// The name of a file in [`images_dir`].
+    Image(String),
+}
+
+impl Background {
+    pub const fn default_for(light: bool) -> Background {
+        Background::Pattern(if light { Pattern::Mist } else { Pattern::Stars })
+    }
+
+    /// The patterns made for a look.
+    pub fn patterns(light: bool) -> &'static [Pattern] {
+        if light { &Pattern::LIGHT } else { &Pattern::DARK }
+    }
+
+    /// Itself, unless it is a pattern made for the other look.
+    pub fn fitting(self, light: bool) -> Background {
+        match self {
+            Background::Pattern(p) if !Background::patterns(light).contains(&p) => Background::default_for(light),
+            b => b,
+        }
+    }
+}
+
+/// Pixels across a background; tests draw small ones.
+const WIDTH: usize = if cfg!(test) { 96 } else { 2560 };
+/// Pixels across its blurred copy, and how far that is blurred.
+const FROST_WIDTH: usize = if cfg!(test) { 48 } else { FROST_FULL };
+const FROST_FULL: usize = 640;
+const FROST_BLUR: usize = 4;
+const THUMB_WIDTH: usize = if cfg!(test) { 16 } else { 224 };
+/// The most pixels kept of an image, either way.
+const LARGEST: u32 = if cfg!(test) { 800 } else { WIDTH as u32 };
+/// An image no larger than this is a tile, repeated.
+const TILE: u32 = 640;
+
+type Key = (Background, bool);
+
+/// The background shown.
+#[derive(Default)]
+pub struct Backdrop {
+    /// What is shown or on its way, and whether in the light look.
+    key: Option<Key>,
+    /// The blurred copy is drawn first, and stands in until the sharp one is there.
+    frost: Option<Arc<RenderImage>>,
+    sharp: Option<Arc<RenderImage>>,
+    /// They are a pattern, not an image of the user's.
+    pattern: bool,
+    /// The sharp one is still being drawn.
+    #[cfg_attr(not(feature = "dev-tools"), allow(dead_code))]
+    drawing: bool,
+    thumbs: HashMap<Key, Arc<RenderImage>>,
+}
+
+impl Global for Backdrop {}
+
+/// The blurred and the sharp background, when there is one (not over the desktop, and not
+/// before it is drawn).
+pub fn shown(cx: &App) -> Option<(&Arc<RenderImage>, &Arc<RenderImage>)> {
+    let b = cx.try_global::<Backdrop>()?;
+    let frost = b.frost.as_ref()?;
+    Some((frost, b.sharp.as_ref().unwrap_or(frost)))
+}
+
+/// Whether a background chosen isn't shown in full yet.
+#[cfg(feature = "dev-tools")]
+pub fn drawing(cx: &App) -> bool {
+    cx.try_global::<Backdrop>().is_some_and(|b| b.drawing)
+}
+
+/// Where an image lies to fill the window: a pattern from the top left, where it is made to
+/// be seen, the user's images around their middle.
+pub fn cover(image: &RenderImage, window: &Window, cx: &App) -> Bounds<Pixels> {
+    let (view, own) = (window.viewport_size(), image.size(0));
+    let (w, h) = (own.width.0.max(1) as f32, own.height.0.max(1) as f32);
+    let scale = (f32::from(view.width) / w).max(f32::from(view.height) / h);
+    let fit = size(gpui::px(w * scale), gpui::px(h * scale));
+    if cx.try_global::<Backdrop>().is_some_and(|b| b.pattern) {
+        return Bounds::new(point(gpui::px(0.), gpui::px(0.)), fit);
+    }
+    Bounds::new(point((view.width - fit.width) / 2., (view.height - fit.height) / 2.), fit)
+}
+
+/// How windows are opened: see-through only when the desktop is the background.
+pub fn window_background(b: &Background) -> WindowBackgroundAppearance {
+    if *b == Background::Desktop { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque }
+}
+
+/// Shows `background` in the light or the dark look, once it is drawn; what is shown stays
+/// until then.
+pub fn follow(background: &Background, light: bool, cx: &mut App) {
+    let key = (background.clone(), light);
+    let b = cx.default_global::<Backdrop>();
+    if b.key.as_ref() == Some(&key) {
+        return;
+    }
+    b.key = Some(key.clone());
+    let appearance = window_background(background);
+    cx.defer(move |cx| {
+        for w in cx.windows() {
+            w.update(cx, |_, window, _| window.set_background_appearance(appearance)).ok();
+        }
+    });
+    if *background == Background::Desktop {
+        return show(&key, None, None, cx);
+    }
+    cx.global_mut::<Backdrop>().drawing = true;
+    cx.spawn(async move |cx| {
+        let wanted = key.clone();
+        let source = cx.background_executor().spawn(async move { Source::load(&wanted.0).map(Arc::new) });
+        let Some(source) = source.await else {
+            // Its file is gone: plain ground.
+            return cx.update(|cx| show(&key, None, None, cx));
+        };
+        let from = source.clone();
+        let frost = cx.background_executor().spawn(async move { from.frost(light) }).await;
+        cx.update(|cx| show(&key, Some(frost.clone()), None, cx));
+        let sharp = cx.background_executor().spawn(async move { source.draw(WIDTH, light).image() }).await;
+        cx.update(|cx| show(&key, Some(frost), Some(sharp), cx));
+    })
+    .detach();
+}
+
+/// Puts the images up, unless something else was chosen meanwhile.
+fn show(key: &Key, frost: Option<Arc<RenderImage>>, sharp: Option<Arc<RenderImage>>, cx: &mut App) {
+    let b = cx.default_global::<Backdrop>();
+    if b.key.as_ref() != Some(key) {
+        return;
+    }
+    b.drawing = frost.is_some() && sharp.is_none();
+    b.pattern = matches!(key.0, Background::Pattern(_));
+    let old = [std::mem::replace(&mut b.frost, frost.clone()), std::mem::replace(&mut b.sharp, sharp)];
+    for old in old.into_iter().flatten().filter(|o| frost.as_ref().is_none_or(|f| !Arc::ptr_eq(f, o))) {
+        cx.drop_image(old, None);
+    }
+    cx.refresh_windows();
+}
+
+/// A small picture of a background, once [`draw_thumbs`] has drawn it.
+pub fn thumb(b: &Background, light: bool, cx: &App) -> Option<Arc<RenderImage>> {
+    cx.try_global::<Backdrop>()?.thumbs.get(&(b.clone(), light)).cloned()
+}
+
+/// Draws the small pictures of `all` that aren't there yet.
+pub fn draw_thumbs(all: Vec<Background>, light: bool, cx: &mut App) {
+    let have = &cx.default_global::<Backdrop>().thumbs;
+    let missing: Vec<Key> = all.into_iter().map(|b| (b, light)).filter(|k| k.0 != Background::Desktop && !have.contains_key(k)).collect();
+    cx.spawn(async move |cx| {
+        for key in missing {
+            let wanted = key.clone();
+            let drawn = cx.background_executor().spawn(async move { Some(Source::load(&wanted.0)?.thumb(light)) });
+            if let Some(image) = drawn.await {
+                cx.update(|cx| {
+                    cx.default_global::<Backdrop>().thumbs.insert(key, image);
+                    cx.refresh_windows();
+                });
+            }
+        }
+    })
+    .detach();
+}
+
+// ---- the user's images ----------------------------------------------------------------
+
+/// The app's copies of the user's images.
+pub fn images_dir() -> PathBuf {
+    crate::persist::dir().join("backgrounds")
+}
+
+/// Their file names, in order.
+pub fn images() -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir(images_dir()) else { return Vec::new() };
+    let mut names: Vec<String> = dir
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| matches!(Path::new(n).extension().and_then(|e| e.to_str()), Some("jpg" | "png")))
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names
+}
+
+/// Keeps a copy of the image at `from`, no larger than is shown; its file name.
+pub fn import(from: &Path) -> Result<String, String> {
+    let mut image = read(from).ok_or_else(|| {
+        let name = from.file_name().unwrap_or(from.as_os_str()).to_string_lossy();
+        format!("Can't read {name}")
+    })?;
+    if image.width().max(image.height()) > LARGEST {
+        image = image.resize(LARGEST, LARGEST, image::imageops::FilterType::Lanczos3);
+    }
+    let dir = images_dir();
+    let kept = || -> Result<String, Box<dyn std::error::Error>> {
+        std::fs::create_dir_all(&dir)?;
+        let stem = from.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
+        // See-through and small ones as they are; photos are far smaller as JPEG.
+        let ext = if image.color().has_alpha() || is_tile(&image) { "png" } else { "jpg" };
+        let name = (1..)
+            .map(|n| if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} {n}.{ext}") })
+            .find(|n| !dir.join(n).exists())
+            .unwrap_or_default();
+        let part = dir.join(format!(".{name}.part"));
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
+        if ext == "png" {
+            image.write_to(&mut out, image::ImageFormat::Png)?;
+        } else {
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92).encode_image(&image.to_rgb8())?;
+        }
+        std::io::Write::flush(&mut out)?;
+        std::fs::rename(part, dir.join(&name))?;
+        Ok(name)
+    };
+    kept().map_err(|e| format!("Can't keep the image: {e}"))
+}
+
+/// Deletes the app's copy of an image.
+pub fn remove(name: &str, cx: &mut App) {
+    if let Err(e) = std::fs::remove_file(images_dir().join(name)) {
+        eprintln!("dv: can't remove {name}: {e}");
+    }
+    let key = Background::Image(name.to_owned());
+    cx.default_global::<Backdrop>().thumbs.retain(|(b, _), _| *b != key);
+}
+
+fn is_tile(image: &DynamicImage) -> bool {
+    image.width().max(image.height()) <= TILE
+}
+
+/// An image file, upright.
+fn read(path: &Path) -> Option<DynamicImage> {
+    let decode = |path: &Path| -> image::ImageResult<DynamicImage> {
+        let mut decoder = image::ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
+        let orientation = decoder.orientation()?;
+        let mut image = DynamicImage::from_decoder(decoder)?;
+        image.apply_orientation(orientation);
+        Ok(image)
+    };
+    if let Ok(image) = decode(path) {
+        return Some(image);
+    }
+    // What macOS reads and we don't: HEIC, above all.
+    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("dv-image-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let png = dir.join("image.png");
+    let done = std::process::Command::new("/usr/bin/sips").args(["-s", "format", "png"]).arg(path).arg("--out").arg(&png).output();
+    let image = done.ok().filter(|o| o.status.success()).and_then(|_| decode(&png).ok());
+    let _ = std::fs::remove_dir_all(dir);
+    image
+}
+
+// ---- drawing --------------------------------------------------------------------------
+
+/// What a background is drawn from.
+enum Source {
+    Pattern(Painter),
+    /// An image, and whether it is repeated.
+    Image(RgbaImage, bool),
+}
+
+impl Source {
+    fn load(b: &Background) -> Option<Source> {
+        match b {
+            Background::Desktop => None,
+            Background::Pattern(p) => Some(Source::Pattern(p.painter())),
+            Background::Image(name) => {
+                let path = images_dir().join(Path::new(name).file_name()?);
+                let image = read(&path)?;
+                let tile = is_tile(&image);
+                Some(Source::Image(image.into_rgba8(), tile))
+            }
+        }
+    }
+
+    /// The background `w` pixels wide.
+    fn draw(&self, w: usize, light: bool) -> Picture {
+        match self {
+            Source::Pattern(p) => {
+                let h = (w as f32 / ASPECT) as usize;
+                let e = 1. / h as f32;
+                Picture::new(w, h, |x, y| patterns::linear(p.at((x as f32 + 0.5) * e, (y as f32 + 0.5) * e, e)))
+            }
+            Source::Image(image, tile) => {
+                let tone = Tone::image(light);
+                let (iw, ih) = (image.width() as usize, image.height() as usize);
+                // See-through parts as grey.
+                let at = |x: usize, y: usize| {
+                    let [r, g, b, a] = image.get_pixel(x as u32, y as u32).0.map(|v| v as f32 / 255.);
+                    [r, g, b].map(|v| patterns::to_linear(0.5 + (v - 0.5) * a))
+                };
+                // Pixels of the image to one drawn.
+                let (h, step) = if *tile {
+                    ((w as f32 / ASPECT) as usize, WIDTH as f32 / w as f32 / 2.)
+                } else {
+                    let w = w.min(iw);
+                    ((w * ih / iw).max(1), iw as f32 / w as f32)
+                };
+                let w = if *tile { w } else { w.min(iw) };
+                let n = step.round().max(1.) as usize;
+                Picture::new(w, h, |x, y| {
+                    let mut sum = [0.; 3];
+                    for (dx, dy) in (0..n * n).map(|i| (i % n, i / n)) {
+                        let (px, py) = ((x as f32 * step) as usize + dx, (y as f32 * step) as usize + dy);
+                        let c = if *tile { at(px % iw, py % ih) } else { at(px.min(iw - 1), py.min(ih - 1)) };
+                        (0..3).for_each(|i| sum[i] += c[i]);
+                    }
+                    patterns::linear(tone.fit(patterns::to_lab(sum.map(|v| v / (n * n) as f32))))
+                })
+            }
+        }
+    }
+
+    /// A small picture of it.
+    fn thumb(&self, light: bool) -> Arc<RenderImage> {
+        match self {
+            Source::Pattern(p) => {
+                let (left, wide) = p.pattern.sample();
+                let e = wide / THUMB_WIDTH as f32;
+                Picture::new(THUMB_WIDTH, THUMB_WIDTH * 4 / 7, |x, y| patterns::linear(p.at(left + (x as f32 + 0.5) * e, (y as f32 + 0.5) * e, e))).image()
+            }
+            Source::Image(..) => self.draw(THUMB_WIDTH, light).image(),
+        }
+    }
+
+    /// The blurred copy.
+    fn frost(&self, light: bool) -> Arc<RenderImage> {
+        self.draw(FROST_WIDTH, light).frosted(FROST_BLUR, light).image()
+    }
+}
+
+/// Pixels in linear RGB.
+struct Picture {
+    w: usize,
+    h: usize,
+    rgb: Vec<[f32; 3]>,
+}
+
+/// Fills rows of `w` items each, on a few threads.
+fn rows<T: Send>(items: &mut [T], w: usize, fill: impl Fn(usize, &mut [T]) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    let each = (items.len() / w).div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        for (k, part) in items.chunks_mut(each * w).enumerate() {
+            let fill = &fill;
+            s.spawn(move || part.chunks_mut(w).enumerate().for_each(|(i, row)| fill(k * each + i, row)));
+        }
+    });
+}
+
+impl Picture {
+    fn new(w: usize, h: usize, at: impl Fn(usize, usize) -> [f32; 3] + Sync) -> Picture {
+        let mut rgb = vec![[0.; 3]; w * h];
+        rows(&mut rgb, w, |y, row| row.iter_mut().enumerate().for_each(|(x, p)| *p = at(x, y)));
+        Picture { w, h, rgb }
+    }
+
+    /// As it shows through frosted glass.
+    fn frosted(self, r: usize, light: bool) -> Picture {
+        // Three box blurs are as good as a Gaussian one.
+        let mut p = (0..3).fold(self, |p, _| p.blurred_across(r).blurred_across(r));
+        p.rgb.iter_mut().for_each(|c| *c = patterns::frosted(*c, light));
+        p
+    }
+
+    /// Each pixel averaged with the `r` on its left and right; on its side, so that doing it
+    /// twice blurs both ways.
+    fn blurred_across(&self, r: usize) -> Picture {
+        let (w, h) = (self.w, self.h);
+        let mut rgb = vec![[0.; 3]; w * h];
+        rows(&mut rgb, h, |x, column| {
+            for (y, p) in column.iter_mut().enumerate() {
+                let mut sum = [0.; 3];
+                for i in 0..=2 * r {
+                    let c = self.rgb[y * w + (x + i).saturating_sub(r).min(w - 1)];
+                    (0..3).for_each(|k| sum[k] += c[k]);
+                }
+                *p = sum.map(|v| v / (2 * r + 1) as f32);
+            }
+        });
+        Picture { w: h, h: w, rgb }
+    }
+
+    fn image(&self) -> Arc<RenderImage> {
+        let mut bytes = vec![[0u8, 0, 0, 255]; self.w * self.h];
+        rows(&mut bytes, self.w, |y, row| {
+            for (x, out) in row.iter_mut().enumerate() {
+                // Noise of one step hides the steps of a slow gradient.
+                let noise = patterns::hash(x as i32, y as i32);
+                let [r, g, b] = self.rgb[y * self.w + x].map(|v| (patterns::from_linear(v) * 255. + noise).clamp(0., 255.) as u8);
+                // The order GPUI takes.
+                *out = [b, g, r, 255];
+            }
+        });
+        let image = RgbaImage::from_raw(self.w as u32, self.h as u32, bytes.into_flattened()).unwrap_or_default();
+        Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
+    }
+}
+
+/// The darkest and the lightest of a pattern, or of any image, behind glass: `0xRRGGBB`.
+#[cfg(test)]
+pub fn behind_glass(p: Option<Pattern>, light: bool) -> [u32; 2] {
+    let mut all = match p {
+        Some(p) => Source::Pattern(p.painter()).draw(FROST_FULL / 2, light).frosted(FROST_BLUR / 2, light).rgb,
+        None => [0., 1.].map(|l| patterns::frosted(patterns::linear(Tone::image(light).fit([l, 0., 0.])), light)).to_vec(),
+    };
+    all.sort_by(|a, b| patterns::luminance(*a).total_cmp(&patterns::luminance(*b)));
+    [all[0], all[all.len() - 1]].map(|c| c.iter().fold(0, |hex, &v| (hex << 8) | (patterns::from_linear(v) * 255.) as u32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bytes(i: &RenderImage) -> &[u8] {
+        i.as_bytes(0).unwrap()
+    }
+
+    #[test]
+    fn every_pattern_is_drawn_and_suits_its_look() {
+        for (p, light) in Pattern::DARK.map(|p| (p, false)).into_iter().chain(Pattern::LIGHT.map(|p| (p, true))) {
+            let source = Source::load(&Background::Pattern(p)).unwrap();
+            let drawn = source.draw(WIDTH, light);
+            let mean = drawn.rgb.iter().map(|&c| patterns::luminance(c)).sum::<f32>() / drawn.rgb.len() as f32;
+            assert!(if light { mean > 0.45 } else { mean < 0.04 }, "{p:?}: {mean}");
+            assert!(drawn.rgb.iter().any(|c| c != &drawn.rgb[0]), "{p:?} isn't plain");
+            let small = source.thumb(light);
+            assert!(bytes(&small).chunks(4).any(|c| c != &bytes(&small)[..4]), "{p:?} can be told in small");
+            let frost = source.frost(light);
+            assert_eq!(frost.size(0).width.0, FROST_WIDTH as i32, "upright after blurring");
+            assert!(bytes(&frost).chunks(4).all(|c| c[3] == 255));
+            let here = Background::Pattern(p);
+            assert_eq!((here.clone().fitting(light), here.fitting(!light)), (Background::Pattern(p), Background::default_for(!light)));
+        }
+    }
+
+    #[test]
+    fn blurring_keeps_the_light_and_loses_the_edges() {
+        let p = Picture::new(40, 10, |x, _| if x < 20 { [0.; 3] } else { [1.; 3] });
+        let b = p.blurred_across(3).blurred_across(3);
+        assert_eq!((b.w, b.h), (40, 10));
+        let row: Vec<f32> = b.rgb[..40].iter().map(|c| c[0]).collect();
+        assert!((row.iter().sum::<f32>() - 20.).abs() < 0.01 && row[0] == 0. && row[39] == 1.);
+        assert!(row.windows(2).all(|w| w[1] - w[0] < 0.2), "{row:?}");
+    }
+
+    #[test]
+    fn images_are_copied_and_named_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::persist::TEST_DIR.set(Some(dir.path().join("state")));
+        let photo = dir.path().join("Big photo.webp");
+        DynamicImage::ImageRgb8(image::RgbImage::from_fn(900, 700, |x, y| image::Rgb([x as u8, y as u8, 9]))).save(&photo).unwrap();
+        let tile = dir.path().join("tile.png");
+        RgbaImage::from_fn(8, 8, |x, _| image::Rgba([255, 0, 0, if x < 4 { 255 } else { 0 }])).save(&tile).unwrap();
+        assert_eq!(import(&photo), Ok("Big photo.jpg".into()));
+        assert_eq!(import(&photo), Ok("Big photo 2.jpg".into()));
+        assert_eq!(import(&tile), Ok("tile.png".into()));
+        assert_eq!(images(), ["Big photo 2.jpg", "Big photo.jpg", "tile.png"]);
+        let Some(Source::Image(kept, false)) = Source::load(&Background::Image("Big photo.jpg".into())) else { panic!("a photo") };
+        assert_eq!(kept.dimensions(), (800, 622), "no larger than is shown");
+        let Some(Source::Image(kept, true)) = Source::load(&Background::Image("tile.png".into())) else { panic!("a tile") };
+        assert_eq!((kept.dimensions(), kept.get_pixel(7, 0).0[3]), ((8, 8), 0));
+        // Read by macOS: an iPhone's photos, and drawings.
+        let heic = dir.path().join("phone.heic");
+        let made = std::process::Command::new("/usr/bin/sips").args(["-s", "format", "heic"]).arg(&photo).arg("--out").arg(&heic).output().unwrap();
+        assert!(made.status.success() && heic.exists());
+        assert_eq!(import(&heic), Ok("phone.jpg".into()));
+        let svg = dir.path().join("dots.svg");
+        std::fs::write(&svg, r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><circle cx="10" cy="10" r="8" fill="red"/></svg>"#).unwrap();
+        assert_eq!(import(&svg), Ok("dots.png".into()));
+        let Some(Source::Image(kept, true)) = Source::load(&Background::Image("dots.png".into())) else { panic!("a tile") };
+        assert_eq!(kept.dimensions(), (40, 20));
+        // Not an image, and one outside the directory.
+        let text = dir.path().join("notes.txt");
+        std::fs::write(&text, "x").unwrap();
+        assert_eq!(import(&text), Err("Can't read notes.txt".into()));
+        assert!(Source::load(&Background::Image("../../tile.png".into())).is_some(), "only its name counts");
+        assert!(Source::load(&Background::Image("gone.png".into())).is_none());
+    }
+}

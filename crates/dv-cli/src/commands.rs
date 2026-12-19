@@ -56,11 +56,18 @@ struct Located {
 
 fn locate(path: Option<&Path>, env: &Env, allow_file: bool) -> Result<Located, Failure> {
     let given = path.unwrap_or(Path::new("."));
-    let canonical = env.cwd.join(given).canonicalize().map_err(|e| match e.kind() {
+    let joined = env.cwd.join(given);
+    let not_found = |e: io::Error| match e.kind() {
         io::ErrorKind::NotFound => format!("no such file or directory: {}", given.display()),
         _ => format!("{}: {e}", given.display()),
-    })?;
-    let (dir, file) = if canonical.is_dir() {
+    };
+    // A symlink (to a file, or dangling) is the changed file itself, not what it points to.
+    let link = allow_file && joined.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) && !joined.is_dir();
+    let canonical = match (link, joined.parent(), joined.file_name()) {
+        (true, Some(parent), Some(name)) => parent.canonicalize().map_err(not_found)?.join(name),
+        _ => joined.canonicalize().map_err(not_found)?,
+    };
+    let (dir, file) = if !link && canonical.is_dir() {
         (canonical, None)
     } else if allow_file && let Some(parent) = canonical.parent() {
         (parent.to_owned(), Some(canonical))

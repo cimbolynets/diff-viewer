@@ -56,6 +56,20 @@ fn files_and_lines() {
 }
 
 #[test]
+fn a_symlink_as_path_is_the_link_not_its_target() {
+    let sb = Sandbox::new();
+    let c = feature_clone(&sb);
+    let other = sb.init("other");
+    write(&other, "target.txt", b"t\n");
+    std::os::unix::fs::symlink(other.join("target.txt"), c.join("current")).unwrap();
+    std::os::unix::fs::symlink("missing.txt", c.join("dangling")).unwrap();
+    let e = env(&c);
+    let file = |f: &str| OpenRequest { file: Some(f.into()), ..at(&c) };
+    assert_eq!(spawned(&e, &["current"]), file("current"));
+    assert_eq!(spawned(&e, &["dangling"]), file("dangling"));
+}
+
+#[test]
 fn compare_options_are_resolved_and_checked_before_handing_over() {
     let sb = Sandbox::new();
     let c = feature_clone(&sb);

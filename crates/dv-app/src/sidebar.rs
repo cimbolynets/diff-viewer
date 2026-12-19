@@ -3,25 +3,25 @@
 use crate::assets::icon;
 use crate::diff_pane::eid;
 use crate::review::app_icon;
+use crate::glass::{self, Glass};
 use crate::theme::*;
+use crate::ui::{Edge, TipExt, panels, resize_handle};
 use crate::workspace::{Workspace, display_path};
 use gpui::{
     ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Icon, IconName};
-
-pub const SIDEBAR_W: f32 = 256.;
 
 pub struct Sidebar {
     workspace: WeakEntity<Workspace>,
     scroll: ScrollHandle,
+    wheel_input: crate::smooth::Smooth,
 }
 
 impl Sidebar {
     pub fn new(workspace: WeakEntity<Workspace>) -> Sidebar {
-        Sidebar { workspace, scroll: ScrollHandle::new() }
+        Sidebar { workspace, scroll: ScrollHandle::new(), wheel_input: Default::default() }
     }
 }
 
@@ -32,22 +32,24 @@ fn header_button(id: &'static str, icon: Icon) -> gpui::Stateful<gpui::Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
+        .rounded_full()
         .text_color(c(FG_MUTED))
         .cursor_pointer()
-        .hover(|s| s.bg(ca(0xffffff14)))
+        .hover(|s| s.bg(ca(HOVER_STRONG)))
         .child(icon.size(px(15.)))
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(ws) = self.workspace.upgrade() else { return div() };
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::smooth::apply(&mut self.wheel_input, &self.scroll, window);
+        let Some(ws) = self.workspace.upgrade() else { return div().into_any_element() };
+        let p = panels(cx);
         let ws = ws.read(cx);
-        if !ws.sidebar_open {
-            return div();
+        if !p.sidebar_open {
+            return div().into_any_element();
         }
         let workspace = self.workspace.clone();
-        let mut list = div().flex().flex_col().px(px(8.)).pb(px(8.));
+        let mut list = crate::smooth::content(div(), cx, |s| Some(&mut s.wheel_input)).flex().flex_col().px(px(8.)).pb(px(8.));
         for (ri, repo) in ws.repos.iter().enumerate() {
             let features = repo.features(ri);
             let open = !repo.collapsed;
@@ -65,24 +67,26 @@ impl Render for Sidebar {
                     .h(px(30.))
                     .mt(px(4.))
                     .px(px(8.))
-                    .rounded(px(6.))
-                    .text_size(px(13.))
+                    .glass_row(false)
+                    .text_size(tx(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
-                    .hover(|s| s.bg(ca(0xffffff0a)))
+                    .hover(|s| s.bg(ca(HOVER_FAINT)))
                     .child(
                         Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
                             .size(px(12.))
                             .text_color(c(FG_DIM)),
                     )
-                    .child(div().size(px(8.)).flex_none().rounded(px(4.)).bg(c(repo.color)))
+                    .child(div().size(px(8.)).flex_none().rounded(px(4.)).bg(c(repo_display(repo.color))))
                     .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(repo.name.clone()))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .id(eid("repo-count", ri))
+                            .text_size(tx(11.))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(c(if repo.error.is_some() { FG_DEL } else { FG_DIM }))
                             .group_hover(group.clone(), |s| s.opacity(0.))
+                            .when_some(repo.error.clone(), |d, e| d.tip(e))
                             .child(if repo.error.is_some() { "error".to_owned() } else if repo.info.is_some() { features.len().to_string() } else { "…".to_owned() }),
                     )
                     // Shown on hover in place of the count, so nothing moves.
@@ -96,12 +100,13 @@ impl Render for Sidebar {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(5.))
+                            .rounded_full()
                             .text_color(c(FG_MUTED))
                             .opacity(0.)
                             .group_hover(group, |s| s.opacity(1.))
-                            .hover(|s| s.bg(ca(0xffffff1a)))
+                            .hover(|s| s.bg(ca(PRESSED)))
                             .child(Icon::new(IconName::Close).size(px(12.)))
+                            .tip("Remove from workspace")
                             .on_click(move |_: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 w_remove.update(cx, |ws, cx| ws.remove_repo(ri, cx)).ok();
@@ -131,21 +136,20 @@ impl Render for Sidebar {
                         .pl(px(26.))
                         .pr(px(8.))
                         .py(px(5.))
-                        .rounded(px(6.))
-                        .bg(if on { ca(0x0a84ff4d) } else { ca(0) })
+                        .glass_row(on)
                         .cursor_pointer()
-                        .when(!on, |d| d.hover(|s| s.bg(ca(0xffffff0a))))
+                        .when(!on, |d| d.hover(|s| s.bg(ca(HOVER_FAINT))))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(7.))
                                 .w_full()
-                                .text_size(px(12.5))
+                                .text_size(tx(12.5))
                                 .child(if f.worktree.is_some() {
-                                    app_icon("folder-git-2").size(px(14.)).text_color(c(0xd8b56a))
+                                    app_icon("folder-git-2").size(px(14.)).text_color(c(WORKTREE_ICON))
                                 } else {
-                                    Icon::empty().path(icon("git-branch")).size(px(14.)).text_color(c(0x9ab0c8))
+                                    Icon::empty().path(icon("git-branch")).size(px(14.)).text_color(c(BRANCH_ICON))
                                 })
                                 .child(
                                     div()
@@ -164,14 +168,14 @@ impl Render for Sidebar {
                                             .flex_none()
                                             .items_center()
                                             .gap(px(3.))
-                                            .text_size(px(11.))
+                                            .text_size(tx(11.))
                                             .text_color(c(FG_HIT_COUNT))
                                             .child(div().size(px(6.)).rounded(px(3.)).bg(c(WIP)))
                                             .child(f.dirty.to_string()),
                                     )
                                 })
                                 .when(!ab.is_empty(), |d| {
-                                    d.child(div().flex_none().font_family(MONO_FONT).text_size(px(10.5)).text_color(c(FG_DIM)).child(ab))
+                                    d.child(div().flex_none().font_family(MONO_FONT).text_size(tx(10.5)).text_color(c(FG_DIM)).child(ab))
                                 }),
                         )
                         .when_some(path, |d, p| {
@@ -179,8 +183,8 @@ impl Render for Sidebar {
                                 div()
                                     .w_full()
                                     .pl(px(21.))
-                                    .text_size(px(11.))
-                                    .text_color(c(if on { 0xd3e4f7 } else { FG_DIM }))
+                                    .text_size(tx(11.))
+                                    .text_color(c(if on { FG_ACTIVE } else { FG_DIM }))
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
@@ -196,15 +200,16 @@ impl Render for Sidebar {
         }
         let w_switch = workspace.clone();
         let w_add = workspace.clone();
-        div()
-            .w(px(SIDEBAR_W))
+        glass::panel(div()
+            .relative()
+            .w(px(p.sidebar_w - glass::GAP))
+            .ml(px(glass::GAP))
+            .mt(px(glass::GAP))
+            .mb(px(PANEL_FOOT))
             .flex_none()
             .flex()
             .flex_col()
             .min_h_0()
-            .bg(c(0x262629))
-            .border_r_1()
-            .border_color(c(BORDER))
             .child(
                 div()
                     .h(px(38.))
@@ -217,27 +222,28 @@ impl Render for Sidebar {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(11.))
+                            .text_size(tx(11.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(FG_DIM))
                             .child("WORKSPACE"),
                     )
-                    .child(header_button("ws-switch", Icon::new(IconName::Search)).on_click(move |_: &ClickEvent, window, cx| {
+                    .child(header_button("ws-switch", Icon::new(IconName::Search)).tip_keys("Open branch or worktree", Some("⌘K")).on_click(move |_: &ClickEvent, window, cx| {
                         w_switch.update(cx, |ws, cx| ws.open_switcher(false, window, cx)).ok();
                     }))
-                    .child(header_button("ws-add", Icon::new(IconName::Plus)).on_click(move |_: &ClickEvent, window, cx| {
+                    .child(header_button("ws-add", Icon::new(IconName::Plus)).tip_keys("Add repository", Some("⌘O")).on_click(move |_: &ClickEvent, window, cx| {
                         w_add.update(cx, |ws, cx| ws.prompt_add_repo(window, cx)).ok();
                     })),
             )
             .child(
                 div()
-                    .id("ws-list")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(list)
-                    .vertical_scrollbar(&self.scroll),
+                    .flex()
+                    .flex_col()
+                    .child(div().id("ws-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(list))
+                    .child(crate::ui::scrollbar("ws-scrollbar", &self.scroll)),
             )
+            .child(resize_handle(Edge::Sidebar))).into_any_element()
     }
 }
