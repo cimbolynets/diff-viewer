@@ -22,15 +22,15 @@ pub enum Pattern {
     Stars,
     Aurora,
     Peaks,
-    Eclipse,
     Skyline,
     Lanterns,
     Abyss,
-    Embers,
-    Rain,
-    Bamboo,
-    Smoke,
-    Kintsugi,
+    Tides,
+    Solstice,
+    Prism,
+    Alpine,
+    Beacon,
+    Sakura,
     // Light.
     Paper,
     Silk,
@@ -50,21 +50,24 @@ pub enum Pattern {
 /// Width of a background over its height.
 pub const ASPECT: f32 = 1.6;
 
+/// Between the comparison controls and Fetch in the title bar at 1440 × 900.
+const BAR_FOCUS: f32 = 1.155;
+
 impl Pattern {
     pub const DARK: [Pattern; 13] = [
         Pattern::Midnight,
         Pattern::Stars,
         Pattern::Aurora,
         Pattern::Peaks,
-        Pattern::Eclipse,
         Pattern::Skyline,
         Pattern::Lanterns,
         Pattern::Abyss,
-        Pattern::Embers,
-        Pattern::Rain,
-        Pattern::Bamboo,
-        Pattern::Smoke,
-        Pattern::Kintsugi,
+        Pattern::Tides,
+        Pattern::Solstice,
+        Pattern::Prism,
+        Pattern::Alpine,
+        Pattern::Beacon,
+        Pattern::Sakura,
     ];
     pub const LIGHT: [Pattern; 13] = [
         Pattern::Paper,
@@ -89,15 +92,15 @@ impl Pattern {
             Pattern::Stars => &[0x04050a, 0x0a0d18, 0x2b3a78, 0x5a3878, 0xdfe6ff, 0xffd9b0],
             Pattern::Aurora => &[0x03060d, 0x071019, 0x3fd69a, 0x1f9aa0, 0x6a49b8, 0xcfe0f2],
             Pattern::Peaks => &[0x080d1e, 0x2b3560, 0x1f2848, 0x04060b, 0xe9e6d8],
-            Pattern::Eclipse => &[0x050306, 0x1a0b14, 0x4a1640, 0xc0521f, 0xffe3b0],
             Pattern::Skyline => &[0x070818, 0x3a2348, 0x191a33, 0x0a0b16, 0xffc46b, 0x8fc4ff],
             Pattern::Lanterns => &[0x07060c, 0x140d16, 0xffb04a, 0xe8562a, 0xfff0c8, 0x6a5540],
             Pattern::Abyss => &[0x01070d, 0x043039, 0x1f9a97, 0x9af0dc],
-            Pattern::Embers => &[0x080405, 0x3a0f08, 0xd2521a, 0xffc27a],
-            Pattern::Rain => &[0x04060c, 0x0a1122, 0xc2307e, 0x1f93b8, 0xc77a24, 0x5a3fc0, 0xcfe2ff],
-            Pattern::Bamboo => &[0x030806, 0x12302a, 0x1f4a38, 0x4c8a4a, 0x86b25e],
-            Pattern::Smoke => &[0x070809, 0x4a4f58, 0x98a0b0],
-            Pattern::Kintsugi => &[0x0d0c0f, 0x1b1a20, 0xb8873a, 0xf3d791],
+            Pattern::Tides => &[0x020912, 0x103886, 0x007573, 0x80e0f6],
+            Pattern::Solstice => &[0x100918, 0x3e1946, 0xf6683c, 0xffdf8f, 0x642433],
+            Pattern::Prism => &[0x070714, 0x314bd6, 0xa333ce, 0xf35685, 0xc3eeff],
+            Pattern::Alpine => &[0x192c2c, 0xc5c499, 0x375d50, 0x081910, 0xffe6bc],
+            Pattern::Beacon => &[0x070d1d, 0x393455, 0xd68368, 0xe9e1b8, 0x273b53, 0xbb4336],
+            Pattern::Sakura => &[0x2d0c23, 0x120c19, 0x100710, 0x9d3553, 0xffc575, 0xf9a3ac],
             Pattern::Paper => &[0xf4efe5, 0xd9cfbd],
             Pattern::Silk => &[0xfbf1e8, 0xf0d9cf, 0xd3a9a4],
             Pattern::Marble => &[0xf5f4f2, 0xdcdfe3, 0x8d949e, 0xc7a264],
@@ -119,17 +122,21 @@ impl Pattern {
         match self {
             // What stands in the top bar.
             Pattern::Peaks | Pattern::Mist => (0.72, 0.80),
-            Pattern::Eclipse => (0.86, 0.60),
+            Pattern::Solstice => (BAR_FOCUS - 0.20, 0.40),
+            Pattern::Alpine => (BAR_FOCUS - 0.16, 0.32),
+            Pattern::Beacon => (BAR_FOCUS - 0.165, 0.30),
+            Pattern::Sakura => (0.98, 0.35),
+            Pattern::Tides | Pattern::Prism => (0., 0.76),
             Pattern::Skyline => (0.90, 0.45),
             Pattern::Lanterns => (0.88, 0.60),
             Pattern::Balloons => (0.88, 0.52),
             Pattern::Stars => (0.25, 1.10),
             // Enough of the rest to tell what it is.
             Pattern::Paper | Pattern::Shapes | Pattern::Scales | Pattern::Halftone => (0., 0.45),
-            Pattern::Bamboo | Pattern::Birch | Pattern::Blossom | Pattern::Canopy => (0., 0.60),
-            Pattern::Abyss | Pattern::Rain | Pattern::Silk | Pattern::Kintsugi | Pattern::Watercolour => (0., 0.90),
-            Pattern::Aurora | Pattern::Smoke | Pattern::Marble | Pattern::Clouds => (0., 1.25),
-            Pattern::Midnight | Pattern::Embers => (0., ASPECT),
+            Pattern::Birch | Pattern::Blossom | Pattern::Canopy => (0., 0.60),
+            Pattern::Abyss | Pattern::Silk | Pattern::Watercolour => (0., 0.90),
+            Pattern::Aurora | Pattern::Marble | Pattern::Clouds => (0., 1.25),
+            Pattern::Midnight => (0., ASPECT),
         }
     }
 
@@ -247,23 +254,29 @@ impl Painter {
                 }
                 col
             }
-            Pattern::Eclipse => {
-                let (dx, dy) = (x - 1.16, y - 0.056);
-                let (d, r) = ((dx * dx + dy * dy).sqrt(), 0.034);
-                let sky = mix(c[0], c[1], 0.8 * smooth(0.9, 0., y));
-                // Plasma, rising on the left.
-                let flame = fbm((x + 0.10 * (noise(y * 2.6, 1.) - 0.5)) * 7., y * 1.3);
-                let sky = mix(sky, mix(c[3], c[2], smooth(0., 0.75, y)), 0.75 * smooth(0.85, 0., x) * smooth(0.38, 0.78, flame));
-                let out = (d - r).max(0.);
-                let (a, b) = (dx / d.max(1e-4), dy / d.max(1e-4));
-                let ray = 0.25 + 1.6 * noise(a * 2.4 + 3., b * 2.4) * noise(a * 6. + 8., b * 6.);
-                let corona = 0.95 * (-out / 0.005).exp() + 0.75 * ray * (-out / (0.05 * ray)).exp() + 0.16 * (-out / 0.16).exp();
-                let col = mix(sky, mix(c[4], c[3], smooth(0., 0.035, out)), corona.min(1.));
-                let col = mix(col, c[0], smooth(r + e, r - e, d));
-                // The last of the sun, at its edge.
-                mix(col, [1., 0., 0.02], (glow(x, y, 1.16 - r * 0.72, 0.056 - r * 0.72, 0.009) * 1.2).min(1.))
-            }
             Pattern::Skyline => {
+                // Keep the small lit windows in the header. Behind the lists, three rows
+                // of larger rooftops stand out against the haze.
+                let city = smooth(0.18, 0.085, y);
+                let mut dusk = mix(c[1], c[3], smooth(0.22, 0.96, y));
+                dusk = mix(dusk, c[4], 0.23 * glow(x, y, 0.17, 0.48, 0.31));
+                let reach = smooth(0.86, 0.21, x);
+                if reach > 0. && y > 0.20 {
+                    for layer in 0..3 {
+                        let k = layer as f32;
+                        let width = 0.078 + 0.047 * k;
+                        let u = x / width + 0.35 * k;
+                        let id = u.floor() as i32 + layer * 171;
+                        let roof = 0.31 + k * 0.17 + 0.20 * (hash(id, 4) - 0.5);
+                        let edge = (u.fract().min(1. - u.fract()) * width).min(y - roof);
+                        let body = mix(c[2], c[0], k * 0.45);
+                        let mist = 0.14 * smooth(0., 0.17, y - roof) * (1. - k * 0.36);
+                        dusk = mix(dusk, mix(body, c[5], mist), reach * smooth(-e, e, edge));
+                    }
+                }
+                if city == 0. {
+                    return dusk;
+                }
                 let mut col = mix(c[0], c[1], smooth(-0.02, 0.12, y));
                 col = stars(col, c[5], c[4], x, y, e, 0.4 * smooth(0.06, 0., y));
                 for layer in 0..3 {
@@ -287,7 +300,7 @@ impl Painter {
                         col = mix(col, hue, pane(a, pw) * pane(b, ph) * (0.25 + 0.6 * hash(room, 7)) * (0.55 + 0.45 * k));
                     }
                 }
-                col
+                mix(dusk, col, city)
             }
             Pattern::Lanterns => {
                 let mut col = mix(c[0], c[1], smooth(-0.2, 1.1, y + 0.3 * (noise(x * 2., 4.) - 0.5)));
@@ -340,102 +353,136 @@ impl Painter {
                 let light = seam(0.085, 0.) * 0.8 + seam(0.05, 3.7) * 0.5;
                 mix(col, c[3], (light * smooth(0.20, 0.0, y) * (0.12 + 0.75 * noise(x * 2.6, 2.))).min(0.5))
             }
-            Pattern::Embers => {
-                // Tongues of fire at the bottom left, their light as far as the top.
-                let lick = fbm((x + 0.06 * (noise(y * 4., 2.) - 0.5)) * 8., y * 1.6 + 3.);
-                let heat = smooth(0.30, 1.15, y + 0.55 * (lick - 0.5) + 0.25 * smooth(0.7, 0., x));
-                let col = mix(c[0], c[1], (heat * 1.1 + 0.55 * glow(x, y, 1.2, -0.1, 0.5) * fbm(x * 6., y * 9.) * 1.6).min(1.));
-                let col = mix(col, c[2], 0.75 * smooth(0.72, 1.25, y + 0.5 * (lick - 0.5) + 0.2 * smooth(0.6, 0., x)));
-                // Sparks, drawn out as they rise.
-                (0..3).fold(col, |col, layer| {
-                    let s = 0.060 + 0.040 * layer as f32;
-                    let u = x + 0.018 * (y * 9. + layer as f32 * 2.).sin();
-                    scattered(u, y, s, 70 + layer).fold(col, |col, (id, dx, dy)| {
-                        let own = 0.0008 + 0.0022 * hash(id, 3).powi(3);
-                        let r = own.max(e * 0.7);
-                        let lit = if hash(id, 4) < 0.55 { (0.3 + 0.7 * hash(id, 5)) * (own / r).powi(2) } else { 0. };
-                        let long = 2. + 6. * hash(id, 6);
-                        let d = (dx * dx + (dy / long).powi(2)) / (r * r);
-                        mix(mix(col, c[2], lit * 0.32 * (-d / 20.).exp()), c[3], lit * (-d).exp())
-                    })
-                })
+            Pattern::Tides => {
+                // Lines of foam follow the swell. The waves are closer together in the bar.
+                let deep = smooth(0.74, 0.12, x);
+                let swell = y / (0.082 + 0.10 * deep) + 0.34 * (x * 12. + y * 4.).sin() + 0.15 * (x * 21. - y * 7.).sin();
+                let phase = swell + 0.18 * (x * 6. + y * 14.).sin();
+                let crest = phase - phase.round();
+                let water = mix(c[1], c[2], 0.5 + 0.5 * (x * 6. - y * 9.).sin());
+                let band = (-crest.abs() * if crest < 0. { 6. } else { 15. }).exp();
+                let depth = deep.max(smooth(0.19, 0.06, y));
+                let col = mix(c[0], water, depth * (0.18 + 0.78 * band));
+                let ripple = crest * 9.;
+                let line = (ripple - ripple.round()).abs();
+                let foam = smooth(0.10 + e * 100., 0., line) * (0.4 + 0.6 * band);
+                mix(col, c[3], depth * foam * smooth(0.42, 0., crest.abs()) * 0.63)
             }
-            Pattern::Rain => {
-                let mut col = mix(c[1], c[0], smooth(-0.1, 0.9, y));
-                // The lights of a street, smeared down wet glass.
-                for (k, at) in [0.035, 0.115, 0.205, 0.315, 0.43, 0.60, 0.80, 0.97, 1.13, 1.27, 1.45].into_iter().enumerate() {
-                    let seed = k as f32 * 7.3;
-                    let wide = 0.014 + 0.030 * hash(k as i32, 1);
-                    let off = (x - at + 0.012 * (noise(y * 14., seed) - 0.5)) / wide;
-                    let run = smooth(0.25, 0.75, noise(y * 3.5 + seed, seed)) * 0.75 + 0.25;
-                    col = mix(col, c[2 + k % 4], 0.55 * (-off * off).exp() * run * (0.35 + 0.65 * smooth(0.75, 0.2, x).max(smooth(0.2, 0., y))));
+            Pattern::Solstice => {
+                // A banded sun over wind-blown dunes. The horizon descends on the left.
+                let left = smooth(0.88, 0., x);
+                let horizon = 0.073 + 0.24 * left;
+                let sky = mix(c[0], c[1], smooth(-0.09, horizon, y));
+                let mut col = mix(sky, c[2], 0.78 * glow(x, y, BAR_FOCUS, 0.07, 0.19) + 0.25 * glow(x, y, 0.10, 0.36, 0.26));
+                let (dx, dy) = (x - BAR_FOCUS, y - 0.053);
+                let disc = smooth(0.038 + e, 0.038 - e, (dx * dx + dy * dy).sqrt());
+                let stripe = (dy / 0.007 - (dy / 0.007).round()).abs();
+                let gap = smooth(0.01, 0.09, y) * 0.3;
+                let sun = mix(c[3], c[2], smooth(0.022, 0.081, y));
+                col = mix(col, sun, disc * smooth(gap - e / 0.007, gap + e / 0.007, stripe));
+                for i in 0..5 {
+                    let k = i as f32;
+                    let a = x * 14. + k * 2.4;
+                    let dune = horizon + (0.021 + 0.116 * left) * k + (0.010 + 0.058 * left) * (a.sin() + 0.33 * (a * 1.8).cos());
+                    let sand = mix(c[4], c[0], 0.18 + 0.20 * k);
+                    let edge = (-(y - dune).abs() / (0.009 + 0.055 * left)).exp();
+                    let lit = mix(sand, c[2], (0.29 + 0.29 * a.cos()) * edge);
+                    col = mix(col, lit, smooth(-e, e, y - dune));
                 }
-                // Drops running down, a thin trail above each.
-                for layer in 0..2 {
-                    let s = [0.0075, 0.019][layer];
-                    let i = (x / s).floor();
-                    let id = i as i32 * 37 + layer as i32 * 911;
-                    let path = [0.10, 0.26][layer] * (0.7 + 0.8 * hash(id, 1));
-                    let t = y / path + hash(id, 2);
-                    let (drop, t) = (id + t.floor() as i32 * 53, t - t.floor());
-                    if hash(drop, 3) < 0.45 {
-                        let own = [0.0005, 0.0010][layer];
-                        let off = (x - (i + 0.5 + 0.4 * (hash(drop, 4) - 0.5)) * s).abs();
-                        let trail = smooth(own + e, 0., off) * t.powi(3) * 0.35;
-                        let head = smooth(own * 2.2 + e, own, (off * off + ((t - 0.985) * path * 0.6).powi(2)).sqrt()) * 0.6;
-                        col = mix(col, c[6], trail.max(head) * (0.4 + 0.6 * hash(drop, 5)));
+                mix(c[0], col, left.max(smooth(0.31, 0.1, y)))
+            }
+            Pattern::Prism => {
+                // Sloping panes of coloured glass, with light caught along one bevel.
+                let mut col = c[0];
+                for (offset, slope, width, tint) in [
+                    (0.06, 0.46, 0.38, c[1]), (0.44, -0.75, 0.27, c[2]), (0.26, -0.36, 0.17, c[3]),
+                    (0.94, -0.94, 0.36, c[1]), (1.17, -1.65, 0.18, c[3]), (1.34, -1.32, 0.27, c[2]),
+                ] {
+                    let d = x - offset - slope * y;
+                    let pane = smooth(-e, e, d) * smooth(width, 0., d);
+                    let rim = (-d.abs() / 0.007).exp();
+                    col = mix(col, tint, 0.72 * pane + 0.24 * rim);
+                    col = mix(col, c[4], 0.38 * smooth(0.001 + e, 0., d.abs()));
+                }
+                mix(c[0], col, smooth(0.67, 0.18, x).max(smooth(0.24, 0.04, y)))
+            }
+            Pattern::Alpine => {
+                let left = smooth(0.84, 0.1, x);
+                let top = glow(x, y, BAR_FOCUS, 0.06, 0.34);
+                let opening = glow(x, y, 0.17, 0.29, 0.27);
+                let mut col = mix(c[0], c[1], 0.13 + 0.55 * top + 0.35 * opening);
+                // The sun catches the western face of the ridge above the treetops.
+                if y < 0.16 {
+                    let dx = x - BAR_FOCUS;
+                    let peak = 0.014 + 0.58 * dx.abs().min(0.11) + 0.015 * (fbm(x * 82., 12.) - 0.5);
+                    let edge = peak.min(0.033 + 0.38 * (dx + 0.09).abs()).min(0.03 + 0.36 * (dx - 0.072).abs());
+                    let face = (0.52 - dx * 8. + 0.40 * (noise(x * 75. + y * 49., 8.) - 0.5)).clamp(0., 1.);
+                    let snow = smooth(0.055, 0.028, y + 0.019 * (fbm(x * 99., y * 65.) - 0.5));
+                    let rock = mix(c[2], c[4], face * (0.23 + snow * 0.76));
+                    col = mix(col, rock, smooth(-e, e, y - edge) * top * smooth(0.16, 0.11, y));
+                }
+                // The firs are smaller at the foot of the mountain and taller on the left.
+                for i in 0..5 {
+                    let k = i as f32;
+                    let s = 0.008 + 0.007 * k * k;
+                    let across = x / s + 7.1 * k;
+                    let id = across.round() as i32 + i * 379;
+                    let trunk = (across - across.round() + 0.18 * (hash(id, 3) - 0.5)).abs();
+                    let slope = (x * 12.7 + k * 3.2).sin() + 0.39 * (x * 32. - k * 1.6).cos();
+                    let ridge = 0.077 + k * 0.023 + 0.011 * k * k + left * (0.13 + 0.092 * k);
+                    let foot = ridge + (0.012 + 0.064 * left) * slope;
+                    let height = s * (1.15 + 1.50 * hash(id, 1));
+                    let down = (y - foot + height) / height;
+                    let branch = (down * 12. + hash(id, 2)).fract();
+                    let spread = down * (0.30 + 0.19 * branch);
+                    let tree = smooth(-e, e, s * (spread - trunk)).max(smooth(-e, e, y - foot));
+                    let fir = mix(c[2], c[3], k * 0.25);
+                    let mist = smooth(-0.02 - left * 0.06, 0.025 + left * 0.09, y - foot) * (0.46 - k * 0.1);
+                    col = mix(col, mix(fir, c[1], mist), tree);
+                }
+                let edges = (0.74 * smooth(0.55, 0.1, x)).max(smooth(0.157, 0.076, y));
+                mix(col, c[3], 0.74 * (1. - edges))
+            }
+            Pattern::Beacon => {
+                let (dx, coast) = (x - BAR_FOCUS, 0.089);
+                let mut water = mix(c[0], c[4], 0.58 * glow(x, y, 0.20, 0.27, 0.45) + 0.45 * glow(x, y, 0.34, 0.76, 0.42));
+                // The sunset reflected between three headlands, in the panels on the left.
+                if x < 0.85 && y > coast {
+                    let reach = smooth(0.85, 0.36, x) * smooth(coast, 0.21, y);
+                    let ripple = 0.033 * (y * 29. + x * 5.).sin() + 0.013 * (y * 58.).cos();
+                    let light = glow(x + ripple, y * 0.24, 0.17, 0.07, 0.125) + 0.48 * glow(x - ripple, y * 0.3, 0.49, 0.14, 0.13);
+                    water = mix(water, c[2], 0.27 * reach * light);
+                    for (shore, slope, depth) in [(0.34, 0.36, 0.30), (0.57, -0.44, 0.56), (0.79, 0.52, 0.86)] {
+                        let top = shore + slope * (x - 0.18) + 0.018 * (x * 21. + shore * 11.).sin();
+                        let land = mix(c[4], c[0], depth);
+                        let bank = smooth(-e, e, y - top) * smooth(shore + 0.09, shore + 0.05, y);
+                        water = mix(water, land, reach * bank);
                     }
                 }
-                col
-            }
-            Pattern::Bamboo => {
-                // Light through mist, from the top.
-                let mut col = mix(c[0], c[1], smooth(0.95, -0.15, y) * (0.55 + 0.7 * noise(x * 2.5 + 1., y * 1.2)));
-                for layer in 0..3 {
-                    let (s, k) = ([0.052, 0.088, 0.150][layer], layer as f32 / 2.);
-                    for i in (x / s).floor() as i32 - 1..=(x / s).floor() as i32 + 1 {
-                        let id = i * 7_919 + layer as i32 * 104_729;
-                        // The nearest ones stand on the left.
-                        let many = [0.75, 0.6, 0.95 * smooth(0.95, 0.45, i as f32 * s)][layer];
-                        if hash(id, 1) > many {
-                            continue;
-                        }
-                        let half = [0.0065, 0.0115, 0.0195][layer] * (0.8 + 0.4 * hash(id, 2));
-                        let at = (i as f32 + 0.5 + 0.6 * (hash(id, 3) - 0.5)) * s + 0.07 * (hash(id, 4) - 0.5) * y;
-                        let part = [0.07, 0.10, 0.15][layer] * (0.85 + 0.4 * hash(id, 5));
-                        let t = y / part + hash(id, 6);
-                        let node = (t - t.round()).abs() * part;
-                        let u = (x - at) / (half * (1. + 0.10 * (-node / 0.004).exp()));
-                        let round = (1. - (u + 0.25).powi(2) * 0.55).max(0.);
-                        let cane = mix(c[0], mix(c[2], c[3], k), (0.35 + 0.65 * round) * (0.40 + 0.45 * k) * (0.75 + 0.35 * smooth(0.9, 0., y)));
-                        let cane = mix(cane, c[4], 0.5 * smooth(0.0016 + e, 0.0006, node) * round);
-                        let cane = mix(cane, c[0], 0.35 * smooth(0.010, 0.002, (t - t.round()) * part) * smooth(0., 0.002, (t - t.round()) * part));
-                        col = mix(col, cane, smooth(1. + e / half, 1. - e / half, u.abs()));
-                    }
+                let mut col = water;
+                if y < 0.5 {
+                    let shimmer = 0.18 * glow(x, y, BAR_FOCUS, coast, 0.16) * (0.4 + noise(x * 31., y * 260.));
+                    col = mix(water, c[2], shimmer);
                 }
-                leaves(col, x, y, e, 0.058, 3, &[c[2], c[3], c[4]], |px, py| {
-                    if py < 0.02 + 0.07 * noise(px * 6., 5.) + 0.22 * smooth(0.5, 0., px) * noise(px * 9., 8.) { 0.8 } else { 0. }
-                }, (0.16, 0.9), 0.75)
-            }
-            Pattern::Smoke => {
-                // Rising on the left, and drifting along the top.
-                let (u, v) = warp(x, y * 0.55, 2.4, 0.15, 60.);
-                let (u, v) = warp(u, v, 6., 0.035, 71.);
-                let wisp = 1. - (fbm(u * 4.2, v * 1.5) - 0.5).abs() * 5.5;
-                let body = smooth(0.95, 0.05, x).max(0.8 * smooth(0.30, 0., y)) * (0.35 + 0.9 * fbm(x * 2.5 + 2., y * 1.4));
-                let col = mix(c[0], c[1], (0.95 * wisp.clamp(0., 1.).powi(2) * body + 0.20 * body).min(1.));
-                mix(col, c[2], 0.35 * body * wisp.clamp(0., 1.).powi(5))
-            }
-            Pattern::Kintsugi => {
-                let glaze = mix(c[0], c[1], smooth(0.3, 0.7, fbm(x * 2.6, y * 1.6)) + 0.12 * (noise(x * 90., y * 90.) - 0.5));
-                let (u, v) = warp(x, y, 2.8, 0.055, 14.);
-                let (u, v) = warp(u, v, 9., 0.012, 2.);
-                // Tall shards, so the gold runs down.
-                let (_, edge, _, _) = chip(u * 1.35 + 0.2, v * 0.55 + 0.1, 0.27);
-                let width = 0.0016 + 0.0050 * noise(x * 5., y * 5.).powi(2) * 1.6;
-                let gold = mix(c[2], c[3], smooth(0.4, 0.75, noise(x * 11. + 4., y * 11.)));
-                let seam = smooth(width + e, width - e, edge);
-                mix(mix(glaze, c[2], 0.22 * (-edge / 0.025).exp()), gold, seam * 0.92)
+                if y < coast + e {
+                    let haze = glow(x, y, 1.16, 0.094, 0.38);
+                    let sky = mix(c[0], c[1], smooth(-0.02, coast, y));
+                    let sky = mix(sky, c[2], 0.75 * haze * smooth(0.008, coast, y));
+                    let cliff = 0.073 + 0.18 * dx.abs() + 0.012 * (fbm(x * 18., 4.) - 0.5);
+                    col = mix(mix(sky, c[0], smooth(-e, e, y - cliff)), col, smooth(-e, e, y - coast));
+                    // A striped lighthouse and the beam across the top bar.
+                    let cone = smooth(0.003 + 0.18 * dx.abs(), 0., (y - 0.030 + 0.065 * dx).abs());
+                    col = mix(col, c[3], 0.54 * cone * smooth(-0.48, 0., dx) * smooth(0.007, 0., dx));
+                    let rect = |r: f32, a: f32, b: f32| smooth(r + e, r - e, dx.abs()) * smooth(-e, e, y - a) * smooth(-e, e, b - y);
+                    let width = 0.005 + 0.09 * (y - 0.036);
+                    let stripe = smooth(0.005 + e, 0.005 - e, (y - 0.053).abs());
+                    let wall = mix(c[3], c[5], stripe);
+                    col = mix(col, mix(wall, c[0], 0.55 * smooth(-0.003, 0.006, dx)), rect(width, 0.036, cliff + 0.002));
+                    col = mix(col, c[0], rect(0.010, 0.034, 0.037).max(rect(0.008, 0.017 + dx.abs() * 0.85, 0.025)));
+                    col = mix(col, c[3], 0.62 * glow(x, y, BAR_FOCUS, 0.03, 0.025));
+                    col = mix(col, c[3], rect(0.005, 0.025, 0.034));
+                }
+                mix(col, c[2], 0.22 * glow(x, y, 0.014, 0.16, 0.29))
             }
             Pattern::Paper => {
                 let tooth = 0.5 * (noise(x * 160., y * 160.) - 0.5) + 0.35 * (fbm(x * 14., y * 14.) - 0.5) + 0.5 * (fbm(x * 1.5, y * 1.5) - 0.5);
@@ -492,10 +539,26 @@ impl Painter {
                 }
                 col
             }
-            Pattern::Blossom => {
-                let mut col = mix(c[0], c[1], smooth(-0.1, 0.9, y));
+            Pattern::Sakura | Pattern::Blossom => {
+                let night = self.pattern == Pattern::Sakura;
+                let sky = if night {
+                    let haze = 0.9 * glow(x, y, 0.12, 0.4, 0.45) + 0.86 * glow(x, y, 1.18, 0.02, 0.51);
+                    let sky = mix(c[1], c[0], haze);
+                    mix(sky, c[3], 0.28 * glow(x, y, 0.14, 0.25, 0.25))
+                } else {
+                    mix(c[0], c[1], smooth(-0.1, 0.9, y))
+                };
+                let ground = if night && y > 0.09 { sakura_bough(sky, c, x, y, e) } else { sky };
+                if night && y >= 0.17 {
+                    return ground;
+                }
+                let mut col = sky;
                 // A trunk on the left, a branch along the top, and twigs off it.
-                let bough = |x: f32| 0.030 + 0.030 * (noise(x * 3.2, 2.) - 0.5) + 0.010 * (x * 11.).sin();
+                let bough = |x: f32| if night {
+                    0.016 + 0.020 * (x * 7.).sin() + 0.014 * noise(x * 6., 1.)
+                } else {
+                    0.030 + 0.030 * (noise(x * 3.2, 2.) - 0.5) + 0.010 * (x * 11.).sin()
+                };
                 let trunk = |y: f32| 0.075 + 0.13 * (noise(y * 2.2, 8.) - 0.5) + 0.05 * y;
                 let bark = |off: f32, half: f32| smooth(half + e, half - e, off);
                 let grain = 0.10 * (noise(x * 60., y * 14.) - 0.5);
@@ -517,25 +580,31 @@ impl Painter {
                             return col;
                         }
                         let near = (-((py - bough(px)) / 0.026).powi(2)).exp().max(0.8 * (-((px - trunk(py)) / 0.075).powi(2)).exp());
-                        if hash(id, 1) > near * (0.35 + 0.6 * noise(px * 9., py * 9. + 3.)) * 1.25 {
+                        let density = if night {
+                            0.22 + 1.05 * glow(px, py, 1.15, 0.04, 0.22) + 0.62 * glow(px, py, 0.20, 0.02, 0.25)
+                        } else {
+                            1.
+                        };
+                        if hash(id, 1) > density * near * (0.35 + 0.6 * noise(px * 9., py * 9. + 3.)) * 1.25 {
                             return col;
                         }
-                        let r = 0.0085 + 0.0055 * hash(id, 2);
+                        let r = if night { 0.006 + 0.010 * hash(id, 2) } else { 0.0085 + 0.0055 * hash(id, 2) };
                         let (d, a) = ((dx * dx + dy * dy).sqrt(), dy.atan2(dx) + hash(id, 3) * TAU);
-                        let petal = r * (0.62 + 0.38 * (2.5 * a).cos().abs());
+                        let petal = petal_radius(r, a);
                         let hue = mix(c[3], c[5], 0.75 * hash(id, 4) * smooth(0., 1., d / r) + 0.15);
                         let col = mix(col, lift(hue, -0.03 * layer as f32 * (1. - d / r)), smooth(petal + e, petal - e, d) * 0.96);
                         mix(col, c[4], smooth(0.22 * r + e, 0.16 * r, d) * 0.8)
                     });
                 }
                 // Petals on the wind.
-                scattered(x, y, 0.085, 150).fold(col, |col, (id, dx, dy)| {
+                let flowers = scattered(x, y, 0.085, 150).fold(col, |col, (id, dx, dy)| {
                     let a = hash(id, 3) * TAU;
                     let (u, v) = (dx * a.cos() + dy * a.sin(), dy * a.cos() - dx * a.sin());
                     let r = 0.005 + 0.005 * hash(id, 2);
                     let d = (u * u + (v * 1.9).powi(2)).sqrt();
                     if hash(id, 1) < 0.5 { mix(col, c[3], 0.85 * smooth(r + e, r - e, d)) } else { col }
-                })
+                });
+                if night { mix(flowers, ground, smooth(0.09, 0.17, y)) } else { flowers }
             }
             Pattern::Birch => {
                 let mut col = mix(c[0], c[1], smooth(0., 1., y + 0.2 * (noise(x * 3., y) - 0.5)));
@@ -674,6 +743,37 @@ impl Painter {
 const TAU: f32 = std::f32::consts::TAU;
 
 // ---- shapes ---------------------------------------------------------------------------
+
+/// The bough that runs down the left in Sakura. Large, muted flowers show through the glass.
+fn sakura_bough(mut col: Lab, c: &[Lab], x: f32, y: f32, e: f32) -> Lab {
+    if x > 0.65 {
+        return col;
+    }
+    let trunk = 0.035 + 0.25 * (y - 0.32).powi(2) + 0.044 * (y * 9.).sin();
+    let limb = 0.34 + 0.48 * x + 0.032 * (x * 12.).sin();
+    let bark = smooth(0.035, 0.012, (x - trunk).abs());
+    let fork = smooth(0.025, 0.008, (y - limb).abs()) * smooth(0.52, 0.05, x);
+    col = mix(col, c[2], 0.68 * bark.max(fork));
+    for (cx, cy, r, turn) in [
+        (0.08, 0.26, 0.105, 0.4), (0.24, 0.32, 0.135, 0.1), (0.40, 0.45, 0.13, 0.7),
+        (0.13, 0.48, 0.084, 0.9), (0.02, 0.62, 0.11, 0.3), (0.20, 0.76, 0.095, 0.8),
+        (0.53, 0.24, 0.11, 0.5), (0.45, 0.83, 0.12, 0.1),
+    ] {
+        let (dx, dy) = (x - cx, y - cy);
+        let d = (dx * dx + dy * dy).sqrt();
+        if d > r + e {
+            continue;
+        }
+        let edge = petal_radius(r, dy.atan2(dx) + turn);
+        let tint = 0.20 + 0.10 * smooth(0., r, d);
+        col = mix(col, c[3], tint * smooth(edge + e, edge - e, d) * smooth(1.03, 0.30, y));
+    }
+    col
+}
+
+fn petal_radius(r: f32, angle: f32) -> f32 {
+    r * (0.62 + 0.38 * (2.5 * angle).cos().abs())
+}
 
 /// 1 at a point, fading out over about `r`.
 fn glow(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> f32 {

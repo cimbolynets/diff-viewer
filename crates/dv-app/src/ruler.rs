@@ -196,10 +196,10 @@ impl Review {
                         let (top, vh) = thumb(f32::from(bounds.size.height), content, height, y);
                         let band = Bounds::new(point(bounds.origin.x + px(1.), bounds.origin.y + px(top)), size(bounds.size.width - px(2.), px(vh)));
                         window.paint_quad(
-                            fill(band, ca(if strong { t(0xffffff73, 0x1a304573) } else { t(0xffffff4d, 0x1a30454d) }))
+                            fill(band, ca(if strong { RULER_THUMB_HOVER } else { RULER_THUMB }))
                                 .corner_radii(px(5.))
                                 .border_widths(px(1.))
-                                .border_color(ca(if strong { t(0xfffffff2, 0x1a3045f2) } else { t(0xffffffb3, 0x1a3045b3) })),
+                                .border_color(ca(if strong { RULER_EDGE_HOVER } else { RULER_EDGE })),
                         );
                     },
                 )

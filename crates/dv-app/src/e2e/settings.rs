@@ -95,29 +95,29 @@ fn each_look_has_its_own_background_behind_the_glass(cx: &mut TestAppContext) {
     cx.run_until_parked();
     // The dark look is in effect: its backgrounds are offered, and only those.
     assert!(cx.debug_bounds("background-paper").is_none());
-    click(cx, "background-embers");
-    assert_eq!(backgrounds(cx), (light, pattern(Pattern::Embers)));
-    let embers = drawn(cx).unwrap();
-    assert_ne!(embers.2, first.2, "shown at once");
+    click(cx, "background-skyline");
+    assert_eq!(backgrounds(cx), (light, pattern(Pattern::Skyline)));
+    let skyline = drawn(cx).unwrap();
+    assert_ne!(skyline.2, first.2, "shown at once");
     // The other look's can be chosen too, without leaving this one.
     let section = cx.debug_bounds("background-for-dark").unwrap().origin;
     click(cx, "background-for-light");
     assert_eq!(cx.debug_bounds("background-for-dark").unwrap().origin, section);
-    assert!(cx.debug_bounds("background-embers").is_none());
+    assert!(cx.debug_bounds("background-skyline").is_none());
     click(cx, "background-paper");
-    assert_eq!(backgrounds(cx), (pattern(Pattern::Paper), pattern(Pattern::Embers)));
-    assert_eq!(drawn(cx).unwrap().2, embers.2);
+    assert_eq!(backgrounds(cx), (pattern(Pattern::Paper), pattern(Pattern::Skyline)));
+    assert_eq!(drawn(cx).unwrap().2, skyline.2);
     let saved = std::fs::read_to_string(crate::persist::dir().join("settings.json")).unwrap();
-    for pattern in ["paper", "embers"] {
+    for pattern in ["paper", "skyline"] {
         assert!(saved.contains(&format!("\"pattern\": \"{pattern}\"")), "{saved}");
     }
     set_appearance(cx, Appearance::Light);
-    assert_ne!(drawn(cx).unwrap().2, embers.2, "each is shown in its look");
+    assert_ne!(drawn(cx).unwrap().2, skyline.2, "each is shown in its look");
     click(cx, "background-desktop");
-    assert_eq!((backgrounds(cx), drawn(cx)), ((Background::Desktop, pattern(Pattern::Embers)), None));
+    assert_eq!((backgrounds(cx), drawn(cx)), ((Background::Desktop, pattern(Pattern::Skyline)), None));
     set_appearance(cx, Appearance::Dark);
-    assert_eq!(drawn(cx).unwrap().2, embers.2);
-    assert!(cx.debug_bounds("background-embers").is_some(), "the choice follows the look");
+    assert_eq!(drawn(cx).unwrap().2, skyline.2);
+    assert!(cx.debug_bounds("background-skyline").is_some(), "the choice follows the look");
 }
 
 #[gpui::test]
@@ -141,7 +141,7 @@ fn the_users_own_images_are_backgrounds_until_removed(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |v, _| v.image_error.clone()), Some("Can't read notes.txt".into()));
     // The app has its own copy.
     std::fs::remove_file(&photo).unwrap();
-    click(cx, "background-smoke");
+    click(cx, "background-alpine");
     click(cx, "background-Lake.jpg");
     // The same one in both looks.
     click(cx, "background-for-light");

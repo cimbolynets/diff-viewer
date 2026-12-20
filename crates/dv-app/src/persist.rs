@@ -349,11 +349,12 @@ mod tests {
     fn a_bad_setting_keeps_the_others() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        std::fs::write(&path, r#"{"editor":"zed {file}:{line}","code_font_size":"12","word_wrap":true,"scroll_speed":2.5}"#).unwrap();
+        std::fs::write(&path, r#"{"editor":"zed {file}:{line}","code_font_size":"12","word_wrap":true,"scroll_speed":2.5,"background_dark":{"pattern":"embers"}}"#).unwrap();
         let s = Settings::load(&path);
         assert_eq!(s.editor.as_deref(), Some("zed {file}:{line}"));
         assert!(s.word_wrap);
         assert_eq!(s.scroll_speed, 2.5);
+        assert_eq!(s.background_dark, Background::default_for(false), "a retired pattern falls back to the default");
         assert_eq!(s.code_font_size, Settings::default().code_font_size, "the bad one takes its default");
     }
 
