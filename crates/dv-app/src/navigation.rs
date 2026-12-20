@@ -18,9 +18,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// How long ⌘ points at a name before it is looked up: other shortcuts are pressed over code too.
-const REST: Duration = Duration::from_millis(120);
+const REST: Duration = Duration::from_millis(75);
 /// And before what was found shows, the first time.
-const PEEK: Duration = Duration::from_millis(300);
+const PEEK: Duration = Duration::from_millis(190);
 /// A lookup that is over by then shows nothing while it runs.
 const SOON: Duration = Duration::from_millis(250);
 /// How often what a lookup is busy with is drawn again.
@@ -77,6 +77,12 @@ pub struct Answer {
     pub peek: Option<Peek>,
 }
 
+/// Multiple definitions are already known. References load in the new tab.
+pub enum Locations {
+    Definitions(Results),
+    References(Backend),
+}
+
 /// What has to happen before a language server can be asked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Need {
@@ -105,6 +111,8 @@ enum Way {
 pub enum Shows {
     /// It may be a link: there is no telling without a server, or not yet.
     Nothing,
+    Discovering,
+    Previewing,
     Looking,
     Answer(Answer),
     /// A few words, and whether to offer the text search.
@@ -209,7 +217,7 @@ impl Peek {
 }
 
 /// Looks a name up. Blocking.
-fn answer(generation: dv_navigation::Generation, backend: Backend, mut req: Request, identity: Option<String>) -> Result<Answer, String> {
+fn answer(generation: dv_navigation::Generation, backend: Backend, mut req: Request, identity: Option<String>, preview: bool) -> Result<Answer, String> {
     let say = |e: anyhow::Error| format!("{e:#}");
     let repo = Repo::new(&req.root).offline();
     if matches!(backend, Backend::Local(_)) && (identity.is_none() || dv_core::repo::identity(&repo) != identity) {
@@ -225,7 +233,7 @@ fn answer(generation: dv_navigation::Generation, backend: Backend, mut req: Requ
         verify = Some((commit, req.path.clone(), req.line, req.text.clone()));
         req.rev = None;
     }
-    let (action, rev) = (req.action, req.rev.clone());
+    let rev = req.rev.clone();
     #[cfg(all(test, feature = "dev-tools"))]
     let results = {
         // Each test has its own app and provider. Only the worker pool shares a generation.
@@ -240,7 +248,7 @@ fn answer(generation: dv_navigation::Generation, backend: Backend, mut req: Requ
         let results = Results { note: Some(ONLY_HERE.into()), ..Results::default() };
         return Ok(Answer { results, peek: None });
     }
-    let first = results.definitions.first().filter(|_| action == Action::Definition);
+    let first = results.definitions.first().filter(|_| preview && results.definitions.len() == 1);
     let rev = verify.as_ref().map(|(commit, ..)| commit).or(rev.as_ref());
     let peek = first.and_then(|d| Peek::read(&repo, rev.map(String::as_str), d));
     Ok(Answer { results, peek })
@@ -461,6 +469,34 @@ impl Review {
             || Known::of(path).is_some_and(|k| s.is_on(k.language()))
     }
 
+    fn request(&self, name: &Name, action: Action) -> Request {
+        let spot = &name.spot;
+        Request {
+            root: self.root(),
+            rev: name.rev.clone(),
+            path: spot.path.clone(),
+            line: spot.line,
+            column: spot.range.start,
+            text: spot.text.to_string(),
+            symbol: name.symbol().to_owned(),
+            action,
+        }
+    }
+
+    /// The sources shown that the bundled compiler can read before it is asked about them, the one
+    /// in view first. Enough of them to know their projects.
+    #[cfg(any(not(test), feature = "dev-tools"))]
+    pub fn preparation(&self, cx: &gpui::App) -> Option<dv_navigation::Preparation> {
+        if !crate::settings::settings(cx).navigation.is_on(crate::persist::Navigation::TYPESCRIPT) {
+            return None;
+        }
+        let (doc, version) = (self.doc.as_ref()?, self.version(false)?);
+        let files = self.current_file().into_iter().chain(doc.order.iter().map(|&f| f as usize));
+        let sources = files.filter_map(|f| doc.diff.files[f].new_path.as_deref()).filter(|p| dv_navigation::bundled(p));
+        let paths: Vec<_> = sources.take(500).map(str::to_owned).collect();
+        (!paths.is_empty()).then(|| dv_navigation::Preparation { root: self.root(), rev: self.read_rev(&version), paths })
+    }
+
     /// Looks `name` up in the background, then does `then` with the answer.
     pub fn look_up(
         &mut self,
@@ -471,20 +507,11 @@ impl Review {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Result<Answer, SharedString>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let spot = &name.spot;
-        let req = Request {
-            root: self.root(),
-            rev: name.rev.clone(),
-            path: spot.path.clone(),
-            line: spot.line,
-            column: spot.range.start,
-            text: spot.text.to_string(),
-            symbol: name.symbol().to_owned(),
-            action,
-        };
+        let req = self.request(name, action);
         let generation = dv_navigation::Generation::current();
         let identity = self.info.as_ref().and_then(|i| i.identity.clone());
-        let looked = cx.background_executor().spawn(async move { answer(generation, backend, req, identity) });
+        let preview = matches!(&self.nav.beside, Some(b) if b.name == *name && matches!(b.shows, Shows::Previewing));
+        let looked = cx.background_executor().spawn(async move { answer(generation, backend, req, identity, preview) });
         cx.spawn_in(window, async move |this, cx| {
             let found = looked.await;
             crate::pause("lookup").await;
@@ -576,9 +603,25 @@ impl Review {
 
     fn look_at_pointed(&mut self, asked: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.nav.beside.as_ref().filter(|b| self.nav.asked == asked && !b.stays).map(|b| b.name.clone()) else { return };
-        let Way::Ask(backend) = self.way(&name.spot.path, cx) else { return };
-        self.look_up(backend, &name, Action::Definition, window, cx, move |this, found, _, cx| {
-            let Some(beside) = this.nav.beside.as_mut().filter(|b| this.nav.asked == asked && !b.stays) else { return };
+        let way = self.way(&name.spot.path, cx);
+        let Some(beside) = self.nav.beside.as_mut() else { return };
+        let backend = match way {
+            Way::Ask(backend) => backend,
+            Way::Wait => {
+                beside.shows = Shows::Discovering;
+                return;
+            }
+            Way::Needs(_) | Way::Never => {
+                beside.shows = Shows::Nothing;
+                return;
+            }
+        };
+        beside.shows = Shows::Previewing;
+        self.look_up(backend, &name.clone(), Action::Definition, window, cx, move |this, found, _, cx| {
+            let Some(beside) = this.nav.beside.as_mut().filter(|_| this.nav.asked == asked) else { return };
+            if beside.stays {
+                return this.finish_definition(name, found, cx);
+            }
             beside.shows = match found {
                 Ok(a) if a.results.definitions.is_empty() => match a.results.note {
                     Some(note) if note.starts_with("Defined in") => Shows::Note(note.into(), false),
@@ -640,14 +683,23 @@ impl Review {
     pub fn definition_of_meant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.name_meant() {
             Some(name) => self.go_to_definition(name, window, cx),
+            // With no file open there is nothing to point at.
+            None if self.doc.is_none() => {}
             None => self.say("Point at a name or select one".into(), cx),
         }
     }
 
+    /// Whether ⌘ is held over a name.
+    pub fn points_at_name(&self) -> bool {
+        self.nav.beside.as_ref().is_some_and(|b| !b.stays)
+    }
+
     /// R: where it is used.
-    pub fn references_of_meant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn references_of_meant(&mut self, cx: &mut Context<Self>) {
         match self.name_meant() {
-            Some(name) => self.find_references(name, window, cx),
+            Some(name) => self.find_references(name, cx),
+            // With no file open there is nothing to point at.
+            None if self.doc.is_none() => {}
             None => self.say("Point at a name or select one".into(), cx),
         }
     }
@@ -683,33 +735,45 @@ impl Review {
     }
 
     pub fn go_to_definition(&mut self, name: Name, window: &mut Window, cx: &mut Context<Self>) {
-        // Pointing at it may have found it.
-        if let Some(Beside { name: known, shows: Shows::Answer(a), .. }) = &self.nav.beside
-            && *known == name
-        {
-            let found = a.clone();
-            return self.follow(name, found, window, cx);
+        // A click can arrive while the hover is still running. Let that lookup finish the jump.
+        if let Some(b) = self.nav.beside.as_mut().filter(|b| b.name == name) {
+            match &b.shows {
+                Shows::Answer(a) => {
+                    let found = a.clone();
+                    return self.follow(name, found, cx);
+                }
+                Shows::Previewing => {
+                    b.stays = true;
+                    b.shows = Shows::Looking;
+                    return cx.notify();
+                }
+                Shows::Looking if self.nav.waiting.is_none() => return,
+                _ => {}
+            }
         }
         let Some((name, backend)) = self.ask(name, Action::Definition, cx) else { return };
         self.show_beside(&name, Shows::Looking, cx);
         let asked = self.nav.asked;
-        self.look_up(backend, &name.clone(), Action::Definition, window, cx, move |this, found, window, cx| {
-            if this.nav.asked != asked {
-                return;
-            }
-            match found {
-                Ok(found) => this.follow(name, found, window, cx),
-                Err(e) => this.show_beside(&name, Shows::Note(e, true), cx),
+        self.look_up(backend, &name.clone(), Action::Definition, window, cx, move |this, found, _, cx| {
+            if this.nav.asked == asked {
+                this.finish_definition(name, found, cx);
             }
         });
     }
 
+    fn finish_definition(&mut self, name: Name, found: Result<Answer, SharedString>, cx: &mut Context<Self>) {
+        match found {
+            Ok(found) => self.follow(name, found, cx),
+            Err(e) => self.show_beside(&name, Shows::Note(e, true), cx),
+        }
+    }
+
     /// Goes where `name` is defined; from there, to where it is used.
-    fn follow(&mut self, name: Name, found: Answer, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow(&mut self, name: Name, found: Answer, cx: &mut Context<Self>) {
         let definitions = &found.results.definitions;
         if definitions.iter().any(|d| name.is_at(d)) {
             self.close_beside(cx);
-            return self.find_references(name, window, cx);
+            return self.find_references(name, cx);
         }
         match &definitions[..] {
             [] => {
@@ -721,7 +785,10 @@ impl Review {
                 let to = spot_of(one, &name.spot.version);
                 self.go_to(to, name.rev, cx);
             }
-            _ => self.show_beside(&name, Shows::Answer(found), cx),
+            _ => {
+                self.close_beside(cx);
+                cx.emit(ReviewEvent::Locations { name, list: Locations::Definitions(found.results) });
+            }
         }
     }
 
@@ -731,28 +798,29 @@ impl Review {
         cx.notify();
     }
 
-    /// Goes to `to`, here or in another tab.
+    /// Opens the definition in its own tab.
     pub fn go_to(&mut self, to: Spot, rev: Option<String>, cx: &mut Context<Self>) {
         self.close_beside(cx);
         cx.emit(ReviewEvent::Go { to, rev, beside: false });
     }
 
-    /// Lists where `name` is used: in the side panel of the diff that this file was opened from, if
-    /// it was.
-    pub fn find_references(&mut self, name: Name, window: &mut Window, cx: &mut Context<Self>) {
+    /// Keep the source tab's search, selection and scroll position intact.
+    pub fn find_references(&mut self, name: Name, cx: &mut Context<Self>) {
         let Some((name, backend)) = self.ask(name, Action::References, cx) else { return };
         self.close_beside(cx);
-        self.nav.landed = Some(name.spot.clone());
-        self.with_panel(window, cx, |r, window, cx| r.list_references(name, backend, window, cx));
+        cx.emit(ReviewEvent::Locations { name, list: Locations::References(backend) });
     }
 
     /// A server was found or installed, or is being; or the settings changed: goes on with what was
     /// asked for.
     pub fn servers_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&self.nav.beside, Some(b) if matches!(b.shows, Shows::Discovering)) {
+            return self.look_at_pointed(self.nav.asked, window, cx);
+        }
         let Some((name, action)) = self.nav.waiting.clone() else { return };
         match action {
             Action::Definition => self.go_to_definition(name, window, cx),
-            Action::References => self.find_references(name, window, cx),
+            Action::References => self.find_references(name, cx),
         }
     }
 

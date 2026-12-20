@@ -2,16 +2,19 @@
 
 use crate::commits_view::{CommitsState, Selection};
 use crate::file_tab::FileRef;
-use crate::navigation::Spot;
+use crate::navigation::{Locations, Name, Spot, spot_of};
 use crate::review::{Review, TabSpec};
 use crate::selection::SelSide;
-use crate::workspace::Workspace;
+use crate::workspace::{KEPT_RING, Workspace};
 use dv_core::RowKind;
 use dv_core::doc::NO_ROW;
 use gpui::{Context, Entity, Focusable, WeakEntity, Window};
+use gpui_component::input::InputState;
 
 /// Places remembered.
 const MOST: usize = 200;
+/// Closed tabs remembered.
+const MOST_CLOSED: usize = 20;
 
 /// What was read in a tab: the line at the top of the view.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,9 +34,42 @@ pub struct Look {
 #[derive(Clone)]
 pub struct Stop {
     review: WeakEntity<Review>,
-    /// How to open a file's tab again: files gone to take each other's place.
-    file: Option<(TabSpec, Option<WeakEntity<Review>>, bool)>,
+    /// How to show a file again: files gone to take each other's place.
+    file: Option<FileStop>,
     look: Option<Look>,
+}
+
+#[derive(Clone)]
+struct FileStop {
+    spec: TabSpec,
+    opener: Option<WeakEntity<Review>>,
+    has_panel: bool,
+    /// The list beside it, which may be its own.
+    lists: Option<Entity<Review>>,
+    /// What it goes through.
+    revisions: Option<Entity<crate::revisions::Revisions>>,
+}
+
+impl Stop {
+    /// The file, in the revision that was shown.
+    fn file(&self) -> Option<&FileRef> {
+        self.file.as_ref()?.spec.file.as_ref()
+    }
+
+    /// Whether `other` is where this is.
+    fn is(&self, other: &Stop) -> bool {
+        self.review == other.review && self.look == other.look && self.file() == other.file()
+    }
+}
+
+/// A tab that was closed.
+pub struct Closed {
+    at: usize,
+    spec: TabSpec,
+    look: Option<Look>,
+    opener: Option<WeakEntity<Review>>,
+    has_panel: bool,
+    lists: Option<Entity<Review>>,
 }
 
 #[derive(Default)]
@@ -90,9 +126,17 @@ impl Review {
         self.apply_pending_look(cx);
     }
 
+    /// The commits were read: one that is to be looked at again can be shown.
+    pub fn look_into_commit(&mut self, cx: &mut Context<Self>) {
+        let shown = self.shown;
+        if let Some(look) = self.pending_look.take_if(|l| l.commit.is_some() && l.shown != shown) {
+            self.look_again(look, cx);
+        }
+    }
+
     pub fn apply_pending_look(&mut self, cx: &mut Context<Self>) {
         let drawn = f32::from(self.diff_scroll.bounds().size.height) > 0.;
-        let ready = self.doc.is_some() && drawn && matches!(self.state, crate::review::LoadState::Ready);
+        let ready = self.doc.is_some() && drawn && !self.reading_file && matches!(self.state, crate::review::LoadState::Ready);
         let Some(look) = self.pending_look.take_if(|l| ready && l.shown == self.shown) else { return };
         self.point_away(cx);
         self.nav.landed = look.landed.filter(|spot| self.row_of_spot(spot).is_some());
@@ -117,14 +161,20 @@ impl Workspace {
     fn stop(&self, cx: &gpui::App) -> Option<Stop> {
         let review = self.active_review()?;
         let r = review.read(cx);
-        let file = r.file.is_some().then(|| (TabSpec::from_state(&r.tab_state()), r.opener.clone(), r.has_panel));
+        let file = r.file.is_some().then(|| FileStop {
+            spec: TabSpec { temporary: true, ..TabSpec::from_state(&r.tab_state()) },
+            opener: r.opener.clone(),
+            has_panel: r.has_panel,
+            lists: if r.owns_locations() { Some(review.clone()) } else { r.lists.clone() },
+            revisions: r.revisions.as_ref().map(|f| f.list.clone()),
+        });
         Some(Stop { review: review.downgrade(), file, look: r.look() })
     }
 
     fn remember_stop(&mut self, stop: Option<Stop>) {
         let Some(stop) = stop else { return };
         self.history.forward.clear();
-        if self.history.back.last().is_some_and(|l| l.review == stop.review && l.look == stop.look) {
+        if self.history.back.last().is_some_and(|l| l.is(&stop)) {
             return;
         }
         self.history.back.push(stop);
@@ -145,63 +195,181 @@ impl Workspace {
         let stop = self.stop(cx).map(|s| if here { Stop { look, ..s } } else { s });
         self.remember_stop(stop);
         if !here {
-            self.bring(review, window, cx);
+            let field = self.panel_field(window, cx);
+            self.bring(review, field, window, cx);
         }
         cx.notify();
     }
 
-    /// Shows the tab of `review`. The keys stay in the side panel's field if they are there.
-    fn bring(&mut self, review: &Entity<Review>, window: &mut Window, cx: &mut Context<Self>) {
+    /// The side panel's field, if the keys go there.
+    fn panel_field(&self, window: &Window, cx: &gpui::App) -> Option<Entity<InputState>> {
+        self.active_review().map(|r| field_of(r, cx)).filter(|i| i.focus_handle(cx).is_focused(window))
+    }
+
+    /// Shows the tab of `review`. The keys stay in the side panel's `field` if it shows there too.
+    fn bring(&mut self, review: &Entity<Review>, field: Option<Entity<InputState>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|t| t == review) else { return };
-        let of = |r: &Entity<Review>, cx: &gpui::App| r.read(cx).panel_owner(cx).unwrap_or_else(|| r.clone()).read(cx).search_input.clone();
-        let field = self.active_review().map(|r| of(r, cx)).filter(|i| i.focus_handle(cx).is_focused(window));
         if ix != self.active {
             self.activate(ix, window, cx);
         }
-        if let Some(field) = field.filter(|f| *f == of(review, cx)) {
+        if let Some(field) = field.filter(|f| *f == field_of(review, cx)) {
             window.focus(&field.focus_handle(cx), cx);
         }
     }
 
-    /// Goes to `to`, asked for in `from`: in the tab shown if it has it, in the diff, or in the
-    /// tab that files gone to share. `from_panel`: picked in the side panel.
-    pub fn go_to(&mut self, from: &Entity<Review>, to: &Spot, rev: Option<String>, from_panel: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(active) = self.active_review() else { return };
-        let panel = from_panel && active.read(cx).has_panel && active.read(cx).panel_owner(cx).as_ref() == Some(from);
-        if active != from && !panel {
+    /// The active tab or the owner of the list beside it. Ignore late replies from other tabs.
+    fn showing(&self, from: &Entity<Review>, panel: bool, cx: &gpui::App) -> bool {
+        self.active_review().is_some_and(|active| {
+            active == from || panel && active.read(cx).list_beside(cx).as_ref() == Some(from)
+        })
+    }
+
+    /// A file's tab (not shown yet) that shows `file` as it is in `rev`, opened from `from`; `list`: beside
+    /// the panel of that one.
+    fn file_tab(&mut self, from: &Entity<Review>, file: FileRef, rev: Option<String>, list: Option<&Entity<Review>>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
+        let r = from.read(cx);
+        let spec = TabSpec { file: Some(file), temporary: true, last: None, ..TabSpec::from_state(&r.tab_state()) };
+        // A language server needs the repository's identity before the tab has read it itself.
+        let (info, its_opener) = (r.info.clone(), r.opener.clone());
+        let opener = if self.tabs.contains(from) { Some(from.downgrade()) } else { its_opener };
+        let lists = list.filter(|l| l.read(cx).file.is_some()).cloned();
+        let tab = self.make_review(spec, false, window, cx);
+        tab.update(cx, |r, cx| {
+            (r.info, r.opener, r.has_panel, r.lists) = (info, opener, list.is_some(), lists);
+            r.follow_revisions_of(from, cx);
+            r.start_at(rev, cx);
+        });
+        tab
+    }
+
+    /// Puts `tab` in the window's temporary tab, or in a new one after `from`.
+    pub fn show_temporary(&mut self, from: &Entity<Review>, tab: &Entity<Review>, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tabs.iter().position(|t| t.read(cx).temporary) {
+            Some(ix) => self.replace_tab(ix, tab, window, cx),
+            None => self.insert_after(from, tab),
+        }
+    }
+
+    pub fn insert_after(&mut self, from: &Entity<Review>, tab: &Entity<Review>) {
+        let at = self.tabs.iter().position(|t| t == from).map_or(self.tabs.len(), |i| i + 1);
+        self.tabs.insert(at, tab.clone());
+        if self.active >= at && self.tabs.len() > 1 {
+            self.active += 1;
+        }
+    }
+
+    /// Puts `tab` where another is.
+    fn replace_tab(&mut self, ix: usize, tab: &Entity<Review>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs[ix] == *tab {
             return;
         }
-        self.leave(cx);
-        let owner = from.read(cx).panel_owner(cx).unwrap_or_else(|| from.clone());
-        let shows = |r: &Review| r.shows_spot(to) && r.read_rev(&to.version) == rev;
-        let here = self.active_review().cloned().filter(|h| h.read(cx).file.is_some() && shows(h.read(cx)));
-        let in_diff = Some(owner.clone()).filter(|d| shows(d.read(cx)));
-        let there = if from_panel { in_diff.or(here) } else { here.or(in_diff) };
-        let there = there.unwrap_or_else(|| {
-            // What is listed stays in view.
-            let panel = from_panel || from.read(cx).has_panel || owner.read(cx).lists_found();
-            let file = FileRef { path: to.path.clone(), version: to.version.clone() };
-            self.visit(&owner, file, rev, panel, window, cx)
-        });
-        there.update(cx, |r, cx| r.land(to, cx));
-        self.bring(&there, window, cx);
+        let temporary = self.tabs[ix].read(cx).temporary;
+        let old = std::mem::replace(&mut self.tabs[ix], tab.clone());
+        tab.update(cx, |r, _| r.temporary = temporary);
+        old.update(cx, |r, cx| r.dismiss_beside(cx));
+        self.hand_over(&old, cx);
+        if ix == self.active {
+            self.activate(ix, window, cx);
+        }
+    }
+
+    /// What was opened from `gone` belongs to the tab that was opened from itself.
+    pub fn hand_over(&self, gone: &Entity<Review>, cx: &mut Context<Self>) {
+        let from = gone.read(cx).opener.clone();
+        for tab in &self.tabs {
+            tab.update(cx, |r, _| {
+                if r.opener.as_ref().is_some_and(|o| *o == gone.downgrade()) {
+                    r.opener = from.clone();
+                }
+            });
+        }
+    }
+
+    /// Keeps tab `ix`: what is gone to next opens beside it.
+    pub fn keep_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix).filter(|t| t.read(cx).temporary).cloned() else { return };
+        tab.update(cx, |r, _| r.temporary = false);
+        let kept = Some(tab.entity_id());
+        self.kept = kept;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(KEPT_RING).await;
+            // Not the ring of one kept since.
+            this.update(cx, |this, cx| {
+                if this.kept == kept {
+                    this.kept = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
         self.save(cx);
         cx.notify();
     }
 
-    /// The tab of `file`: its own if it has one, else the one that files gone to from `opener`
-    /// share.
-    fn visit(&mut self, opener: &Entity<Review>, file: FileRef, rev: Option<String>, panel: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
-        let (root, branch, title) = {
-            let r = opener.read(cx);
-            (r.root(), r.branch_override().map(str::to_owned), r.tab_state().title)
+    pub fn open_locations(&mut self, from: &Entity<Review>, name: &Name, list: &Locations, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.showing(from, true, cx) {
+            return;
+        }
+        let Some(opener) = self.active_review().cloned() else { return };
+        let to = match list {
+            Locations::Definitions(results) => {
+                let Some(first) = results.definitions.first() else { return };
+                spot_of(first, &name.spot.version)
+            }
+            Locations::References(_) => name.spot.clone(),
         };
-        if let Some(tab) = self.tabs.iter().find(|t| t.read(cx).is_tab_of(&file, &root)).cloned() {
-            let link = panel && tab != *opener && !opener.read(cx).comes_from(&tab, cx);
+        self.leave(cx);
+        let file = FileRef { path: to.path.clone(), version: to.version.clone() };
+        let tab = self.file_tab(&opener, file, name.rev.clone(), None, window, cx);
+        crate::ui::set_panels(cx, |p| p.side_open = true);
+        tab.update(cx, |r, cx| {
+            r.land(&to, cx);
+            r.list_locations(name, list, window, cx);
+        });
+        self.show_temporary(&opener, &tab, window, cx);
+        self.bring(&tab, None, window, cx);
+    }
+
+    /// Goes to `to`, asked for in `from` (`listed`: in its side panel): in the tab shown if it has
+    /// it, else in the file's own, else in the temporary one. A list goes through its files in the
+    /// tab it is in.
+    pub fn go_to(&mut self, from: &Entity<Review>, to: &Spot, rev: Option<String>, listed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(here) = self.active_review().cloned().filter(|_| self.showing(from, listed, cx)) else { return };
+        self.leave(cx);
+        let field = self.panel_field(window, cx);
+        let shows = |r: &Entity<Review>, cx: &gpui::App| {
+            let r = r.read(cx);
+            r.shows_spot(to) && r.read_rev(&to.version) == rev
+        };
+        let in_file = here.read(cx).file.is_some() && shows(&here, cx);
+        let file = FileRef { path: to.path.clone(), version: to.version.clone() };
+        let list = listed.then(|| from.read(cx).list_beside(cx).unwrap_or_else(|| from.clone()));
+        let there = match &list {
+            Some(list) if shows(list, cx) => list.clone(),
+            _ if in_file => here,
+            Some(list) if list.read(cx).owns_locations() => self.file_tab(list, file, rev, Some(list), window, cx),
+            _ => self.visit(list.as_ref().unwrap_or(from), file, rev, list.as_ref(), window, cx),
+        };
+        there.update(cx, |r, cx| r.land(to, cx));
+        if !self.tabs.contains(&there) {
+            self.replace_tab(self.active, &there, window, cx);
+        }
+        self.bring(&there, field, window, cx);
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// The tab of `file`: its own if it has one, else the temporary one. `list`: what it is listed
+    /// in, which shows beside it.
+    fn visit(&mut self, from: &Entity<Review>, file: FileRef, rev: Option<String>, list: Option<&Entity<Review>>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
+        let root = from.read(cx).root();
+        if let Some(tab) = self.tabs.iter().find(|t| t.read(cx).is_tab_of(&file, &root, cx)).cloned() {
+            let link = list.filter(|l| **l != tab && !l.read(cx).comes_from(&tab, cx)).map(|l| (l.downgrade(), l.read(cx).file.is_some().then(|| l.clone())));
             tab.update(cx, |r, cx| {
-                r.has_panel |= panel;
-                if link {
-                    r.opener = Some(opener.downgrade());
+                r.has_panel |= list.is_some();
+                if let Some((opener, lists)) = link {
+                    (r.opener, r.lists) = (Some(opener), lists);
                 }
                 if rev.is_some() {
                     r.stale = false;
@@ -214,36 +382,44 @@ impl Workspace {
             });
             return tab;
         }
-        let spec = TabSpec { path: root, branch, title, file: Some(file), ..TabSpec::default() };
-        self.open_visit(spec, rev, Some(opener.downgrade()), panel, window, cx)
+        let tab = self.file_tab(from, file, rev, list, window, cx);
+        self.show_temporary(from, &tab, window, cx);
+        tab
     }
 
-    fn open_visit(&mut self, spec: TabSpec, rev: Option<String>, opener: Option<WeakEntity<Review>>, panel: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
-        let review = self.make_review(spec, false, window, cx);
-        review.update(cx, |r, cx| {
-            (r.opener, r.has_panel, r.visits) = (opener.clone(), panel, true);
-            r.start_at(rev, cx);
-        });
-        let opener = opener.and_then(|o| o.upgrade());
-        let shares = |t: &Entity<Review>| {
-            let r = t.read(cx);
-            r.visits && r.opener.as_ref().and_then(|o| o.upgrade()) == opener
-        };
-        if let Some(ix) = self.tabs.iter().position(shares) {
-            self.tabs[ix] = review.clone();
-            if ix == self.active {
-                // The tab shown is another one now.
-                self.active_key = None;
-                window.focus(&review.read(cx).diff_focus.clone(), cx);
-            }
-        } else {
-            let at = opener.and_then(|o| self.tabs.iter().position(|t| *t == o)).map_or(self.tabs.len(), |i| i + 1);
-            self.tabs.insert(at, review.clone());
-            if self.active >= at {
-                self.active += 1;
-            }
+    /// Remembers tab `ix`, which is being closed.
+    pub fn remember_closed(&mut self, ix: usize, cx: &gpui::App) {
+        let r = self.tabs[ix].read(cx);
+        let spec = TabSpec::from_state(&r.tab_state());
+        self.closed.push(Closed { at: ix, spec, look: r.look(), opener: r.opener.clone(), has_panel: r.has_panel, lists: r.lists.clone() });
+        if self.closed.len() > MOST_CLOSED {
+            self.closed.remove(0);
         }
-        review
+    }
+
+    /// ⇧⌘T: opens the tab closed last, where it was, with what was read in it.
+    pub fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Closed { at, mut spec, look, opener, has_panel, lists }) = self.closed.pop() else { return };
+        self.leave(cx);
+        let open = |t: &Entity<Review>| spec.file.as_ref().is_some_and(|f| t.read(cx).is_tab_of(f, &spec.path, cx));
+        if let Some(ix) = self.tabs.iter().position(open) {
+            return self.activate(ix, window, cx);
+        }
+        // There is one temporary tab at most.
+        spec.temporary &= !self.tabs.iter().any(|t| t.read(cx).temporary);
+        let tab = self.make_review(spec, false, window, cx);
+        tab.update(cx, |r, cx| {
+            (r.opener, r.has_panel, r.lists, r.pending_look) = (opener, has_panel, lists, look);
+            r.ensure_loaded(cx);
+        });
+        let at = at.min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        // Left for the one opened, not for the one now in its place.
+        if self.active >= at && self.tabs.len() > 1 {
+            self.active += 1;
+        }
+        self.activate(at, window, cx);
+        self.save(cx);
     }
 
     /// ⌘[ and ⌘]: back to where the last jump was from, and forward again.
@@ -252,25 +428,30 @@ impl Workspace {
         loop {
             let from = if forward { &mut self.history.forward } else { &mut self.history.back };
             let Some(stop) = from.pop() else { return cx.notify() };
+            // Nothing moved since.
+            if here.as_ref().is_some_and(|h| h.is(&stop)) {
+                continue;
+            }
             let open = stop.review.upgrade().filter(|r| self.tabs.contains(r));
             let review = match (open, stop.file) {
-                (Some(r), _) => r,
-                (None, Some((spec, opener, panel))) => {
-                    let same = spec.file.as_ref().and_then(|f| self.tabs.iter().find(|t| t.read(cx).is_tab_of(f, &spec.path)).cloned());
-                    let opener = opener.filter(|o| o.upgrade().is_some_and(|o| self.tabs.contains(&o)));
-                    same.unwrap_or_else(|| self.open_visit(spec, None, opener, panel, window, cx))
+                (Some(r), file) => {
+                    // It may show another revision by now.
+                    if let Some(file) = file.and_then(|f| f.spec.file) {
+                        r.update(cx, |r, cx| r.turn_to(file, cx));
+                    }
+                    r
                 }
+                (None, Some(file)) => self.show_again(file, window, cx),
                 // Its tab was closed.
                 (None, None) => continue,
             };
-            // Nothing moved since.
-            if here.as_ref().is_some_and(|h| h.review == review.downgrade() && h.look == stop.look) {
+            if here.as_ref().is_some_and(|h| h.review == review.downgrade() && h.look == stop.look && h.file() == review.read(cx).file.as_ref()) {
                 continue;
             }
             if let Some(look) = stop.look {
                 review.update(cx, |r, cx| r.look_again(look, cx));
             }
-            self.bring(&review, window, cx);
+            self.bring(&review, None, window, cx);
             let to = if forward { &mut self.history.back } else { &mut self.history.forward };
             to.extend(here);
             self.save(cx);
@@ -279,10 +460,58 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// A file that another one took the tab of, or that was closed: in the tab of its list if that is
+    /// still there, else in its own, else in the temporary one.
+    fn show_again(&mut self, stop: FileStop, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
+        let FileStop { spec, opener, has_panel, lists, revisions } = stop;
+        let Some(file) = spec.file.clone() else { return self.make_review(spec, true, window, cx) };
+        let its_list = lists.as_ref().filter(|l| l.read(cx).owns_locations());
+        if its_list.is_none() && let Some(tab) = self.tabs.iter().find(|t| t.read(cx).is_tab_of(&file, &spec.path, cx)).cloned() {
+            return tab;
+        }
+        let opener = opener.and_then(|o| o.upgrade()).filter(|o| self.tabs.contains(o));
+        let own = its_list.filter(|l| l.read(cx).file.as_ref() == Some(&file)).cloned();
+        let of_list = its_list.and_then(|l| self.tabs.iter().position(|t| t == l || t.read(cx).lists.as_ref() == Some(l)));
+        let tab = match own {
+            Some(list) => {
+                // Not read while it was in no tab.
+                list.update(cx, |r, _| r.stale = r.started());
+                list
+            }
+            None => {
+                let tab = self.make_review(spec, false, window, cx);
+                tab.update(cx, |r, cx| {
+                    (r.has_panel, r.lists) = (has_panel, lists);
+                    if let Some(list) = revisions {
+                        r.go_through(list, cx);
+                    }
+                    r.start_at(None, cx);
+                });
+                tab
+            }
+        };
+        tab.update(cx, |r, _| (r.opener, r.temporary) = (opener.as_ref().map(|o| o.downgrade()), true));
+        match (of_list, opener.or_else(|| self.active_review().cloned())) {
+            (Some(ix), _) => self.replace_tab(ix, &tab, window, cx),
+            (None, Some(from)) => self.show_temporary(&from, &tab, window, cx),
+            (None, None) => self.tabs.push(tab.clone()),
+        }
+        tab
+    }
+}
+
+/// The field of the side panel beside `review`.
+fn field_of(review: &Entity<Review>, cx: &gpui::App) -> Entity<InputState> {
+    review.read(cx).list_beside(cx).unwrap_or_else(|| review.clone()).read(cx).search_input.clone()
+}
+
 impl Review {
-    /// Whether this is the tab of `file` in the worktree `root`.
-    pub fn is_tab_of(&self, file: &FileRef, root: &std::path::Path) -> bool {
-        self.file.as_ref().is_some_and(|f| f.path == file.path && f.version.rev == file.version.rev) && self.root() == root
+    /// Whether this is the tab of `file` in the worktree `root`. One that a list goes through its
+    /// files in isn't any file's.
+    pub fn is_tab_of(&self, file: &FileRef, root: &std::path::Path, cx: &gpui::App) -> bool {
+        let listing = self.owns_locations() && self.showing_results() || self.lists.as_ref().is_some_and(|l| l.read(cx).showing_results());
+        !listing && self.file.as_ref().is_some_and(|f| f.path == file.path && f.version.rev == file.version.rev) && self.root() == root
     }
 
     /// The name that match `m` of the diff is, if it is all of one.

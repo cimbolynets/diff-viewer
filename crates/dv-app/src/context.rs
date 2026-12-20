@@ -351,7 +351,9 @@ impl Review {
     /// Goes to line `no` of `file` if the document has it.
     fn go_to_shown_line(&mut self, file: usize, no: u32, cx: &mut Context<Self>) -> bool {
         let Some(doc) = self.doc.as_mut() else { return false };
-        let Some(line) = doc.line_numbered(file, false, no) else { return false };
+        // A deleted file only has the lines it had.
+        let gone = doc.diff.files[file].new_path.is_none();
+        let Some(line) = doc.line_numbered(file, gone, no) else { return false };
         let row = doc.reveal_line(line) as usize;
         self.rows_changed();
         self.reveal_landed(line, row);

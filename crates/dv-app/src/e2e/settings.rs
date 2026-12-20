@@ -85,7 +85,7 @@ fn each_look_has_its_own_background_behind_the_glass(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (_ws, cx) = open(cx, &repo.path);
     let pattern = Background::Pattern;
-    let drawn = |cx: &mut VisualTestContext| cx.update(|_, cx| backdrop::shown(cx).map(|(frost, sharp)| (frost.size(0), sharp.size(0), sharp.as_bytes(0).map(<[u8]>::to_vec))));
+    let drawn = |cx: &mut VisualTestContext| cx.update(|_, cx| backdrop::shown(cx).map(|b| (b.frost.size(0), b.sharp.size(0), b.sharp.as_bytes(0).map(<[u8]>::to_vec))));
     set_appearance(cx, Appearance::Dark);
     let (light, dark) = (Background::default_for(true), Background::default_for(false));
     assert_eq!(backgrounds(cx), (light.clone(), dark));
@@ -148,7 +148,7 @@ fn the_users_own_images_are_backgrounds_until_removed(cx: &mut TestAppContext) {
     click(cx, "background-Lake.jpg");
     assert_eq!(backgrounds(cx), (own.clone(), own.clone()));
     cx.update(|_, cx| {
-        let (_, sharp) = backdrop::shown(cx).expect("drawn");
+        let sharp = &backdrop::shown(cx).expect("drawn").sharp;
         assert_eq!(sharp.size(0).width.0, 2 * sharp.size(0).height.0, "as wide as the image is");
         assert!(backdrop::thumb(&own, crate::theme::is_light(), cx).is_some());
     });

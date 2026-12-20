@@ -1,13 +1,15 @@
 //! Each provider has a thread of its own and stays warm for a while. The compiler runs in another
 //! process, a copy of `dv`: whatever a project's types do to it, the app goes on.
 
-use crate::{Backend, Provider, Request, Results, lsp::Lsp, typescript::TypeScript};
+use crate::{Backend, Preparation, Provider, Request, Results, lsp::Lsp, typescript::TypeScript};
 use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
@@ -15,17 +17,32 @@ use std::time::Duration;
 pub const WORKER_ARG: &str = "--dv-typescript-worker";
 const IDLE: Duration = Duration::from_secs(5 * 60);
 const TIMEOUT: Duration = Duration::from_secs(60);
-type Reply = Result<Results, String>;
+type Reply<T> = Result<T, String>;
 
-struct Job {
+struct Query {
     backend: Backend,
     req: Request,
     reply: mpsc::Sender<Result<Results>>,
 }
 
+enum Job {
+    Query(Box<Query>),
+    /// For the compiler only.
+    Prepare(Preparation),
+}
+
+/// What the compiler's process is sent.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Message<'a> {
+    Query(Cow<'a, Request>),
+    Prepare(Cow<'a, Preparation>, usize),
+}
+
 /// The threads, by what they run.
 static THREADS: Mutex<Option<HashMap<String, mpsc::Sender<Job>>>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static KEPT: AtomicBool = AtomicBool::new(false);
 static GROUPS: Mutex<Vec<(u64, u32)>> = Mutex::new(Vec::new());
 
 /// Taken when a lookup is asked for, before even its background work starts.
@@ -64,12 +81,27 @@ pub fn query(backend: Backend, req: Request) -> Result<Results> {
 
 pub(super) fn enqueue(generation: Generation, backend: Backend, req: Request) -> Result<mpsc::Receiver<Result<Results>>> {
     backend.validate(&req)?;
-    let (reply, result) = mpsc::channel();
     let slot = match &backend {
         Backend::TypeScript => String::new(),
         Backend::Local(server) => server.language.clone(),
     };
-    let job = Job { backend, req, reply };
+    let (reply, result) = mpsc::channel();
+    submit(generation, slot, Job::Query(Box::new(Query { backend, req, reply })))?;
+    Ok(result)
+}
+
+/// Has the compiler read what will be asked about while the user reads the diff. Lookups go first,
+/// also when it has begun.
+pub fn prepare(what: Preparation) {
+    let _ = submit(Generation::current(), String::new(), Job::Prepare(what));
+}
+
+/// Whether the app is in use: what it has started stays warm, however long nothing is looked up.
+pub fn keep(in_use: bool) {
+    KEPT.store(in_use, SeqCst);
+}
+
+fn submit(generation: Generation, slot: String, job: Job) -> Result<()> {
     let sent = {
         let mut threads = THREADS.lock().unwrap();
         generation.check()?;
@@ -80,8 +112,7 @@ pub(super) fn enqueue(generation: Generation, backend: Backend, req: Request) ->
         });
         jobs.send(job)
     };
-    sent.ok().context("The lookup stopped")?;
-    Ok(result)
+    sent.ok().context("The lookup stopped")
 }
 
 /// Ends every compiler and language server.
@@ -145,44 +176,74 @@ impl Drop for Process {
     }
 }
 
+/// A provider for `backend`: the warm one, unless it is of something else.
+fn provider(warm: &mut Option<(Backend, Box<dyn Provider>)>, backend: &Backend, generation: Generation) -> Result<Box<dyn Provider>> {
+    Ok(match (warm.take(), backend) {
+        (Some((kept, provider)), _) if kept == *backend => provider,
+        (_, Backend::TypeScript) => Box::new(Compiler::start(generation)?),
+        (_, Backend::Local(server)) => Box::new(Lsp::new(server.clone(), Some(generation))),
+    })
+}
+
 fn supervise(jobs: mpsc::Receiver<Job>, generation: Generation) {
     let mut warm: Option<(Backend, Box<dyn Provider>)> = None;
+    // What is left to prepare, and the part of it to go on with.
+    let mut rest: Option<(Preparation, usize)> = None;
     loop {
-        let mut job = match jobs.recv_timeout(IDLE) {
-            Ok(job) => job,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                warm = None;
-                continue;
+        let mut next = None;
+        // With something left to prepare, only what is there already is taken first.
+        let wait = if rest.is_some() { Duration::ZERO } else { IDLE };
+        let mut take = |job| match job {
+            Job::Query(query) => {
+                if let Some(old) = next.replace(query) {
+                    let _ = old.reply.send(Err(anyhow::anyhow!("Replaced by a newer lookup")));
+                }
             }
+            Job::Prepare(what) => rest = Some((what, 0)),
         };
-        while let Ok(newer) = jobs.try_recv() {
-            let _ = job.reply.send(Err(anyhow::anyhow!("Replaced by a newer lookup")));
-            job = newer;
+        match jobs.recv_timeout(wait) {
+            Ok(job) => take(job),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        let mut run = || -> Result<Results> {
-            generation.check()?;
-            let (backend, mut provider) = match warm.take() {
-                Some(kept) if kept.0 == job.backend => kept,
-                _ => match &job.backend {
-                    Backend::TypeScript => (Backend::TypeScript, Box::new(Compiler::start(generation)?) as Box<dyn Provider>),
-                    Backend::Local(server) => (job.backend.clone(), Box::new(Lsp::new(server.clone(), Some(generation))) as Box<dyn Provider>),
-                },
+        while let Ok(job) = jobs.try_recv() {
+            take(job);
+        }
+        if let Some(query) = next {
+            let Query { backend, req, reply } = *query;
+            let run = || -> Result<Results> {
+                generation.check()?;
+                let mut provider = provider(&mut warm, &backend, generation)?;
+                // One that fails isn't kept.
+                let results = provider.query(&req)?;
+                generation.check()?;
+                warm = Some((backend, provider));
+                Ok(results)
             };
-            // One that fails isn't kept.
-            let results = provider.query(&job.req)?;
-            generation.check()?;
-            warm = Some((backend, provider));
-            Ok(results)
-        };
-        let _ = job.reply.send(run());
+            let _ = reply.send(run());
+        } else if let Some((what, part)) = rest.take() {
+            let mut run = || -> Result<bool> {
+                generation.check()?;
+                let mut provider = provider(&mut warm, &Backend::TypeScript, generation)?;
+                let more = provider.prepare(&what, part)?;
+                generation.check()?;
+                warm = Some((Backend::TypeScript, provider));
+                Ok(more)
+            };
+            if run().unwrap_or(false) {
+                rest = Some((what, part + 1));
+            }
+        } else if !KEPT.load(SeqCst) {
+            warm = None;
+        }
     }
 }
 
 struct Compiler {
     _process: Process,
     input: ChildStdin,
-    output: mpsc::Receiver<Reply>,
+    /// A line for each message.
+    output: mpsc::Receiver<String>,
 }
 
 impl Compiler {
@@ -194,7 +255,7 @@ impl Compiler {
         let reader = BufReader::new(process.child.stdout.take().unwrap());
         let (tx, output) = mpsc::channel();
         std::thread::spawn(move || {
-            for reply in serde_json::Deserializer::from_reader(reader).into_iter::<Reply>() {
+            for reply in reader.lines() {
                 let Ok(reply) = reply else { break };
                 if tx.send(reply).is_err() {
                     break;
@@ -205,28 +266,42 @@ impl Compiler {
     }
 }
 
-impl Provider for Compiler {
-    fn query(&mut self, req: &Request) -> Result<Results> {
-        let mut message = serde_json::to_vec(req)?;
+impl Compiler {
+    fn ask<T: DeserializeOwned>(&mut self, message: Message) -> Result<T> {
+        let mut message = serde_json::to_vec(&message)?;
         message.push(b'\n');
         self.input.write_all(&message)?;
         match self.output.recv_timeout(TIMEOUT) {
-            Ok(reply) => reply.map_err(anyhow::Error::msg),
+            Ok(reply) => serde_json::from_str::<Reply<T>>(&reply)?.map_err(anyhow::Error::msg),
             Err(mpsc::RecvTimeoutError::Timeout) => bail!("The compiler took too long"),
             Err(_) => bail!("The compiler stopped"),
         }
     }
 }
 
-/// What the compiler's process does: answers requests, one a line, until there are no more.
+impl Provider for Compiler {
+    fn query(&mut self, req: &Request) -> Result<Results> {
+        self.ask(Message::Query(Cow::Borrowed(req)))
+    }
+
+    fn prepare(&mut self, what: &Preparation, part: usize) -> Result<bool> {
+        self.ask(Message::Prepare(Cow::Borrowed(what), part))
+    }
+}
+
+/// What the compiler's process does: answers messages, one a line, until there are no more.
 pub fn run_worker() -> Result<()> {
     let mut compiler = TypeScript::default();
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
-        let req: Request = serde_json::from_str(&line?)?;
-        Backend::TypeScript.validate(&req)?;
-        let answer: Reply = compiler.query(&req).map_err(|e| format!("{e:#}"));
-        serde_json::to_writer(&mut out, &answer)?;
+        let reply = match serde_json::from_str(&line?)? {
+            Message::Query(req) => {
+                Backend::TypeScript.validate(&req)?;
+                serde_json::to_vec(&compiler.query(&req).map_err(|e| format!("{e:#}")))
+            }
+            Message::Prepare(what, part) => serde_json::to_vec(&compiler.prepare(&what, part).map_err(|e| format!("{e:#}"))),
+        };
+        out.write_all(&reply?)?;
         out.write_all(b"\n")?;
         out.flush()?;
     }

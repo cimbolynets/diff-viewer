@@ -8,10 +8,10 @@ use crate::flash::Flash;
 use crate::glass;
 use crate::review::{Review, app_icon};
 use crate::theme::*;
-use crate::ui::{TipExt, text_button};
+use crate::ui::{TipExt, inner_button, main_button, quiet_button, tag, text_button};
 use dv_core::comments::{Message, Side};
 use dv_core::follow::{CodeLine, Place};
-use dv_core::when::when;
+use dv_core::when::short as age;
 use gpui::{
     AnyElement, ClickEvent, Context, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, StyledText, TextRun, Window, div, font, img, prelude::FluentBuilder, px,
@@ -150,19 +150,14 @@ pub fn avatar(agent: Option<&str>, size: f32, cx: &gpui::App) -> gpui::Div {
         .child(author(agent).chars().next().unwrap_or('?').to_uppercase().to_string())
 }
 
+/// What a comment is called, "#3": what one refers to it by.
+pub fn number_tag(number: impl IntoElement) -> gpui::Div {
+    tag(number, FG_MUTED, NUMBER_BG).font_family(MONO_FONT).font_weight(FontWeight::SEMIBOLD)
+}
+
+/// What became of a comment's lines.
 pub fn tag_pill(label: &'static str) -> gpui::Div {
-    div()
-        .flex_none()
-        .h(px(ux(18.)))
-        .px(px(7.))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .bg(ca(OUTDATED_BG))
-        .text_size(tx(11.))
-        .text_color(c(OUTDATED_FG))
-        .whitespace_nowrap()
-        .child(label)
+    tag(label, OUTDATED_FG, OUTDATED_BG)
 }
 
 fn check() -> Icon {
@@ -180,13 +175,13 @@ fn card_box(id: gpui::ElementId, at: Span, margin: f32, h: f32) -> gpui::Statefu
         .w(px(at.w))
         .h(px(h))
         .flex_none()
-        .rounded(px(10.))
+        .rounded(px(glass::ROW_RADIUS))
         .border_1()
         .border_color(c(NOTE_BORDER))
         .bg(c(NOTE_BG))
         .overflow_hidden()
         .cursor_default()
-        .text_size(tx(13.))
+        .text_size(tx(TEXT))
         .block_mouse_except_scroll()
 }
 
@@ -555,7 +550,7 @@ impl Review {
                     .rounded_t(px(CARD_RADIUS - 1.))
                     .border_b_1()
                     .border_color(ca(HAIRLINE))
-                    .text_size(tx(13.))
+                    .text_size(tx(TEXT))
                     .whitespace_nowrap()
                     .child(
                         div()
@@ -568,7 +563,7 @@ impl Review {
                     )
                     .children(tag.map(tag_pill))
                     .child(div().flex_1())
-                    .when(!commit.is_empty(), |d| d.child(div().flex_none().text_size(tx(12.)).text_color(c(FG_DIM)).child(on_commit(&commit))));
+                    .when(!commit.is_empty(), |d| d.child(div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(on_commit(&commit))));
                 Some(
                     div()
                         .h(px(h - CARD_GAP))
@@ -606,20 +601,20 @@ impl Review {
             let margin = ux(FOLDED_MARGIN);
             return card_box(eid(name, id as usize), at, margin, h - 2. * margin)
                 .debug_selector(move || format!("comment-{id}"))
-                .rounded(px(8.))
+                .rounded(px(glass::ROW_RADIUS))
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .px(px(10.))
-                .text_size(tx(12.5))
+                .text_size(tx(TEXT))
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
                 .child(if t.is_open() { app_icon("message-square").size(px(ux(15.))).flex_none().text_color(c(NOTE_COUNT)) } else { check() })
-                .child(div().flex_none().text_color(c(FG_DIM)).child(format!("#{id}")))
+                .child(number_tag(format!("#{id}")))
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_MUTED)).child(first_line(&t.messages[0].text)))
                 .children(tag.map(tag_pill))
-                .when(at.w >= ux(FOLDED_NARROW), |d| d.child(div().flex_none().text_size(tx(12.)).text_color(c(FG_DIM)).child(format!("{} · {}", author(by), when(time)))))
+                .when(at.w >= ux(FOLDED_NARROW), |d| d.child(div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(format!("{} · {}", author(by), age(time)))))
                 .child(Icon::new(IconName::ChevronRight).size(px(14.)).flex_none().text_color(c(FG_DIM)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_comment(id, window, cx)))
                 .into_any_element();
@@ -648,7 +643,7 @@ impl Review {
                             .when_some(resolved, |d, r| d.child(check()).child(div().min_w_0().overflow_hidden().text_ellipsis().child(r)))
                             .children(tag.map(tag_pill))
                             .child(div().flex_1())
-                            .when(tag.is_some(), |d| d.child(div().flex_none().text_size(tx(12.)).text_color(c(FG_DIM)).child(on_commit(&t.commit))))
+                            .when(tag.is_some(), |d| d.child(div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(on_commit(&t.commit))))
                             .cursor_pointer()
                             .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
                             .child(Icon::new(IconName::ChevronDown).size(px(14.)).flex_none().text_color(c(FG_DIM)))
@@ -675,7 +670,7 @@ impl Review {
                     .px(px(14.))
                     .when(!lines.is_empty(), |d| d.border_t_1().border_color(ca(HAIRLINE)))
                     .when(headless && lines.is_empty(), |d| d.rounded_t(px(9.)))
-                    .text_size(tx(12.))
+                    .text_size(tx(SECONDARY))
                     .text_color(c(FG_DIM))
                     .cursor_pointer()
                     .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
@@ -692,19 +687,8 @@ impl Review {
             card = card.child(self.message(s, i, m, i > first || earlier > 0 || !lines.is_empty(), room, cx));
         }
         let fold = |name: &'static str, icon: IconName| {
-            div()
-                .id(eid(name, id as usize))
+            inner_button(eid(name, id as usize), Icon::new(icon))
                 .debug_selector(move || format!("{name}-{id}"))
-                .size(px(ux(FOLD)))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .text_color(c(FG_DIM))
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(HOVER_STRONG)).text_color(c(FG)))
-                .child(Icon::new(icon).size(px(14.)))
                 .tip("Fold")
         };
         if headless {
@@ -724,12 +708,20 @@ impl Review {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_comment(id, window, cx)))
         });
         let (start, end) = lines_of(s);
-        let number = match (start == end, off || !in_diff) {
-            (true, false) => format!("#{id}"),
-            (true, true) => format!("#{id} · line {start}"),
-            (false, _) => format!("#{id} · lines {start}–{end}"),
+        let at_lines = match (start == end, off || !in_diff) {
+            (true, false) => None,
+            (true, true) => Some(format!("Line {start}")),
+            (false, _) => Some(format!("Lines {start}–{end}")),
         };
-        let number = div().flex_none().text_size(tx(12.)).text_color(c(FG_DIM)).child(number);
+        let number = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(tx(SECONDARY))
+            .text_color(c(FG_DIM))
+            .child(number_tag(format!("#{id}")))
+            .children(at_lines);
         let foot = div().h(px(ux(FOOT_H))).flex_none().flex().items_center().gap(px(8.)).px(px(12.));
         card = match self.comments.reply_to(id) {
             Some(d) => card
@@ -767,19 +759,7 @@ impl Review {
         let asked = self.comments.confirm_delete == Some((thread, message));
         let replies = s.thread.messages.len() - 1;
         let small = |id: &'static str, icon: &str| {
-            div()
-                .id(eid(id, key))
-                .debug_selector(move || format!("{id}-{thread}-{message}"))
-                .size(px(ux(20.)))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .text_color(c(FG_DIM))
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(HOVER_STRONG)).text_color(c(FG)))
-                .child(app_icon(icon).size(px(13.)))
+            inner_button(eid(id, key), app_icon(icon)).debug_selector(move || format!("{id}-{thread}-{message}"))
         };
         // The user's own, shown with the pointer on it.
         let actions = (m.agent.is_none() && edit.is_none()).then(|| {
@@ -799,7 +779,7 @@ impl Review {
                         .rounded_full()
                         .border_1()
                         .border_color(ca(ERROR_BORDER))
-                        .text_size(tx(11.5))
+                        .text_size(tx(SECONDARY))
                         .text_color(c(ERROR_FG))
                         .cursor_pointer()
                         .hover(|s| s.bg(ca(HOVER_STRONG)))
@@ -857,7 +837,7 @@ impl Review {
                             .gap(px(4.))
                             .whitespace_nowrap()
                             .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(author(m.agent.as_deref())))
-                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_DIM)).child(format!("· {}{edited}", when(m.time))))
+                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_DIM)).child(format!("· {}{edited}", age(m.time))))
                             .children(actions),
                     )
                     .child(body),
@@ -900,7 +880,7 @@ impl Review {
                     .items_center()
                     .gap(px(8.))
                     .px(px(FIELD_MARGIN))
-                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(tx(12.)).text_color(c(FG_DIM)).child(place))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(place))
                     .children(self.draft_buttons(d, "Comment", cx)),
             )
             .into_any_element()
@@ -917,12 +897,12 @@ impl Review {
             .w(px(w))
             .h(px(h))
             .flex_none()
-            .rounded(px(8.))
+            .rounded(px(glass::ROW_RADIUS))
             .border_1()
             .border_color(c(if self.comments.focused == Some(id) { ACCENT } else { NOTE_BORDER }))
             .bg(c(WINDOW_BG))
             .on_action(cx.listener(move |this, _: &gpui_component::input::Escape, window, cx| this.cancel_draft(id, true, window, cx)))
-            .child(Textarea::new(&d.input).appearance(false).h(px(h - 2.)).text_size(tx(13.)).line_height(px(ux(TEXT_H))))
+            .child(Textarea::new(&d.input).appearance(false).h(px(h - 2.)).text_size(tx(TEXT)).line_height(px(ux(TEXT_H))))
             .into_any_element()
     }
 
@@ -931,31 +911,19 @@ impl Review {
         let id = d.id;
         let off = d.saving || d.input.read(cx).value().trim().is_empty();
         [
-            text_button(eid("draft-cancel", id as usize), "Cancel")
+            quiet_button(eid("draft-cancel", id as usize), "Cancel")
                 .debug_selector(|| "draft-cancel".into())
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.cancel_draft(id, false, window, cx)))
                 .into_any_element(),
-            div()
-                .id(eid("draft-save", id as usize))
+            main_button(eid("draft-save", id as usize), save, !off)
                 .debug_selector(|| "draft-save".into())
-                .h(px(26.))
-                .px(px(11.))
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .rounded_full()
-                .bg(c(ACCENT))
-                .text_size(tx(12.))
-                .text_color(c(ON_ACCENT))
-                .when(off, |d| d.opacity(0.45))
+                .child(div().text_size(tx(SMALL)).opacity(0.75).child("⌘↩"))
                 .when(!off, |d| {
-                    d.cursor_pointer().hover(|s| s.opacity(0.9)).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.save_draft(id, cx);
                         window.focus(&this.diff_focus, cx);
                     }))
                 })
-                .child(save)
-                .child(div().text_size(tx(11.)).opacity(0.75).child("⌘↩"))
                 .into_any_element(),
         ]
     }

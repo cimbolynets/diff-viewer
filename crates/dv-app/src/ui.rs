@@ -4,10 +4,32 @@ use crate::review::app_icon;
 use crate::glass::{self, Glass};
 use crate::theme::*;
 use gpui::{
-    AnyElement, App, AppContext, Context, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Div, ElementId, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_component::{Icon, IconName};
 use std::time::Duration;
+
+/// How wide `text` is drawn.
+pub fn text_width(text: impl Into<SharedString>, font: gpui::Font, size: gpui::Pixels, window: &Window) -> gpui::Pixels {
+    let text = text.into();
+    let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    window.text_system().shape_line(text, size, &[run], None).width
+}
+
+/// Where a control was drawn last, for what opens under it.
+pub type Bounds = std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>;
+
+/// Goes into a control whose bounds are kept; `view` draws what is under it, before this.
+pub fn measured(bounds: &Bounds, view: gpui::EntityId) -> impl IntoElement + use<> {
+    let bounds = bounds.clone();
+    let measure = move |b, _: &mut Window, cx: &mut App| {
+        if bounds.replace(Some(b)) != Some(b) {
+            cx.defer(move |cx| cx.notify(view));
+        }
+    };
+    gpui::canvas(measure, |_, _, _, _| ()).absolute().inset_0()
+}
 
 const TIP_DELAY: Duration = Duration::from_millis(300);
 
@@ -28,7 +50,7 @@ impl Render for Tip {
                 .h(px(24.))
                 .px(px(8.))
                 .font_family(UI_FONT)
-                .text_size(tx(12.))
+                .text_size(tx(SECONDARY))
                 .text_color(c(FG))
                 .whitespace_nowrap()
                 .child(self.label.clone())
@@ -63,7 +85,7 @@ pub fn error_panel(title: impl Into<SharedString>, detail: impl Into<SharedStrin
             .flex()
             .gap(px(12.))
             .p(px(16.))
-            .rounded(px(14.))
+            .rounded(px(glass::SURFACE_RADIUS))
             .border_1()
             .border_color(ca(ERROR_BORDER))
             .bg(c(TOAST_BG))
@@ -75,37 +97,191 @@ pub fn error_panel(title: impl Into<SharedString>, detail: impl Into<SharedStrin
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(div().text_size(tx(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(c(FG)).child(title.into()))
+                    .child(div().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(c(FG)).child(title.into()))
                     .when(!detail.is_empty(), |d| {
-                        d.child(div().font_family(MONO_FONT).text_size(tx(12.)).text_color(c(FG_MUTED)).child(detail))
+                        d.child(div().font_family(MONO_FONT).text_size(tx(SECONDARY)).text_color(c(FG_MUTED)).child(detail))
                     })
                     .when(!actions.is_empty(), |d| d.child(div().flex().gap(px(8.)).pt(px(6.)).children(actions))),
             ),
     )
 }
 
-/// A small text button for panels and toasts.
-pub fn text_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
-    plain_button(id, label).hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
+// ---- controls --------------------------------------------------------------------------
+//
+// Each kind of thing has one look, wherever it is. Corners: controls are round, surfaces 14, rows
+// and what is like them 9, tags and keys 5.
+
+/// How high a control is, and one that is in a field, in a tab or in a line of text.
+pub const CONTROL_H: f32 = 28.;
+pub const INNER_H: f32 = 22.;
+/// The top of a panel: its name or its tabs, in line with a file's header.
+pub const PANEL_HEAD_H: f32 = 40.;
+/// In the side panel: from its edge to all that is in it, tabs, fields and rows alike, and from
+/// there to the text in them; from one part of its head to the next, of which the first leaves
+/// some below itself.
+pub const PANEL_INSET: f32 = 6.;
+pub const PANEL_TEXT: f32 = PANEL_INSET + 10.;
+pub const PANEL_GAP: f32 = 8.;
+pub const UNDER_PANEL_HEAD: f32 = PANEL_GAP - (PANEL_HEAD_H - CONTROL_H - 2.) / 2.;
+/// Of a tag's corners.
+pub const TAG_RADIUS: f32 = 5.;
+
+fn round(id: impl Into<ElementId>, size: f32) -> Stateful<Div> {
+    div().id(id.into()).size(px(size)).flex_none().flex().items_center().justify_center().rounded_full()
 }
 
-/// The one that does what is asked about.
-pub fn main_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
-    plain_button(id, label).bg(c(ACCENT)).border_color(c(ICON_ACTIVE)).text_color(c(ON_ACCENT)).hover(|s| s.opacity(0.9))
+/// A control the pointer is on; it has room for the outline (see [`outlined`]). Rows of lists
+/// only have a fill.
+pub fn pointed(s: StyleRefinement) -> StyleRefinement {
+    s.bg(ca(HOVER_STRONG)).border_color(ca(HOVER_EDGE))
 }
 
-fn plain_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id.into())
-        .h(px(26.))
-        .px(px(10.))
+/// With room for the outline it has while the pointer is on it.
+fn outlined(el: Stateful<Div>) -> Stateful<Div> {
+    el.border_1().border_color(ca(CLEAR))
+}
+
+/// An icon to click.
+pub fn icon_button(id: impl Into<ElementId>, icon: Icon) -> Stateful<Div> {
+    icon_button_if(id, icon, true)
+}
+
+/// One that may have nothing to do now.
+pub fn icon_button_if(id: impl Into<ElementId>, icon: Icon, enabled: bool) -> Stateful<Div> {
+    outlined(round(id, CONTROL_H))
+        .text_color(c(if enabled { FG_MUTED } else { FG_DISABLED }))
+        .when(enabled, |d| d.cursor_pointer().hover(pointed))
+        .child(icon.size(px(16.)))
+}
+
+/// An icon to click in a field, in a tab or in a line of text.
+pub fn inner_button(id: impl Into<ElementId>, icon: Icon) -> Stateful<Div> {
+    round(id, INNER_H).text_color(c(FG_DIM)).cursor_pointer().hover(|s| s.bg(ca(HOVER_STRONG)).text_color(c(FG))).child(icon.size(px(13.)))
+}
+
+/// A sign to turn something on and off with, in a field.
+pub fn sign_toggle(id: impl Into<ElementId>, sign: &'static str, on: bool) -> Stateful<Div> {
+    round(id, INNER_H)
+        .font_family(MONO_FONT)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(tx(SMALL))
+        .text_color(c(if on { FG_ACTIVE } else { FG_DIM }))
+        .bg(ca(if on { ACTIVE_SCOPE } else { CLEAR }))
+        .cursor_pointer()
+        .when(!on, |d| d.hover(|s| s.bg(ca(HOVER_STRONG))))
+        .child(sign)
+}
+
+fn button_box(id: impl Into<ElementId>) -> Stateful<Div> {
+    div().id(id.into()).h(px(CONTROL_H)).px(px(12.)).flex().flex_none().items_center().gap(px(6.)).text_size(tx(TEXT)).whitespace_nowrap()
+}
+
+/// A button, to be given what it says.
+pub fn button(id: impl Into<ElementId>) -> Stateful<Div> {
+    button_box(id).glass_button().text_color(c(FG)).cursor_pointer().hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)).border_color(ca(HOVER_EDGE)))
+}
+
+pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    button(id).child(label.into())
+}
+
+/// The way out, before the one that does something.
+pub fn quiet_button(id: impl Into<ElementId>, says: impl IntoElement) -> Stateful<Div> {
+    outlined(button_box(id)).rounded_full().text_color(c(FG_MUTED)).cursor_pointer().hover(|s| pointed(s).text_color(c(FG))).child(says)
+}
+
+/// The one that does what is asked about, the last of them.
+pub fn main_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool) -> Stateful<Div> {
+    button_box(id)
+        .glass_button()
+        .bg(c(ACCENT))
+        .border_color(c(ICON_ACTIVE))
+        .text_color(c(ON_ACCENT))
+        .when(!enabled, |d| d.opacity(0.45))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
+        .child(label.into())
+}
+
+/// Around the segments of a control of which one is on.
+pub fn segments() -> Div {
+    div().flex().gap(px(2.)).p(px(2.)).glass_track()
+}
+
+pub fn segment(id: impl Into<ElementId>, says: impl IntoElement, on: bool, enabled: bool) -> Stateful<Div> {
+    outlined(div().id(id.into()))
+        .h(px(CONTROL_H - 4.))
+        .px(px(9.))
         .flex()
         .items_center()
-        .glass_button()
-        .text_size(tx(12.))
-        .text_color(c(FG))
-        .cursor_pointer()
-        .child(label.into())
+        .justify_center()
+        .gap(px(6.))
+        .glass_segment(on)
+        .text_size(tx(TEXT))
+        .whitespace_nowrap()
+        .text_color(c(if on { FG_ON } else { FG_MUTED }))
+        .when(!enabled, |d| d.opacity(0.4))
+        .when(enabled, |d| d.cursor_pointer())
+        .when(enabled && !on, |d| d.hover(pointed))
+        .child(says)
+}
+
+/// A segment as wide as the others, whatever it says.
+pub fn equal(segment: Stateful<Div>) -> Stateful<Div> {
+    segment.flex_1().flex_basis(px(0.)).min_w_0().px(px(3.)).overflow_hidden()
+}
+
+/// Over a list of the side panel: what is listed.
+pub fn list_line() -> Div {
+    div()
+        .h(px(20.))
+        .mb(px(4.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(PANEL_TEXT))
+        .text_size(tx(SECONDARY))
+        .text_color(c(FG_DIM))
+        .whitespace_nowrap()
+}
+
+/// A state, or what something is called, in a few letters.
+pub fn tag(says: impl IntoElement, fg: Tone, bg: Tone) -> Div {
+    div()
+        .flex_none()
+        .h(px(ux(16.)))
+        .px(px(5.))
+        .flex()
+        .items_center()
+        .rounded(px(TAG_RADIUS))
+        .bg(ca(bg))
+        .text_size(tx(SMALL))
+        .text_color(c(fg))
+        .whitespace_nowrap()
+        .child(says)
+}
+
+/// What the things after it are.
+pub fn heading(text: impl Into<SharedString>) -> Div {
+    div().flex_none().whitespace_nowrap().text_size(tx(SECONDARY)).font_weight(FontWeight::SEMIBOLD).text_color(c(FG_DIM)).child(text.into())
+}
+
+/// In place of a list.
+pub fn note(text: impl Into<SharedString>) -> Div {
+    div().px(px(16.)).py(px(10.)).text_size(tx(TEXT)).text_color(c(FG_DIM)).child(text.into())
+}
+
+/// How many files aren't committed.
+pub fn uncommitted(files: usize) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .text_size(tx(SECONDARY))
+        .text_color(c(FG_HIT_COUNT))
+        .child(div().size(px(6.)).rounded_full().bg(c(WIP)))
+        .child(files.to_string())
 }
 
 /// A transient message above the status bar, with a close button.
@@ -118,30 +294,16 @@ pub fn toast(text: SharedString, on_close: impl Fn(&gpui::ClickEvent, &mut Windo
         .pl(px(12.))
         .pr(px(6.))
         .py(px(6.))
-        .rounded(px(18.))
+        .rounded(px(glass::SURFACE_RADIUS))
         .border_1()
         .border_color(ca(TOAST_BORDER))
         .bg(c(TOAST_BG))
         .shadow(glass::card_shadow())
-        .text_size(tx(12.5))
+        .text_size(tx(TEXT))
         .text_color(c(FG))
         .child(app_icon("triangle-alert").size(px(15.)).flex_none().text_color(c(ERROR_FG)))
         .child(div().min_w_0().child(text))
-        .child(
-            div()
-                .id("toast-close")
-                .size(px(22.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .text_color(c(FG_DIM))
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(HOVER_STRONG)))
-                .child(gpui_component::Icon::new(gpui_component::IconName::Close).size(px(12.)))
-                .on_click(on_close),
-        )
+        .child(inner_button("toast-close", Icon::new(IconName::Close)).on_click(on_close))
 }
 
 // ---- scrollbars -----------------------------------------------------------------------
@@ -228,8 +390,9 @@ pub fn scrollbar(id: &'static str, handle: &gpui::ScrollHandle) -> AnyElement {
             div()
                 .absolute()
                 .top(px(top))
-                .right(px(3.))
-                .w(px(6.))
+                // Beside the rows, which end further in.
+                .right(px(1.))
+                .w(px(5.))
                 .h(px(h))
                 .rounded(px(5.))
                 .bg(ca(THUMB))
@@ -242,9 +405,9 @@ pub fn scrollbar(id: &'static str, handle: &gpui::ScrollHandle) -> AnyElement {
 
 pub const SIDEBAR_W: f32 = 256.;
 pub const SIDE_PANEL_W: f32 = 300.;
-const SIDEBAR_MIN: f32 = 180.;
+const SIDEBAR_MIN: f32 = 210.;
 const SIDEBAR_MAX: f32 = 520.;
-const SIDE_PANEL_MIN: f32 = 200.;
+const SIDE_PANEL_MIN: f32 = 250.;
 const SIDE_PANEL_MAX: f32 = 720.;
 /// What the diff keeps when the panels grow.
 const DIFF_MIN: f32 = 320.;
@@ -266,8 +429,19 @@ impl Default for Panels {
 
 impl Global for Panels {}
 
+// Keep the stored preference separate from the space the controls need at today's font size.
+fn minimum(edge: Edge) -> f32 {
+    match edge {
+        Edge::Sidebar => SIDEBAR_MIN.max(ux(190.)),
+        Edge::SidePanel => SIDE_PANEL_MIN.max(ux(230.)),
+    }
+}
+
 pub fn panels(cx: &App) -> Panels {
-    cx.try_global::<Panels>().copied().unwrap_or_default()
+    let mut p = cx.try_global::<Panels>().copied().unwrap_or_default();
+    p.sidebar_w = p.sidebar_w.clamp(minimum(Edge::Sidebar), SIDEBAR_MAX);
+    p.side_w = p.side_w.clamp(minimum(Edge::SidePanel), SIDE_PANEL_MAX);
+    p
 }
 
 pub fn set_panels(cx: &mut App, f: impl FnOnce(&mut Panels)) {
@@ -323,13 +497,14 @@ pub fn resize_handle(edge: Edge) -> gpui::Stateful<gpui::Div> {
 /// New widths after dragging `edge` to window x `x`; `left` is where its panel starts.
 pub fn resized(p: Panels, edge: Edge, x: f32, left: f32, window_w: f32) -> Panels {
     let mut p = p;
+    let min = minimum(edge);
     match edge {
         Edge::Sidebar => {
             let others = if p.side_open { p.side_w } else { 0. };
-            p.sidebar_w = (x - left).clamp(SIDEBAR_MIN, SIDEBAR_MAX.min(window_w - others - DIFF_MIN).max(SIDEBAR_MIN));
+            p.sidebar_w = (x - left).clamp(min, SIDEBAR_MAX.min(window_w - others - DIFF_MIN).max(min));
         }
         Edge::SidePanel => {
-            p.side_w = (x - left).clamp(SIDE_PANEL_MIN, SIDE_PANEL_MAX.min(window_w - left - DIFF_MIN).max(SIDE_PANEL_MIN));
+            p.side_w = (x - left).clamp(min, SIDE_PANEL_MAX.min(window_w - left - DIFF_MIN).max(min));
         }
     }
     p

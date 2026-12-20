@@ -49,6 +49,9 @@ const WIDTH: usize = if cfg!(test) { 96 } else { 2560 };
 const FROST_WIDTH: usize = if cfg!(test) { 48 } else { FROST_FULL };
 const FROST_FULL: usize = 640;
 const FROST_BLUR: usize = 4;
+/// The same for the softened copy, which the rim of a pane bends.
+const SOFT_WIDTH: usize = if cfg!(test) { 48 } else { 1280 };
+const SOFT_BLUR: usize = 2;
 const THUMB_WIDTH: usize = if cfg!(test) { 16 } else { 224 };
 /// The most pixels kept of an image, either way.
 const LARGEST: u32 = if cfg!(test) { 800 } else { WIDTH as u32 };
@@ -57,8 +60,14 @@ const TILE: u32 = 640;
 
 type Key = (Background, bool);
 
-/// The blurred and the sharp background.
-type Images = (Arc<RenderImage>, Arc<RenderImage>);
+/// The background as it is drawn.
+pub struct Images {
+    pub sharp: Arc<RenderImage>,
+    /// A little blurred: bent in steps, it shows none.
+    pub soft: Arc<RenderImage>,
+    /// As it shows through a pane.
+    pub frost: Arc<RenderImage>,
+}
 
 /// The background shown.
 #[derive(Default)]
@@ -75,8 +84,8 @@ pub struct Backdrop {
 
 impl Global for Backdrop {}
 
-/// The blurred and the sharp background, when there is one (not over the desktop, and not
-/// before it is drawn).
+/// The background's images, when there is one (not over the desktop, and not before it is
+/// drawn).
 pub fn shown(cx: &App) -> Option<&Images> {
     cx.try_global::<Backdrop>()?.images.as_ref()
 }
@@ -128,7 +137,7 @@ pub fn follow(background: &Background, light: bool, cx: &mut App) {
         // None if its file is gone: plain ground.
         let images = cx.background_executor().spawn(async move {
             let source = Source::load(&wanted.0)?;
-            Some((source.frost(light), source.draw(WIDTH, light).image()))
+            Some(Images { frost: source.frost(light), soft: source.soft(light), sharp: source.draw(WIDTH, light).image() })
         });
         let images = images.await;
         cx.update(|cx| show(&key, images, cx));
@@ -144,9 +153,10 @@ fn show(key: &Key, images: Option<Images>, cx: &mut App) {
     }
     b.drawing = false;
     b.pattern = matches!(key.0, Background::Pattern(_));
-    if let Some((frost, sharp)) = std::mem::replace(&mut b.images, images) {
-        cx.drop_image(frost, None);
-        cx.drop_image(sharp, None);
+    if let Some(old) = std::mem::replace(&mut b.images, images) {
+        for image in [old.sharp, old.soft, old.frost] {
+            cx.drop_image(image, None);
+        }
     }
     cx.refresh_windows();
 }
@@ -313,6 +323,10 @@ impl Source {
         }
     }
 
+    fn soft(&self, light: bool) -> Arc<RenderImage> {
+        self.draw(SOFT_WIDTH, light).blurred(SOFT_BLUR).image()
+    }
+
     /// The blurred copy.
     fn frost(&self, light: bool) -> Arc<RenderImage> {
         self.draw(FROST_WIDTH, light).frosted(FROST_BLUR, light).image()
@@ -345,10 +359,14 @@ impl Picture {
         Picture { w, h, rgb }
     }
 
+    fn blurred(self, r: usize) -> Picture {
+        // Three box blurs are as good as a Gaussian one.
+        (0..3).fold(self, |p, _| p.blurred_across(r).blurred_across(r))
+    }
+
     /// As it shows through frosted glass.
     fn frosted(self, r: usize, light: bool) -> Picture {
-        // Three box blurs are as good as a Gaussian one.
-        let mut p = (0..3).fold(self, |p, _| p.blurred_across(r).blurred_across(r));
+        let mut p = self.blurred(r);
         p.rgb.iter_mut().for_each(|c| *c = patterns::frosted(*c, light));
         p
     }

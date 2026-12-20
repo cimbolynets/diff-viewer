@@ -109,8 +109,9 @@ cat > "$out/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc signature: enough to run locally.
-codesign --force --sign - "$out" >/dev/null 2>&1
+# Ad-hoc signature: enough to run locally. macOS compiles the TypeScript worker's JavaScript only
+# with the entitlement; without it lookups take about ten times as long.
+codesign --force --sign - --entitlements scripts/entitlements.plist "$out" >/dev/null 2>&1
 echo "built $out"
 
 if [ "${1:-}" = "--install" ]; then

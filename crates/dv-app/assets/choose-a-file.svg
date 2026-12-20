@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="280" viewBox="0 0 460 280" fill="none">
+  <defs>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="{accent}" stop-opacity="{glow}"/><stop offset="1" stop-color="{accent}" stop-opacity="0"/></radialGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0.5" stop-color="#fff"/><stop offset="0.92" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <mask id="down" maskUnits="userSpaceOnUse" x="0" y="0" width="460" height="280"><rect width="460" height="280" fill="url(#fade)"/></mask>
+    <filter id="lift" x="-25%" y="-25%" width="150%" height="160%"><feDropShadow dx="0" dy="9" stdDeviation="11" flood-color="#000" flood-opacity="{shade}"/></filter>
+    <g id="sheet">
+      <rect x="0.500" y="0.500" width="259" height="215" rx="12" fill="{paper}" stroke="{edge}"/>
+      <path d="M1 32V12.500C1 6.100 6.100 1 12.500 1h235C253.900 1 259 6.100 259 12.500V32Z" fill="{head}"/>
+      <path d="M1 32.500h258" stroke="{edge}"/>
+    </g>
+  </defs>
+  <ellipse cx="236" cy="136" rx="224" ry="132" fill="url(#glow)"/>
+  <g mask="url(#down)">
+    <g opacity="0.4" transform="rotate(8 290 150) translate(166 26)"><use href="#sheet"/></g>
+    <g opacity="0.7" transform="rotate(4 290 150) translate(160 24)"><use href="#sheet"/></g>
+    <g transform="translate(152 22)">
+      <g filter="url(#lift)"><use href="#sheet"/></g>
+      <path d="m19 11.500-4.500 5 4.500 5m6-10 4.500 5-4.500 5" stroke="{accent}" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="40" y="13" width="70" height="7" rx="3.500" fill="{strong}"/>
+      <g fill="{soft}">
+        <rect x="15" y="48" width="10" height="6" rx="3"/><rect x="15" y="66" width="10" height="6" rx="3"/><rect x="15" y="84" width="10" height="6" rx="3"/><rect x="15" y="102" width="10" height="6" rx="3"/>
+        <rect x="15" y="120" width="10" height="6" rx="3"/><rect x="15" y="138" width="10" height="6" rx="3"/><rect x="15" y="156" width="10" height="6" rx="3"/><rect x="15" y="174" width="10" height="6" rx="3"/>
+      </g>
+      <rect x="40" y="48" width="30" height="6" rx="3" fill="{keyword}"/><rect x="76" y="48" width="44" height="6" rx="3" fill="{ink}"/><rect x="126" y="48" width="20" height="6" rx="3" fill="{keyword}"/><rect x="152" y="48" width="54" height="6" rx="3" fill="{string}"/>
+      <rect x="40" y="66" width="30" height="6" rx="3" fill="{keyword}"/><rect x="76" y="66" width="26" height="6" rx="3" fill="{ink}"/><rect x="108" y="66" width="20" height="6" rx="3" fill="{keyword}"/><rect x="134" y="66" width="42" height="6" rx="3" fill="{string}"/>
+      <rect x="40" y="84" width="36" height="6" rx="3" fill="{keyword}"/><rect x="82" y="84" width="58" height="6" rx="3" fill="{function}"/><rect x="146" y="84" width="40" height="6" rx="3" fill="{ink}"/>
+      <rect x="56" y="102" width="26" height="6" rx="3" fill="{keyword}"/><rect x="88" y="102" width="34" height="6" rx="3" fill="{ink}"/><rect x="128" y="102" width="68" height="6" rx="3" fill="{constant}"/>
+      <rect x="56" y="120" width="50" height="6" rx="3" fill="{function}"/><rect x="112" y="120" width="72" height="6" rx="3" fill="{string}"/>
+      <rect x="72" y="138" width="34" height="6" rx="3" fill="{ink}"/><rect x="112" y="138" width="40" height="6" rx="3" fill="{constant}"/>
+      <rect x="56" y="156" width="32" height="6" rx="3" fill="{keyword}"/><rect x="94" y="156" width="58" height="6" rx="3" fill="{ink}"/>
+      <rect x="40" y="174" width="12" height="6" rx="3" fill="{ink}"/>
+    </g>
+  </g>
+  <g transform="translate(22 96)">
+    <rect x="0.500" y="0.500" width="181" height="153" rx="13" fill="{paper}" stroke="{edge}" filter="url(#lift)"/>
+    <rect x="7" y="58" width="168" height="26" rx="7" fill="{selected}"/>
+    <g stroke="{ink}" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m14 18.500 3.500 3.500 3.500-3.500"/><path d="m30 43.500 3.500 3.500 3.500-3.500"/><path d="m50 93.500-4 4.500 4 4.500m6-9 4 4.500-4 4.500"/><path d="m31.500 120.500 3.500 3.500-3.500 3.500"/>
+    </g>
+    <g fill="{ink}"><rect x="31" y="16.500" width="52" height="7" rx="3.500"/><rect x="47" y="41.500" width="64" height="7" rx="3.500"/><rect x="68" y="94.500" width="52" height="7" rx="3.500"/><rect x="47" y="120.500" width="44" height="7" rx="3.500"/></g>
+    <path d="m50 66.500-4 4.500 4 4.500m6-9 4 4.500-4 4.500" stroke="{accent}" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="68" y="67.500" width="70" height="7" rx="3.500" fill="{strong}"/>
+    <path d="M146 66.500c-.600-1.500.900-3 2.400-2.400l20.600 8.300c1.700.700 1.500 3.100-.200 3.600l-8.600 2.500c-.600.200-1.100.600-1.300 1.300l-2.500 8.600c-.500 1.700-2.900 1.900-3.600.200Z" fill="{pointer}" stroke="{paper}" stroke-width="2.200" stroke-linejoin="round"/>
+  </g>
+</svg>

@@ -8,7 +8,7 @@ use crate::persist::{Navigation, Settings};
 use crate::review::app_icon;
 use crate::settings::{section, settings, toggle, update};
 use crate::theme::*;
-use crate::ui::{TipExt, text_button};
+use crate::ui::{TipExt, icon_button, text_button};
 use crate::workspace::display_path;
 use dv_navigation::Server;
 use dv_navigation::servers::Known;
@@ -161,7 +161,7 @@ impl Pane {
     /// A language the app knows: its server, and what can be done about it.
     fn render_known(&self, known: Known, s: &Navigation, cx: &mut Context<Self>) -> gpui::Div {
         let state = servers::state(known, cx);
-        let mono = |text: String| div().flex_none().font_family(MONO_FONT).text_size(tx(11.5)).child(text);
+        let mono = |text: String| div().flex_none().font_family(MONO_FONT).text_size(tx(SECONDARY)).child(text);
         let note = match &state {
             State::Ready(f) => {
                 let place = match f.ours {
@@ -181,7 +181,7 @@ impl Pane {
         let on = s.is_on(language);
         let control = match &state {
             State::Unknown => div(),
-            State::Installing => div().flex().items_center().gap(px(8.)).text_size(tx(12.5)).child(spinner()).child("Installing…"),
+            State::Installing => div().flex().items_center().gap(px(8.)).text_size(tx(TEXT)).child(spinner()).child("Installing…"),
             State::Missing | State::Failed(_) => {
                 let size = known.download_size().map(|mb| format!(" · {mb} MB")).unwrap_or_default();
                 let label = if matches!(state, State::Missing) { format!("Install{size}") } else { "Try Again".to_owned() };
@@ -211,7 +211,7 @@ impl Pane {
             .flex()
             .items_center()
             .gap(px(12.))
-            .children(form.error.clone().map(|e| div().text_size(tx(12.)).text_color(c(FG_DEL)).child(e)))
+            .children(form.error.clone().map(|e| div().text_size(tx(SECONDARY)).text_color(c(FG_DEL)).child(e)))
             .child(remove_button(format!("remove-server-{ix}"), "Remove").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.remove(ix, cx))))
             .when_some(language, |d, language| {
                 let on = s.is_on(&language);
@@ -222,7 +222,7 @@ impl Pane {
                 .pb(px(8.))
                 .flex()
                 .items_center()
-                .child(div().w(px(ux(118.))).flex_none().text_size(tx(12.5)).text_color(c(FG_DIM)).child(label))
+                .child(div().w(px(ux(118.))).flex_none().text_size(tx(TEXT)).text_color(c(FG_DIM)).child(label))
                 .child(div().flex_1().min_w_0().font_family(MONO_FONT).child(Input::new(input)))
         };
         div()
@@ -255,31 +255,14 @@ fn entry(name: SharedString, note: Option<AnyElement>, control: impl IntoElement
                 .gap(px(2.))
                 .whitespace_nowrap()
                 .overflow_hidden()
-                .child(div().text_size(tx(13.)).child(name))
-                .children(note.map(|n| div().h(px(ux(18.))).line_height(px(ux(18.))).text_size(tx(12.)).text_color(c(FG_DIM)).overflow_hidden().text_ellipsis().child(n))),
+                .child(div().text_size(tx(TEXT)).child(name))
+                .children(note.map(|n| div().h(px(ux(18.))).line_height(px(ux(18.))).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).overflow_hidden().text_ellipsis().child(n))),
         )
         .child(control)
 }
 
-fn small_button(id: String, icon: Icon, tip: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(SharedString::from(id.clone()))
-        .debug_selector(move || id.clone())
-        .size(px(26.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .text_color(c(FG_MUTED))
-        .cursor_pointer()
-        .hover(|s| s.bg(ca(HOVER_STRONG)))
-        .child(icon)
-        .tip(tip)
-}
-
 fn remove_button(id: String, tip: &'static str) -> gpui::Stateful<gpui::Div> {
-    small_button(id, app_icon("trash").size(px(15.)), tip)
+    icon_button(SharedString::from(id.clone()), app_icon("trash")).debug_selector(move || id.clone()).tip(tip)
 }
 
 impl Render for Pane {
@@ -299,16 +282,16 @@ impl Render for Pane {
                 .border_b_1()
                 .border_color(ca(HAIRLINE))
                 .whitespace_nowrap()
-                .child(div().flex_none().text_size(tx(13.)).child(name))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(12.)).text_color(c(FG_DIM)).child(display_path(&r.path)))
-                .child(small_button(format!("disallow-{i}"), Icon::new(IconName::Close).size(px(13.)), "Remove").on_click(move |_: &ClickEvent, _, cx| {
+                .child(div().flex_none().text_size(tx(TEXT)).child(name))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(display_path(&r.path)))
+                .child(remove_button(format!("disallow-{i}"), "Remove").on_click(move |_: &ClickEvent, _, cx| {
                     update(cx, |s| s.navigation.allowed.retain(|r| *r != gone))
                 }))
         }).collect();
         div()
             .flex()
             .flex_col()
-            .child(section("LANGUAGES"))
+            .child(section("Languages"))
             .child(entry(
                 "TypeScript, JavaScript".into(),
                 Some("Built in".into_any_element()),
@@ -328,17 +311,17 @@ impl Render for Pane {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::glass::ROW_RADIUS))
                     .hover(|s| s.bg(ca(HOVER)))
-                    .text_size(tx(13.))
+                    .text_size(tx(TEXT))
                     .cursor_pointer()
                     .child(Icon::new(IconName::Plus).size(px(14.)))
                     .child("Add language server…")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add(window, cx))),
             )
             .when(!allowed.is_empty(), |d| {
-                d.child(section("ALLOWED REPOSITORIES").pb(px(2.)))
-                    .child(div().pb(px(4.)).text_size(tx(12.)).text_color(c(FG_DIM)).child("Servers run their build scripts and macros."))
+                d.child(section("Allowed repositories").pb(px(2.)))
+                    .child(div().pb(px(4.)).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child("Servers run their build scripts and macros."))
                     .children(allowed)
             })
     }

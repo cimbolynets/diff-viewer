@@ -6,11 +6,11 @@
 use crate::review::Review;
 use crate::glass;
 use crate::theme::*;
-use crate::ui::TipExt;
+use crate::ui::{TipExt, icon_button, sign_toggle};
 use dv_core::search::{Match, SearchOptions, SearchResult, literal, matcher, search_file};
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    AnyElement, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Icon, IconName};
@@ -225,40 +225,7 @@ impl Review {
                 None => format!("{total} matches"),
             }
         };
-        let toggle = |id: &'static str, label: AnyElement, on: bool, tip: &'static str| {
-            div()
-                .id(id)
-                .tip(tip)
-                .size(px(24.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .font_family(MONO_FONT)
-                .text_size(tx(11.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(if on { FG_ON } else { FG_DIM }))
-                .when(on, |d| d.bg(ca(FIND_TOGGLE_ON)))
-                .when(!on, |d| d.hover(|s| s.bg(ca(HOVER_STRONG))))
-                .cursor_pointer()
-                .child(label)
-        };
-        let button = |id: &'static str, icon: IconName, tip: &'static str, keys: &'static str| {
-            div()
-                .id(id)
-                .tip_keys(tip, Some(keys))
-                .size(px(24.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .text_color(c(FG_MUTED))
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(HOVER_STRONG)))
-                .child(Icon::new(icon).size(px(14.)))
-        };
+        let button = |id: &'static str, icon: IconName, tip: &'static str, keys: &'static str| icon_button(id, Icon::new(icon)).tip_keys(tip, Some(keys));
         Some(
             glass::bar(div()
                 .id("find-bar")
@@ -282,16 +249,16 @@ impl Review {
                         .text_right()
                         .pr(px(4.))
                         .whitespace_nowrap()
-                        .text_size(tx(11.5))
+                        .text_size(tx(SECONDARY))
                         .text_color(c(if f.error || (n == 0 && !f.query.is_empty()) { FG_DEL } else { FG_DIM }))
                         .child(count),
                 )
                 .child(
-                    toggle("find-case", div().child("Aa").into_any_element(), f.opts.case_sensitive, "Match case")
+                    sign_toggle("find-case", "Aa", f.opts.case_sensitive).tip("Match case")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_find_opt(|o| o.case_sensitive = !o.case_sensitive, cx))),
                 )
                 .child(
-                    toggle("find-regex", div().child(".*").into_any_element(), f.opts.regex, "Regular expression")
+                    sign_toggle("find-regex", ".*", f.opts.regex).tip("Regular expression")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_find_opt(|o| o.regex = !o.regex, cx))),
                 )
                 .child(

@@ -4,8 +4,9 @@ use crate::actions::DIFF;
 use crate::comments::{Slot, takes_comments};
 use crate::review::{LoadState, Review, app_icon};
 use crate::glass;
+use crate::no_file::{no_file, no_lines};
 use crate::theme::*;
-use crate::ui::TipExt;
+use crate::ui::{TipExt, icon_button, icon_button_if, tag, text_button};
 use crate::vlist::Layout;
 use dv_core::doc::{FileDisplay, NO_ROW};
 use dv_core::model::LineKind;
@@ -35,8 +36,8 @@ pub const TOOLS_CLEAR: f32 = TOOLS_BOTTOM + TOOLS_H + 8.;
 /// keeps rows, which paint their own backgrounds, clear of the rounded corners).
 pub const CARD_INSET: f32 = glass::GAP;
 pub const CARD_GAP: f32 = glass::GAP;
-pub const CARD_RADIUS: f32 = 12.;
-pub const CARD_FOOT: f32 = 12.;
+pub const CARD_RADIUS: f32 = glass::SURFACE_RADIUS;
+pub const CARD_FOOT: f32 = CARD_RADIUS;
 /// Where a row's content starts: the inset and the card's border.
 pub const ROW_X0: f32 = CARD_INSET + 1.;
 
@@ -172,6 +173,18 @@ pub struct HScrollDrag {
 }
 /// Space after a line's text.
 const CODE_PAD: f32 = 16.;
+
+/// A file in its own tab is one card.
+pub fn file_card<E: Styled>(el: E) -> E {
+    el.mx(px(CARD_INSET))
+        .mt(px(CARD_GAP))
+        .mb(px(PANEL_FOOT))
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(ca(HAIRLINE))
+        .bg(c(WINDOW_BG))
+        .shadow(glass::card_shadow())
+}
 
 impl Review {
     /// Height of what is pinned over the top of the view: the file's header (none in a file's
@@ -493,32 +506,15 @@ pub fn eid(name: &'static str, i: usize) -> ElementId {
 }
 
 /// `+12` / `−3` counts in a fixed mono style; empty for zero.
-pub fn counts(add: u64, del: u64, size: f32) -> impl IntoElement {
-    let fmt = |sign: &str, n: u64| if n == 0 { String::new() } else { format!("{sign}{}", dv_core::doc::fmt_thousands(n)) };
-    div()
-        .flex()
-        .flex_none()
-        .gap(px(6.))
-        .font_family(MONO_FONT)
-        .text_size(tx(size))
-        .child(div().text_color(c(FG_ADD)).child(fmt("+", add)))
-        .child(div().text_color(c(FG_DEL)).child(fmt("−", del)))
+pub fn counts(add: u64, del: u64) -> impl IntoElement {
+    counts_as(add, del, dv_core::doc::fmt_thousands)
 }
 
-pub fn tag(label: &'static str, fg: Tone, border: Hsla) -> impl IntoElement {
-    div()
-        .flex_none()
-        .px(px(5.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(border)
-        .text_size(tx(10.5))
-        .line_height(tx(16.))
-        .text_color(c(fg))
-        .child(label)
+/// Lines added and removed, written with `fmt`; nothing for none, nor a gap where it would be.
+pub fn counts_as(add: u64, del: u64, fmt: impl Fn(u64) -> String) -> gpui::Div {
+    let part = |sign: &str, n: u64, color: Tone| (n > 0).then(|| div().text_color(c(color)).child(format!("{sign}{}", fmt(n))));
+    div().flex().flex_none().gap(px(6.)).font_family(MONO_FONT).text_size(tx(SMALL)).children(part("+", add, FG_ADD)).children(part("−", del, FG_DEL))
 }
-
-use gpui::Hsla;
 
 /// Columns a tab takes: it becomes this many spaces.
 pub const TAB_WIDTH: usize = 4;
@@ -635,29 +631,37 @@ impl Review {
             .track_focus(&self.diff_focus)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.diff_focus, cx)));
         let message = |text: SharedString| {
-            div().size_full().flex().items_center().justify_center().text_color(c(FG_FAINT)).child(glass::label(text))
+            div().size_full().flex().items_center().justify_center().text_color(c(FG_DIM)).child(glass::label(text))
         };
         let Some(doc) = &self.doc else {
+            let chosen = self.file.as_ref().is_none_or(|f| f.is_chosen());
             return pane.child(match &self.state {
                 LoadState::Failed(e) => {
                     let gone = !self.repo.path().exists();
                     let (title, detail): (&str, SharedString) = if gone {
                         ("Worktree not found", crate::workspace::display_path(self.repo.path()).into())
                     } else {
-                        (if self.file.is_some() { "Can't show this file" } else { "Can't load this comparison" }, e.trim().to_owned().into())
+                        let what = match &self.file {
+                            None => "Can't load this comparison",
+                            Some(_) if chosen => "Can't show this file",
+                            Some(_) => "Can't show these files",
+                        };
+                        (what, e.trim().to_owned().into())
                     };
-                    let mut actions = vec![crate::ui::text_button("close-failed-tab", "Close Tab")
+                    let mut actions = vec![text_button("close-failed-tab", "Close Tab")
                         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(crate::review::ReviewEvent::CloseRequested)))
                         .into_any_element()];
                     if !gone {
                         actions.insert(
                             0,
-                            crate::ui::text_button("retry", "Retry").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.retry(cx))).into_any_element(),
+                            text_button("retry", "Retry").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.retry(cx))).into_any_element(),
                         );
                     }
-                    crate::ui::error_panel(title, detail, actions)
+                    crate::ui::error_panel(title, detail, actions).into_any_element()
                 }
-                _ => message("Loading…".into()),
+                LoadState::Ready if !chosen => no_file().into_any_element(),
+                LoadState::Ready if let Some(f) = &self.file => no_lines(format!("Not in {}", f.version.label)).into_any_element(),
+                _ => message("Loading…".into()).into_any_element(),
             });
         };
         if doc.diff.files.is_empty() {
@@ -668,16 +672,16 @@ impl Review {
             }
             return pane.child(
                 div().id("end-cards").size_full().overflow_y_scroll().track_scroll(&self.diff_scroll).children(cards).child(
-                    div().h(px(BOTTOM_PAD)).flex().items_center().justify_center().text_color(c(FG_FAINT)).child(glass::label("No changes")),
+                    div().h(px(BOTTOM_PAD)).flex().items_center().justify_center().text_color(c(FG_DIM)).child(glass::label("No changes")),
                 ),
             );
         }
         if doc.order.is_empty() {
-            let hidden = div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.)).text_color(c(FG_FAINT)).child(glass::label(match doc.diff.files.len() {
+            let hidden = div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.)).text_color(c(FG_DIM)).child(glass::label(match doc.diff.files.len() {
                     1 => "1 file hidden".to_owned(),
                     n => format!("{} files hidden", dv_core::doc::fmt_thousands(n as u64)),
                 }))
-                .child(div().debug_selector(|| "show-hidden".into()).child(crate::ui::text_button("show-hidden", "Show").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                .child(div().debug_selector(|| "show-hidden".into()).child(text_button("show-hidden", "Show").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     let all = this.doc.as_ref().map_or(0, |d| d.diff.files.len());
                     this.show_hidden(&(0..all).collect::<Vec<_>>(), cx);
                 }))));
@@ -693,7 +697,7 @@ impl Review {
         }
 
         if self.file.is_some() && doc.diff.lines.is_empty() {
-            return pane.child(message("Empty file".into()));
+            return pane.child(no_lines("Empty file"));
         }
 
         self.header_text.borrow_mut().clear();
@@ -896,18 +900,7 @@ impl Review {
         let all_folded = doc.folded_count() == doc.diff.files.len();
         let none_folded = doc.folded_count() == 0;
         let tool = |id: &'static str, icon: &str, disabled: bool, tip: &'static str, keys: &'static str| {
-            div()
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .tip_keys(tip, Some(keys))
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .text_color(c(if disabled { FG_DISABLED } else { FG_MUTED }))
-                .when(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(ca(HOVER_STRONG))))
-                .child(app_icon(icon).size(px(16.)))
+            icon_button_if(id, app_icon(icon), !disabled).debug_selector(move || id.to_owned()).tip_keys(tip, Some(keys))
         };
         let toolbar = (!whole).then(|| glass::bar(div()
             .occlude()
@@ -978,16 +971,7 @@ impl Review {
             .flex_1()
             .min_w_0()
             .mb(px(PANEL_FOOT))
-            // A file in its own tab is one card.
-            .when(whole, |d| {
-                d.mx(px(CARD_INSET))
-                    .mt(px(CARD_GAP))
-                    .rounded(px(CARD_RADIUS))
-                    .border_1()
-                    .border_color(ca(HAIRLINE))
-                    .bg(c(WINDOW_BG))
-                    .shadow(glass::card_shadow())
-            })
+            .when(whole, |d| file_card(d).debug_selector(|| "file-card".into()))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
                 if ev.modifiers.platform
                     && let Some(name) = this.link_at(ev.position, cx)
@@ -1133,26 +1117,12 @@ impl Review {
                     .pl(px(46.))
                     .pr(px(16.))
                     .bg(c(CARD_BG))
-                    .text_size(tx(12.5))
-                    .text_color(c(FG_FAINT))
+                    .text_size(tx(TEXT))
+                    .text_color(c(FG_DIM))
                     .child(div().flex_1().child(doc.card_label(file)))
                     .when(can_open, |d| {
                         d.child(
-                            div()
-                                .id(eid("card", file))
-                                .h(px(26.))
-                                .px(px(10.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(c(CHIP_BORDER))
-                                .bg(c(POPOVER_BG))
-                                .text_size(tx(12.))
-                                .text_color(c(FG))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c(NAV_HOVER)))
-                                .child(if open { "Hide" } else { "Show" })
+                            text_button(eid("card", file), if open { "Hide" } else { "Show" })
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_card(file, cx))),
                         )
                     })
@@ -1358,7 +1328,7 @@ impl Review {
             .border_color(ca(HAIRLINE))
             .rounded_t(px(CARD_RADIUS))
             .when(alone, |d| d.rounded_b(px(CARD_RADIUS)))
-            .text_size(tx(13.))
+            .text_size(tx(TEXT))
             .whitespace_nowrap()
             .cursor_pointer()
             .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
@@ -1385,23 +1355,31 @@ impl Review {
                     .child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).size(px(14.))),
             )
             .child(crate::file_mark::edge_bar(f.status, 9., 3.))
-            .child(crate::file_mark::letter(f.status).w(px(14.)).text_size(tx(11.)))
+            .child(crate::file_mark::letter(f.status).w(px(14.)).text_size(tx(SMALL)))
             .child(crate::file_mark::glyph(path))
             .child(
                 div()
+                    .debug_selector(move || format!("header-path-{file}"))
                     .relative()
                     .min_w_0()
                     .overflow_hidden()
+                    // Too long for the header, it loses its start: the file's name stays.
+                    .flex()
+                    .justify_end()
                     .cursor_text()
-                    .child(text)
+                    .child(div().flex_none().child(text))
                     .child(gpui::canvas(|_, _, _| (), move |_, _, _, _| painted.set(true)).absolute().size_0()),
             )
-            .when_some(renamed_from, |d, from| d.child(div().text_size(tx(11.5)).text_color(c(FG_DIM)).child(format!("← {from}"))))
-            .when(generated, |d| d.child(tag("generated", FG_FAINT, c(TAG_BORDER))))
+            .when_some(renamed_from, |d, from| {
+                let mut from = div().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(format!("← {from}"));
+                from.style().flex_shrink = Some(100.);
+                d.child(from)
+            })
+            .when(generated, |d| d.child(tag("generated", FG_DIM, NUMBER_BG)))
             .child(div().flex_1())
-            .child(counts(f.additions as u64, f.deletions as u64, 11.5))
+            .child(counts(f.additions as u64, f.deletions as u64))
             .when(!f.binary, |d| {
-                d.child(header_icon(if sticky { "open-sticky" } else { "open" }, file, "file-text").tip("Open in new tab").on_click(cx.listener(
+                d.child(header_icon(if sticky { "open-sticky" } else { "open" }, file, "file-text").tip("Open whole file").on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.open_file(file, None, cx)
@@ -1423,20 +1401,9 @@ impl Review {
 
 /// An icon button at the end of a file's header.
 fn header_icon(id: &'static str, file: usize, icon: &str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(eid(id, file))
+    icon_button(eid(id, file), app_icon(icon))
         .debug_selector(move || format!("{id}-{file}"))
-        .size(px(26.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .text_color(c(FG_MUTED))
-        .cursor_pointer()
-        .hover(|s| s.bg(ca(HOVER_STRONG)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(app_icon(icon).size(px(14.)))
 }
 
 /// A header's path: the folder dim, the name in its status color (struck through and faded

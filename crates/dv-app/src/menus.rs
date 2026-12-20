@@ -2,6 +2,7 @@
 //! with the keyboard.
 
 use crate::actions::*;
+use crate::file_tab::Version;
 use crate::review::{MenuTarget, Review};
 use dv_core::comments::Side;
 use gpui::{
@@ -160,7 +161,7 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                     };
                     let mut items = vec![
                         ask("Go to Definition", Box::new(GoToDefinition), Review::go_to_definition),
-                        ask("Find References", Box::new(FindReferences), Review::find_references),
+                        ask("Find References", Box::new(FindReferences), |r, name, _, cx| r.find_references(name, cx)),
                     ];
                     items.push(text.map(|text| {
                         let review = review.clone();
@@ -187,7 +188,7 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                     }
                 }
                 if r.file.is_none() && r.doc.as_ref().is_some_and(|d| !d.diff.files[file].binary) {
-                    menu = menu.item(item("Open in New Tab", None, on_file(&path, |this, file, line, cx| this.open_file(file, line, cx)))).separator();
+                    menu = menu.item(item("Open Whole File", None, on_file(&path, |this, file, line, cx| this.open_file(file, line, cx)))).separator();
                 }
                 menu = path_items(menu, path.clone());
                 if r.editor_path(file).is_some() {
@@ -197,10 +198,13 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                 }
                 menu
             }
-            MenuTarget::Dir { path } => path_items(menu, path),
+            MenuTarget::Dir { path } | MenuTarget::Listed { path } => path_items(menu, path),
             MenuTarget::Commit(i) => {
                 let Some((sha, subject)) = r.commit_text(i) else { return menu };
-                menu.item(item("Copy Hash", None, Box::new(move |_, cx| copy(sha.clone(), cx))))
+                let version = Version::of(sha.clone(), &sha, false);
+                menu.item(item("Browse Files", None, Box::new(move |this, cx| this.browse(version.clone(), cx))))
+                    .separator()
+                    .item(item("Copy Hash", None, Box::new(move |_, cx| copy(sha.clone(), cx))))
                     .item(item("Copy Subject", None, Box::new(move |_, cx| copy(subject.clone(), cx))))
             }
         }

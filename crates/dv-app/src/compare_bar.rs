@@ -6,11 +6,11 @@ use crate::ref_picker::PickSide;
 use crate::review::{FetchState, Review, app_icon, kbd};
 use crate::glass::{self, Glass};
 use crate::theme::*;
-use crate::ui::TipExt;
+use crate::ui::{CONTROL_H, TAG_RADIUS, TipExt, button, heading, icon_button, icon_button_if, segment, segments, text_button, uncommitted};
 use dv_core::compare::{Comparison, Loc, Preset, Side};
 use gpui::{
     ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, deferred, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, deferred, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, IconName};
 
@@ -26,49 +26,13 @@ fn loc_colors(loc: Loc) -> (Hsla, Hsla) {
 
 pub fn preset_key(p: Preset) -> &'static str {
     match p {
-        Preset::Uncommitted => "⌘1",
-        Preset::LocalBase => "⌘2",
-        Preset::RemoteBase => "⌘3",
-        Preset::Upstream => "⌘4",
-        Preset::RemotePr => "⌘5",
+        Preset::Uncommitted => "⌥1",
+        Preset::LocalBase => "⌥2",
+        Preset::RemoteBase => "⌥3",
+        Preset::Upstream => "⌥4",
+        Preset::RemotePr => "⌥5",
         Preset::Custom => "",
     }
-}
-
-/// A segmented control's container.
-pub(crate) fn segments() -> gpui::Div {
-    div().flex().gap(px(2.)).p(px(2.)).glass_track()
-}
-
-pub(crate) fn segment(id: gpui::ElementId, label: impl Into<SharedString>, on: bool, enabled: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .h(px(24.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .glass_segment(on)
-        .text_size(tx(12.))
-        .whitespace_nowrap()
-        .text_color(c(if on { FG_ON } else { FG_MUTED }))
-        .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled && !on, |d| d.cursor_pointer().hover(|s| s.bg(ca(HOVER))))
-        .child(label.into())
-}
-
-fn small_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .h(px(26.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .glass_button()
-        .text_size(tx(12.))
-        .text_color(c(FG))
-        .cursor_pointer()
-        .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
-        .child(label)
 }
 
 impl Review {
@@ -85,46 +49,31 @@ impl Review {
         let cmp = self.cmp;
         let explicit = self.explicit.is_some();
 
+        let custom_on = explicit || cmp.preset == Preset::Custom;
+        // The one in use stays in view, until they are scrolled by hand.
+        let used = if custom_on { Preset::ALL.len() } else { Preset::ALL.iter().position(|&p| p == cmp.preset).unwrap_or(0) };
+        if self.presets_scrolled.get() != Some(used) {
+            self.presets_scrolled.set(None);
+            self.preset_scroll.scroll_to_item(used);
+        }
         // In a narrow window the refs are cut short first, then the presets scroll.
         let gives_way = |mut el: gpui::Div| {
             el.style().flex_shrink = Some(100.);
             el
         };
-        let presets = segments().id("presets").min_w(px(110.)).overflow_x_scroll().children(Preset::ALL.iter().map(|&p| {
+        let presets = segments().id("presets").debug_selector(|| "presets".into()).min_w(px(110.)).overflow_x_scroll().track_scroll(&self.preset_scroll);
+        let presets = presets.on_scroll(cx.listener(move |this, _, _, _| this.presets_scrolled.set(Some(used)))).children(Preset::ALL.iter().map(|&p| {
             let on = !explicit && cmp.preset == p;
             let enabled = subject.is_available(p);
-            div()
-                .id(eid("preset", p as usize))
+            segment(eid("preset", p as usize), p.label(), on, enabled)
+                .debug_selector(move || format!("preset-{}", p as usize))
                 .flex_none()
-                .h(px(26.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .glass_segment(on)
-                .text_size(tx(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .whitespace_nowrap()
-                .text_color(c(if on { FG_ON } else { FG_MUTED }))
-                .when(!enabled, |d| d.opacity(0.4))
-                .when(enabled && !on, |d| d.cursor_pointer().hover(|s| s.bg(ca(HOVER))))
-                .child(p.label())
                 .when(enabled, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_preset(p, cx))))
         }));
-        let custom_on = explicit || cmp.preset == Preset::Custom;
         let presets = presets.child(
-            div()
-                .id("preset-custom")
+            segment("preset-custom", "Custom", custom_on, true)
+                .debug_selector(|| "preset-custom".into())
                 .flex_none()
-                .h(px(26.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .glass_segment(custom_on)
-                .text_size(tx(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(c(if custom_on { FG_ON } else { FG_CUSTOM_OFF }))
-                .cursor_pointer()
-                .child("Custom")
                 .tip("Pick base and target refs")
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_ref_picker(PickSide::Base, window, cx))),
         );
@@ -175,9 +124,10 @@ impl Review {
                 .flex()
                 .items_center()
                 .min_w_0()
-                .h(px(30.))
+                .h(px(CONTROL_H))
                 .glass_button()
                 .overflow_hidden()
+                .hover(|s| s.border_color(ca(HOVER_EDGE)))
                 .child(
                     div()
                         .id(id)
@@ -190,8 +140,8 @@ impl Review {
                         .pr(px(8.))
                         .whitespace_nowrap()
                         .cursor_pointer()
-                        .hover(|s| s.bg(ca(HOVER_FAINT)))
-                        .child(div().flex_none().text_size(tx(10.)).font_weight(FontWeight::SEMIBOLD).text_color(c(FG_MUTED)).child(title))
+                        .hover(|s| s.bg(ca(HOVER)))
+                        .child(heading(title))
                         .child(
                             div()
                                 .w(px(width))
@@ -206,23 +156,11 @@ impl Review {
                                         .overflow_hidden()
                                         .text_ellipsis()
                                         .font_family(MONO_FONT)
-                                        .text_size(tx(12.))
+                                        .text_size(tx(SECONDARY))
                                         .text_color(c(FG))
                                         .child(label),
                                 )
-                                .when(wip, |d| {
-                                    d.child(
-                                        div()
-                                            .flex_none()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .text_size(tx(11.5))
-                                            .text_color(c(FG_HIT_COUNT))
-                                            .child(div().size(px(6.)).rounded(px(3.)).bg(c(WIP)))
-                                            .child(dirty.clone()),
-                                    )
-                                }),
+                                .when(wip, |d| d.child(uncommitted(self.dirty))),
                         )
                         .child(Icon::new(IconName::ChevronDown).size(px(12.)).flex_none().text_color(c(FG_MUTED)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_ref_picker(side, window, cx))),
@@ -234,17 +172,17 @@ impl Review {
             div()
                 .id(id)
                 .w(px(56.))
-                .h(px(22.))
-                .mx(px(3.))
+                .h(px(18.))
+                .mx(px(5.))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
+                .rounded(px(TAG_RADIUS))
                 .bg(bg)
                 .text_color(fg)
-                .text_size(tx(10.))
-                .font_weight(FontWeight::BOLD)
+                .text_size(tx(SMALL))
+                .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
                 .child(loc.label())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_loc(base, cx)))
@@ -255,22 +193,8 @@ impl Review {
         } else {
             cmp.merge_base && cmp.has_mode()
         };
-        let toolbar_button = |id: &'static str, icon: &str, active: bool, enabled: bool, tip: &'static str, keys: Option<&'static str>| {
-            div()
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .tip_keys(tip, keys)
-                .size(px(28.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .text_color(c(FG_MUTED))
-                .when(active, |d| d.bg(ca(PRESSED)))
-                .when(!enabled, |d| d.opacity(0.35))
-                .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(ca(HOVER_STRONG))))
-                .child(app_icon(icon).size(px(16.)))
+        let toolbar_button = |id: &'static str, icon: &str, enabled: bool, tip: &'static str, keys: Option<&'static str>| {
+            icon_button_if(id, app_icon(icon), enabled).debug_selector(move || id.to_owned()).tip_keys(tip, keys)
         };
         let can_swap = self.can_swap();
         bar.child(glass::capsule(presets))
@@ -279,7 +203,7 @@ impl Review {
                 gives_way(div())
                     .relative()
                     .min_w(base_least)
-                    .child(glass::capsule(chip("base-chip", PickSide::Base, "BASE", base_label, base_loc, 190., false).child(loc_toggle("base-loc", base_loc, true))))
+                    .child(glass::capsule(chip("base-chip", PickSide::Base, "Base", base_label, base_loc, 190., false).child(loc_toggle("base-loc", base_loc, true))))
                     .children(base_picker),
             )
             .child(
@@ -290,7 +214,7 @@ impl Review {
                     .whitespace_nowrap()
                     .text_center()
                     .font_family(MONO_FONT)
-                    .text_size(tx(14.))
+                    .text_size(tx(TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(FG))
                     .child(if op { "..." } else { ".." })),
@@ -299,15 +223,16 @@ impl Review {
                 gives_way(div())
                     .relative()
                     .min_w(target_least)
-                    .child(glass::capsule(chip("target-chip", PickSide::Target, "TARGET", target_label, target_loc, 210., wip).child(loc_toggle("target-loc", target_loc, false))))
+                    .child(glass::capsule(chip("target-chip", PickSide::Target, "Target", target_label, target_loc, 210., wip).child(loc_toggle("target-loc", target_loc, false))))
                     .children(target_picker),
             )
             .child(
-                glass::capsule(toolbar_button("swap", "arrow-left-right", false, can_swap, "Swap base and target", None)
+                glass::capsule(toolbar_button("swap", "arrow-left-right", can_swap, "Swap base and target", None)
                     .when(can_swap, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.swap(cx))))),
             )
             .child(
-                glass::capsule(toolbar_button("compare-options", "sliders-horizontal", self.compare_open, true, "Compare options", Some("⌘L"))
+                glass::capsule(toolbar_button("compare-options", "sliders-horizontal", true, "Compare options", Some("⌘L"))
+                    .when(self.compare_open, |d| d.bg(ca(HOVER_STRONG)))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_compare(cx)))),
             )
     }
@@ -317,22 +242,14 @@ impl Review {
         let ctx = subject.ref_context();
         let cmp = self.cmp;
         let sides = cmp.sides(&ctx);
-        let label = |t: &'static str| div().text_size(tx(12.)).text_color(c(FG_FAINT)).child(t);
+        let label = |t: &'static str| div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(t);
         let ref_box = |id: &'static str, side: PickSide, text: String| {
-            div()
-                .id(id)
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
+            button(id)
+                .w_full()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_ref_picker(side, window, cx)))
-                .h(px(30.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .glass_button()
                 .font_family(MONO_FONT)
-                .text_size(tx(12.))
+                .text_size(tx(SECONDARY))
                 .overflow_hidden()
-                .whitespace_nowrap()
                 .child(text)
         };
         // Custom refs have no local/remote spelling, but do have a mode.
@@ -362,7 +279,7 @@ impl Review {
         let row = |l: &'static str| div().flex().items_center().gap(px(12.)).child(div().w(px(84.)).flex_none().child(label(l)));
 
         let preset_rows = div().flex().flex_col().gap(px(2.)).child(
-            div().px(px(10.)).pb(px(4.)).text_size(tx(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(FG_DIM)).child("PRESETS"),
+            heading("Presets").px(px(10.)).pb(px(4.)),
         );
         let preset_rows = preset_rows.children(Preset::ALL.iter().map(|&p| {
             let on = self.explicit.is_none() && cmp.preset == p;
@@ -375,14 +292,14 @@ impl Review {
                 .px(px(10.))
                 .py(px(6.))
                 .glass_row(on)
-                .text_size(tx(12.5))
+                .text_size(tx(TEXT))
                 .when(!enabled, |d| d.opacity(0.4))
                 .when(enabled && !on, |d| d.cursor_pointer().hover(|s| s.bg(ca(HOVER))))
                 .child(
                     div()
                         .size(px(14.))
                         .flex_none()
-                        .rounded(px(7.))
+                        .rounded(px(glass::ROW_RADIUS))
                         .border_1()
                         .border_color(if on { c(ACCENT) } else { c(CHECK_BORDER) })
                         .when(on, |d| d.border_4()),
@@ -396,7 +313,7 @@ impl Review {
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .font_family(MONO_FONT)
-                        .text_size(tx(11.5))
+                        .text_size(tx(SECONDARY))
                         .text_color(c(FG_RANGE))
                         .child(Comparison::new(p).range_label(&ctx)),
                 )
@@ -411,7 +328,7 @@ impl Review {
         let fetch_note = match &self.fetch {
             FetchState::Running => format!("Fetching {}…", ctx.remote),
             FetchState::Failed(e) => format!("Fetch failed: {e}"),
-            FetchState::Idle(Some(t)) => format!("{} fetched {}", ctx.remote, ago(*t)),
+            FetchState::Idle(Some(t)) => format!("{} fetched {}", ctx.remote, dv_core::when::ago(*t)),
             FetchState::Idle(None) => format!("{} never fetched", ctx.remote),
         };
         let base_note = if self.info.as_ref().is_some_and(|i| i.base.is_some()) {
@@ -422,11 +339,11 @@ impl Review {
         let mode = segments()
             .when(!has_mode, |d| d.opacity(0.4))
             .child(
-                segment("mode-mb".into(), "Merge-base a...b", has_mode && merge_base, has_mode)
+                segment("mode-mb", "Merge-base a...b", has_mode && merge_base, has_mode)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_merge_base(true, cx))),
             )
             .child(
-                segment("mode-direct".into(), "Direct a..b", has_mode && !merge_base, has_mode)
+                segment("mode-direct", "Direct a..b", has_mode && !merge_base, has_mode)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_merge_base(false, cx))),
             );
         let check = div()
@@ -455,20 +372,10 @@ impl Review {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(div().text_size(tx(14.)).font_weight(FontWeight::SEMIBOLD).child("Compare"))
-                    .child(div().flex_1().text_size(tx(12.)).text_color(c(FG_FAINT)).child(format!("{} › {}", self.project, self.branch)))
+                    .child(div().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).child("Compare"))
+                    .child(div().flex_1().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(format!("{} › {}", self.project, self.branch)))
                     .child(
-                        div()
-                            .id("compare-close")
-                            .size(px(26.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .text_color(c(FG_MUTED))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(ca(HOVER_STRONG)))
-                            .child(Icon::new(IconName::Close).size(px(14.)))
+                        icon_button("compare-close", Icon::new(IconName::Close))
                             .tip_keys("Close", Some("esc"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_compare(cx))),
                     ),
@@ -485,17 +392,7 @@ impl Review {
                     .child(
                         row("Mode").child(mode).child(div().flex_1()).when(self.can_swap(), |d| {
                             d.child(
-                                div()
-                                    .id("swap-sides")
-                                    .h(px(28.))
-                                    .px(px(10.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .glass_button()
-                                    .text_size(tx(12.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
+                                button("swap-sides")
                                     .child(app_icon("arrow-left-right").size(px(14.)))
                                     .child("Swap sides")
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.swap(cx))),
@@ -512,7 +409,7 @@ impl Review {
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
-                                    .text_size(tx(12.5))
+                                    .text_size(tx(TEXT))
                                     .when(!can_wip, |d| d.opacity(0.45))
                                     .when(can_wip, |d| d.cursor_pointer())
                                     .child(check)
@@ -528,7 +425,7 @@ impl Review {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .text_size(tx(12.))
+                    .text_size(tx(SECONDARY))
                     .text_color(c(FG_MUTED))
                     .child(div().flex().items_center().gap(px(10.)).child(div().flex_1().child(base_note)))
                     .child(
@@ -537,7 +434,7 @@ impl Review {
                             .items_center()
                             .gap(px(10.))
                             .child(div().flex_1().child(fetch_note))
-                            .child(small_button("popover-fetch", "Fetch").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fetch(cx)))),
+                            .child(text_button("popover-fetch", "Fetch").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fetch(cx)))),
                     ),
             ));
         div()
@@ -548,11 +445,8 @@ impl Review {
                     .id("compare-backdrop")
                     .absolute()
                     .inset_0()
-                    .bg(ca(SCRIM_FAINT))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.toggle_compare(cx))),
             )
             .child(panel)
     }
 }
-
-pub use dv_core::when::ago;

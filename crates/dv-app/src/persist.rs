@@ -131,6 +131,9 @@ pub struct TabState {
     /// The tab shows this file rather than a comparison.
     #[serde(default)]
     pub file: Option<crate::file_tab::FileRef>,
+    /// The next file gone to takes this tab.
+    #[serde(default)]
+    pub temporary: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -527,6 +530,7 @@ mod tests {
                     path: "src/a.rs".into(),
                     version: crate::file_tab::Version { rev: Some("feat".into()), label: "feat".into(), base: false },
                 }),
+                temporary: false,
             }],
             active: 0,
             sidebar: false,

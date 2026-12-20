@@ -1,13 +1,15 @@
 //! Search across every commit of the comparison (Commits tab, "All commits"): each
 //! commit's own patch, results grouped by commit, then file.
 
-use crate::commits_view::{CommitsState, Panel, Selection, short, when};
+use crate::commits_view::{CommitsState, Panel, Selection, short};
+use dv_core::when::short as age;
 use crate::diff_pane::eid;
 use crate::review::Review;
 use crate::side_panel::excerpt;
 use crate::glass::Glass;
 use crate::theme::*;
 use crate::vlist::Layout;
+use crate::ui::note;
 use dv_core::model::{Diff, LineKind};
 use dv_core::search::{SearchOptions, SearchResult, matcher, search_diff};
 use dv_core::tree::FileTree;
@@ -347,8 +349,8 @@ impl Review {
                 .items_center()
                 .justify_center()
                 .glass_segment(on)
-                .text_size(tx(11.5))
-                .text_color(c(if on { FG_ON } else { FG_FAINT }))
+                .text_size(tx(SECONDARY))
+                .text_color(c(if on { FG_ON } else { FG_DIM }))
                 .when(disabled, |d| d.opacity(0.45))
                 .when(!disabled, |d| d.cursor_pointer())
                 .child(label)
@@ -373,7 +375,7 @@ impl Review {
 
     /// Results of the all-commits search.
     pub fn render_all_hits(&self, cx: &mut Context<Self>) -> AnyElement {
-        let message = |text: &'static str| div().p(px(10.)).text_size(tx(12.5)).text_color(c(FG_FAINT)).child(text).into_any_element();
+        let message = |text: &'static str| note(text).into_any_element();
         let (Some(all), CommitsState::Ready(cs)) = (&self.all_hits, &self.commits) else { return message("Searching…") };
         if all.total == 0 {
             return message("No matches.");
@@ -394,7 +396,7 @@ impl Review {
                         .pl(px(8.))
                         .pr(px(10.))
                         .glass_row(on)
-                        .when(!on, |d| d.hover(|s| s.bg(ca(HOVER_FAINT))))
+                        .when(!on, |d| d.hover(|s| s.bg(ca(HOVER))))
                         .cursor_pointer()
                         .child(
                             div().relative().w(px(16.)).flex_none().h_full().flex().justify_center().child(
@@ -421,7 +423,7 @@ impl Review {
                                                 .overflow_hidden()
                                                 .text_ellipsis()
                                                 .whitespace_nowrap()
-                                                .text_size(tx(12.5))
+                                                .text_size(tx(TEXT))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .child(cm.subject.clone()),
                                         )
@@ -431,7 +433,7 @@ impl Review {
                                                 .px(px(6.))
                                                 .rounded(px(8.))
                                                 .bg(c(RESULT_MATCH_BG))
-                                                .text_size(tx(10.5))
+                                                .text_size(tx(SMALL))
                                                 .font_weight(FontWeight::BOLD)
                                                 .line_height(tx(16.))
                                                 .text_color(c(MATCH_CURRENT_FG))
@@ -442,10 +444,10 @@ impl Review {
                                     div()
                                         .flex()
                                         .gap(px(7.))
-                                        .text_size(tx(11.))
+                                        .text_size(tx(SMALL))
                                         .text_color(c(FG_DIM))
                                         .child(div().font_family(MONO_FONT).child(short(&cm.sha).to_owned()))
-                                        .child(when(cm.time)),
+                                        .child(age(cm.time)),
                                 ),
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_hit(k, 0, cx)))
@@ -470,10 +472,10 @@ impl Review {
                         .pl(px(8.))
                         .pr(px(8.))
                         .glass_row(false)
-                        .text_size(tx(12.))
+                        .text_size(tx(SECONDARY))
                         .whitespace_nowrap()
                         .cursor_pointer()
-                        .hover(|s| s.bg(ca(HOVER_FAINT)))
+                        .hover(|s| s.bg(ca(HOVER)))
                         .child(rail())
                         .child(
                             div()
@@ -481,14 +483,14 @@ impl Review {
                                 .flex_none()
                                 .text_center()
                                 .font_family(MONO_FONT)
-                                .text_size(tx(10.5))
+                                .text_size(tx(SMALL))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(c(status_color(f.status)))
                                 .child(f.status.letter().to_string()),
                         )
                         .child(div().flex_none().max_w(px(150.)).overflow_hidden().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
-                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(11.)).text_color(c(FG_DIM)).child(dir.to_owned()))
-                        .child(div().text_size(tx(11.)).text_color(c(FG_HIT_COUNT)).child(fm.count.to_string()))
+                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(SMALL)).text_color(c(FG_DIM)).child(dir.to_owned()))
+                        .child(div().text_size(tx(SMALL)).text_color(c(FG_HIT_COUNT)).child(fm.count.to_string()))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_hit(k, first, cx)))
                         .into_any_element()
                 }
@@ -510,7 +512,7 @@ impl Review {
                         .pr(px(8.))
                         .glass_row(false)
                         .font_family(MONO_FONT)
-                        .text_size(tx(11.5))
+                        .text_size(tx(SECONDARY))
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .cursor_pointer()

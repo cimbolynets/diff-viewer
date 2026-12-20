@@ -9,7 +9,6 @@ use crate::file_tab::FileRef;
 use crate::palette::{Mode, Palette, PaletteEvent, Source};
 use crate::glass::Glass;
 use crate::theme::*;
-use crate::ui::TipExt;
 use crate::vlist::Layout;
 use dv_core::compare::{Comparison, Loc, Preset, Subject};
 use dv_core::repo::{self, RepoInfo};
@@ -44,6 +43,8 @@ pub enum MenuTarget {
     File { path: String, file: usize, line: Option<u32> },
     /// A folder in the file tree.
     Dir { path: String },
+    /// A file of the version beside which the explorer is.
+    Listed { path: String },
     /// A commit in the list.
     Commit(usize),
 }
@@ -65,6 +66,8 @@ pub struct TabSpec {
     pub last: Option<DiffSpec>,
     /// Show this file instead of a comparison.
     pub file: Option<FileRef>,
+    /// The next file gone to takes the tab.
+    pub temporary: bool,
 }
 
 impl TabSpec {
@@ -77,6 +80,7 @@ impl TabSpec {
             title: t.title.clone(),
             last: t.last.as_ref().map(Explicit::spec),
             file: t.file.clone(),
+            temporary: t.temporary,
         }
     }
 }
@@ -93,12 +97,16 @@ pub enum ReviewEvent {
     DiffLoaded,
     /// The tab's Close button (in the error panel).
     CloseRequested,
-    /// Show a whole file in a tab of its own, at a line.
-    OpenFile { file: FileRef, line: Option<u32> },
-    /// Show a name, in whichever tab has it; `beside`: the side panel stays beside it.
+    /// Show a whole file in the temporary tab, or in one that stays, at a line.
+    OpenFile { file: FileRef, line: Option<u32>, keep: bool },
+    /// Show a list of places in a tab, beside the first of them.
+    Locations { name: crate::navigation::Name, list: crate::navigation::Locations },
+    /// A definition or a hit selected in the side panel.
     Go { to: crate::navigation::Spot, rev: Option<String>, beside: bool },
     /// The user goes somewhere else in what this tab shows, from there.
     Jump(Option<crate::history::Look>),
+    /// Show the file of this tab as it is in another revision.
+    Revision(FileRef),
     /// The repository's review comments were changed here.
     CommentsChanged,
 }
@@ -130,7 +138,7 @@ pub struct Review {
     /// Comparison asked for when the tab was opened, applied once the repository is read.
     initial: Option<Comparison>,
     /// File (and line) to show once the diff is loaded.
-    pending_target: Option<(String, Option<u32>)>,
+    pub(crate) pending_target: Option<(String, Option<u32>)>,
     /// A line to go to once its file is read: it is hidden around the hunks.
     pub(crate) pending_line: Option<(usize, u32)>,
     started: bool,
@@ -216,7 +224,7 @@ pub struct Review {
     pub filter: crate::file_filter::FileFilter,
     /// The menu under the funnel is open; where the funnel was last drawn.
     pub filter_open: bool,
-    pub(crate) filter_button: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    pub(crate) filter_button: crate::ui::Bounds,
     pub query: String,
     pub search_opts: SearchOptions,
     pub search: SearchResult,
@@ -227,6 +235,9 @@ pub struct Review {
     /// Row of each file header in the results list.
     pub result_headers: Vec<u32>,
     pub diff_scroll: ScrollHandle,
+    pub preset_scroll: ScrollHandle,
+    /// The preset in use when they were scrolled by hand.
+    pub presets_scrolled: std::cell::Cell<Option<usize>>,
     /// An animated scroll of the diff in progress.
     pub glide: Option<crate::vlist::Glide>,
     /// Trackpad input for the diff and the side list, shown in step with frames.
@@ -238,6 +249,10 @@ pub struct Review {
     pub find: Option<crate::find::Find>,
     /// Picking a base or target ref.
     pub ref_picker: Option<crate::ref_picker::RefPicker>,
+    /// What a file's tab goes through, the pop-up to choose one of them, and what it is under.
+    pub revisions: Option<crate::revisions::Followed>,
+    pub revision_picker: Option<crate::revision_picker::RevisionPicker>,
+    pub(crate) revision_chip: crate::ui::Bounds,
     /// Settings that shape scrolling and the layout (copied from the global on change).
     pub wrap: bool,
     pub smooth: bool,
@@ -292,10 +307,14 @@ pub struct Review {
     pub file: Option<FileRef>,
     /// The tab a file was opened from: shown again when this one closes.
     pub opener: Option<gpui::WeakEntity<Review>>,
-    /// A file's tab with the side panel beside it (that of the diff it was opened from).
+    /// A file gone to from a list in another's side panel: that list shows beside it.
     pub has_panel: bool,
-    /// A file's tab that the next file gone to takes.
-    pub visits: bool,
+    /// The files beside it otherwise.
+    pub explorer: Option<crate::explorer::Beside>,
+    /// A file's tab that the next file gone to takes, until it is kept.
+    pub temporary: bool,
+    /// The file whose list shows beside this one: it was in this tab before, and may be in none now.
+    pub lists: Option<Entity<Review>>,
     pub nav: crate::navigation::Navigation,
     pub finder: crate::found::Finder,
     /// Where to go back to once it is there.
@@ -501,12 +520,17 @@ impl Review {
             results_layout: Layout::default(),
             result_headers: Vec::new(),
             diff_scroll: ScrollHandle::new(),
+            preset_scroll: ScrollHandle::new(),
+            presets_scrolled: Default::default(),
             glide: None,
             wheel_input: Default::default(),
             side_wheel_input: Default::default(),
             laid_out_for: None,
             find: None,
             ref_picker: None,
+            revisions: None,
+            revision_picker: None,
+            revision_chip: Default::default(),
             wrap: crate::settings::settings(cx).word_wrap,
             smooth: crate::settings::settings(cx).smooth_scroll,
             scroll_x: HashMap::new(),
@@ -535,7 +559,9 @@ impl Review {
             file: spec.file.clone(),
             opener: None,
             has_panel: false,
-            visits: false,
+            explorer: spec.file.as_ref().map(|f| crate::explorer::Beside::of(&spec.path, f, cx)),
+            temporary: spec.temporary,
+            lists: None,
             nav: Default::default(),
             finder: crate::found::Finder::of(spec.file.is_some()),
             pending_look: None,
@@ -633,8 +659,9 @@ impl Review {
     pub fn apply_pending_target(&mut self, cx: &mut Context<Self>) {
         // A preset asked for with it is still to be read.
         let settled = match self.file {
-            // The lines asked for are those of the file as it is now.
-            Some(_) => !self.reading_repo && !self.reading_file,
+            // A navigation tab starts with the exact revision the lookup saw. Its first landing
+            // can use the file as soon as it arrives, while branch metadata is still loading.
+            Some(_) => !self.reading_file && (!self.reading_repo || self.subject.is_none() && self.nav.landed.is_some()),
             None => self.subject.is_some() && self.initial.is_none(),
         };
         let (Some((path, line)), Some(doc)) = (&self.pending_target, &self.doc) else { return };
@@ -653,10 +680,12 @@ impl Review {
             cx.notify();
             return;
         }
-        // The first frame of a file tab tells us how wide to wrap its lines.
-        if self.wrap && self.area_w <= 0. {
+        // The first landing needs the measured width for horizontal scrolling as well as wrapping.
+        if self.area_w <= 0. {
             self.area_w = f32::from(self.diff_scroll.bounds().size.width);
-            self.rows_changed();
+            if self.wrap {
+                self.rows_changed();
+            }
         }
         self.pending_target = None;
         match line {
@@ -723,6 +752,7 @@ impl Review {
                 }),
             },
             file: self.file.clone(),
+            temporary: self.temporary,
         }
     }
 
@@ -788,6 +818,7 @@ impl Review {
                         // It can be another repository by now.
                         this.comments.forget_store();
                         if this.file.is_some() {
+                            this.follow_revisions(cx);
                             if !first || matches!(this.state, LoadState::Failed(_)) {
                                 this.load_file(None, cx);
                             }
@@ -930,7 +961,8 @@ impl Review {
         self.settle_scroll();
         let place = self.place();
         let Some(old) = self.doc.as_ref() else { return self.set_doc(doc) };
-        let was = crate::place::same_files(&old.diff, &doc.diff);
+        // A file's tab shows that one, whatever it is called in another revision.
+        let was = if self.file.is_some() { vec![Some(0)] } else { crate::place::same_files(&old.diff, &doc.diff) };
         let states: Vec<Option<(bool, bool)>> = was.iter().map(|w| w.map(|f| (old.is_folded(f), old.is_card_open(f)))).collect();
         let now = |file: usize| was.iter().position(|w| *w == Some(file));
         let placed = self.comments.placed;
@@ -1768,7 +1800,10 @@ impl Review {
     pub fn rerun_search(&mut self) {
         self.results_serial += 1;
         self.current_match = None;
-        self.side_scroll.set_offset(point(px(0.), px(0.)));
+        // The files beside a file stay where they are.
+        if self.file.is_none() || self.showing_results() {
+            self.side_scroll.set_offset(point(px(0.), px(0.)));
+        }
         let Some(doc) = &self.doc else { return };
         match search(doc, &self.query, self.search_opts) {
             Ok(r) => {
@@ -1837,7 +1872,7 @@ impl Review {
         if self.finding() {
             return self.step_find(forward, window, cx);
         }
-        match self.panel_owner(cx).filter(|_| self.has_panel) {
+        match self.list_beside(cx) {
             Some(diff) => diff.update(cx, |r, cx| r.step_match(forward, window, cx)),
             None => self.step_match(forward, window, cx),
         }
@@ -1919,6 +1954,21 @@ impl Review {
         cx.notify();
     }
 
+    /// F: folds the current file, or unfolds it. It stays the current one.
+    pub fn fold_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(file) = self.current_file() {
+            self.toggle_fold(file, cx);
+            self.went_to(file);
+        }
+    }
+
+    /// ⇧F: folds all files; unfolds them once all are.
+    fn fold_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = &self.doc {
+            self.set_all_folded(doc.folded_count() < doc.diff.files.len(), cx);
+        }
+    }
+
     pub fn toggle_card(&mut self, file: usize, cx: &mut Context<Self>) {
         let Some(doc) = self.doc.as_mut() else { return };
         let open = doc.is_card_open(file);
@@ -1957,27 +2007,36 @@ impl Review {
 
     // ---- palette ---------------------------------------------------------------------
 
-    /// Closes the palette and the ref picker: something else takes the keys, and left open
-    /// they could only be closed with the mouse.
+    /// Closes the palette and the pickers: something else takes the keys, and left open they
+    /// could only be closed with the mouse.
     pub fn close_overlays(&mut self, cx: &mut Context<Self>) {
-        let open = self.palette.take().is_some() | self.ref_picker.take().is_some() | std::mem::take(&mut self.filter_open);
+        let open = self.palette.take().is_some()
+            | self.ref_picker.take().is_some()
+            | self.revision_picker.take().is_some()
+            | std::mem::take(&mut self.filter_open);
         if open {
             cx.notify();
         }
     }
 
     pub fn open_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        if self.doc.is_some() {
-            self.close_overlays(cx);
+        // A file's tab can go to another one, also while it shows none.
+        if self.doc.is_none() && self.file.is_none() {
+            return;
         }
-        let Some(doc) = &self.doc else { return };
+        self.close_overlays(cx);
+        let current = self.current_file().zip(self.doc.as_ref()).map(|(f, doc)| (f, doc.diff.files[f].path().to_owned()));
+        if mode == Mode::Line && current.is_none() {
+            return;
+        }
         let version = self.version(false);
         let source = Source {
             repo: self.repo.clone(),
             rev: version.as_ref().map(|v| self.read_rev(v)),
             // In a file's own tab no file is a changed one.
-            changed: if self.file.is_some() { Vec::new() } else { Palette::file_entries(doc) },
+            changed: self.doc.as_ref().filter(|_| self.file.is_none()).map(Palette::file_entries).unwrap_or_default(),
             comparison: self.file.is_none(),
+            current,
         };
         // Its files are this diff's: another one may have replaced it meanwhile.
         let serial = self.doc_serial;
@@ -1993,14 +2052,23 @@ impl Review {
                     cx.emit(ReviewEvent::Jump(this.look()));
                     this.go_to_file(*f, cx)
                 }
+                PaletteEvent::Line(file, line) if same_diff => {
+                    cx.emit(ReviewEvent::Jump(this.look()));
+                    this.go_to_line(*file, *line, cx)
+                }
                 PaletteEvent::OpenInEditor(path) => this.edit(path, None, cx),
+                PaletteEvent::NewTab(path) => {
+                    if let Some(version) = version.clone() {
+                        cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: None, keep: true });
+                    }
+                }
                 // Changed, but hidden.
                 PaletteEvent::Other(path) if this.file.is_none() && this.doc.as_ref().is_some_and(|d| d.diff.files.iter().any(|f| f.path() == path)) => {
                     this.show_file(path.clone(), None, cx)
                 }
                 PaletteEvent::Other(path) => {
                     if let Some(version) = version.clone() {
-                        cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: None });
+                        cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: None, keep: false });
                     }
                 }
                 PaletteEvent::Command(c) => c.run(this, window, cx),
@@ -2021,6 +2089,8 @@ impl Review {
         let el = el
             .on_action(cx.listener(|this, _: &GoToFile, window, cx| this.open_palette(Mode::Files, window, cx)))
             .on_action(cx.listener(|this, _: &ShowCommands, window, cx| this.open_palette(Mode::Commands, window, cx)))
+            .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.open_palette(Mode::Line, window, cx)))
+            .on_action(cx.listener(|this, _: &FetchOrReferences, _, cx| if this.points_at_name() { this.references_of_meant(cx) } else { this.fetch(cx) }))
             .on_action(cx.listener(|this, _: &FocusDiff, window, cx| window.focus(&this.diff_focus, cx)))
             .on_action(cx.listener(|this, _: &OpenInEditor, _, cx| {
                 if let Some(f) = this.current_file() {
@@ -2029,6 +2099,7 @@ impl Review {
                 }
             }))
             .on_action(cx.listener(|this, _: &Fetch, _, cx| this.fetch(cx)))
+            .on_action(cx.listener(|this, _: &BrowseFiles, window, cx| this.browse_files(window, cx)))
             // Esc in the diff closes what is open, nearest first; the search last.
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if this.dismiss_beside(cx) {
@@ -2045,8 +2116,8 @@ impl Review {
                     if landed {
                         cx.notify();
                     }
-                    match this.panel_owner(cx) {
-                        Some(diff) if this.has_panel && diff.read(cx).showing_results() => diff.update(cx, |r, cx| r.clear_search(window, cx)),
+                    match this.list_beside(cx) {
+                        Some(diff) => diff.update(cx, |r, cx| r.clear_search(window, cx)),
                         _ if !this.query.is_empty() => this.clear_search(window, cx),
                         _ => {}
                     }
@@ -2058,7 +2129,7 @@ impl Review {
             .on_action(cx.listener(|this, _: &CopyRelativePath, _, cx| this.copy_path(false, cx)))
             .on_action(cx.listener(|this, _: &FindInFile, window, cx| this.open_find(window, cx)))
             .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| this.definition_of_meant(window, cx)))
-            .on_action(cx.listener(|this, _: &FindReferences, window, cx| this.references_of_meant(window, cx)))
+            .on_action(cx.listener(|this, _: &FindReferences, _, cx| this.references_of_meant(cx)))
             .on_action(cx.listener(|this, _: &SearchRepository, window, cx| {
                 let text = this.text_meant();
                 this.search_repository_for(text, window, cx);
@@ -2074,7 +2145,15 @@ impl Review {
             .on_action(cx.listener(|this, _: &ScrollToTop, _, cx| this.scroll_by(f32::MIN / 4., cx)))
             .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| this.scroll_by(f32::MAX / 4., cx)));
         if self.file.is_some() {
-            return el.on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search_of_file(window, cx)));
+            return el
+                .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search_of_file(window, cx)))
+                .on_action(cx.listener(|this, _: &ShowFiles, window, cx| this.show_panel_of_file(Panel::Files, window, cx)))
+                .on_action(cx.listener(|this, _: &ShowCommits, window, cx| this.show_panel_of_file(Panel::Commits, window, cx)))
+                .on_action(cx.listener(|this, _: &ShowComments, window, cx| this.show_panel_of_file(Panel::Comments, window, cx)))
+                .on_action(cx.listener(|this, _: &CollapseAllFolders, _, cx| this.fold_explorer(cx)))
+                .on_action(cx.listener(|this, _: &PrevCommit, _, cx| this.step_revision(false, cx)))
+                .on_action(cx.listener(|this, _: &NextCommit, _, cx| this.step_revision(true, cx)))
+                .on_action(cx.listener(|this, _: &CompareOptions, window, cx| this.toggle_revisions(window, cx)));
         }
         el.on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
             .on_action(cx.listener(|this, _: &FilterFiles, window, cx| this.open_filter(window, cx)))
@@ -2099,6 +2178,10 @@ impl Review {
             .on_action(cx.listener(|this, _: &NextFile, _, cx| this.step_file(true, cx)))
             .on_action(cx.listener(|this, _: &PrevFile, _, cx| this.step_file(false, cx)))
             .on_action(cx.listener(|this, _: &CollapseAllFiles, _, cx| this.set_all_folded(true, cx)))
+            .on_action(cx.listener(|this, _: &FoldFile, _, cx| this.fold_current(cx)))
+            .on_action(cx.listener(|this, _: &FoldAllFiles, _, cx| this.fold_all(cx)))
+            .on_action(cx.listener(|this, _: &NextComment, _, cx| this.next_comment(true, cx)))
+            .on_action(cx.listener(|this, _: &PrevComment, _, cx| this.next_comment(false, cx)))
             .on_action(cx.listener(|this, _: &ExpandAllFiles, _, cx| this.set_all_folded(false, cx)))
             .on_action(cx.listener(|this, _: &CollapseAllFolders, _, cx| this.set_all_dirs_collapsed(true, cx)))
             .on_action(cx.listener(|this, _: &ExpandAllFolders, _, cx| this.set_all_dirs_collapsed(false, cx)))
@@ -2130,7 +2213,6 @@ impl Review {
             ("⌘P", "Go to file", false),
             ("⇧⌘P", "Commands", false),
             ("⇧⌘F", "Search", true),
-            ("⌘L", "Compare", true),
             ("J K", "Next/prev hunk", true),
             ("⇧J ⇧K", "Next/prev file", true),
         ];
@@ -2141,47 +2223,47 @@ impl Review {
             .items_center()
             .gap(px(14.))
             .px(px(12.))
-            .text_size(tx(11.5))
+            .text_size(tx(SECONDARY))
             .text_color(c(FG_DIM))
             .whitespace_nowrap()
             .child(div().child(left))
             .child(div().min_w(px(120.)).child(pos))
-            .child(div().flex_1())
-            .children(HINTS.iter().filter(|h| !h.2 || self.file.is_none()).map(|(k, label, _)| {
+            // Those that don't fit are left out, the last of them first: they are on a line below.
+            .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
                     .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .child(kbd(k))
-                    .child(div().child(*label))
-            })))
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_x(px(14.))
+                    .children(HINTS.iter().filter(|h| !h.2 || self.file.is_none()).map(|(k, label, _)| hint(k, label))),
+            )
+            .child(hint("?", "Keys")))
     }
+}
+
+fn hint(keys: &'static str, says: &'static str) -> impl IntoElement {
+    div()
+        .debug_selector(move || format!("hint-{says}"))
+        .h(px(STATUS_BAR_H))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .child(kbd(keys))
+        .child(says)
 }
 
 pub fn kbd(k: &str) -> impl IntoElement {
     div()
         .px(px(4.))
         .glass_key()
-        .text_size(tx(10.5))
+        .text_size(tx(SMALL))
         .text_color(c(FG_MUTED))
         .child(k.to_owned())
-}
-
-/// A 28 px square toolbar button.
-pub fn icon_button(id: &'static str, icon: Icon, tooltip: &'static str, keys: Option<&'static str>) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .tip_keys(tooltip, keys)
-        .size(px(28.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .text_color(c(FG_MUTED))
-        .hover(|s| s.bg(ca(HOVER_STRONG)))
-        .cursor_pointer()
-        .child(icon.size(px(16.)))
 }
 
 /// An icon from the app's bundled set.
@@ -2216,6 +2298,10 @@ impl Render for Review {
         if let Some(p) = &mut self.ref_picker {
             crate::smooth::apply(&mut p.wheel_input, &p.scroll, window);
         }
+        self.update_revisions(cx);
+        if let Some(p) = &mut self.revision_picker {
+            crate::smooth::apply(&mut p.wheel_input, &p.scroll, window);
+        }
         let d = self.wheel_input.step(std::time::Instant::now());
         if d != 0. {
             let y = self.scroll_y() + d;
@@ -2231,7 +2317,7 @@ impl Render for Review {
             .flex_1()
             .min_h_0()
             .child(crate::sidebar::embed(self.sidebar.clone(), cx))
-            .children(side_open.then(|| self.render_side(doc_shows, window, cx)).flatten())
+            .children(side_open.then(|| self.render_side(doc_shows, window, cx)))
             .child(
                 div()
                     .flex_1()
@@ -2250,7 +2336,7 @@ impl Render for Review {
             .flex_col()
             .text_color(c(FG))
             .font_family(UI_FONT)
-            .text_size(tx(13.))
+            .text_size(tx(TEXT))
             .key_context(REVIEW)
             .on_drag_move(cx.listener(|_, ev: &gpui::DragMoveEvent<crate::ui::Resize>, window, cx| {
                 let edge = ev.drag(cx).0;
@@ -2286,7 +2372,8 @@ impl Render for Review {
                 )
             })
             .when(self.compare_open, |el| el.child(self.render_compare_popover(cx)))
-            .children(self.render_filter_menu(window, cx))
+            .children(self.render_filter_menu(cx))
+            .children(self.render_revisions(window, cx))
             .when_some(self.palette.clone(), |el, p| el.child(p))
     }
 }

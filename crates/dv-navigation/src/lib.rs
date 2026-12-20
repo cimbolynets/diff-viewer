@@ -18,7 +18,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub use dv_core::snapshot::Hit;
 pub use lsp::{executable, progress};
-pub use worker::{Generation, WORKER_ARG, cancel, query, run_worker, stop};
+pub use worker::{Generation, WORKER_ARG, cancel, keep, prepare, query, run_worker, stop};
 
 /// Answers on this thread, without the compiler's process: in the app's tests there is no `dv` to
 /// start.
@@ -42,6 +42,16 @@ pub enum Action {
     Definition,
     /// With the definition.
     References,
+}
+
+/// What will be asked about: the compiler reads the projects of these files ahead of time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preparation {
+    /// As in a [`Request`].
+    pub root: PathBuf,
+    pub rev: Option<String>,
+    /// Relative to the repository's top level, the one in view first.
+    pub paths: Vec<String>,
 }
 
 /// What to look up: a name in a line, as it is shown.
@@ -80,6 +90,9 @@ pub struct Results {
     pub note: Option<String>,
     /// There are more than [`LIMIT`].
     pub more: bool,
+    /// Some sources couldn't be searched for uses: they are too large.
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 impl Results {
@@ -94,6 +107,11 @@ impl Results {
 
 trait Provider {
     fn query(&mut self, req: &Request) -> Result<Results>;
+
+    /// Does one part of it, counted from 0; whether there is another.
+    fn prepare(&mut self, _: &Preparation, _part: usize) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// How a language server is run.

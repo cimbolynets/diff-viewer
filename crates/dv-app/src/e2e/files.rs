@@ -116,9 +116,9 @@ fn go_to_file_lists_every_file_of_the_version(cx: &mut TestAppContext) {
     go_to(cx, "money");
     assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "money.ts".into()], 1));
     assert_eq!(text(&ws, cx), MONEY.lines().collect::<Vec<_>>());
-    // From there, another: a tab of its own too, changed or not.
+    // From there, another, changed or not.
     go_to(cx, "refund");
-    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "money.ts".into(), "refund.ts".into()], 2));
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "refund.ts".into()], 1), "in place of the first");
     // A changed one, from the diff: its place there.
     ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
     go_to(cx, "refund");
@@ -126,7 +126,14 @@ fn go_to_file_lists_every_file_of_the_version(cx: &mut TestAppContext) {
     active(&ws, cx).read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, "src/refund.ts"))));
     // An unchanged one that is open already.
     go_to(cx, "money");
-    assert_eq!((tabs(&ws, cx).0.len(), tabs(&ws, cx).1), (3, 1));
+    let money = active(&ws, cx);
+    ws.update_in(cx, |w, window, cx| {
+        w.keep_tab(1, cx);
+        w.activate(0, window, cx);
+    });
+    go_to(cx, "money");
+    assert_eq!(active(&ws, cx), money);
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "money.ts".into()], 1));
 }
 
 #[gpui::test]
@@ -213,19 +220,21 @@ fn a_file_that_cant_be_shown_says_why(cx: &mut TestAppContext) {
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", true));
     let review = active(&ws, cx);
     let version = review.read_with(cx, |r, _| r.version(false)).unwrap();
-    for (path, why) in [("logo.bin", "Binary file"), ("src/gone.ts", "Not in working tree")] {
+    let open = |path: &str, cx: &mut VisualTestContext| {
         let file = FileRef { path: path.into(), version: version.clone() };
-        review.update(cx, |_, cx| cx.emit(ReviewEvent::OpenFile { file, line: Some(1) }));
+        review.update(cx, |_, cx| cx.emit(ReviewEvent::OpenFile { file, line: Some(1), keep: false }));
         cx.run_until_parked();
-        active(&ws, cx).read_with(cx, |r, _| match &r.state {
-            LoadState::Failed(e) => assert_eq!(e.as_ref(), why),
-            _ => panic!("{path} is shown"),
-        });
-    }
+    };
+    open("logo.bin", cx);
+    active(&ws, cx).read_with(cx, |r, _| assert!(matches!(&r.state, LoadState::Failed(e) if e == "Binary file")));
+    // Nothing is wrong with one that isn't there.
+    open("src/gone.ts", cx);
+    active(&ws, cx).read_with(cx, |r, _| assert!(r.doc.is_none() && matches!(r.state, LoadState::Ready)));
+    assert!(cx.debug_bounds("no-lines").is_some());
 }
 
 #[gpui::test]
-fn a_file_that_could_not_be_read_is_tried_again(cx: &mut TestAppContext) {
+fn a_file_that_wasnt_there_is_read_again(cx: &mut TestAppContext) {
     let repo = shop();
     std::fs::write(repo.path.join("src/new.ts"), "hello\n").unwrap();
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
@@ -233,10 +242,9 @@ fn a_file_that_could_not_be_read_is_tried_again(cx: &mut TestAppContext) {
     std::fs::remove_file(repo.path.join("src/new.ts")).unwrap();
     open_path(&diff, cx, "src/new.ts", None);
     let tab = active(&ws, cx);
-    tab.read_with(cx, |r, _| assert!(r.file.is_some() && matches!(r.state, LoadState::Failed(_))));
+    tab.read_with(cx, |r, _| assert!(r.file.is_some() && r.doc.is_none()));
     std::fs::write(repo.path.join("src/new.ts"), "there again\n").unwrap();
-    tab.update(cx, |r, cx| r.retry(cx));
-    cx.run_until_parked();
+    refresh(&tab, cx);
     assert_eq!(text(&ws, cx), ["there again"]);
 }
 

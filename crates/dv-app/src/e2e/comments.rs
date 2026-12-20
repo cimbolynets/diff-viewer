@@ -1694,10 +1694,14 @@ fn a_listed_comment_opens_to_all_its_messages_and_goes_to_each(cx: &mut TestAppC
     click(cx, "panel-comments");
     assert_eq!(messages_listed(cx, 1, 12), [1, 12], "the comment and the last answer");
     assert!(cx.debug_bounds("comment-row-more-2").is_none(), "nothing more to list");
+    // What unfolds them is a line of its own, between the comment and its answers.
+    let [text, line, last] = ["comment-row-message-1-1", "comment-row-more-1", "comment-row-message-1-12"].map(|n| cx.debug_bounds(n).unwrap());
+    assert!(text.bottom() < line.top() && line.bottom() <= last.top(), "{text:?} {line:?} {last:?}");
     let (y, more) = (review.read_with(cx, |r, _| r.scroll_y()), cx.debug_bounds("comment-row-more-1").unwrap());
     click(cx, "comment-row-more-1");
     assert_eq!(messages_listed(cx, 1, 12), Vec::from_iter(1..=12));
-    assert_eq!(cx.debug_bounds("comment-row-more-1").unwrap().origin, more.origin, "what was clicked stays where it was");
+    assert_eq!(cx.debug_bounds("comment-row-more-1").unwrap(), more, "what was clicked stays where it was");
+    assert!(cx.debug_bounds("comment-row-message-1-2").unwrap().top() >= more.bottom(), "the earlier ones are under it");
     review.read_with(cx, |r, _| assert_eq!((r.scroll_y(), r.comments.current), (y, None), "it goes nowhere"));
     assert!(messages_drawn(cx, 1, 12).iter().all(|&m| m >= 9), "the diff's card is as it was");
 
@@ -1715,6 +1719,22 @@ fn a_listed_comment_opens_to_all_its_messages_and_goes_to_each(cx: &mut TestAppC
     assert_in_view(&review, cx, 1, 12);
     click(cx, "comment-row-more-1");
     assert_eq!(messages_listed(cx, 1, 12), [1, 12]);
+}
+
+#[gpui::test]
+fn a_comment_with_one_answer_has_nothing_to_unfold(cx: &mut TestAppContext) {
+    let repo = repo();
+    talk(&repo, &[Some("Claude")]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "panel-comments");
+    assert_eq!(messages_listed(cx, 1, 2), [1, 2]);
+    assert!(cx.debug_bounds("comment-row-more-1").is_none());
+    // Wherever it is clicked, it goes to what was said last.
+    for m in ["comment-row-message-1-1", "comment-row-message-1-2"] {
+        click(cx, m);
+        review.read_with(cx, |r, _| assert_eq!((r.comments.current, r.comments.current_message), (Some(1), Some(2))));
+    }
 }
 
 #[gpui::test]
@@ -1746,19 +1766,24 @@ fn a_search_in_the_comments_goes_to_the_message_found(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_in_view(&review, cx, 1, 4);
     assert_eq!(messages_listed(cx, 1, 12), [1, 4]);
+    // The others unfold around it.
+    let more = cx.debug_bounds("comment-row-more-1").unwrap();
+    click(cx, "comment-row-more-1");
+    assert_eq!((messages_listed(cx, 1, 12), cx.debug_bounds("comment-row-more-1").unwrap()), (Vec::from_iter(1..=12), more));
+    click(cx, "comment-row-more-1");
+    click(cx, "comment-search");
     // By its number: the last message.
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("#1");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_in_view(&review, cx, 1, 12);
-    // A resolved one, found by its answer: the button is on that one's row, and stays there.
+    // A resolved one, found by its only answer: there is no more of it.
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("leftover");
     cx.run_until_parked();
-    let more = cx.debug_bounds("comment-row-more-4").unwrap();
-    click(cx, "comment-row-more-4");
-    assert_eq!(cx.debug_bounds("comment-row-more-4").unwrap(), more);
+    assert_eq!(messages_listed(cx, 4, 2), [1, 2]);
+    assert!(cx.debug_bounds("comment-row-more-4").is_none());
 }
 
 #[gpui::test]

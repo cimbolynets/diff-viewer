@@ -1,20 +1,23 @@
 //! A tab that shows one whole file, as a version of the repository has it: the diff's view
 //! without a diff, so selecting, finding, wrapping and scrolling are the same.
 
-use crate::commits_view::{CommitsState, Selection};
+use crate::commits_view::{CommitsState, Panel, Selection};
+use crate::entrance::Arrival;
 use crate::review::{LoadState, Review, ReviewEvent, app_icon};
-use crate::glass::{self, Glass};
+use crate::glass;
 use crate::theme::*;
-use crate::ui::TipExt;
+use crate::ui::{CONTROL_H, TipExt, icon_button_if};
 use dv_core::{DiffDocument, Target, repo};
 use gpui::{
-    ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, div, prelude::FluentBuilder, px,
+    AnyElement, ClickEvent, Context, FontWeight, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder, px,
 };
 use serde::{Deserialize, Serialize};
 
 /// git looks this far for the NUL byte that makes a file binary.
 const BINARY_PROBE: usize = 8000;
+/// Lines coloured at most before a file is shown: more of them take too long to wait for.
+const MOST_HIGHLIGHTED: u32 = 5000;
 
 /// Which version of a repository: what git reads it by, and what to call it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -27,15 +30,37 @@ pub struct Version {
     pub base: bool,
 }
 
+impl Version {
+    /// What is on disk.
+    pub fn working_tree(base: bool) -> Version {
+        Version { rev: None, label: "working tree".to_owned(), base }
+    }
+
+    /// A branch, tag or commit, called `label`: a commit by the start of its hash.
+    pub fn of(rev: String, label: &str, base: bool) -> Version {
+        let hash = label.len() == 40 && label.bytes().all(|b| b.is_ascii_hexdigit());
+        Version { rev: Some(rev), label: if hash { &label[..7] } else { label }.to_owned(), base }
+    }
+}
+
 /// A file of a version.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FileRef {
-    /// Relative to the repository's top level.
+    /// Relative to the repository's top level. Empty until a file is chosen.
     pub path: String,
     pub version: Version,
 }
 
 impl FileRef {
+    /// The files of `version`, none of them chosen yet.
+    pub fn none_of(version: Version) -> FileRef {
+        FileRef { path: String::new(), version }
+    }
+
+    pub fn is_chosen(&self) -> bool {
+        !self.path.is_empty()
+    }
+
     pub fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
@@ -46,17 +71,22 @@ impl FileRef {
     }
 }
 
+/// The gray glyph of a file's tab: of its kind, or a tree's while none is chosen.
+pub fn tab_glyph(path: &str) -> AnyElement {
+    match path {
+        "" => app_icon("folder-tree").size(px(14.)).flex_none().text_color(c(GLYPH)).into_any_element(),
+        path => crate::file_mark::glyph(path).into_any_element(),
+    }
+}
+
 impl Review {
     /// The version on the new (or, `base`, the old) side of what is shown.
     pub fn version(&self, base: bool) -> Option<Version> {
         if let Some(f) = &self.file {
             return Some(f.version.clone());
         }
-        let named = |rev: String, label: &str| {
-            let hash = label.len() == 40 && label.bytes().all(|b| b.is_ascii_hexdigit());
-            Version { rev: Some(rev), label: if hash { label[..7].to_owned() } else { label.to_owned() }, base }
-        };
-        let working_tree = || Version { rev: None, label: "working tree".to_owned(), base };
+        let named = |rev: String, label: &str| Version::of(rev, label, base);
+        let working_tree = || Version::working_tree(base);
         Some(match self.shown {
             Selection::Commit(i) => {
                 let CommitsState::Ready(c) = &self.commits else { return None };
@@ -91,7 +121,37 @@ impl Review {
         let (path, deleted) = (f.path().to_owned(), f.new_path.is_none());
         let line = line.or_else(|| self.current_line(file)).filter(|&n| n > 0);
         let Some(version) = self.version(deleted) else { return };
-        cx.emit(ReviewEvent::OpenFile { file: FileRef { path, version }, line });
+        cx.emit(ReviewEvent::OpenFile { file: FileRef { path, version }, line, keep: false });
+    }
+
+    /// ⇧⌘E: the files of what is shown, in a tab that has none of them open. Beside a file, where
+    /// it is among them.
+    pub fn browse_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file.is_some() {
+            self.explorer_left();
+            return self.show_panel_of_file(Panel::Files, window, cx);
+        }
+        if let Some(version) = self.version(false) {
+            self.browse(version, cx);
+        }
+    }
+
+    pub fn browse(&mut self, version: Version, cx: &mut Context<Self>) {
+        cx.emit(ReviewEvent::OpenFile { file: FileRef::none_of(version), line: None, keep: false });
+    }
+
+    /// Shows `file`, which is what this tab's one is in another revision: where the reader is, with
+    /// the tree beside it as it was.
+    pub fn turn_to(&mut self, file: FileRef, cx: &mut Context<Self>) {
+        if self.file.as_ref() == Some(&file) {
+            return;
+        }
+        self.dismiss_beside(cx);
+        self.point_away(cx);
+        self.turn_explorer(&file, cx);
+        (self.file, self.new_side) = (Some(file), None);
+        self.load_file(None, cx);
+        cx.notify();
     }
 
     /// Reads the tab's file (again): one that changed replaces it where the reader is.
@@ -99,8 +159,16 @@ impl Review {
         let Some(file) = self.file.clone() else { return };
         self.generation += 1;
         self.reading_file = true;
+        // Its own files are listed as soon as it is known which: a branch can have moved on.
+        let listed = commit.is_some() || file.version.rev.is_none();
+        if listed {
+            self.list_version(commit.clone(), cx);
+        }
         let generation = self.generation;
         let repo = self.repo.clone();
+        // The lines that will be in view, for them to be coloured when they are shown.
+        let there = self.pending_target.as_ref().and_then(|t| t.1).or_else(|| self.current_line(0)).unwrap_or(0);
+        let seen = there + crate::review::FIRST_SCREEN_LINES;
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -109,14 +177,18 @@ impl Review {
                         Some(r) => Some(repo::resolve(&repo, r).ok().flatten().ok_or_else(|| format!("No revision {r}"))?),
                         None => None,
                     };
-                    let bytes = repo.read_file(rev.as_deref(), &file.path).map_err(|e| e.to_string())?;
-                    let bytes = bytes.ok_or_else(|| format!("Not in {}", file.version.label))?;
+                    if !file.is_chosen() {
+                        return Ok((None, rev));
+                    }
+                    let Some(bytes) = repo.read_file(rev.as_deref(), &file.path).map_err(|e| e.to_string())? else {
+                        return Ok((None, rev));
+                    };
                     if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
                         return Err("Binary file".to_owned());
                     }
                     let mut doc = DiffDocument::of_file(&file.path, &String::from_utf8_lossy(&bytes));
-                    doc.highlight_head(crate::review::FIRST_SCREEN_LINES);
-                    Ok((doc, rev))
+                    doc.highlight_head(if seen <= MOST_HIGHLIGHTED { seen } else { crate::review::FIRST_SCREEN_LINES });
+                    Ok((Some(doc), rev))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -126,14 +198,38 @@ impl Review {
                 this.reading_file = false;
                 match loaded {
                     Ok((doc, rev)) => {
-                        this.new_side = Some(rev);
-                        this.finder.refreshed();
-                        if this.doc.as_ref().is_none_or(|d| !d.same_patch(&doc)) {
-                            this.replace_doc(doc, &Default::default());
+                        if !listed {
+                            this.list_version(rev.clone(), cx);
+                        }
+                        if this.new_side.replace(rev).is_some() {
+                            this.finder.refreshed();
+                        }
+                        match doc {
+                            Some(doc) if this.doc.as_ref().is_none_or(|d| !d.same_patch(&doc)) => {
+                                // Only a tab's first file fades in, not one of another revision.
+                                let shown = matches!(this.state, LoadState::Ready);
+                                this.replace_doc(doc, &Default::default());
+                                if shown {
+                                    this.doc_came = Arrival::default();
+                                }
+                            }
+                            Some(_) => {}
+                            // None is chosen, or there is no such file.
+                            None => {
+                                if matches!(this.state, LoadState::Loading) {
+                                    this.doc_came = Arrival::now();
+                                }
+                                this.state = LoadState::Ready;
+                                this.doc = None;
+                                this.nav.landed = None;
+                            }
                         }
                         this.apply_pending_target(cx);
                     }
                     Err(e) => {
+                        if !listed {
+                            this.list_version(this.file.as_ref().and_then(|f| f.version.rev.clone()), cx);
+                        }
                         this.state = LoadState::Failed(e.into());
                         this.doc = None;
                         this.nav.landed = None;
@@ -147,10 +243,22 @@ impl Review {
         .detach();
     }
 
+    /// Lists the files of `commit` beside the file.
+    fn list_version(&self, commit: Option<String>, cx: &mut Context<Self>) {
+        if let Some(e) = &self.explorer {
+            e.files.update(cx, |e, cx| e.list(commit, cx));
+        }
+    }
+
     /// The bar over the file, where a comparison has its own: the path, and which version this is.
     pub fn render_file_bar(&self, file: &FileRef, cx: &mut Context<Self>) -> impl IntoElement {
+        // Its revision is said over the files beside it.
+        let explorer = crate::ui::panels(cx).side_open && self.list_beside(cx).is_none();
+        let revision = if explorer { Vec::new() } else { self.render_revision(file, false, cx) };
+        let editable = self.editor_path(0).is_some();
         let dir = file.dir();
         let dir: SharedString = if dir.is_empty() { "".into() } else { format!("{dir}/").into() };
+        let name = if file.is_chosen() { file.name().to_owned().into() } else { self.project.clone() };
         div()
             .h(px(COMPARE_BAR_H))
             .flex_none()
@@ -161,56 +269,32 @@ impl Review {
             .whitespace_nowrap()
             .child(glass::capsule(
                 div()
-                    .h(px(30.))
+                    .h(px(CONTROL_H))
                     .min_w_0()
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .child(crate::file_mark::glyph(&file.path))
+                    .child(tab_glyph(&file.path))
                     .child(
                         div()
                             .ml(px(6.))
                             .min_w_0()
                             .flex()
-                            .text_size(tx(13.))
+                            .text_size(tx(TEXT))
                             .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_DIM)).child(dir))
-                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c(FG)).child(file.name().to_owned())),
+                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c(FG)).child(name)),
                     ),
             ))
             .child(div().flex_1())
+            .children(revision)
             .child(
-                glass::capsule(div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(7.))
-                    .h(px(30.))
-                    .px(px(10.))
-                    .glass_button()
-                    .child(div().text_size(tx(10.)).font_weight(FontWeight::SEMIBOLD).text_color(c(FG_MUTED)).child(if file.version.base { "BASE" } else { "TARGET" }))
-                    .child(div().font_family(MONO_FONT).text_size(tx(12.)).child(file.version.label.clone()))),
+                glass::capsule(icon_button_if("file-editor", app_icon("square-arrow-out-up-right"), editable)
+                    .ml(px(6.))
+                    .tip_keys("Open in editor", Some("⌘E"))
+                    .when(editable, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let line = this.current_line(0);
+                        this.open_in_editor(0, line, cx)
+                    })))),
             )
-            .when(self.editor_path(0).is_some(), |d| {
-                d.child(
-                    glass::capsule(div()
-                        .id("file-editor")
-                        .ml(px(6.))
-                        .size(px(28.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .text_color(c(FG_MUTED))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca(HOVER_STRONG)))
-                        .child(app_icon("square-arrow-out-up-right").size(px(15.)))
-                        .tip_keys("Open in editor", Some("⌘E"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            let line = this.current_line(0);
-                            this.open_in_editor(0, line, cx)
-                        }))),
-                )
-            })
     }
 }

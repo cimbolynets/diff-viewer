@@ -2,22 +2,22 @@
 //! recent comparison. ↵ opens in this tab, ⌘↵ in a new one.
 
 use crate::actions::*;
-use crate::assets::icon;
 use crate::diff_pane::eid;
 use crate::palette::{fuzzy_from, highlighted};
 use crate::persist::Recent;
-use crate::review::{app_icon, kbd};
-use crate::glass::{self, Glass};
+use crate::review::app_icon;
+use crate::glass;
+use crate::popup;
 use crate::theme::*;
 use crate::vlist::Layout;
 use crate::workspace::{Feature, display_path};
+use crate::ui::uncommitted;
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::Icon;
+use gpui_component::input::{InputEvent, InputState};
 
 pub enum SwitchEntry {
     Feature { project: SharedString, current: bool, feature: Feature },
@@ -32,13 +32,12 @@ pub enum SwitcherEvent {
 
 /// A visible row: an entry (with the matched character positions) or a section title.
 enum Item {
-    Title(&'static str),
+    Title(&'static str, usize),
     Entry(usize, Vec<usize>),
 }
 
-const ROW_H: f32 = 46.;
-const RECENT_H: f32 = 34.;
-const TITLE_H: f32 = 28.;
+/// Of its list, at most.
+const HEIGHT: f32 = 450.;
 
 pub struct Switcher {
     pub input: Entity<InputState>,
@@ -106,29 +105,20 @@ impl Switcher {
             features.sort_by(|a, b| b.0.total_cmp(&a.0));
         }
         self.items.clear();
-        self.items.push(Item::Title("BRANCHES AND WORKTREES"));
+        if !features.is_empty() {
+            self.items.push(Item::Title("Branches and worktrees", features.len()));
+        }
         self.items.extend(features.into_iter().map(|(_, i, hits)| Item::Entry(i, hits)));
         if q.is_empty() {
             let recents: Vec<usize> =
                 self.entries.iter().enumerate().filter(|(_, e)| matches!(e, SwitchEntry::Recent { .. })).map(|(i, _)| i).collect();
             if !recents.is_empty() {
-                self.items.push(Item::Title("RECENT COMPARISONS"));
+                self.items.push(Item::Title("Recent", recents.len()));
                 self.items.extend(recents.into_iter().map(|i| Item::Entry(i, Vec::new())));
             }
         }
         self.selected = self.items.iter().position(|i| matches!(i, Item::Entry(..))).unwrap_or(0);
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
-    }
-
-    fn height(&self, item: &Item) -> f32 {
-        match item {
-            Item::Title(_) => ux(TITLE_H),
-            Item::Entry(i, _) => match &self.entries[*i] {
-                SwitchEntry::Feature { feature, .. } if feature.worktree.is_some() => ux(ROW_H),
-                SwitchEntry::Feature { .. } => ux(RECENT_H),
-                SwitchEntry::Recent { .. } => ux(RECENT_H),
-            },
-        }
     }
 
     fn confirm(&mut self, secondary: bool, cx: &mut Context<Self>) {
@@ -155,231 +145,88 @@ impl Switcher {
         }
     }
 
-    fn move_selection(&mut self, delta: isize, layout: &Layout, cx: &mut Context<Self>) {
-        let entries: Vec<usize> =
-            self.items.iter().enumerate().filter(|(_, i)| matches!(i, Item::Entry(..))).map(|(ix, _)| ix).collect();
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let entries: Vec<usize> = (0..self.items.len()).filter(|&ix| matches!(self.items[ix], Item::Entry(..))).collect();
         let Some(pos) = entries.iter().position(|&ix| ix == self.selected) else { return };
-        let next = (pos as isize + delta).clamp(0, entries.len() as isize - 1) as usize;
-        self.selected = entries[next];
-        // Keep the selection in view.
-        let top = layout.top(self.selected);
-        let bottom = top + layout.height(self.selected);
-        let y = f32::from(-self.scroll.offset().y);
-        let h = f32::from(self.scroll.bounds().size.height);
-        if top < y {
-            self.scroll.set_offset(gpui::point(px(0.), px(-top)));
-        } else if h > 0. && bottom > y + h {
-            self.scroll.set_offset(gpui::point(px(0.), px(h - bottom)));
-        }
+        self.selected = entries[(pos as isize + delta).rem_euclid(entries.len() as isize) as usize];
+        // The title over the first one of its kind comes into view with it.
+        let first = self.selected.checked_sub(1).filter(|&i| matches!(self.items[i], Item::Title(..))).unwrap_or(self.selected);
+        popup::reveal(&self.scroll, &self.layout(), first, self.selected);
         cx.notify();
     }
 
     fn layout(&self) -> Layout {
-        Layout::new(self.items.iter().map(|i| self.height(i)))
+        Layout::new(self.items.iter().map(|i| if matches!(i, Item::Title(..)) { ux(popup::LABEL_H) } else { ux(popup::ROW_H) }))
     }
 
     fn render_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let entry = match &self.items[ix] {
-            Item::Title(t) => {
-                return div()
-                    .h_full()
-                    .px(px(10.))
-                    .pt(px(10.))
-                    .text_size(tx(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(FG_DIM))
-                    .child(*t)
-                    .into_any_element();
-            }
+        let (i, hits) = match &self.items[ix] {
+            &Item::Title(text, n) => return popup::label(text, n).into_any_element(),
             Item::Entry(i, hits) => (*i, hits),
         };
-        let (i, hits) = entry;
-        let on = ix == self.selected;
-        let row = div()
-            .id(eid("switch", ix))
-            .h_full()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .px(px(10.))
-            .glass_row(on)
-            .cursor_pointer()
-            .when(!on, |d| d.hover(|s| s.bg(ca(HOVER_FAINT))))
+        let row = popup::row(eid("switch", ix), ix == self.selected)
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.pick(ix, ev.modifiers().platform, cx)));
+        // What is said of it takes the room that is left.
+        let beside = |text: String| {
+            div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(text)
+        };
         match &self.entries[i] {
             SwitchEntry::Feature { project, current, feature, .. } => {
-                let label = feature.label();
-                let sub = feature.worktree.as_ref().map(|p| {
-                    let mut s = display_path(p);
-                    if feature.main_worktree {
-                        s.push_str(" (main worktree)");
-                    }
-                    s
-                });
                 let ab = feature.ahead_behind();
-                row.child(if feature.worktree.is_some() {
-                    app_icon("folder-git-2").size(px(16.)).text_color(c(WORKTREE_ICON))
+                row.child(popup::mark().child(if feature.worktree.is_some() {
+                    app_icon("folder-git-2").size(px(15.)).text_color(c(WORKTREE_ICON))
                 } else {
-                    Icon::empty().path(icon("git-branch")).size(px(16.)).text_color(c(BRANCH_ICON))
-                })
+                    app_icon("git-branch").size(px(15.)).text_color(c(BRANCH_ICON))
+                }))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
                         .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .flex()
-                                .text_size(tx(13.))
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .child(div().flex_none().text_color(c(FG_FAINT)).child(format!("{project} › ")))
-                                .child(highlighted(&label, hits, c(FG), c(ICON_ACTIVE), true)),
-                        )
-                        .when_some(sub, |d, s| {
-                            d.child(
-                                div()
-                                    .text_size(tx(11.5))
-                                    .text_color(c(FG_FAINT))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(s),
-                            )
-                        }),
+                        .flex_none()
+                        .child(div().text_color(c(FG_DIM)).child(format!("{project} › ")))
+                        .child(highlighted(&feature.label(), hits, c(FG), c(FUZZY_HIT), true)),
                 )
-                .when(feature.dirty > 0, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(4.))
-                            .text_size(tx(11.5))
-                            .text_color(c(FG_HIT_COUNT))
-                            .child(div().size(px(6.)).rounded(px(3.)).bg(c(WIP)))
-                            .child(feature.dirty.to_string()),
-                    )
-                })
-                .when(!ab.is_empty(), |d| d.child(div().flex_none().font_family(MONO_FONT).text_size(tx(11.)).text_color(c(FG_FAINT)).child(ab)))
-                .when(*current, |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .px(px(5.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(ca(ACTIVE_BORDER))
-                            .text_size(tx(10.5))
-                            .text_color(c(FG_ACTIVE))
-                            .child("current tab"),
-                    )
-                })
+                .child(beside(feature.worktree.as_ref().map(|p| display_path(p)).unwrap_or_default()))
+                .when(feature.dirty > 0, |d| d.child(uncommitted(feature.dirty)))
+                .when(!ab.is_empty(), |d| d.child(popup::aside(ab).font_family(MONO_FONT).text_size(tx(SMALL))))
+                .when(*current, |d| d.child(popup::aside("current")))
                 .into_any_element()
             }
             SwitchEntry::Recent { color, recent, .. } => row
-                .text_size(tx(12.5))
-                .child(div().size(px(8.)).mx(px(4.)).flex_none().rounded(px(4.)).bg(c(repo_display(*color))))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(recent.label.clone()))
-                .child(
-                    div()
-                        .flex_none()
-                        .px(px(6.))
-                        .rounded(px(4.))
-                        .bg(c(MUTED_BG))
-                        .text_size(tx(11.5))
-                        .text_color(c(FG_RANGE))
-                        .child(recent.preset.label()),
-                )
-                .child(div().w(px(76.)).flex_none().text_right().text_size(tx(11.5)).text_color(c(FG_FAINT)).child(ago_secs(recent.at)))
+                .child(popup::mark().child(div().size(px(8.)).rounded_full().bg(c(repo_display(*color)))))
+                .child(div().flex_none().child(recent.label.clone()))
+                .child(beside(compared(recent)))
+                .child(popup::aside(dv_core::when::short(recent.at as i64)))
                 .into_any_element(),
         }
     }
 }
 
-fn ago_secs(at: u64) -> String {
-    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at);
-    crate::compare_bar::ago(t)
+/// What a recent comparison is of: its refs as git has them, if they were picked.
+fn compared(recent: &Recent) -> String {
+    match &recent.explicit {
+        Some(e) => format!("{}{}{}", e.base, if e.merge_base { "..." } else { ".." }, e.target.as_deref().unwrap_or("working tree")),
+        None => recent.preset.label().to_owned(),
+    }
 }
 
 impl Render for Switcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::smooth::apply(&mut self.wheel_input, &self.scroll, window);
         let layout = self.layout();
-        let y = crate::vlist::scroll_top(f32::from(self.scroll.offset().y), layout.total(), f32::from(self.scroll.bounds().size.height));
-        let h = f32::from(self.scroll.bounds().size.height).max(470.);
-        let rows: Vec<AnyElement> = layout
-            .visible(y, h, 4)
-            .map(|ix| {
-                div().absolute().top(px(layout.top(ix))).left_0().right_0().h(px(layout.height(ix))).child(self.render_item(ix, cx)).into_any_element()
-            })
-            .collect();
-        let empty = !self.items.iter().any(|i| matches!(i, Item::Entry(i, _) if matches!(self.entries[*i], SwitchEntry::Feature { .. })));
-        let list_h = layout.total().min(470.) + if empty { 40. } else { 0. };
-        let hint = |k: &'static str, label: &'static str| div().flex().items_center().gap(px(5.)).child(kbd(k)).child(label);
-        let up_layout = layout.clone();
-        let down_layout = layout.clone();
-        let panel = glass::popover(div()
-            .id("switcher")
-            .occlude()
-            .mt(px(104.))
-            .w(px(680.))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .key_context(PALETTE)
-            .on_action(cx.listener(move |this, _: &PaletteUp, _, cx| this.move_selection(-1, &up_layout, cx)))
-            .on_action(cx.listener(move |this, _: &PaletteDown, _, cx| this.move_selection(1, &down_layout, cx)))
+        let empty = self.items.is_empty();
+        let height = if empty { ux(popup::ROW_H) } else { layout.total().min(HEIGHT) };
+        let rows = popup::rows("switcher-list", (&layout, height), &self.scroll, |v: &mut Self| Some(&mut v.wheel_input), cx, |ix, cx| self.render_item(ix, cx));
+        let keys: &[_] = if self.new_tab { &[("↵", "New tab")] } else { &[("↵", "Open"), ("⌘↵", "New tab")] };
+        let panel = glass::popover(popup::frame("switcher", popup::WIDTH)
+            .mt(px(TITLE_BAR_H + popup::TOP))
+            .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_selection(-1, cx)))
+            .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_selection(1, cx)))
             .on_action(cx.listener(|this, _: &PaletteConfirm, _, cx| this.confirm(false, cx)))
             .on_action(cx.listener(|this, _: &PaletteConfirmNewTab, _, cx| this.confirm(true, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
-            .child(
-                div()
-                    .h(px(50.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(16.))
-                    .border_b_1()
-                    .border_color(ca(HAIRLINE))
-                    .child(div().flex_1().child(Input::new(&self.input).appearance(false).text_size(tx(16.))))
-                    .child(kbd("esc")),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(
-                        div()
-                            .id("switcher-list")
-                            .h(px(list_h))
-                            .px(px(6.))
-                            .py(px(6.))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .child(crate::smooth::content(div(), cx, |v| Some(&mut v.wheel_input)).relative().w_full().h(px(layout.total())).children(rows))
-                            .when(empty, |d| {
-                                d.child(div().p(px(10.)).text_size(tx(12.5)).text_color(c(FG_FAINT)).child("No branch or worktree matches."))
-                            })
-                    )
-                    .child(crate::ui::scrollbar("switcher-scrollbar", &self.scroll)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(16.))
-                    .px(px(16.))
-                    .py(px(8.))
-                    .border_t_1()
-                    .border_color(ca(HAIRLINE))
-                    .text_size(tx(11.5))
-                    .text_color(c(FG_FAINT))
-                    .child(hint("↵", if self.new_tab { "Open in a new tab" } else { "Open in this tab" }))
-                    .when(!self.new_tab, |d| d.child(hint("⌘↵", "Open in a new tab"))),
-            ));
+            .child(popup::search(&self.input, false, None))
+            .child(rows.when(empty, |d| d.child(popup::note("No branch or worktree matches").absolute().top_0().left_0())))
+            .child(popup::foot(keys)));
         div()
             .absolute()
             .inset_0()
@@ -391,7 +238,6 @@ impl Render for Switcher {
                     .id("switcher-backdrop")
                     .absolute()
                     .inset_0()
-                    .bg(ca(SCRIM))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss(cx))),
             )
             .child(panel)

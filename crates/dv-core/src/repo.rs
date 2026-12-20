@@ -456,16 +456,21 @@ pub struct RefEntry {
     pub kind: RefKind,
     /// Commit (or annotated tag) time, Unix seconds.
     pub time: i64,
+    /// The commit it is at.
+    pub commit: String,
 }
 
 /// Local and remote branches and tags, newest first (remotes' `HEAD` left out).
 pub fn list_refs(repo: &Repo) -> Result<Vec<RefEntry>, GitError> {
-    let out = repo.run(&["for-each-ref", "--format=%(refname)%00%(refname:short)%00%(creatordate:unix)", "refs/heads", "refs/remotes", "refs/tags"])?;
+    let format = "--format=%(refname)%00%(refname:short)%00%(creatordate:unix)%00%(objectname)%00%(*objectname)";
+    let out = repo.run(&["for-each-ref", format, "refs/heads", "refs/remotes", "refs/tags"])?;
     let mut refs: Vec<RefEntry> = lossy(&out)
         .lines()
         .filter_map(|l| {
-            let (full, rest) = l.split_once('\0')?;
-            let (short, time) = rest.split_once('\0')?;
+            let fields: Vec<&str> = l.split('\0').collect();
+            // An annotated tag is an object of its own, of a commit.
+            let &[full, short, time, object, tagged] = &fields[..] else { return None };
+            let commit = if tagged.is_empty() { object } else { tagged };
             let (kind, name) = if let Some(n) = full.strip_prefix("refs/heads/") {
                 (RefKind::Local, n)
             } else if let Some(n) = full.strip_prefix("refs/remotes/") {
@@ -476,7 +481,7 @@ pub fn list_refs(repo: &Repo) -> Result<Vec<RefEntry>, GitError> {
             if kind == RefKind::Remote && (name.ends_with("/HEAD") || !name.contains('/')) {
                 return None;
             }
-            Some(RefEntry { name: short.to_owned(), kind, time: time.trim().parse().unwrap_or(0) })
+            Some(RefEntry { name: short.to_owned(), kind, time: time.trim().parse().unwrap_or(0), commit: commit.to_owned() })
         })
         .collect();
     refs.sort_by(|a, b| b.time.cmp(&a.time).then(a.kind.cmp(&b.kind)).then_with(|| a.name.cmp(&b.name)));

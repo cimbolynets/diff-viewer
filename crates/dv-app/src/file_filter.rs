@@ -3,19 +3,20 @@
 //! navigation and the commits' file lists. The menu under the funnel chooses them.
 
 use crate::file_mark::Kind;
-use crate::glass::{self, Glass};
+use crate::glass;
+use crate::popup;
 use crate::review::{Review, app_icon};
 use crate::theme::*;
-use crate::ui::TipExt;
+use crate::ui::{PANEL_TEXT, TipExt, icon_button, inner_button, list_line};
 use dv_core::DiffDocument;
 use dv_core::filter::PathFilter;
 use dv_core::model::FileDiff;
 use dv_core::tree::FileTree;
 use gpui::{
     Anchor, AnyElement, ClickEvent, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, anchored, canvas, div, point, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, anchored, div, point, prelude::FluentBuilder, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Icon, IconName};
 use std::collections::HashSet;
 
@@ -43,6 +44,66 @@ impl FileFilter {
     fn hides_kind_of(&self, path: &str) -> bool {
         !self.hidden.is_empty() && self.hidden.contains(&Kind::to_filter(path))
     }
+}
+
+/// Between the parts of the line over the tree.
+const TOTALS_GAP: f32 = 8.;
+const COUNTS_SIZE: f32 = SMALL;
+
+/// What the line over the tree is about.
+struct Totals {
+    shown: usize,
+    all: usize,
+    adds: u64,
+    dels: u64,
+}
+
+/// How it is said in the room there is.
+#[derive(Debug, PartialEq)]
+struct Said {
+    /// After the number of files shown.
+    files: Option<String>,
+    /// Lines in thousands.
+    short: bool,
+    cut: bool,
+}
+
+impl Totals {
+    /// As much as fits in `room`; `width` of a text, in the code's font or not, at a size.
+    fn in_room(&self, room: f32, width: impl Fn(&str, bool, f32) -> f32) -> Said {
+        let noun = if self.all == 1 { "file" } else { "files" };
+        let (whole, less) = match self.shown == self.all {
+            true => (noun.to_owned(), noun.to_owned()),
+            false => (format!("of {} {noun}", thousands(self.all as u64)), format!("of {}", thousands(self.all as u64))),
+        };
+        let number = width(&thousands(self.shown as u64), false, SECONDARY);
+        let lines = |fmt: fn(u64) -> String| {
+            let parts: Vec<f32> = [("+", self.adds), ("−", self.dels)].iter().filter(|p| p.1 > 0).map(|(sign, n)| width(&format!("{sign}{}", fmt(*n)), true, COUNTS_SIZE)).collect();
+            parts.iter().sum::<f32>() + 6. * parts.len().saturating_sub(1) as f32
+        };
+        let ways = [(Some(whole), false), (Some(less.clone()), false), (Some(less), true), (None, true)];
+        let fits = |(files, short): &(Option<String>, bool)| {
+            let files = files.as_ref().map_or(0., |f| 4. + width(f, false, SECONDARY));
+            number + files + TOTALS_GAP + lines(if *short { in_thousands } else { thousands }) <= room
+        };
+        let way = ways.iter().position(fits).unwrap_or(ways.len() - 1);
+        let (files, short) = ways.into_iter().nth(way).expect("one of them");
+        Said { files, short, cut: way > 0 }
+    }
+}
+
+fn thousands(n: u64) -> String {
+    dv_core::doc::fmt_thousands(n)
+}
+
+/// `55.8k` for 55,789.
+pub fn in_thousands(n: u64) -> String {
+    let (n, unit) = match n {
+        0..1_000 => return n.to_string(),
+        1_000..999_950 => (n as f64 / 1e3, "k"),
+        _ => (n as f64 / 1e6, "M"),
+    };
+    format!("{}{unit}", format!("{n:.1}").trim_end_matches(".0"))
 }
 
 /// Which of `doc`'s files `filter` shows; applies it to `doc`.
@@ -206,8 +267,23 @@ impl Review {
 
     // ---- drawing ------------------------------------------------------------------------
 
-    /// How many files are shown, with the funnel: lit when that isn't all of them.
-    pub(crate) fn render_totals(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The funnel: lit when not all the files are shown.
+    pub(crate) fn render_funnel(&self, cx: &Context<Self>) -> AnyElement {
+        let some_hidden = self.doc.as_ref().is_some_and(|d| d.order.len() != d.diff.files.len());
+        let on = some_hidden || !self.filter.text.is_empty();
+        icon_button("filter-files", app_icon("funnel"))
+            .debug_selector(|| "filter-files".into())
+            .relative()
+            .when(self.filter_open, |d| d.bg(ca(HOVER_STRONG)))
+            .when(on, |d| d.bg(ca(ACTIVE_SCOPE)).text_color(c(ICON_ACTIVE)))
+            .child(crate::ui::measured(&self.filter_button, cx.entity_id()))
+            .when(!self.filter_open, |d| d.tip("Filter files"))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_filter(window, cx)))
+            .into_any_element()
+    }
+
+    /// How many files are shown, and of how many.
+    pub(crate) fn render_totals(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let doc = self.doc.as_ref()?;
         let (shown, all) = (doc.order.len(), doc.diff.files.len());
         let (adds, dels) = if shown == all {
@@ -215,108 +291,52 @@ impl Review {
         } else {
             doc.order.iter().map(|&f| &doc.diff.files[f as usize]).fold((0, 0), |(a, d), f| (a + f.additions as u64, d + f.deletions as u64))
         };
-        let n = |v: usize| dv_core::doc::fmt_thousands(v as u64);
-        let on = shown != all || !self.filter.text.is_empty();
-        let (button, review) = (self.filter_button.clone(), cx.entity_id());
-        let funnel = div()
-            .id("filter-files")
-            .debug_selector(|| "filter-files".into())
-            .relative()
-            .size(px(24.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(ca(if on {
-                ACTIVE_SCOPE
-            } else if self.filter_open {
-                HOVER_STRONG
-            } else {
-                CLEAR
-            }))
-            .text_color(c(if on { ICON_ACTIVE } else { FG_DIM }))
-            .cursor_pointer()
-            .hover(|s| s.bg(ca(HOVER_STRONG)))
-            .child(app_icon("funnel").size(px(14.)))
-            .child(
-                canvas(
-                    move |b, _, cx| {
-                        // The menu, drawn before this, belongs there.
-                        if button.replace(Some(b)) != Some(b) {
-                            cx.defer(move |cx| cx.notify(review));
-                        }
-                    },
-                    |_, _, _, _| (),
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .when(!self.filter_open, |d| d.tip("Filter files"))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_filter(window, cx)));
-        let row = div()
-            .h(px(ux(28.)))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .pl(px(16.))
-            .pr(px(10.))
-            .mb(px(6.))
-            .text_size(tx(12.))
-            .text_color(c(FG_FAINT))
-            .whitespace_nowrap()
+        let room = crate::ui::panels(cx).side_w - crate::glass::GAP - 2. - 2. * PANEL_TEXT;
+        let said = Totals { shown, all, adds, dels }.in_room(room, |text, mono, size| {
+            let font = if mono { gpui::font(MONO_FONT) } else { gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(UI_FONT) } };
+            f32::from(crate::ui::text_width(text.to_owned(), font, tx(size), window))
+        });
+        let row = list_line()
             .child(
                 div()
+                    .id("totals")
+                    .debug_selector(|| "totals".into())
+                    .h_full()
                     .flex()
-                    .gap(px(4.))
-                    .child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(n(shown)))
-                    .when(shown != all, |d| d.child(format!("of {}", n(all))))
-                    .child(if all == 1 { "file" } else { "files" }),
-            )
-            .child(crate::diff_pane::counts(adds, dels, 11.5))
-            .child(div().flex_1())
-            .child(funnel);
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap(px(TOTALS_GAP))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap(px(4.))
+                            .child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(thousands(shown as u64)))
+                            .children(said.files),
+                    )
+                    .child(crate::diff_pane::counts_as(adds, dels, if said.short { in_thousands } else { thousands }).debug_selector(|| "totals-said".into()))
+                    // What was left out.
+                    .when(said.cut, |d| d.tip(format!("{} of {} files  +{}  −{}", thousands(shown as u64), thousands(all as u64), thousands(adds), thousands(dels)))),
+            );
         Some(row.into_any_element())
     }
 
     /// The menu under the funnel, over all else.
-    pub(crate) fn render_filter_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_filter_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let panels = crate::ui::panels(cx);
         if !self.filter_open || !panels.side_open || self.panel == crate::commits_view::Panel::Comments {
             return None;
         }
         let (doc, button) = (self.doc.as_ref()?, self.filter_button.get()?);
-        let focused = self.filter_input.read(cx).focus_handle(cx).is_focused(window);
-        let field = div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .h(px(30.))
-            .mb(px(6.))
-            .pl(px(10.))
-            .pr(px(4.))
-            .glass_field(focused)
-            .child(div().flex_1().min_w_0().child(Input::new(&self.filter_input).appearance(false).font_family(MONO_FONT).text_size(tx(12.))))
-            .when(!self.filter.text.is_empty(), |d| {
-                d.child(
-                    div()
-                        .id("clear-filter")
-                        .debug_selector(|| "clear-filter".into())
-                        .size(px(22.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .text_color(c(FG_DIM))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca(HOVER_STRONG)))
-                        .child(Icon::new(IconName::Close).size(px(12.)))
-                        .tip("Clear")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear_filter_text(window, cx))),
-                )
-            });
+        let clear = (!self.filter.text.is_empty()).then(|| {
+            inner_button("clear-filter", Icon::new(IconName::Close))
+                .debug_selector(|| "clear-filter".into())
+                .tip("Clear")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear_filter_text(window, cx)))
+                .into_any_element()
+        });
         // The kinds in this diff, and those hidden: they can be brought back from any.
         let mut files = [0usize; Kind::ALL.len()];
         for f in &doc.diff.files {
@@ -324,17 +344,9 @@ impl Review {
         }
         let rows = Kind::ALL.into_iter().zip(files).filter(|&(kind, n)| n > 0 || self.filter.hidden.contains(&kind)).map(|(kind, n)| {
             let on = !self.filter.hidden.contains(&kind);
-            div()
-                .id(kind.label())
+            popup::row(kind.label(), false)
                 .debug_selector(move || format!("kind-{}", kind.label()))
-                .h(px(ux(28.)))
-                .px(px(8.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .rounded(px(9.))
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(HOVER)))
+                .h(px(ux(popup::ROW_H)))
                 .child(
                     div()
                         .size(px(14.))
@@ -347,9 +359,8 @@ impl Review {
                         .border_color(c(if on { ACCENT } else { CHECK_BORDER }))
                         .when(on, |d| d.bg(c(ACCENT)).child(Icon::new(IconName::Check).size(px(11.)).text_color(c(ON_ACCENT)))),
                 )
-                .child(kind.glyph())
                 .child(div().flex_1().min_w_0().text_color(c(if on { FG } else { FG_MUTED })).child(kind.label()))
-                .child(div().flex_none().text_size(tx(11.5)).text_color(c(FG_DIM)).child(dv_core::doc::fmt_thousands(n as u64)))
+                .child(popup::aside(dv_core::doc::fmt_thousands(n as u64)))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     crate::settings::update(cx, |s| {
                         s.hidden_files.retain(|&k| k != kind);
@@ -361,20 +372,11 @@ impl Review {
         });
         let width = ux(250.).min(panels.side_w - glass::GAP - 20.);
         let menu = glass::popover(
-            div()
-                .id("filter-menu")
-                .debug_selector(|| "filter-menu".into())
-                .occlude()
-                .key_context(crate::actions::PALETTE)
+            popup::frame("filter-menu", width)
                 .on_action(cx.listener(|this, _: &crate::actions::Dismiss, window, cx| this.close_filter(window, cx)))
                 .on_action(cx.listener(|this, _: &crate::actions::PaletteConfirm, window, cx| this.close_filter(window, cx)))
-                .w(px(width))
-                .flex()
-                .flex_col()
-                .p(px(8.))
-                .text_size(tx(12.5))
-                .child(field)
-                .children(rows),
+                .child(popup::search(&self.filter_input, true, clear))
+                .child(div().flex().flex_col().p(px(6.)).children(rows)),
         );
         Some(
             div()
@@ -400,4 +402,27 @@ pub fn focus_whole(input: &Entity<InputState>, window: &mut Window, cx: &mut Con
         s.focus(window, cx);
         s.select_all(window, cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_totals_say_what_there_is_room_for() {
+        let width = |t: &str, _: bool, _: f32| t.chars().count() as f32;
+        let t = Totals { shown: 1024, all: 1361, adds: 55_789, dels: 1_828 };
+        let said = |room: f32| {
+            let s = t.in_room(room, width);
+            (s.files, s.short, s.cut)
+        };
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(said(100.), (some("of 1,361 files"), false, false));
+        assert_eq!(said(49.), (some("of 1,361"), false, true));
+        assert_eq!(said(43.), (some("of 1,361"), true, true));
+        assert_eq!(said(31.), (None, true, true));
+        let one = Totals { shown: 1, all: 1, adds: 3, dels: 0 };
+        assert_eq!(one.in_room(100., width), Said { files: some("file"), short: false, cut: false });
+        assert_eq!([0, 999, 1_000, 1_828, 55_789, 999_949, 999_950, 2_000_000].map(in_thousands), ["0", "999", "1k", "1.8k", "55.8k", "999.9k", "1M", "2M"]);
+    }
 }

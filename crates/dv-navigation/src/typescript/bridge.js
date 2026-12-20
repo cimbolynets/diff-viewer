@@ -22,8 +22,8 @@ let paths = new Set(), folders = new Map();
 let projects = new Map(), projectOf = new Map();
 /** The repository's packages by name. */
 let packages;
-/** What the program is made of. */
-let roots = [], settings = {}, stale = false;
+/** Services whose files another one is about to take over. */
+let retired = [];
 
 const dir = path => path.slice(0, path.lastIndexOf("/")) || "/";
 const base = path => path.slice(path.lastIndexOf("/") + 1);
@@ -62,11 +62,10 @@ function dvTree(json) {
     return f;
   };
   for (const p of paths) folder(dir(p)).files.push(base(p));
+  for (const own of projects.values()) retire(own);
   projects = new Map();
   projectOf = new Map();
   packages = undefined;
-  roots = [];
-  stale = true;
   return "";
 }
 
@@ -134,9 +133,9 @@ function projectFor(path) {
 
 // ---- modules ---------------------------------------------------------------------------------
 
-function resolve(name, from, required) {
+function resolve(literal, from, source) {
   const { resolved, options, modules } = projectFor(from);
-  const mode = required ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext;
+  const name = literal.text, mode = ts.getModeForUsageLocation(source, literal, options);
   const key = [dir(from), name, mode].join("\0");
   if (!resolved.has(key)) {
     const found = ts.resolveModuleName(name, from, options, fs, modules, undefined, mode).resolvedModule;
@@ -235,34 +234,148 @@ function sourceOf(module) {
   }
 }
 
-const service = ts.createLanguageService({
-  ...fs,
-  useCaseSensitiveFileNames: () => true,
-  getCompilationSettings: () => settings,
-  getDefaultLibFileName: options => "/lib/" + ts.getDefaultLibFileName(options),
-  getScriptFileNames: () => roots,
-  getScriptVersion: p => libraries.has(p) ? "1" : read("stamp", p) ?? "",
-  getScriptSnapshot(p) {
-    const text = fs.readFile(p);
-    return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
-  },
-  hasInvalidatedResolutions: () => stale,
-  resolveModuleNameLiterals: (names, from) => names.map(name => ({
-    resolvedModule: resolve(name.text, from, ts.isExternalModuleReference(name.parent) || ts.isCallExpression(name.parent) && name.parent.expression.kind !== ts.SyntaxKind.ImportKeyword),
-  })),
-});
+// ---- programs --------------------------------------------------------------------------------
+
+// Putting a program together is what takes long, so it is kept while its files are the same. A
+// project has one for definitions and another for references: those need every file that may use a
+// name, and would undo the other's.
+
+/** Every request checks the disk once. While answering it, repeated language service calls see the
+    same program until more source files are added. */
+let projectVersion = 0;
+/** Programs put together so far. */
+let built = 0;
+/** The one that answers now. */
+let current;
+/** Projects with programs, the last one asked about at the end. */
+const recent = [];
+const MOST_PROJECTS = 3;
+
+const registry = ts.createDocumentRegistry(true, "/repo");
+const versionOf = p => libraries.has(p) ? "1" : read("stamp", p) ?? "";
+/** Texts handed to the compiler, so that one is not read again for every program. */
+const snapshots = new Map();
+const MOST_TEXT = 64 << 20;
+let textKept = 0;
+
+function snapshot(p) {
+  const version = versionOf(p), known = snapshots.get(p);
+  if (known?.version === version) return known.text;
+  const read = fs.readFile(p);
+  if (read === undefined) return;
+  const text = ts.ScriptSnapshot.fromString(read);
+  if (known) textKept -= known.text.getLength();
+  if (textKept + read.length > MOST_TEXT) {
+    snapshots.clear();
+    textKept = 0;
+  }
+  textKept += read.length;
+  snapshots.set(p, { version, text });
+  return text;
+}
+
+/** The declarations of `own` that nothing has to import. */
+function ambient(own) {
+  const roots = own.ambient.slice();
+  // A module can augment the global scope without being imported or named .d.ts.
+  if (own.file) {
+    for (const p of candidates(["global"], own)) {
+      if (own.files.has(p) && !roots.includes(p) && /\bdeclare\s+global\s*\{/.test(fs.readFile(p))) roots.push(p);
+    }
+  }
+  return roots;
+}
+
+/** Has `own` answer from here on: where names are defined, or all their `uses`. */
+function open(own, uses) {
+  own.programs ??= {};
+  current = own.programs[uses ? "uses" : "definitions"] ??= serve(own);
+  const at = recent.indexOf(own);
+  if (at >= 0) recent.splice(at, 1);
+  recent.push(own);
+  if (recent.length > MOST_PROJECTS) retire(recent[0]);
+}
+
+function serve(own) {
+  const made = { roots: ambient(own), program: undefined, answers: new Map() };
+  made.service = ts.createLanguageService({
+    getProjectVersion: () => String(projectVersion),
+    ...fs,
+    useCaseSensitiveFileNames: () => true,
+    getCompilationSettings: () => own.settings,
+    getDefaultLibFileName: options => "/lib/" + ts.getDefaultLibFileName(options),
+    getScriptFileNames: () => made.roots,
+    getScriptVersion: versionOf,
+    getScriptSnapshot: snapshot,
+    resolveModuleNameLiterals: (names, from, _redirect, _options, source) => names.map(name => ({ resolvedModule: resolve(name, from, source) })),
+  }, registry);
+  return made;
+}
+
+/** Forgets the programs of `own`. Their files go once the next program has taken those it needs. */
+function retire(own) {
+  retired.push(...Object.values(own.programs ?? {}));
+  own.programs = undefined;
+  const at = recent.indexOf(own);
+  if (at >= 0) recent.splice(at, 1);
+}
 
 /** The program, with `files` in it. */
 function program(files = []) {
-  let now = roots.length ? service.getProgram() : undefined;
+  const get = () => {
+    const now = current.service.getProgram();
+    if (now !== current.program) {
+      built++;
+      current.program = now;
+      current.answers.clear();
+      retired.splice(0).forEach(old => old.service.dispose());
+    }
+    return now;
+  };
+  let now = current.roots.length && (current.program || !files.length) ? get() : undefined;
   const missing = files.filter(p => !now?.getSourceFile(p));
   if (missing.length) {
-    roots = [...new Set([...roots, ...missing])];
-    now = service.getProgram();
+    current.roots = [...new Set([...current.roots, ...missing])];
+    projectVersion++;
+    now = get();
   }
-  stale = false;
   return now;
 }
+
+function dvBuilt() {
+  return String(built);
+}
+
+/** Does one part of reading the projects of some files before anything is asked about them: first
+    for definitions, the first file's project before the others, then for the uses of its names. */
+function dvPrepare(json) {
+  projectVersion++;
+  const [wanted, part] = JSON.parse(json), of = new Map();
+  for (const p of wanted.map(p => ROOT + p)) {
+    if (!paths.has(p) || !SOURCE.test(p)) continue;
+    const own = projectFor(p);
+    if (of.has(own)) of.get(own).push(p); else of.set(own, [p]);
+  }
+  const [first, ...others] = of;
+  if (!first) return "";
+  others.sort((a, b) => b[1].length - a[1].length).splice(MOST_PROJECTS - 1);
+  const parts = [first, ...others].map(([own, files]) => () => prepared(own, false, files));
+  // Those its configuration leaves out too, such as tests: they use names as well.
+  const all = [...paths].filter(p => SOURCE.test(p) && projectFor(p) === first[0] && isCandidate(p, first[0]));
+  if (all.length <= MOST_PREPARED) {
+    for (let to = AT_ONCE; to - AT_ONCE < all.length; to += AT_ONCE) parts.push(() => prepared(first[0], true, all.slice(0, to)));
+  }
+  parts[part]?.();
+  return part + 1 < parts.length ? "more" : "";
+}
+
+function prepared(own, uses, files) {
+  open(own, uses);
+  program(files)?.getTypeChecker();
+}
+
+/** Files of one project read ahead, and how many at once: a lookup waits for those. */
+const MOST_PREPARED = 3000, AT_ONCE = 500;
 
 // ---- lookups ---------------------------------------------------------------------------------
 
@@ -341,33 +454,31 @@ function collector(now, limit) {
   return all;
 }
 
+/** The search for an answer brought files in that the first one didn't cover. */
+let expanded;
+
 function dvQuery(json) {
+  projectVersion++;
   const q = JSON.parse(json), path = ROOT + q.path, own = projectFor(path);
-  if (settings !== own.settings) {
-    roots = own.ambient.slice();
-    // A module can augment the global scope without being imported or named .d.ts.
-    if (own.file) {
-      for (const p of candidates(["global"], own)) {
-        if (own.files.has(p) && !roots.includes(p) && /\bdeclare\s+global\s*\{/.test(fs.readFile(p))) roots.push(p);
-      }
-    }
-  }
-  settings = own.settings;
-  if (!roots.includes(path)) roots = [...roots, path];
-  const keep = roots;
-  try {
-    // Include candidates before the first type check. Repeating the question then needs no rebuild.
-    if (q.references) roots = [...new Set([...roots, ...candidates([q.symbol], own)])];
-    return lookup(q, path, own);
-  } finally {
-    roots = keep;
-  }
+  open(own, q.references);
+  if (!q.references) return lookup(q, path, own, program([path]));
+  // Include candidates before the first type check. They stay: the next name may be in them too.
+  const now = program([path, ...candidates([q.symbol], own)]);
+  // The compiler has found the very same program, and the candidates cover the entire search.
+  const known = current.answers.get(json);
+  if (known) return known;
+  expanded = false;
+  const answer = lookup(q, path, own, now);
+  if (!expanded) current.answers.set(json, answer);
+  return answer;
 }
 
 function candidates(words, own) {
-  return JSON.parse(host("find", JSON.stringify(words)) ?? "[]").map(p => ROOT + p)
-    .filter(p => !/\.d\.[cm]?ts$/.test(p) || own.files.has(p));
+  return JSON.parse(host("find", JSON.stringify(words)) ?? "[]").map(p => ROOT + p).filter(p => isCandidate(p, own));
 }
+
+/** Declarations count in their own project only. */
+const isCandidate = (path, own) => !/\.d\.[cm]?ts$/.test(path) || own.files.has(path);
 
 function declaredGlobally(now, path, at) {
   const source = now.getSourceFile(path);
@@ -375,8 +486,7 @@ function declaredGlobally(now, path, at) {
     || ts.findAncestor(tokenAt(source, at), n => ts.isModuleDeclaration(n) && !!(n.flags & ts.NodeFlags.GlobalAugmentation));
 }
 
-function lookup(q, path, own) {
-  let now = program();
+function lookup(q, path, own, now) {
   const answer = { definitions: [], references: [], note: undefined, more: false };
   const source = now.getSourceFile(path);
   if (!source) return JSON.stringify({ ...answer, note: "Not a readable source" });
@@ -389,7 +499,7 @@ function lookup(q, path, own) {
   let missing, outside, foreign = false;
   const global = new Set();
   const starts = [{ path, at }];
-  for (const d of service.getDefinitionAtPosition(path, at) ?? []) {
+  for (const d of current.service.getDefinitionAtPosition(path, at) ?? []) {
     if (d.failedAliasResolution) missing = importedFrom(now, d) ?? missing;
     else if (paths.has(d.fileName)) {
       if (declaredGlobally(now, d.fileName, d.textSpan.start)) {
@@ -417,6 +527,8 @@ function lookup(q, path, own) {
   for (const g of groups) for (const d of [g.definition, ...g.references]) if (counts(d.fileName) && isDefinitionOf(now, g, d)) found.add(definitions, d);
   for (const g of groups) for (const r of g.references) if (counts(r.fileName)) found.add(answer.references, r);
   if (definitions.length) answer.definitions = definitions;
+  // The compiler's order is that in which files were read.
+  answer.references.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line || a.start - b.start);
   answer.more ||= found.more;
   return JSON.stringify(answer);
 }
@@ -446,7 +558,7 @@ function referencesOf(name, starts, own, counts) {
   let next = starts, shared = false;
   for (;;) {
     for (const s of next) started.add(s.path + "\0" + s.at);
-    const look = list => list.flatMap(s => (service.findReferences(s.path, s.at) ?? []).map(g => ({ ...g, imported: s.imported })));
+    const look = list => list.flatMap(s => (current.service.findReferences(s.path, s.at) ?? []).map(g => ({ ...g, imported: s.imported })));
     groups.push(...look(next));
     shared ||= next.some(s => isShared(s.path, s.at, groups));
     while (shared) {
@@ -454,6 +566,7 @@ function referencesOf(name, starts, own, counts) {
       const words = [...new Set([name, ...groups.flatMap(g => namesOf(now, g))])].filter(w => !asked.has(w));
       if (!words.length) break;
       words.forEach(w => asked.add(w));
+      expanded = true;
       program(candidates(words, own).filter(counts));
       groups.splice(0, groups.length, ...look(starts));
     }

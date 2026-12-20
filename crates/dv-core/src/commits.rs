@@ -53,13 +53,22 @@ const LOG_ARGS: [&str; 6] =
 /// Commits reachable from `target` but not from `base` (`git log base..target`), newest first.
 /// Pass shas rather than moving refs to get the same commits from [`patches`].
 pub fn list(repo: &Repo, base: &str, target: &str) -> Result<Vec<Commit>, GitError> {
-    let range = format!("{base}..{target}");
+    log(repo, &[], &format!("{base}..{target}"))
+}
+
+/// The last `n` commits of `rev`, newest first.
+pub fn latest(repo: &Repo, rev: &str, n: usize) -> Result<Vec<Commit>, GitError> {
+    log(repo, &[&format!("--max-count={n}")], rev)
+}
+
+fn log(repo: &Repo, extra: &[&str], range: &str) -> Result<Vec<Commit>, GitError> {
     let mut args = LOG_ARGS.to_vec();
     args.extend(PATCH_ARGS);
     // A commit is NUL + NUL-separated fields + NUL (`-z` ends each header with NUL), then,
     // when it changes anything, "\n" and its NUL-terminated raw and numstat records.
     args.extend(["-z", "--raw", "--numstat", "--format=%x00%H%x00%P%x00%aN%x00%at%x00%s"]);
-    args.extend(["--end-of-options", &range, "--"]);
+    args.extend(extra);
+    args.extend(["--end-of-options", range, "--"]);
     let out = repo.run(&args)?;
     parse_log(&out).ok_or_else(|| GitError::Failed {
         args: args.join(" "),

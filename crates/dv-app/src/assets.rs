@@ -16,6 +16,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "circle-check",
     "download",
     "folder-git-2",
+    "folder-tree",
     "funnel",
     "cloud",
     "file-diff",

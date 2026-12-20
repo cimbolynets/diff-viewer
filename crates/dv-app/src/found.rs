@@ -3,12 +3,12 @@
 
 use crate::commits_view::Panel;
 use crate::file_tab::Version;
-use crate::glass::Glass;
-use crate::navigation::{Answer, Name, spot_of};
+use crate::navigation::{Locations, Name, spot_of};
 use crate::review::{Review, ReviewEvent, count};
 use crate::side_panel::{excerpt, hit_row, path_row};
 use crate::theme::*;
 use crate::vlist::Layout;
+use crate::ui::{equal, heading, segment, segments};
 use dv_core::Match;
 use dv_core::doc::fmt_thousands;
 use dv_core::model::FileStatus;
@@ -16,7 +16,7 @@ use dv_core::search::{SearchResult, literal, matcher};
 use dv_core::snapshot::{Occurrences, occurrences};
 use dv_navigation::{Action, Backend, Hit};
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, font, point, prelude::FluentBuilder, px,
 };
 use std::collections::HashMap;
@@ -38,6 +38,8 @@ pub enum Scope {
     #[default]
     Diff,
     Repository,
+    /// Several possible definitions of a name.
+    Definitions,
     /// Where one name is used, whatever else is called the same.
     References,
 }
@@ -141,11 +143,11 @@ pub struct Finder {
     scope: Scope,
     /// Where a changed text is searched for while references are listed.
     text_scope: Scope,
-    /// The name whose references are listed.
+    /// The name whose definitions or references are listed.
     of: Option<Name>,
-    references: Option<List>,
-    /// The document when they were asked for.
-    asked_for: (u64, u64),
+    locations: Option<List>,
+    /// Last worktree refresh included in the references.
+    asked_for: u64,
     refreshes: u64,
     repository: Option<List>,
     searched: Option<Searched>,
@@ -178,15 +180,16 @@ impl Finder {
 impl Review {
     // ---- which panel -------------------------------------------------------------------
 
-    /// What a file was opened from, whose side panel shows beside it: the diff, over other files if
-    /// need be, or the first of those when there is no diff (any more).
-    pub fn panel_owner(&self, cx: &gpui::App) -> Option<Entity<Review>> {
-        let opener = |r: &Review| r.opener.as_ref().filter(|_| r.file.is_some())?.upgrade();
-        let mut at = opener(self)?;
-        while let Some(next) = opener(at.read(cx)) {
-            at = next;
-        }
-        Some(at)
+    /// Whether this has a list of definitions or references, also while its field searches for text.
+    pub fn owns_locations(&self) -> bool {
+        self.finder.of.is_some()
+    }
+
+    /// The review whose list shows beside this file: what it was gone to from, while that lists
+    /// what was found. Without one there is the explorer.
+    pub fn list_beside(&self, cx: &gpui::App) -> Option<Entity<Review>> {
+        let list = if self.has_panel { self.lists.clone().or_else(|| self.diff_of(cx)) } else { None };
+        list.filter(|l| l.read(cx).showing_results())
     }
 
     /// Whether this was opened from `other`, or from what was.
@@ -201,12 +204,11 @@ impl Review {
         false
     }
 
-    /// Does `f` with the review whose side panel shows here, and shows it: a file's tab has that of
-    /// the diff it was opened from, if that is still there.
+    /// Does `f` with the review whose side panel shows here, and shows it: that of the list a file
+    /// was gone to from, while it is there.
     pub fn with_panel(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut Review, &mut Window, &mut Context<Review>)) {
-        self.has_panel |= self.file.is_some();
         crate::ui::set_panels(cx, |p| p.side_open = true);
-        match self.panel_owner(cx) {
+        match self.list_beside(cx) {
             Some(diff) => diff.update(cx, |r, cx| f(r, window, cx)),
             None => f(self, window, cx),
         }
@@ -224,7 +226,7 @@ impl Review {
         match self.scope() {
             Scope::Diff => None,
             Scope::Repository => self.finder.repository.as_ref(),
-            Scope::References => self.finder.references.as_ref(),
+            Scope::Definitions | Scope::References => self.finder.locations.as_ref(),
         }
     }
 
@@ -232,7 +234,7 @@ impl Review {
         match self.scope() {
             Scope::Diff => None,
             Scope::Repository => self.finder.repository.as_mut(),
-            Scope::References => self.finder.references.as_mut(),
+            Scope::Definitions | Scope::References => self.finder.locations.as_mut(),
         }
     }
 
@@ -286,12 +288,9 @@ impl Review {
         }
         if scope == Scope::References {
             let Some(name) = self.references_name() else { return };
-            if self.finder.of.as_ref() != Some(&name) || self.finder.references.as_ref().is_none_or(|l| l.rev != name.rev) {
-                return self.find_references(name, window, cx);
-            }
-        } else {
-            self.finder.text_scope = scope;
+            return self.find_references(name, cx);
         }
+        self.finder.text_scope = scope;
         self.set_scope(scope, window, cx);
         self.search_found(cx);
     }
@@ -312,7 +311,7 @@ impl Review {
         self.finder.cancel_step();
         self.rerun_search();
         self.rerun_commit_search(cx);
-        if self.finder.scope == Scope::References {
+        if matches!(self.finder.scope, Scope::References | Scope::Definitions) {
             let of = self.finder.of.as_ref().map(|n| literal(n.symbol(), self.search_opts));
             if of.as_ref() != Some(&self.query) {
                 // A text of its own now, not a name in a place.
@@ -346,7 +345,7 @@ impl Review {
     pub fn focus_search_of_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.selected_in_line().map(|s| s.text);
         self.search_repository_for(text, window, cx);
-        let field = self.panel_owner(cx).map_or_else(|| self.search_input.clone(), |d| d.read(cx).search_input.clone());
+        let field = self.list_beside(cx).map_or_else(|| self.search_input.clone(), |d| d.read(cx).search_input.clone());
         crate::file_filter::focus_whole(&field, window, cx);
     }
 
@@ -419,50 +418,64 @@ impl Review {
         .detach();
     }
 
-    /// Lists where `name` is used.
-    pub fn list_references(&mut self, name: Name, backend: Backend, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_overlays(cx);
-        self.close_find(window, cx);
-        self.set_panel(Panel::Files, cx);
+    /// The tab owns both the source and its list. Set the scope before filling the field so
+    /// that this never kicks off a repository text search.
+    pub fn list_locations(&mut self, name: &Name, locations: &Locations, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = match locations {
+            Locations::References(_) => Scope::References,
+            Locations::Definitions(_) => Scope::Definitions,
+        };
+        self.finder.of = Some(name.clone());
+        self.set_scope(scope, window, cx);
         self.set_query_text(&literal(name.symbol(), self.search_opts), window, cx);
-        self.finder.references = Some(List::new(name.spot.version.clone(), name.rev.clone(), Progress::Looking));
-        self.set_scope(Scope::References, window, cx);
-        self.ask_references(name, backend, window, cx);
+        match locations {
+            Locations::References(backend) => self.ask_locations(name.clone(), backend.clone(), window, cx),
+            Locations::Definitions(results) => {
+                self.show_locations(name, scope, Ok(results.clone()), cx);
+            }
+        }
     }
 
-    fn ask_references(&mut self, name: Name, backend: Backend, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_locations(&mut self, name: Name, backend: Backend, window: &mut Window, cx: &mut Context<Self>) {
         self.finder.asked += 1;
-        self.finder.asked_for = (self.doc_serial, self.finder.refreshes);
+        self.finder.asked_for = self.finder.refreshes;
         self.finder.of = Some(name.clone());
-        if let Some(list) = &mut self.finder.references {
-            list.progress = Progress::Looking;
-        }
+        let list = self.finder.locations.get_or_insert_with(|| List::new(name.spot.version.clone(), name.rev.clone(), Progress::Looking));
+        list.progress = Progress::Looking;
         let token = self.finder.asked;
-        self.look_up(backend, &name.clone(), Action::References, window, cx, move |this, found, _, cx| {
-            if this.finder.asked != token {
-                return;
+        let scope = self.scope();
+        let action = if scope == Scope::Definitions { Action::Definition } else { Action::References };
+        self.look_up(backend, &name.clone(), action, window, cx, move |this, found, _, cx| {
+            if this.finder.asked == token {
+                this.show_locations(&name, scope, found.map(|a| a.results), cx);
             }
-            let mut list = List::new(name.spot.version.clone(), name.rev.clone(), Progress::Ready);
-            match found {
-                Ok(Answer { results, .. }) => {
-                    list.definitions = results.definitions.len();
-                    list.hits = results.definitions.into_iter().chain(results.references).collect();
-                    list.more = results.more;
-                    if list.hits.is_empty() {
-                        list.progress = Progress::Note(results.note.unwrap_or_else(|| "No references".to_owned()).into());
-                    }
-                }
-                Err(e) => list.progress = Progress::Note(e),
-            }
-            list.current = list.hits.iter().position(|h| {
-                let s = &name.spot;
-                h.path == s.path && h.line == s.line && h.start <= s.range.start && s.range.start < h.end
-            });
-            this.put_list(list, None, Scope::References);
-            this.step_when_ready(Scope::References, cx);
-            this.reveal_found();
-            cx.notify();
         });
+    }
+
+    fn show_locations(&mut self, name: &Name, scope: Scope, found: Result<dv_navigation::Results, SharedString>, cx: &mut Context<Self>) {
+        let mut list = List::new(name.spot.version.clone(), name.rev.clone(), Progress::Ready);
+        match found {
+            Ok(results) => {
+                // In References only the uses count. In Definitions every hit is a destination.
+                if scope == Scope::References {
+                    list.definitions = results.definitions.len();
+                }
+                list.hits = results.definitions.into_iter().chain(results.references).collect();
+                (list.more, list.incomplete) = (results.more, results.incomplete);
+                if list.hits.is_empty() {
+                    list.progress = Progress::Note(results.note.unwrap_or_else(|| "No matches".to_owned()).into());
+                }
+            }
+            Err(e) => list.progress = Progress::Note(e),
+        }
+        let spot = self.nav.landed.as_ref().unwrap_or(&name.spot);
+        list.current = list.hits.iter().position(|h| {
+            h.path == spot.path && h.line == spot.line && (h.start..h.end).contains(&spot.range.start)
+        });
+        self.put_list(list, None, scope);
+        self.step_when_ready(scope, cx);
+        self.reveal_found();
+        cx.notify();
     }
 
     /// Takes `list` as what `scope` found, with the current hit of `old`.
@@ -475,7 +488,7 @@ impl Review {
         }
         let list = self.grouped(list);
         match scope {
-            Scope::References => self.finder.references = Some(list),
+            Scope::Definitions | Scope::References => self.finder.locations = Some(list),
             _ => self.finder.repository = Some(list),
         }
         self.results_serial += 1;
@@ -489,24 +502,25 @@ impl Review {
         }
         // Files may have changed, or another commit is shown.
         self.search_found(cx);
-        if scope == Scope::References
+        if matches!(scope, Scope::Definitions | Scope::References)
+            && !self.reading_file
             && let Some(mut name) = self.finder.of.clone()
             && (self.read_rev(&name.spot.version) != name.rev
-                || name.rev.is_none() && self.finder.asked_for != (self.doc_serial, self.finder.refreshes))
+                || name.rev.is_none() && self.finder.asked_for != self.finder.refreshes)
             && let Some(backend) = self.backend_of(&name, cx)
         {
             name.rev = self.read_rev(&name.spot.version);
-            self.ask_references(name, backend, window, cx);
+            self.ask_locations(name, backend, window, cx);
         }
         let now = self.doc.as_ref().map(|d| (self.doc_serial, d.diff.lines.len()));
         if self.list().is_some_and(|l| l.grouped != now) {
             let list = match scope {
-                Scope::References => self.finder.references.take(),
+                Scope::Definitions | Scope::References => self.finder.locations.take(),
                 _ => self.finder.repository.take(),
             };
             let list = list.map(|l| self.grouped(l));
             match scope {
-                Scope::References => self.finder.references = list,
+                Scope::Definitions | Scope::References => self.finder.locations = list,
                 _ => self.finder.repository = list,
             }
             self.results_serial += 1;
@@ -516,7 +530,7 @@ impl Review {
     /// `list` in the order it is shown in, with the rows for that.
     fn grouped(&self, mut list: List) -> List {
         list.grouped = self.doc.as_ref().map(|d| (self.doc_serial, d.diff.lines.len()));
-        let base = if self.file.is_some() { None } else { self.side_of(&list.version) };
+        let base = self.side_of(&list.version);
         let doc = self.doc.as_ref().filter(|_| base.is_some());
         let base = base.unwrap_or_default();
         let mut files: HashMap<&str, usize> = HashMap::new();
@@ -556,9 +570,9 @@ impl Review {
             }
         };
         let end = list.hits.len();
-        add("DEFINITION", 0..definitions, 0, true);
-        add("IN THIS DIFF", definitions..definitions + in_diff, in_diff, true);
-        add("ELSEWHERE", definitions + in_diff..end, end - definitions - in_diff, definitions + in_diff > 0);
+        add("Definition", 0..definitions, 0, true);
+        add(if self.file.is_some() { "In this file" } else { "In this diff" }, definitions..definitions + in_diff, in_diff, true);
+        add("Elsewhere", definitions + in_diff..end, end - definitions - in_diff, definitions + in_diff > 0);
         list.layout = Layout::new(rows.iter().map(|r| match r {
             Row::Section(..) => ux(H_SECTION),
             Row::File { .. } => ux(H_FILE),
@@ -642,10 +656,11 @@ impl Review {
     pub fn render_found(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(list) = self.list() else { return div().flex_1().into_any_element() };
         if let Progress::Note(note) = &list.progress {
-            return div().p(px(10.)).text_size(tx(12.5)).text_color(c(FG_FAINT)).child(note.clone()).into_any_element();
+            return crate::ui::note(note.clone()).into_any_element();
         }
         let mono = font(MONO_FONT);
-        let status = |file: Option<usize>| -> Option<FileStatus> { Some(self.doc.as_ref()?.diff.files.get(file?)?.status) };
+        let diff = self.doc.as_ref().filter(|_| self.file.is_none());
+        let status = |file: Option<usize>| -> Option<FileStatus> { Some(diff?.diff.files.get(file?)?.status) };
         let row_el = |ix: usize| -> AnyElement {
             match &list.rows[ix] {
                 Row::Section(title, n) => div()
@@ -654,10 +669,9 @@ impl Review {
                     .items_end()
                     .pb(px(4.))
                     .px(px(8.))
-                    .text_size(tx(10.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(tx(SECONDARY))
                     .text_color(c(FG_DIM))
-                    .child(div().flex_1().child(*title))
+                    .child(heading(*title).flex_1())
                     .when(*n > 0, |d| d.child(count(*n, false)))
                     .into_any_element(),
                 Row::File { path, file, hits, first } => {
@@ -684,51 +698,29 @@ impl Review {
 
     /// Diff | Repository | References, under the search field.
     pub fn render_scopes(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let shows = if self.file.is_some() { true } else { self.panel == Panel::Files && (self.showing_results() || self.finder.scope != Scope::Diff) };
+        if self.scope() == Scope::Definitions {
+            return None;
+        }
+        let shows = if self.file.is_some() { self.showing_results() } else { self.panel == Panel::Files && (self.showing_results() || self.finder.scope != Scope::Diff) };
         if !shows {
             return None;
         }
         let narrow = crate::ui::panels(cx).side_w < ux(270.);
-        let seg = |id: &'static str, label: &'static str, share: f32, scope: Scope, enabled: bool| {
+        let seg = |id: &'static str, label: &'static str, scope: Scope, enabled: bool| {
             let on = self.scope() == scope;
-            div()
-                .id(id)
+            equal(segment(id, label, on, enabled))
                 .debug_selector(move || id.to_owned())
-                .map(|mut d| {
-                    d.style().flex_grow = Some(share);
-                    d
-                })
-                .flex_basis(px(0.))
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .glass_segment(on)
-                .text_size(tx(if narrow { 10.5 } else { 12. }))
-                .text_color(c(if on { FG_ON } else { FG_MUTED }))
-                .when(!enabled, |d| d.opacity(0.4))
+                .when(narrow, |d| d.text_size(tx(SMALL)))
                 // The field keeps the keys.
                 .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
-                .when(enabled && !on, |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.bg(ca(HOVER)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.pick_scope(scope, window, cx)))
-                })
-                .child(label)
+                .when(enabled && !on, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.pick_scope(scope, window, cx))))
         };
         let references = self.scope() == Scope::References || self.references_name().is_some_and(|n| self.knows(&n.spot.path, cx));
         Some(
-            div()
-                .flex()
-                .gap(px(2.))
-                .p(px(2.))
-                .glass_track()
-                .child(seg("scope-diff", "Diff", 0.8, Scope::Diff, self.file.is_none()))
-                .child(seg("scope-repository", "Repository", 1.1, Scope::Repository, true))
-                .child(seg("scope-references", "References", 1.1, Scope::References, references))
+            segments()
+                .child(seg("scope-diff", "Diff", Scope::Diff, self.file.is_none()))
+                .child(seg("scope-repository", "Repository", Scope::Repository, true))
+                .child(seg("scope-references", "References", Scope::References, references))
                 .into_any_element(),
         )
     }

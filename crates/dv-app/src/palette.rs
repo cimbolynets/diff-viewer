@@ -1,13 +1,14 @@
-//! ⌘P: go to a file, the changed ones first. With a `>` prefix (⇧⌘P): run a command.
+//! ⌘P: go to a file, the changed ones first. With a `>` prefix (⇧⌘P): run a command; with a `:`
+//! (⌃G): go to a line.
 
 use crate::actions::*;
 use crate::diff_pane::{counts, eid};
 use crate::review::{Review, kbd};
-use crate::glass::{self, Glass};
+use crate::glass;
+use crate::popup;
 use crate::theme::*;
 use crate::vlist::Layout;
 use dv_core::compare::Preset;
-use dv_core::doc::fmt_thousands;
 use dv_core::model::FileStatus;
 use dv_core::{DiffDocument, Repo};
 use gpui::{
@@ -15,12 +16,11 @@ use gpui::{
     MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, StyledText, Styled,
     Subscription, TextRun, Window, div, font, point, prelude::FluentBuilder, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{Icon, IconName};
+use gpui_component::input::{InputEvent, InputState};
 use std::collections::HashMap;
 
-const ROW_H: f32 = 30.;
-const HEADING_H: f32 = 28.;
+/// Of its list.
+const HEIGHT: f32 = 352.;
 /// Results listed of a kind.
 const MAX_RESULTS: usize = 500;
 
@@ -28,6 +28,7 @@ const MAX_RESULTS: usize = 500;
 pub enum Mode {
     Files,
     Commands,
+    Line,
 }
 
 impl Mode {
@@ -35,15 +36,14 @@ impl Mode {
         match self {
             Mode::Files => "",
             Mode::Commands => ">",
+            Mode::Line => ":",
         }
     }
 
     /// What `text` asks for, and the query in it.
     fn of(text: &str) -> (Mode, &str) {
-        match text.strip_prefix(Mode::Commands.prefix()) {
-            Some(q) => (Mode::Commands, q.trim()),
-            None => (Mode::Files, text.trim()),
-        }
+        let of = |mode: Mode| Some((mode, text.strip_prefix(mode.prefix())?.trim()));
+        of(Mode::Commands).or_else(|| of(Mode::Line)).unwrap_or((Mode::Files, text.trim()))
     }
 }
 
@@ -55,6 +55,8 @@ pub struct Source {
     pub changed: Vec<FileEntry>,
     /// Opened over a comparison, not a file.
     pub comparison: bool,
+    /// The file that a line is of.
+    pub current: Option<(usize, String)>,
 }
 
 pub struct FileEntry {
@@ -78,6 +80,12 @@ pub enum Command {
     FindInFile,
     FilterFiles,
     GoToFile,
+    BrowseFiles,
+    Revision,
+    GoToLine,
+    NextComment,
+    FoldFile,
+    ToggleWrap,
     CopyPath,
     CopyRelativePath,
     CompareOptions,
@@ -93,6 +101,8 @@ pub enum WindowCommand {
     Switcher,
     NewTab,
     CloseTab,
+    ReopenTab,
+    Keys,
     ToggleSidebar,
     AddRepository,
     Back,
@@ -115,6 +125,7 @@ impl Command {
         Command::ExpandAllFiles,
         Command::CollapseAllFolders,
         Command::ExpandAllFolders,
+        Command::FoldFile,
         Command::Fetch,
         Command::CompareOptions,
         Command::Swap,
@@ -127,16 +138,19 @@ impl Command {
         Command::Window(WindowCommand::LayoutScroll),
         Command::Window(WindowCommand::ViewUnified),
         Command::Window(WindowCommand::ViewSplit),
+        Command::ToggleWrap,
         Command::Window(WindowCommand::OpenInEditor),
         Command::Window(WindowCommand::Switcher),
         Command::Window(WindowCommand::NewTab),
         Command::Window(WindowCommand::CloseTab),
+        Command::Window(WindowCommand::ReopenTab),
         Command::Window(WindowCommand::ToggleSidebar),
         Command::Window(WindowCommand::ToggleSidePanel),
         Command::Window(WindowCommand::ShowFiles),
         Command::Window(WindowCommand::ShowCommits),
         Command::Window(WindowCommand::ShowComments),
         Command::Window(WindowCommand::Settings),
+        Command::Window(WindowCommand::Keys),
         Command::Window(WindowCommand::AddRepository),
         Command::Search,
         Command::SearchRepository,
@@ -147,6 +161,10 @@ impl Command {
         Command::FindInFile,
         Command::FilterFiles,
         Command::GoToFile,
+        Command::BrowseFiles,
+        Command::Revision,
+        Command::GoToLine,
+        Command::NextComment,
         Command::CopyPath,
         Command::CopyRelativePath,
     ];
@@ -173,12 +191,20 @@ impl Command {
             Command::FindInFile => "Find in file",
             Command::FilterFiles => "Filter files",
             Command::GoToFile => "Go to file",
+            Command::BrowseFiles => "Browse files",
+            Command::Revision => "Go to revision",
+            Command::GoToLine => "Go to line",
+            Command::NextComment => "Next comment",
+            Command::FoldFile => "Fold file",
+            Command::ToggleWrap => "Toggle word wrap",
             Command::CopyPath => "Copy path of current file",
             Command::CopyRelativePath => "Copy relative path of current file",
             Command::Window(w) => match w {
                 WindowCommand::Switcher => "Switch branch or worktree",
                 WindowCommand::NewTab => "New tab",
                 WindowCommand::CloseTab => "Close tab",
+                WindowCommand::ReopenTab => "Reopen closed tab",
+                WindowCommand::Keys => "Keys",
                 WindowCommand::ToggleSidebar => "Toggle workspace sidebar",
                 WindowCommand::ToggleSidePanel => "Toggle files panel",
                 WindowCommand::ShowFiles => "Show files",
@@ -203,8 +229,17 @@ impl Command {
         use WindowCommand as W;
         matches!(
             self,
-            CollapseAllFiles | ExpandAllFiles | CollapseAllFolders | ExpandAllFolders | Search | FilterFiles | CompareOptions | Swap | Preset(_)
-        ) || matches!(self, Window(W::ToggleSidePanel | W::ShowFiles | W::ShowCommits | W::ShowComments))
+            CollapseAllFiles | ExpandAllFiles | ExpandAllFolders | FoldFile | NextComment | Search | FilterFiles | CompareOptions | Swap | Preset(_)
+        ) || matches!(self, Window(W::ShowCommits | W::ShowComments))
+    }
+
+    /// Whether it acts on the file in view.
+    fn needs_file(self) -> bool {
+        use Command::*;
+        matches!(
+            self,
+            FoldFile | GoToDefinition | FindReferences | FindInFile | GoToLine | CopyPath | CopyRelativePath | Window(WindowCommand::OpenInEditor)
+        )
     }
 
     pub fn key(self) -> &'static str {
@@ -219,15 +254,24 @@ impl Command {
             Command::Window(WindowCommand::Forward) => "⌘]",
             Command::FindInFile => "⌘F",
             Command::GoToFile => "⌘P",
+            Command::BrowseFiles => "⇧⌘E",
+            Command::Revision => "⌘L",
+            Command::GoToLine => "⌃G",
+            Command::NextComment => "M",
+            Command::FoldFile => "F",
+            Command::ToggleWrap => "⌥Z",
             Command::CopyPath => "⌥⌘C",
             Command::CopyRelativePath => "⌥⇧⌘C",
             Command::CompareOptions => "⌘L",
-            Command::Fetch => "⌥⌘F",
+            Command::Fetch => "⌘R",
             Command::Preset(p) => crate::compare_bar::preset_key(p),
             Command::Window(WindowCommand::Switcher) => "⌘K",
             Command::Window(WindowCommand::NewTab) => "⌘T",
             Command::Window(WindowCommand::CloseTab) => "⌘W",
-            Command::Window(WindowCommand::ToggleSidebar) => "⌘0",
+            Command::Window(WindowCommand::ReopenTab) => "⇧⌘T",
+            Command::Window(WindowCommand::Keys) => "?",
+            Command::Window(WindowCommand::ViewUnified | WindowCommand::ViewSplit) => "S",
+            Command::Window(WindowCommand::ToggleSidebar) => "⌥⌘B",
             Command::Window(WindowCommand::ToggleSidePanel) => "⌘B",
             Command::Window(WindowCommand::ShowFiles) => "⌃1",
             Command::Window(WindowCommand::ShowCommits) => "⌃2",
@@ -243,6 +287,7 @@ impl Command {
         match self {
             Command::CollapseAllFiles => review.set_all_folded(true, cx),
             Command::ExpandAllFiles => review.set_all_folded(false, cx),
+            Command::CollapseAllFolders if review.file.is_some() => review.fold_explorer(cx),
             Command::CollapseAllFolders => review.set_all_dirs_collapsed(true, cx),
             Command::ExpandAllFolders => review.set_all_dirs_collapsed(false, cx),
             Command::Search => window.dispatch_action(Box::new(FocusSearch), cx),
@@ -252,6 +297,12 @@ impl Command {
             Command::FindInFile => window.dispatch_action(Box::new(FindInFile), cx),
             Command::FilterFiles => review.open_filter(window, cx),
             Command::GoToFile => window.dispatch_action(Box::new(GoToFile), cx),
+            Command::BrowseFiles => window.dispatch_action(Box::new(BrowseFiles), cx),
+            Command::Revision => window.dispatch_action(Box::new(CompareOptions), cx),
+            Command::GoToLine => window.dispatch_action(Box::new(GoToLine), cx),
+            Command::NextComment => review.next_comment(true, cx),
+            Command::FoldFile => review.fold_current(cx),
+            Command::ToggleWrap => window.dispatch_action(Box::new(ToggleWrap), cx),
             Command::CopyPath => review.copy_path(true, cx),
             Command::CopyRelativePath => review.copy_path(false, cx),
             Command::CompareOptions => review.toggle_compare(cx),
@@ -263,6 +314,8 @@ impl Command {
                     WindowCommand::Switcher => Box::new(OpenSwitcher),
                     WindowCommand::NewTab => Box::new(NewTab),
                     WindowCommand::CloseTab => Box::new(CloseTab),
+                    WindowCommand::ReopenTab => Box::new(ReopenTab),
+                    WindowCommand::Keys => Box::new(ShowKeys),
                     WindowCommand::ToggleSidebar => Box::new(ToggleSidebar),
                     WindowCommand::ToggleSidePanel => Box::new(ToggleSidePanel),
                     WindowCommand::ShowFiles => Box::new(ShowFiles),
@@ -289,18 +342,31 @@ pub enum PaletteEvent {
     File(usize),
     /// Another file of the version.
     Other(String),
-    /// ⌘↵: open it in the editor.
+    /// A file, whole in a tab that stays.
+    NewTab(String),
     OpenInEditor(String),
+    /// Of the file that was current when it opened.
+    Line(usize, u32),
     Command(Command),
     Dismissed,
 }
 
 /// `hits`: char indices of the matched query characters.
 enum Item {
-    Heading(String),
+    /// What those after it are, and how many there are in all.
+    Heading(&'static str, usize),
     File { entry: usize, hits: Vec<usize> },
     Other { path: usize, hits: Vec<usize> },
     Command { cmd: Command, hits: Vec<usize> },
+    Line(u32),
+}
+
+/// How what is selected is opened.
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    Here,
+    NewTab,
+    Editor,
 }
 
 pub struct Palette {
@@ -336,7 +402,7 @@ impl Palette {
 
     pub fn new(source: Source, mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Palette {
         let input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder("Go to file…");
+            let mut s = InputState::new(window, cx).placeholder("Go to file");
             if mode != Mode::Files {
                 s.set_value(mode.prefix(), window, cx);
             }
@@ -348,7 +414,7 @@ impl Palette {
                 this.refilter(&q, cx);
                 cx.notify();
             }
-            InputEvent::PressEnter { secondary, .. } => this.confirm(*secondary, cx),
+            InputEvent::PressEnter { secondary, .. } => this.confirm(if *secondary { How::NewTab } else { How::Here }, cx),
             _ => {}
         });
         let mut p = Palette {
@@ -412,16 +478,19 @@ impl Palette {
         self.items = match mode {
             Mode::Commands => self.commands(&q),
             Mode::Files => self.files(&q),
+            Mode::Line => query.parse().ok().filter(|&n| n > 0 && self.source.current.is_some()).map(Item::Line).into_iter().collect(),
         };
     }
 
     fn commands(&self, q: &[char]) -> Vec<Item> {
-        let all = Command::ALL.iter().copied().filter(|c| self.source.comparison || !c.needs_comparison());
+        let Source { comparison, current, .. } = &self.source;
+        let fits = |c: &Command| if *comparison { *c != Command::Revision } else { !c.needs_comparison() };
+        let all = Command::ALL.iter().copied().filter(|c| fits(c) && (current.is_some() || !c.needs_file()));
         let found = matching(all, q, |cmd, buf| {
             buf.extend(cmd.label().chars());
             fuzzy_from(q, buf, 0)
         });
-        section("COMMANDS".into(), found.into_iter().map(|(cmd, hits)| Item::Command { cmd, hits }))
+        section("Commands", found.len(), found.into_iter().map(|(cmd, hits)| Item::Command { cmd, hits }))
     }
 
     fn files(&self, q: &[char]) -> Vec<Item> {
@@ -434,34 +503,42 @@ impl Palette {
         };
         let changed = matching(0..self.source.changed.len(), q, |&i, buf| path_score(&self.source.changed[i].path, buf));
         let others = matching(0..self.others.len(), q, |&i, buf| path_score(&self.others[i], buf));
-        let title = |what: &str, n: usize| heading(what, n, q.is_empty());
-        let mut items = section(title("CHANGED FILES", changed.len()), changed.into_iter().map(|(entry, hits)| Item::File { entry, hits }));
-        let what = if self.source.comparison { "OTHER FILES" } else { "FILES" };
-        items.extend(section(title(what, others.len()), others.into_iter().map(|(path, hits)| Item::Other { path, hits })));
+        let mut items = section("Changed", changed.len(), changed.into_iter().map(|(entry, hits)| Item::File { entry, hits }));
+        let what = if self.source.comparison { "Other files" } else { "Files" };
+        items.extend(section(what, others.len(), others.into_iter().map(|(path, hits)| Item::Other { path, hits })));
         items
     }
 
-    fn confirm(&mut self, secondary: bool, cx: &mut Context<Self>) {
+    fn confirm(&mut self, how: How, cx: &mut Context<Self>) {
         if self.done {
             return;
         }
+        let path = match self.items.get(self.selected) {
+            Some(Item::File { entry, .. }) => Some(&self.source.changed[*entry].path),
+            Some(Item::Other { path, .. }) => Some(&self.others[*path]),
+            _ => None,
+        };
         let ev = match self.items.get(self.selected) {
-            Some(Item::File { entry, .. }) => match &self.source.changed[*entry] {
-                f if secondary => PaletteEvent::OpenInEditor(f.path.clone()),
-                f => PaletteEvent::File(f.file),
-            },
-            Some(Item::Other { path, .. }) if secondary => PaletteEvent::OpenInEditor(self.others[*path].clone()),
+            Some(Item::File { .. } | Item::Other { .. }) if how != How::Here => {
+                let path = path.expect("a file's").clone();
+                if how == How::NewTab { PaletteEvent::NewTab(path) } else { PaletteEvent::OpenInEditor(path) }
+            }
+            Some(Item::File { entry, .. }) => PaletteEvent::File(self.source.changed[*entry].file),
             Some(Item::Other { path, .. }) => PaletteEvent::Other(self.others[*path].clone()),
             Some(Item::Command { cmd, .. }) => PaletteEvent::Command(*cmd),
-            Some(Item::Heading(_)) | None => return,
+            Some(Item::Line(n)) => match &self.source.current {
+                Some((file, _)) => PaletteEvent::Line(*file, *n),
+                None => return,
+            },
+            Some(Item::Heading(..)) | None => return,
         };
         self.done = true;
         cx.emit(ev);
     }
 
-    fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
+    fn pick(&mut self, ix: usize, how: How, cx: &mut Context<Self>) {
         self.selected = ix;
-        self.confirm(false, cx);
+        self.confirm(how, cx);
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
@@ -471,10 +548,15 @@ impl Palette {
         }
     }
 
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub fn listed_commands(&self) -> Vec<&'static str> {
+        self.items.iter().filter_map(|i| if let Item::Command { cmd, .. } = i { Some(cmd.label()) } else { None }).collect()
+    }
+
     /// Moves the selection on past a heading.
     fn settle_selection(&mut self, delta: isize) {
         let n = self.items.len() as isize;
-        while matches!(self.items.get(self.selected), Some(Item::Heading(_))) {
+        while matches!(self.items.get(self.selected), Some(Item::Heading(..))) {
             self.selected = (self.selected as isize + delta).rem_euclid(n) as usize;
         }
     }
@@ -488,70 +570,44 @@ impl Palette {
         self.settle_selection(delta);
         let layout = self.layout();
         // The heading over the first one of its kind comes into view with it.
-        let first = self.selected.checked_sub(1).filter(|&i| matches!(self.items[i], Item::Heading(_))).unwrap_or(self.selected);
-        let (top, bottom) = (layout.top(first), layout.top(self.selected) + layout.height(self.selected));
-        let y = f32::from(-self.scroll.offset().y);
-        let h = f32::from(self.scroll.bounds().size.height).max(ux(ROW_H));
-        if top < y {
-            self.scroll.set_offset(point(px(0.), px(-top)));
-        } else if bottom > y + h {
-            self.scroll.set_offset(point(px(0.), px(h - bottom)));
-        }
+        let first = self.selected.checked_sub(1).filter(|&i| matches!(self.items[i], Item::Heading(..))).unwrap_or(self.selected);
+        popup::reveal(&self.scroll, &layout, first, self.selected);
         cx.notify();
     }
 
     fn layout(&self) -> Layout {
-        Layout::new(self.items.iter().map(|i| if matches!(i, Item::Heading(_)) { ux(HEADING_H) } else { ux(ROW_H) }))
+        Layout::new(self.items.iter().map(|i| if matches!(i, Item::Heading(..)) { ux(popup::LABEL_H) } else { ux(popup::ROW_H) }))
     }
 
     /// What the list says when it is empty.
     fn nothing(&self, text: &str) -> &'static str {
         match self.mode {
             Mode::Commands => "No command matches",
+            Mode::Line => "Line number",
             Mode::Files if self.others_asked && self.others.is_empty() && text.is_empty() => "",
             Mode::Files => "No file matches",
         }
     }
 
     fn render_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        if let Item::Heading(text) = &self.items[ix] {
-            return div()
-                .size_full()
-                .px(px(8.))
-                .pb(px(5.))
-                .flex()
-                .items_end()
-                .whitespace_nowrap()
-                .text_size(tx(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(FG_DIM))
-                .child(text.clone())
-                .into_any_element();
+        if let Item::Heading(text, n) = self.items[ix] {
+            return popup::label(text, n).into_any_element();
         }
-        let selected = ix == self.selected;
-        let row = div()
-            .id(eid("palette", ix))
-            .size_full()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(12.))
-            .glass_row(selected)
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .cursor_pointer()
-            .text_size(tx(13.))
-            .when(!selected, |d| d.hover(|s| s.bg(ca(HOVER))))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick(ix, cx)));
+        let row = popup::row(eid("palette", ix), ix == self.selected)
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.pick(ix, if ev.modifiers().platform { How::NewTab } else { How::Here }, cx)));
         match &self.items[ix] {
-            Item::Heading(_) => row.into_any_element(),
+            Item::Heading(..) => row.into_any_element(),
             Item::Command { cmd, hits } => row
                 .child(div().flex_1().child(highlighted(cmd.label(), hits, c(FG), c(FUZZY_HIT), false)))
                 .when(!cmd.key().is_empty(), |d| d.child(kbd(cmd.key())))
                 .into_any_element(),
             Item::File { entry, hits } => {
                 let f = &self.source.changed[*entry];
-                row.child(file_row(Some(f.status), &f.path, hits)).child(counts(f.additions as u64, f.deletions as u64, 11.)).into_any_element()
+                row.child(file_row(Some(f.status), &f.path, hits)).child(counts(f.additions as u64, f.deletions as u64)).into_any_element()
+            }
+            Item::Line(n) => {
+                let name = self.source.current.as_ref().map_or("", |(_, p)| p.rsplit('/').next().unwrap_or(p));
+                row.child(div().flex_1().child(format!("Line {n}"))).child(popup::aside(name.to_owned())).into_any_element()
             }
             Item::Other { path, hits } => row.child(file_row(None, &self.others[*path], hits)).into_any_element(),
         }
@@ -570,33 +626,24 @@ fn file_row(status: Option<FileStatus>, path: &str, hits: &[usize]) -> impl Into
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(div().w(px(12.)).flex_none().when_some(status, |d, s| d.child(crate::file_mark::letter(s))))
+        .when_some(status, |d, s| d.child(div().w(px(12.)).flex_none().child(crate::file_mark::letter(s))))
         .child(div().flex_none().child(highlighted(&path[cut..], &name_hits, c(FG), c(FUZZY_HIT), true)))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .text_size(tx(11.5))
+                .text_size(tx(SECONDARY))
                 .child(highlighted(path[..cut].trim_end_matches('/'), &dir_hits, c(FG_DIM), c(FG), true)),
         )
 }
 
-/// "CHANGED FILES · 12", or "· 3 MATCHES".
-fn heading(what: &str, n: usize, all: bool) -> String {
-    let matches = match n {
-        _ if all => "",
-        1 => " MATCH",
-        _ => " MATCHES",
-    };
-    format!("{what} · {}{matches}", fmt_thousands(n as u64))
-}
-
-/// `items` under a heading; nothing when there are none.
-fn section(heading: String, items: impl Iterator<Item = Item>) -> Vec<Item> {
-    let mut out = vec![Item::Heading(heading)];
-    out.extend(items.take(MAX_RESULTS));
-    if out.len() == 1 { Vec::new() } else { out }
+/// `items`, the first of `n`, under what they are; nothing when there are none.
+fn section(what: &'static str, n: usize, items: impl Iterator<Item = Item>) -> Vec<Item> {
+    if n == 0 {
+        return Vec::new();
+    }
+    std::iter::once(Item::Heading(what, n)).chain(items.take(MAX_RESULTS)).collect()
 }
 
 /// Those of `all` that `score` (given a buffer to use) lets through, best first; all of them,
@@ -705,88 +752,24 @@ impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::smooth::apply(&mut self.wheel_input, &self.scroll, window);
         let layout = self.layout();
-        let y = crate::vlist::scroll_top(f32::from(self.scroll.offset().y), layout.total(), f32::from(self.scroll.bounds().size.height));
-        let h = f32::from(self.scroll.bounds().size.height).max(400.);
-        let rows: Vec<AnyElement> = layout
-            .visible(y, h, 4)
-            .map(|ix| div().absolute().top(px(layout.top(ix))).left_0().right_0().h(px(layout.height(ix))).child(self.render_item(ix, cx)).into_any_element())
-            .collect();
         let nothing = self.items.is_empty().then(|| self.nothing(&self.input.read(cx).value()));
-        let hint = |k: &'static str, label: &'static str| div().flex().items_center().gap(px(5.)).child(kbd(k)).child(label);
-        let panel = glass::popover(div()
-            .id("palette")
-            .occlude()
-            .mt(px(24.))
-            .w(px(640.))
-            .h(px(440.))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .key_context(PALETTE)
+        let rows = popup::rows("palette-list", (&layout, if self.mode == Mode::Line { ux(popup::ROW_H) } else { HEIGHT }), &self.scroll, |v: &mut Self| Some(&mut v.wheel_input), cx, |ix, cx| self.render_item(ix, cx));
+        let keys: &[_] = match self.mode {
+            Mode::Commands => &[("↵", "Run")],
+            Mode::Line => &[("↵", "Go")],
+            Mode::Files => &[("↵", "Open"), ("⌘↵", "New tab"), ("⌥↵", "Editor"), (":", "Line"), (">", "Commands")],
+        };
+        let panel = glass::popover(popup::frame("palette", popup::WIDTH)
+            .mt(px(popup::TOP))
             .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_selection(-1, cx)))
             .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_selection(1, cx)))
-            .on_action(cx.listener(|this, _: &PaletteConfirm, _, cx| this.confirm(false, cx)))
-            .on_action(cx.listener(|this, _: &PaletteConfirmNewTab, _, cx| this.confirm(true, cx)))
+            .on_action(cx.listener(|this, _: &PaletteConfirm, _, cx| this.confirm(How::Here, cx)))
+            .on_action(cx.listener(|this, _: &PaletteConfirmNewTab, _, cx| this.confirm(How::NewTab, cx)))
+            .on_action(cx.listener(|this, _: &PaletteConfirmEditor, _, cx| this.confirm(How::Editor, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
-            .child(
-                div()
-                    .h(px(46.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(14.))
-                    .border_b_1()
-                    .border_color(ca(HAIRLINE))
-                    .child(Icon::new(IconName::Search).size(px(16.)).text_color(c(FG_DIM)))
-                    .child(div().flex_1().child(Input::new(&self.input).appearance(false).text_size(tx(14.))))
-                    .child(kbd("esc")),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id("palette-list")
-                            .flex_1()
-                            .min_h_0()
-                            .px(px(6.))
-                            .pt(px(4.))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .child(crate::smooth::content(div(), cx, |v| Some(&mut v.wheel_input)).relative().w_full().h(px(layout.total())).children(rows))
-                            .when_some(nothing, |d, text| {
-                                d.child(
-                                    div()
-                                        .p(px(10.))
-                                        .text_size(tx(12.5))
-                                        .text_color(c(FG_FAINT))
-                                        .child(text),
-                                )
-                            })
-                    )
-                    .child(crate::ui::scrollbar("palette-scrollbar", &self.scroll)),
-            )
-            .child(
-                div()
-                    .h(px(32.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .px(px(14.))
-                    .border_t_1()
-                    .border_color(ca(HAIRLINE))
-                    .text_size(tx(11.5))
-                    .text_color(c(FG_DIM))
-                    .child(hint("↵", if self.mode == Mode::Commands { "Run" } else { "Open" }))
-                    .child(hint("↑↓", "Move"))
-                    .when(self.mode != Mode::Commands, |d| d.child(hint(">", "Commands"))),
-            ));
+            .child(popup::search(&self.input, false, None))
+            .child(rows.when_some(nothing, |d, text| d.child(popup::note(text).absolute().top_0().left_0())))
+            .child(popup::foot(keys)));
         div()
             .absolute()
             .inset_0()
@@ -798,7 +781,6 @@ impl Render for Palette {
                     .id("palette-backdrop")
                     .absolute()
                     .inset_0()
-                    .bg(ca(SCRIM_SOFT))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss(cx))),
             )
             .child(panel)

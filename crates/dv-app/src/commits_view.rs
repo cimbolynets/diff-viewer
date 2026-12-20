@@ -6,7 +6,10 @@ use crate::diff_pane::eid;
 use crate::review::{Review, Stash, kbd};
 use crate::glass::{self, Glass};
 use crate::theme::*;
-use crate::ui::TipExt;
+use crate::ui::{
+    CONTROL_H, PANEL_GAP, PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, TipExt, UNDER_PANEL_HEAD, button, equal, icon_button, icon_button_if, list_line, note, segment, segments, tag,
+    text_button,
+};
 use crate::vlist::Layout;
 use dv_core::commits::{self, Commit};
 use dv_core::{DiffDocument, DiffSpec, Target, repo};
@@ -59,7 +62,7 @@ pub struct Commits {
     /// `base..target` as named in the comparison (for the summary line).
     pub range_label: String,
     /// Oldest first.
-    pub list: Vec<Commit>,
+    pub list: std::sync::Arc<Vec<Commit>>,
     /// Commits on no remote; `None` without remotes.
     pub unpushed: Option<HashSet<String>>,
     /// The comparison ends at the working tree and it has changes.
@@ -101,24 +104,14 @@ fn stats(c: &Commit) -> (u64, u64) {
     c.files.iter().fold((0, 0), |(a, d), f| (a + f.additions as u64, d + f.deletions as u64))
 }
 
-pub use dv_core::when::when;
+use dv_core::when::short as age;
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", dv_core::doc::fmt_thousands(n as u64), if n == 1 { one } else { many })
 }
 
 fn unpushed_badge() -> gpui::Div {
-    div()
-        .flex_none()
-        .px(px(4.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(ca(UNPUSHED_BORDER))
-        .text_size(tx(10.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .line_height(tx(15.))
-        .text_color(c(FG_HIT_COUNT))
-        .child("unpushed")
+    tag("unpushed", OUTDATED_FG, OUTDATED_BG)
 }
 
 impl Review {
@@ -167,7 +160,7 @@ impl Review {
                         base_sha,
                         target_sha,
                         range_label,
-                        list,
+                        list: list.into(),
                         unpushed,
                         wip: false,
                         rows: Vec::new(),
@@ -233,6 +226,7 @@ impl Review {
             self.selection = self.shown;
             self.select(at.unwrap_or(self.shown), cx);
         }
+        self.look_into_commit(cx);
         self.commit_rows_changed();
         self.comments.stale = true;
         self.rerun_commit_search(cx);
@@ -270,7 +264,7 @@ impl Review {
     }
 
     /// Whether the side panel is about the commit shown: not the hits in all of them.
-    fn on_commit(&self) -> bool {
+    pub fn on_commit(&self) -> bool {
         self.in_commit() && !self.searching_all_commits()
     }
 
@@ -458,59 +452,61 @@ impl Review {
         cx.notify();
     }
 
+    /// The same beside a file: its version's files, or the diff it was gone to from.
+    pub fn show_panel_of_file(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        if panel == Panel::Files {
+            self.has_panel = false;
+            self.clear_search(window, cx);
+            crate::ui::set_panels(cx, |p| p.side_open = true);
+            return cx.notify();
+        }
+        let Some(diff) = self.diff_of(cx) else { return };
+        diff.update(cx, |r, cx| {
+            cx.emit(crate::review::ReviewEvent::Jump(r.look()));
+            if r.panel != panel {
+                r.show_panel(panel, window, cx);
+            }
+            crate::ui::set_panels(cx, |p| p.side_open = true);
+        });
+    }
+
     // ---- rendering -------------------------------------------------------------------
 
     /// Files | Commits | Comments tabs at the top of the side panel.
     pub fn render_panel_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = match &self.commits {
-            CommitsState::Ready(c) => dv_core::doc::fmt_thousands(c.list.len() as u64),
+            CommitsState::Ready(c) => crate::file_filter::in_thousands(c.list.len() as u64),
             _ => String::new(),
         };
         let open = match self.comments.open_count() {
             0 => String::new(),
-            n => dv_core::doc::fmt_thousands(n as u64),
+            n => crate::file_filter::in_thousands(n as u64),
         };
-        // As wide as their words need, whatever the counts are; a narrow panel has room for the
-        // words only.
+        // All as wide, whatever the counts are; a narrow panel has room for the words only.
         let narrow = crate::ui::panels(cx).side_w < ux(270.);
-        let tab = |id: &'static str, label: &'static str, keys: &'static str, share: f32, count: String, on: bool| {
-            div()
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .map(|mut d| {
-                    d.style().flex_grow = Some(share);
-                    d
-                })
-                .flex_shrink(1.)
-                .flex_basis(px(0.))
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .h(px(26.))
+        let tab = |id: &'static str, label: &'static str, keys: &'static str, count: String, on: bool| {
+            let says = div()
                 .flex()
                 .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .glass_segment(on)
-                .text_size(tx(if narrow { 11. } else { 12.5 }))
-                .text_color(c(if on { FG_ON } else { FG_MUTED }))
+                .gap(px(5.))
+                .child(div().flex_none().debug_selector(move || format!("{id}-label")).child(label))
+                .when(!count.is_empty() && !narrow, |d| d.child(div().text_size(tx(SMALL)).text_color(c(FG_DIM)).child(count)));
+            equal(segment(id, says, on, true))
+                .debug_selector(move || id.to_owned())
+                .when(narrow, |d| d.text_size(tx(SMALL)))
+                // The list's own tab goes back to it.
                 .cursor_pointer()
                 .tip_keys(label, Some(keys))
-                .child(label)
-                .when(!count.is_empty() && !narrow, |d| d.child(div().text_size(tx(11.)).text_color(c(FG_FAINT)).child(count)))
         };
-        div().px(px(10.)).pt(px(10.)).pb(px(2.)).child(
-            div()
-                .flex()
-                .gap(px(2.))
-                .p(px(2.))
-                .glass_track()
+        div().h(px(PANEL_HEAD_H)).px(px(PANEL_INSET)).flex().flex_col().justify_center().child(
+            segments()
+                .debug_selector(|| "panel-tabs".into())
                 .child(
-                    tab("panel-files", "Files", "⌃1", 0.8, String::new(), self.panel == Panel::Files)
+                    tab("panel-files", "Files", "⌃1", String::new(), self.panel == Panel::Files)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Files, cx))),
                 )
                 .child(
-                    tab("panel-commits", "Commits", "⌃2", 1.1, count, self.panel == Panel::Commits)
+                    tab("panel-commits", "Commits", "⌃2", count, self.panel == Panel::Commits)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| match this.panel {
                             // As a list's tab does: from what was opened in it back to the list.
                             Panel::Commits => this.leave_commit(cx),
@@ -518,7 +514,7 @@ impl Review {
                         })),
                 )
                 .child(
-                    tab("panel-comments", "Comments", "⌃3", 1.2, open, self.panel == Panel::Comments)
+                    tab("panel-comments", "Comments", "⌃3", open, self.panel == Panel::Comments)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Comments, cx))),
                 ),
         )
@@ -526,22 +522,14 @@ impl Review {
 
     /// Summary line, the list, and the key hint.
     pub fn render_commits(&self, cx: &mut Context<Self>) -> AnyElement {
-        let message = |text: SharedString| div().px(px(16.)).py(px(10.)).text_size(tx(12.5)).text_color(c(FG_FAINT)).child(text);
+        let message = |text: SharedString| note(text);
         let cs = match &self.commits {
             CommitsState::Loading => return message("Loading…".into()).into_any_element(),
             CommitsState::Failed(e) => return crate::ui::error_panel("Can't list commits", e.trim().to_owned(), Vec::new()).into_any_element(),
             CommitsState::Ready(cs) => cs,
         };
-        let summary = div()
-            .flex()
-            .items_baseline()
-            .gap(px(8.))
-            .px(px(16.))
-            .pt(px(8.))
-            .pb(px(8.))
-            .text_size(tx(12.))
-            .text_color(c(FG_FAINT))
-            .whitespace_nowrap()
+        let summary = list_line()
+            .debug_selector(|| "commits-summary".into())
             .child(
                 div()
                     .flex_none()
@@ -555,7 +543,7 @@ impl Review {
                     .overflow_hidden()
                     .text_ellipsis()
                     .font_family(MONO_FONT)
-                    .text_size(tx(11.))
+                    .text_size(tx(SMALL))
                     .text_color(c(FG_DIM))
                     .child(cs.range_label.clone()),
             );
@@ -577,8 +565,8 @@ impl Review {
             .py(px(9.))
             .border_t_1()
             .border_color(ca(HAIRLINE))
-            .text_size(tx(11.5))
-            .text_color(c(FG_FAINT))
+            .text_size(tx(SECONDARY))
+            .text_color(c(FG_DIM))
             .child(div().flex().items_center().gap(px(5.)).child(kbd("⌥↑ ⌥↓")).child("Step"));
         div()
             .flex_1()
@@ -642,7 +630,7 @@ impl Review {
                 .pl(px(8.))
                 .pr(px(10.))
                 .glass_row(on)
-                .when(!on, |d| d.hover(|s| s.bg(ca(HOVER_FAINT))))
+                .when(!on, |d| d.hover(|s| s.bg(ca(HOVER))))
                 .cursor_pointer()
                 .child(rail(line, Some(dot)))
                 .child(
@@ -666,7 +654,7 @@ impl Review {
                                         .overflow_hidden()
                                         .text_ellipsis()
                                         .whitespace_nowrap()
-                                        .text_size(tx(12.5))
+                                        .text_size(tx(TEXT))
                                         .font_weight(if bold { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                                         .text_color(c(FG))
                                         .child(subject),
@@ -679,12 +667,12 @@ impl Review {
                             div()
                                 .flex()
                                 .gap(px(7.))
-                                .text_size(tx(11.))
+                                .text_size(tx(SMALL))
                                 .text_color(c(FG_DIM))
                                 .whitespace_nowrap()
                                 .when(!hash.is_empty(), |d| d.child(div().font_family(MONO_FONT).child(hash)))
                                 .child(meta)
-                                .when_some(add_del, |d, (a, del)| d.child(crate::diff_pane::counts(a, del, 11.))),
+                                .when_some(add_del, |d, (a, del)| d.child(crate::diff_pane::counts(a, del))),
                         ),
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_commits(sel, cx)))
@@ -718,7 +706,7 @@ impl Review {
                     false,
                     unpushed,
                     short(&cm.sha).to_owned(),
-                    when(cm.time),
+                    age(cm.time),
                     Some(stats(cm)),
                 )
             }
@@ -760,7 +748,7 @@ impl Review {
                 let cs = cs?;
                 let cm = cs.list.get(i)?;
                 let place = format!("{} of {}", i + 1, cs.list.len());
-                (cm.subject.clone(), short(&cm.sha).to_owned(), format!("{} · {}", cm.author, when(cm.time)), cs.is_unpushed(i), place)
+                (cm.subject.clone(), short(&cm.sha).to_owned(), format!("{} · {}", cm.author, age(cm.time)), cs.is_unpushed(i), place)
             }
             Selection::Wip => ("Uncommitted".to_owned(), String::new(), "working tree".to_owned(), false, String::new()),
         };
@@ -770,43 +758,18 @@ impl Review {
         let (before, after) = (at.is_some_and(|at| at > 1), at.is_some_and(|at| at + 1 < seq.len()));
         let narrow = crate::ui::panels(cx).side_w < ux(270.);
         let step = |id: &'static str, icon: IconName, tip: &'static str, keys: &'static str, there: bool| {
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .w(px(26.))
-                .h(px(24.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .glass_button()
-                .text_color(c(if there { FG } else { FG_DISABLED }))
-                .child(Icon::new(icon).size(px(14.)))
-                .tip_keys(tip, Some(keys))
-                .when(there, |d| d.cursor_pointer().hover(|s| s.bg(ca(GLASS_BUTTON_HOVER))))
+            icon_button_if(id, Icon::new(icon), there).debug_selector(move || id.into()).tip_keys(tip, Some(keys))
         };
         let in_commits = self.panel == Panel::Commits;
-        let back = div()
-            .id("commit-back")
+        let back = button("commit-back")
             .debug_selector(|| "commit-back".into())
-            .h(px(24.))
-            .flex_none()
-            .pl(px(6.))
-            .pr(px(11.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .glass_button()
-            .text_size(tx(12.))
-            .text_color(c(FG))
-            .cursor_pointer()
-            .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
+            .pl(px(8.))
             .child(Icon::new(IconName::ChevronLeft).size(px(14.)))
             .child(if in_commits { "Commits" } else { "All changes" })
             .tip_keys("Back", in_commits.then_some("⌃2"))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_commits(Selection::All, cx)));
         let buttons = div()
-            .h(px(24.))
+            .h(px(CONTROL_H))
             .flex_none()
             .flex()
             .items_center()
@@ -814,7 +777,7 @@ impl Review {
             .whitespace_nowrap()
             .child(back)
             .child(div().flex_1())
-            .when(!narrow, |d| d.child(div().mr(px(4.)).text_size(tx(11.5)).text_color(c(FG_FAINT)).child(place)))
+            .when(!narrow, |d| d.child(div().mr(px(4.)).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(place)))
             .child(step("commit-prev", IconName::ChevronUp, "Previous commit", "⌥↑", before).when(before, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(false, cx)))))
             .child(step("commit-next", IconName::ChevronDown, "Next commit", "⌥↓", after).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(true, cx))));
         let about = div()
@@ -824,28 +787,28 @@ impl Review {
             .h(px(ux(H_ABOUT)))
             .mt(px(2.))
             .whitespace_nowrap()
-            .text_size(tx(11.5))
+            .text_size(tx(SECONDARY))
             .text_color(c(FG_DIM))
-            .when(!hash.is_empty(), |d| d.child(div().flex_none().font_family(MONO_FONT).text_size(tx(11.)).child(hash)).child("·"))
+            .when(!hash.is_empty(), |d| d.child(div().flex_none().font_family(MONO_FONT).text_size(tx(SMALL)).child(hash)).child("·"))
             .child(div().min_w_0().overflow_hidden().text_ellipsis().child(meta))
             .child(div().flex_1())
             .when(unpushed, |d| d.child(unpushed_badge()));
-        let h = 10. + 24. + 8. + 2. * ux(H_SUBJECT) + 2. + ux(H_ABOUT) + 8.;
+        let h = UNDER_PANEL_HEAD + CONTROL_H + PANEL_GAP + 2. * ux(H_SUBJECT) + 2. + ux(H_ABOUT) + PANEL_GAP;
         let bar = div()
             .debug_selector(|| "commit-bar".into())
             .flex_none()
             .h(px(h))
-            .px(px(10.))
-            .pt(px(10.))
+            .px(px(PANEL_INSET))
+            .pt(px(UNDER_PANEL_HEAD))
             .border_b_1()
             .border_color(ca(HAIRLINE))
             .child(buttons)
             .child(
-                div().mt(px(8.)).px(px(6.)).child(
+                div().mt(px(PANEL_GAP)).px(px(PANEL_TEXT - PANEL_INSET)).child(
                     div()
                         .debug_selector(|| "commit-subject".into())
                         .line_height(px(ux(H_SUBJECT)))
-                        .text_size(tx(13.))
+                        .text_size(tx(TEXT))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_ellipsis()
                         .line_clamp(2)
@@ -872,7 +835,7 @@ impl Review {
                 let mut meta = format!(
                     "{} · {} · {} · +{} −{}",
                     cm.author,
-                    when(cm.time),
+                    age(cm.time),
                     plural(cm.files.len(), "file", "files"),
                     dv_core::doc::fmt_thousands(a),
                     dv_core::doc::fmt_thousands(d)
@@ -885,18 +848,7 @@ impl Review {
             Selection::Wip => ("Uncommitted".to_owned(), "working tree".to_owned(), plural(self.dirty, "file", "files"), String::new()),
         };
         let button = |id: &'static str, icon: IconName| {
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .glass_button()
-                .text_color(c(FG))
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
-                .child(Icon::new(icon).size(px(15.)))
+            icon_button(id, Icon::new(icon)).debug_selector(move || id.into())
         };
         Some(
             glass::panel(div()
@@ -920,33 +872,22 @@ impl Review {
                         .flex_1()
                         .min_w_0()
                         .whitespace_nowrap()
-                        .child(div().overflow_hidden().text_ellipsis().text_size(tx(13.5)).font_weight(FontWeight::SEMIBOLD).child(subject))
+                        .child(div().overflow_hidden().text_ellipsis().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).child(subject))
                         .child(
                             div()
                                 .mt(px(2.))
                                 .flex()
                                 .gap(px(4.))
                                 .overflow_hidden()
-                                .text_size(tx(11.5))
-                                .text_color(c(FG_FAINT))
+                                .text_size(tx(SECONDARY))
+                                .text_color(c(FG_DIM))
                                 .child(div().flex_none().font_family(MONO_FONT).child(hash))
                                 .child(div().min_w_0().overflow_hidden().text_ellipsis().child(format!("· {meta}"))),
                         ),
                 )
-                .when(!pos.is_empty(), |d| d.child(div().flex_none().text_size(tx(12.)).text_color(c(FG_FAINT)).child(pos)))
+                .when(!pos.is_empty(), |d| d.child(div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(pos)))
                 .child(
-                    div()
-                        .id("commit-all")
-                        .flex_none()
-                        .h(px(28.))
-                        .px(px(10.))
-                        .flex()
-                        .items_center()
-                        .glass_button()
-                        .text_size(tx(12.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
-                        .child("All changes")
+                    text_button("commit-all", "All changes")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_commits(Selection::All, cx))),
                 )).into_any_element(),
         )

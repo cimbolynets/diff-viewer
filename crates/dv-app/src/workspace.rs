@@ -2,14 +2,14 @@
 //! and the ⌘K switcher.
 
 use crate::actions::*;
-use crate::file_tab::FileRef;
+use crate::file_tab::{FileRef, Version};
 use crate::persist::{self, Recent, RepoState, State, WindowState};
-use crate::review::{FetchState, Review, ReviewEvent, TabSpec, app_icon, icon_button};
+use crate::review::{FetchState, Review, ReviewEvent, TabSpec, app_icon};
 use crate::sidebar::Sidebar;
 use crate::switcher::{SwitchEntry, Switcher, SwitcherEvent};
 use crate::glass::{self, Glass};
 use crate::theme::*;
-use crate::ui::TipExt;
+use crate::ui::{TipExt, button, icon_button, icon_button_if, inner_button, segment, segments};
 use dv_core::RepoInfo;
 use dv_core::compare::Preset;
 use dv_core::repo::{self, Head};
@@ -54,7 +54,6 @@ pub struct Feature {
     pub branch: String,
     pub detached: bool,
     pub worktree: Option<PathBuf>,
-    pub main_worktree: bool,
     pub dirty: usize,
     pub ahead: u32,
     pub behind: u32,
@@ -128,7 +127,6 @@ impl RepoEntry {
                     branch: if detached { "HEAD".to_owned() } else { name.clone() },
                     detached,
                     worktree: Some(w.path.clone()),
-                    main_worktree: w.is_main,
                     dirty: self.dirty.get(&w.path).copied().unwrap_or(0),
                     ahead: b.map_or(0, |b| b.ahead_base),
                     behind: b.map_or(0, |b| b.behind_base),
@@ -145,7 +143,6 @@ impl RepoEntry {
                     branch: b.name.clone(),
                     detached: false,
                     worktree: None,
-                    main_worktree: false,
                     dirty: 0,
                     ahead: b.ahead_base,
                     behind: b.behind_base,
@@ -214,6 +211,9 @@ pub struct Workspace {
     repos_read: bool,
     sidebar: Entity<Sidebar>,
     switcher: Option<Entity<Switcher>>,
+    keys: Option<Entity<crate::keys::Keys>>,
+    /// Tabs closed, the last one last.
+    pub closed: Vec<crate::history::Closed>,
     /// The settings, while they are open over the window.
     settings: Option<Entity<crate::settings::SettingsView>>,
     state_path: PathBuf,
@@ -227,6 +227,8 @@ pub struct Workspace {
     tabs_scrolled: Option<(usize, usize)>,
     /// Back and forward.
     pub history: crate::history::History,
+    /// The tab kept last, which shows it for a moment.
+    pub kept: Option<gpui::EntityId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -239,12 +241,16 @@ impl Workspace {
             this.sidebar.update(cx, |s, cx| s.follow(&ws, cx));
         });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
+            dv_navigation::keep(window.is_window_active());
             if window.is_window_active() && !crate::entrance::just_opened(cx) {
                 this.refresh_repos(cx);
                 this.refresh_tabs(cx);
+                this.prepare_lookups(cx);
             }
         });
         let bounds = cx.observe_window_bounds(window, |this, window, _| this.window = Some(window_state(window)));
+        // The digits are elsewhere on some (see `workspace_context`).
+        let layout = cx.on_keyboard_layout_change(|cx| cx.refresh_windows());
         let quit = cx.on_app_quit(|this, cx| {
             this.save(cx);
             async {}
@@ -283,7 +289,10 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             tabs_scrolled: None,
             history: Default::default(),
-            _subscriptions: vec![activation, bounds, quit],
+            closed: Vec::new(),
+            keys: None,
+            kept: None,
+            _subscriptions: vec![activation, bounds, quit, layout],
         };
         for t in &state.tabs {
             let spec = TabSpec::from_state(t);
@@ -409,7 +418,22 @@ impl Workspace {
     pub fn refresh_tabs(&mut self, cx: &mut Context<Self>) {
         for (ix, tab) in self.tabs.iter().enumerate() {
             tab.update(cx, |r, cx| if ix == self.active { r.refresh(cx) } else { r.stale = true });
+            // So is the list beside it, which may be in no tab.
+            if let Some(list) = tab.read(cx).lists.clone().filter(|l| ix == self.active && !self.tabs.contains(l)) {
+                list.update(cx, |r, cx| r.refresh(cx));
+            }
         }
+    }
+
+    /// Has the compiler read the project in view, so that the first lookup doesn't wait for that.
+    fn prepare_lookups(&self, cx: &mut Context<Self>) {
+        // Headless tests have no worker executable.
+        #[cfg(not(test))]
+        if let Some(what) = self.active_review().and_then(|r| r.read(cx).preparation(cx)) {
+            dv_navigation::prepare(what);
+        }
+        #[cfg(test)]
+        let _ = cx;
     }
 
     /// An agent answered comments on `repository` (its common git directory), likely after
@@ -428,7 +452,7 @@ impl Workspace {
         let Some(review) = self.tabs.get(ix).cloned() else { return };
         if let Some(old) = self.active_review().filter(|old| **old != review).cloned() {
             old.update(cx, |r, cx| r.dismiss_beside(cx));
-            let owner = old.read(cx).panel_owner(cx).unwrap_or(old);
+            let owner = old.read(cx).list_beside(cx).unwrap_or(old);
             owner.update(cx, |r, _| r.finder.cancel_step());
         }
         self.close_overlays(cx);
@@ -439,6 +463,7 @@ impl Workspace {
                 r.refresh(cx);
             }
         });
+        self.prepare_lookups(cx);
         let r = review.read(cx);
         self.active_key = r.feature_key();
         // Behind the open settings, a tab changes without taking the keys from them.
@@ -453,16 +478,9 @@ impl Workspace {
         if ix >= self.tabs.len() {
             return;
         }
+        self.remember_closed(ix, cx);
         let closed = self.tabs.remove(ix);
-        // What was opened from it belongs to the tab it was opened from itself.
-        let from = closed.read(cx).opener.clone();
-        for tab in &self.tabs {
-            tab.update(cx, |r, _| {
-                if r.opener.as_ref().is_some_and(|o| *o == closed.downgrade()) {
-                    r.opener = from.clone();
-                }
-            });
-        }
+        self.hand_over(&closed, cx);
         // A file closes onto the tab it was opened from.
         let opener = closed.read(cx).opener.as_ref().and_then(|o| o.upgrade()).filter(|_| ix == self.active);
         if self.tabs.is_empty() {
@@ -480,36 +498,34 @@ impl Workspace {
         }
     }
 
-    /// Shows `file` in a tab of its own, at `line`: the one it has already, else a new one
-    /// right after the tab it is opened from.
-    fn open_file(&mut self, from: &Entity<Review>, file: &FileRef, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.tabs.iter().position(|t| t == from) else { return };
+    /// Shows `file` in a tab, at `line`: in its own if it has one, else in the temporary one.
+    fn open_file(&mut self, from: &Entity<Review>, file: &FileRef, line: Option<u32>, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs.contains(from) {
+            return;
+        }
         let root = from.read(cx).root();
-        let ix = match self.tabs.iter().position(|t| t.read(cx).is_tab_of(file, &root)) {
-            Some(ix) => ix,
-            None => {
-                let r = from.read(cx);
-                let (branch, title) = (r.branch_override().map(str::to_owned), r.tab_state().title);
-                let spec = TabSpec { path: root, branch, title, file: Some(file.clone()), ..TabSpec::default() };
-                let review = self.make_review(spec, true, window, cx);
-                self.tabs.insert(at + 1, review);
-                if self.active > at {
-                    self.active += 1;
-                }
-                at + 1
-            }
-        };
-        let tab = self.tabs[ix].clone();
+        let own = self.tabs.iter().find(|t| t.read(cx).is_tab_of(file, &root, cx)).cloned();
+        let tab = own.clone().unwrap_or_else(|| {
+            let spec = TabSpec { file: Some(file.clone()), temporary: !keep, last: None, ..TabSpec::from_state(&from.read(cx).tab_state()) };
+            let tab = self.make_review(spec, true, window, cx);
+            tab.update(cx, |r, cx| r.follow_revisions_of(from, cx));
+            tab
+        });
         // Two files opened from each other: the first stays the first.
         let circular = from.read(cx).comes_from(&tab, cx);
-        tab.update(cx, |r, cx| {
-            if r.file.is_some() && ix != at && !circular {
-                // Asked for by name: it keeps its tab.
-                r.visits = false;
+        tab.update(cx, |r, _| {
+            if r.file.is_some() && tab != *from && !circular {
                 r.opener = Some(from.downgrade());
                 // It may have been read before the diff was.
-                r.stale = r.started();
+                r.stale = own.is_some() && r.started();
             }
+        });
+        match own {
+            None if keep => self.insert_after(from, &tab),
+            None => self.show_temporary(from, &tab, window, cx),
+            Some(_) => {}
+        }
+        tab.update(cx, |r, cx| {
             if r.stale {
                 r.refresh(cx);
             }
@@ -517,13 +533,19 @@ impl Workspace {
                 r.show_file(file.path.clone(), line, cx);
             }
         });
-        self.activate(ix, window, cx);
+        if let Some(ix) = self.tabs.iter().position(|t| *t == tab) {
+            if keep {
+                self.keep_tab(ix, cx);
+            }
+            self.activate(ix, window, cx);
+        }
     }
 
     /// Closes what is open over the tab shown (but the settings), as something else takes
     /// the keys.
     fn close_overlays(&mut self, cx: &mut Context<Self>) {
         self.switcher = None;
+        self.keys = None;
         if let Some(r) = self.active_review().cloned() {
             r.update(cx, |r, cx| r.close_overlays(cx));
         }
@@ -576,6 +598,8 @@ impl Workspace {
         }
         let active = self.tabs[self.active].clone();
         let tab = self.tabs.remove(from);
+        // One that is given a place is there to stay.
+        tab.update(cx, |r, _| r.temporary = false);
         self.tabs.insert(to, tab);
         self.active = self.tabs.iter().position(|t| *t == active).unwrap_or(0);
         self.save(cx);
@@ -598,12 +622,17 @@ impl Workspace {
             return;
         }
         match ev {
-            ReviewEvent::OpenFile { file, line } => {
+            ReviewEvent::OpenFile { file, line, keep } => {
                 self.leave(cx);
-                return self.open_file(review, file, *line, window, cx);
+                return self.open_file(review, file, *line, *keep, window, cx);
             }
+            ReviewEvent::Locations { name, list } => return self.open_locations(review, name, list, window, cx),
             ReviewEvent::Go { to, rev, beside } => return self.go_to(review, to, rev.clone(), *beside, window, cx),
             ReviewEvent::Jump(look) => return self.jumped(review, look.clone(), window, cx),
+            ReviewEvent::Revision(file) => {
+                self.leave(cx);
+                return review.update(cx, |r, cx| r.turn_to(file.clone(), cx));
+            }
             _ => {}
         }
         let is_active = self.active_review() == Some(review);
@@ -629,6 +658,9 @@ impl Workspace {
             ReviewEvent::Fetched => self.refresh_repos(cx),
             ReviewEvent::LayoutChanged => {}
             ReviewEvent::DiffLoaded => {
+                if is_active {
+                    self.prepare_lookups(cx);
+                }
                 // Startup: the sidebar's repositories are read once the first diff is up.
                 if std::mem::take(&mut self.refresh_pending) {
                     self.refresh_repos(cx);
@@ -643,7 +675,12 @@ impl Workspace {
                 }
                 return;
             }
-            ReviewEvent::CloseRequested | ReviewEvent::OpenFile { .. } | ReviewEvent::Go { .. } | ReviewEvent::Jump(_) => {}
+            ReviewEvent::CloseRequested
+            | ReviewEvent::OpenFile { .. }
+            | ReviewEvent::Locations { .. }
+            | ReviewEvent::Go { .. }
+            | ReviewEvent::Jump(_)
+            | ReviewEvent::Revision(_) => {}
         }
         self.save(cx);
         cx.notify();
@@ -833,6 +870,30 @@ impl Workspace {
         self.open(spec, Some(feature.key.clone()), new_tab, false, window, cx);
     }
 
+    /// Opens the files of `feature`, none chosen: a worktree's as they are on disk, a branch's as
+    /// it has them.
+    pub fn browse_feature(&mut self, feature: &Feature, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.repos.get(feature.repo) else { return };
+        let spec = repo.tab_spec(feature);
+        let file = FileRef::none_of(match &spec.branch {
+            Some(branch) => Version::of(branch.clone(), branch, false),
+            None => Version::working_tree(false),
+        });
+        self.leave(cx);
+        let own = self.tabs.iter().find(|t| t.read(cx).is_tab_of(&file, &spec.path, cx)).cloned();
+        let tab = own.unwrap_or_else(|| {
+            let tab = self.make_review(TabSpec { file: Some(file), temporary: true, ..spec }, true, window, cx);
+            match self.active_review().cloned() {
+                Some(from) => self.show_temporary(&from, &tab, window, cx),
+                None => self.tabs.push(tab.clone()),
+            }
+            tab
+        });
+        if let Some(ix) = self.tabs.iter().position(|t| *t == tab) {
+            self.activate(ix, window, cx);
+        }
+    }
+
     pub fn set_one_file(&mut self, on: bool, cx: &mut Context<Self>) {
         self.one_file = on;
         for t in self.tabs.clone() {
@@ -861,6 +922,22 @@ impl Workspace {
     pub fn toggle_side_panel(&mut self, cx: &mut Context<Self>) {
         crate::ui::set_panels(cx, |p| p.side_open = !p.side_open);
         self.save(cx);
+        cx.notify();
+    }
+
+    /// ?: all the keys, over the window.
+    fn show_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.close_overlays(cx);
+        let keys = cx.new(crate::keys::Keys::new);
+        cx.subscribe_in(&keys, window, |this, _, _: &crate::keys::Closed, window, cx| {
+            this.keys = None;
+            this.focus_active(window, cx);
+            cx.notify();
+        })
+        .detach();
+        window.focus(&gpui::Focusable::focus_handle(keys.read(cx), cx), cx);
+        self.keys = Some(keys);
         cx.notify();
     }
 
@@ -947,10 +1024,20 @@ impl Workspace {
             };
             let project = if r.project.is_empty() { SharedString::from(r.spec_name()) } else { r.project.clone() };
             let group: SharedString = format!("tab-{i}").into();
-            let name: SharedString = r.file.as_ref().map_or_else(|| r.branch.clone(), |f| f.name().to_owned().into());
+            // One that goes through a list is called that, whichever file it is at.
+            let list = r.lists.as_ref().map_or(r, |l| l.read(cx));
+            let name: SharedString = match (&r.file, list.scope()) {
+                (Some(_), crate::found::Scope::Definitions) => format!("Definitions · {}", list.query).into(),
+                (Some(_), crate::found::Scope::References) => format!("References · {}", list.query).into(),
+                (Some(f), _) if !f.is_chosen() => f.version.label.clone().into(),
+                (Some(f), _) => f.name().to_owned().into(),
+                _ => r.branch.clone(),
+            };
+            let temporary = r.temporary;
+            let just_kept = self.kept == Some(t.entity_id());
             let file = r.file.as_ref().map(|f| f.path.clone());
-            let dragged = DraggedTab { ix: i, color, file: file.clone(), project: project.clone(), name: name.clone() };
-            glass::capsule(div()
+            let dragged = DraggedTab { ix: i, color, file: file.clone(), project: project.clone(), name: name.clone(), temporary };
+            glass::tab(div()
                 .id(crate::diff_pane::eid("tab", i))
                 .debug_selector(move || format!("tab-{i}"))
                 .group(group.clone())
@@ -963,9 +1050,15 @@ impl Workspace {
                 .pl(px(14.))
                 .pr(px(9.))
                 .glass_tab(on)
+                .when(temporary, |d| d.border_dashed().border_color(ca(TEMPORARY_EDGE)).tip("Double-click to keep"))
+                .relative()
                 .overflow_hidden()
                 .cursor_pointer()
-                .when(!on, |d| d.hover(|s| s.bg(ca(HOVER_SOFT))))
+                .when(!on, |d| d.hover(move |s| {
+                    let s = crate::ui::pointed(s);
+                    if temporary { s.border_color(ca(TEMPORARY_EDGE_HOVER)) } else { s }
+                }))
+                .when(just_kept && !cx.reduce_motion(), |d| d.child(kept_ring()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Middle,
@@ -974,26 +1067,22 @@ impl Workspace {
                         this.close_tab(i, window, cx);
                     }),
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(i, window, cx)))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    this.activate(i, window, cx);
+                    if ev.click_count() == 2 {
+                        this.keep_tab(i, cx);
+                    }
+                }))
                 .on_drag(dragged, |t: &DraggedTab, _, _, cx| cx.new(|_| t.clone()))
                 .drag_over::<DraggedTab>(|s, _, _, _| s.border_color(c(ACCENT)))
                 .on_drop(cx.listener(move |this, t: &DraggedTab, _, cx| this.move_tab(t.ix, i, cx)))
-                .children(tab_label(file.as_deref(), color, project, name, on))
+                .children(tab_label(file.as_deref(), color, project, name, on, temporary))
                 // Always there (so the tab doesn't change width), visible on the active or
                 // hovered tab.
                 .child(
-                    div()
-                        .id(crate::diff_pane::eid("tab-close", i))
-                        .size(px(18.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
+                    inner_button(crate::diff_pane::eid("tab-close", i), Icon::new(IconName::Close))
                         .text_color(if on { c(FG_DIM) } else { ca(CLEAR) })
                         .group_hover(group, |s| s.text_color(c(FG_DIM)))
-                        .hover(|s| s.bg(ca(PRESSED)).text_color(c(FG)))
-                        .child(Icon::new(IconName::Close).size(px(11.)))
                         .tip_keys("Close tab", Some("⌘W"))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1020,7 +1109,7 @@ impl Workspace {
             })
             .on_double_click(|_, window, _| window.titlebar_double_click())
             .child(
-                glass::capsule(icon_button("toggle-sidebar", app_icon("panel-left"), "Workspace sidebar", Some("⌘0"))
+                glass::capsule(icon_button("toggle-sidebar", app_icon("panel-left")).tip_keys("Workspace sidebar", Some("⌥⌘B"))
                     .when(crate::ui::panels(cx).sidebar_open, |d| d.bg(ca(HOVER_STRONG)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_sidebar(cx)))),
@@ -1032,19 +1121,20 @@ impl Workspace {
                     ("go-back", IconName::ChevronLeft, "Back", "⌘[")
                 };
                 let can = self.history.can(forward);
-                icon_button(id, Icon::new(icon), tip, Some(keys))
+                icon_button_if(id, Icon::new(icon), can).tip_keys(tip, Some(keys))
                     .debug_selector(move || id.into())
-                    .when(!can, |d| d.text_color(c(FG_DISABLED)).cursor_default())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(can, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.step_history(forward, window, cx))))
             }))))
             .child(
                 div()
+                    .relative()
                     .h_full()
                     .flex()
                     .items_center()
                     .min_w_0()
                     .pr(px(8.))
+                    .child(glass::strip_shadows(&self.tab_scroll, self.tabs.len()))
                     .child(
                         div()
                             .id("tabs")
@@ -1067,7 +1157,7 @@ impl Workspace {
                     )
                     // Beside them, so it stays when they don't all fit.
                     .child(
-                        glass::capsule(icon_button("new-tab", Icon::new(IconName::Plus), "New tab", Some("⌘T"))
+                        glass::capsule(icon_button("new-tab", Icon::new(IconName::Plus)).tip_keys("New tab", Some("⌘T"))
                             .debug_selector(|| "new-tab".into())
                             .flex_none()
                             .ml(px(4.))
@@ -1078,58 +1168,41 @@ impl Workspace {
             .child(div().flex_1())
             .children(fetch)
             .when(!self.tabs.is_empty(), |d| {
-                let seg = |id: &'static str, icon: &str, on: bool, tip: &'static str| {
-                    div()
-                        .id(id)
-                        .tip(tip)
+                let seg = |id: &'static str, icon: &str, on: bool, tip: &'static str, keys: Option<&'static str>| {
+                    segment(id, app_icon(icon).size(px(15.)), on, true)
                         .w(px(30.))
-                        .h(px(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .glass_segment(on)
-                        .text_color(c(if on { FG_ON } else { FG_MUTED }))
-                        .cursor_pointer()
-                        .when(!on, |d| d.hover(|s| s.bg(ca(HOVER))))
+                        .px(px(0.))
+                        .tip_keys(tip, keys)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(app_icon(icon).size(px(15.)))
                 };
                 d.child(
-                    glass::capsule(div()
-                        .flex()
-                        .gap(px(2.))
-                        .p(px(2.))
+                    glass::capsule(segments()
                         .ml(px(6.))
-                        .glass_track()
                         .child(
-                            seg("layout-scroll", "layout-scroll", !self.one_file, "All files in one scroll")
+                            seg("layout-scroll", "layout-scroll", !self.one_file, "All files in one scroll", None)
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_one_file(false, cx))),
                         )
                         .child(
-                            seg("layout-file", "layout-file", self.one_file, "One file at a time")
+                            seg("layout-file", "layout-file", self.one_file, "One file at a time", None)
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_one_file(true, cx))),
                         )),
                 )
                 .child(
-                    glass::capsule(div()
-                        .flex()
-                        .gap(px(2.))
-                        .p(px(2.))
+                    glass::capsule(segments()
                         .ml(px(6.))
-                        .glass_track()
                         .child(
-                            seg("view-unified", "view-unified", !self.split, "Unified")
+                            seg("view-unified", "view-unified", !self.split, "Unified", Some("S"))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_split(false, cx))),
                         )
                         .child(
-                            seg("view-split", "view-split", self.split, "Side by side")
+                            seg("view-split", "view-split", self.split, "Side by side", Some("S"))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_split(true, cx))),
                         )),
                 )
             })
             .when(!self.tabs.is_empty(), |d| {
                 d.child(
-                    glass::capsule(icon_button("go-to-file", Icon::new(IconName::Search), "Go to file", Some("⌘P"))
+                    glass::capsule(icon_button("go-to-file", Icon::new(IconName::Search)).tip_keys("Go to file", Some("⌘P"))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             if let Some(r) = this.active_review().cloned() {
@@ -1139,7 +1212,7 @@ impl Workspace {
                 )
             })
             .child(
-                glass::capsule(icon_button("open-settings", app_icon("settings"), "Settings", Some("⌘,"))
+                glass::capsule(icon_button("open-settings", app_icon("settings")).tip_keys("Settings", Some("⌘,"))
                     .when(self.settings.is_some(), |d| d.bg(ca(HOVER_STRONG)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_settings(window, cx)))),
@@ -1150,21 +1223,12 @@ impl Workspace {
         let (label, note): (&str, String) = match fetch {
             FetchState::Running => ("Fetching", String::new()),
             FetchState::Failed(_) => ("Fetch", "failed".to_owned()),
-            FetchState::Idle(Some(t)) => ("Fetch", crate::compare_bar::ago(*t)),
+            FetchState::Idle(Some(t)) => ("Fetch", dv_core::when::short(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))),
             FetchState::Idle(None) => ("Fetch", String::new()),
         };
         let failed = matches!(fetch, FetchState::Failed(_));
-        glass::capsule(div()
-            .id("fetch")
-            .h(px(28.))
-            .px(px(10.))
-            .flex()
-            .items_center()
-            .gap(px(7.))
-            .glass_button()
-            .text_size(tx(12.5))
-            .cursor_pointer()
-            .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
+        glass::capsule(button("fetch")
+            .tip_keys("Fetch", Some("⌘R"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(app_icon("download").size(px(14.)).text_color(c(FG_MUTED)))
             .child(label)
@@ -1185,20 +1249,10 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap(px(12.))
-            .text_size(tx(13.))
-            .text_color(c(FG_FAINT))
+            .text_size(tx(TEXT))
+            .text_color(c(FG_DIM))
             .child(
-                glass::capsule(div()
-                    .id("empty-add")
-                    .h(px(30.))
-                    .px(px(14.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .glass_button()
-                    .text_color(c(FG))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
+                glass::capsule(button("empty-add")
                     .child(Icon::new(IconName::Plus).size(px(14.)))
                     .child("Add repository…")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.prompt_add_repo(window, cx)))),
@@ -1253,8 +1307,8 @@ impl Render for Workspace {
             .flex_col()
             .text_color(c(FG))
             .font_family(UI_FONT)
-            .text_size(tx(13.))
-            .key_context(WORKSPACE)
+            .text_size(tx(TEXT))
+            .key_context(workspace_context(cx))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_switcher(true, window, cx)))
             .on_action(cx.listener(|this, _: &OpenSwitcher, window, cx| this.open_switcher(false, window, cx)))
@@ -1262,6 +1316,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(true, window, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, window, cx| this.step_tab(false, window, cx)))
+            .on_action(cx.listener(|this, &GoToTab(ix): &GoToTab, window, cx| this.activate(if ix == 8 { this.tabs.len().saturating_sub(1) } else { ix }, window, cx)))
+            .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowKeys, window, cx| this.show_keys(window, cx)))
+            .on_action(|_: &TextBigger, _, cx| crate::settings::step_text(Some(true), cx))
+            .on_action(|_: &TextSmaller, _, cx| crate::settings::step_text(Some(false), cx))
+            .on_action(|_: &TextReset, _, cx| crate::settings::step_text(None, cx))
+            .on_action(|_: &ToggleWrap, _, cx| crate::settings::update(cx, |s| s.word_wrap = !s.word_wrap))
+            .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.set_split(!this.split, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleSidePanel, _, cx| this.toggle_side_panel(cx)))
             .on_action(cx.listener(|this, _: &AddRepository, window, cx| this.prompt_add_repo(window, cx)))
@@ -1310,6 +1372,7 @@ impl Render for Workspace {
             )
             .when_some(self.settings.clone(), |d, s| d.child(s))
             .when_some(self.switcher.clone(), |d, s| d.child(s))
+            .when_some(self.keys.clone(), |d, k| d.child(k))
     }
 }
 
@@ -1321,23 +1384,32 @@ const TAB_MIN_W: f32 = 168.;
 
 /// [`TAB_MIN_W`], or the whole width of a tab with shorter names.
 fn tab_min_width(file: bool, project: &SharedString, name: &SharedString, window: &Window) -> Pixels {
-    let width = |text: &SharedString, size: Pixels, weight: FontWeight| {
-        let font = gpui::Font { weight, ..gpui::font(UI_FONT) };
-        let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-        window.text_system().shape_line(text.clone(), size, &[run], None).width
-    };
-    let text = width(project, tx(10.), FontWeight::NORMAL).max(width(name, tx(13.), FontWeight::MEDIUM));
+    let width = |text: &SharedString, size, weight| crate::ui::text_width(text.clone(), gpui::Font { weight, ..gpui::font(UI_FONT) }, size, window);
+    let slanted = gpui::Font { weight: FontWeight::MEDIUM, style: gpui::FontStyle::Italic, ..gpui::font(UI_FONT) };
+    // Slanted or not: keeping a tab doesn't move the others.
+    let text = width(project, tx(SMALL), FontWeight::NORMAL)
+        .max(width(name, tx(TEXT), FontWeight::MEDIUM))
+        .max(crate::ui::text_width(name.clone(), slanted, tx(TEXT), window));
     // The mark, the close button, the gaps and the edges.
-    (text.ceil() + px(if file { 73. } else { 67. })).min(px(TAB_MIN_W))
+    (text.ceil() + px(if file { 77. } else { 71. })).min(px(TAB_MIN_W))
+}
+
+/// How long the ring around a tab just kept takes to fade.
+pub const KEPT_RING: std::time::Duration = std::time::Duration::from_millis(700);
+
+/// Around a tab that was just kept, for a moment.
+fn kept_ring() -> impl IntoElement {
+    let fade = gpui::Animation::new(KEPT_RING).with_easing(gpui::ease_in_out);
+    gpui::AnimationExt::with_animation(div().debug_selector(|| "kept-ring".into()).absolute().inset_0().rounded_full().border_2().border_color(c(ACCENT)), "kept", fade, |d, t| d.opacity(1. - t))
 }
 
 /// What a tab says: the branch (or the file), and over it the repository, small. Beside them
-/// the repository's colour, or the file's kind.
-fn tab_label(file: Option<&str>, color: u32, project: SharedString, name: SharedString, on: bool) -> [AnyElement; 2] {
+/// the repository's colour, or the file's kind. A temporary one is slanted.
+fn tab_label(file: Option<&str>, color: u32, project: SharedString, name: SharedString, on: bool, temporary: bool) -> [AnyElement; 2] {
     let row = |text: SharedString| div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(text);
     [
         match file {
-            Some(path) => crate::file_mark::glyph(path).into_any_element(),
+            Some(path) => crate::file_tab::tab_glyph(path),
             None => div().size(px(8.)).flex_none().rounded(px(4.)).bg(c(repo_display(color))).into_any_element(),
         },
         div()
@@ -1345,14 +1417,19 @@ fn tab_label(file: Option<&str>, color: u32, project: SharedString, name: Shared
             .min_w_0()
             .flex()
             .flex_col()
-            .child(row(project).debug_selector(|| "tab-project".into()).text_size(tx(10.)).line_height(tx(12.)).text_color(c(if on { FG_MUTED } else { FG_DIM })))
+            .child(row(project).debug_selector(|| "tab-project".into()).text_size(tx(SMALL)).line_height(tx(12.)).text_color(c(if on { FG_MUTED } else { FG_DIM })))
             .child(
                 row(name)
                     .debug_selector(|| "tab-name".into())
-                    .text_size(tx(13.))
+                    .text_size(tx(TEXT))
                     .line_height(tx(16.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(if on { FG_ON } else { FG })),
+                    .when(temporary, |d| d.italic())
+                    .text_color(c(match (on, temporary) {
+                        (true, _) => FG_ON,
+                        (_, true) => FG_MUTED,
+                        _ => FG,
+                    })),
             )
             .into_any_element(),
     ]
@@ -1367,6 +1444,7 @@ pub struct DraggedTab {
     file: Option<String>,
     project: SharedString,
     name: SharedString,
+    temporary: bool,
 }
 
 impl Render for DraggedTab {
@@ -1380,7 +1458,7 @@ impl Render for DraggedTab {
             .px(px(14.))
             .opacity(0.9)
             .font_family(UI_FONT)
-            .children(tab_label(self.file.as_deref(), self.color, self.project.clone(), self.name.clone(), true)))
+            .children(tab_label(self.file.as_deref(), self.color, self.project.clone(), self.name.clone(), true, self.temporary)))
     }
 }
 

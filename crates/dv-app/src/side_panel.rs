@@ -1,16 +1,16 @@
 //! Side panel: the shared search field, the file tree and grouped search results.
 
-use crate::diff_pane::{counts, eid, tag};
+use crate::diff_pane::{counts, eid};
 use crate::commits_view::Panel;
 use crate::review::Review;
-use crate::ui::TipExt;
+use crate::ui::{CONTROL_H, INNER_H, PANEL_GAP, PANEL_INSET, TipExt, UNDER_PANEL_HEAD, icon_button, inner_button, note, sign_toggle, tag};
 use crate::review::MenuTarget;
 use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::vlist::Layout;
 use dv_core::model::LineKind;
 use dv_core::search::SearchResult;
-use dv_core::tree::TreeRowKind;
+use dv_core::tree::{TreeRow, TreeRowKind};
 use gpui::{
     AnyElement, App, ClickEvent, Entity, Focusable, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, StyledText, Styled, TextRun, Window, div, font, prelude::FluentBuilder, px,
@@ -110,7 +110,7 @@ pub fn sticky_dirs(rows: &[dv_core::tree::TreeRow], y: f32, row_h: f32, max: usi
 }
 
 /// A folder's row in the tree: chevron, name, counts.
-fn dir_row(id: gpui::ElementId, r: &dv_core::tree::TreeRow, open: bool) -> gpui::Stateful<gpui::Div> {
+pub fn dir_row(id: gpui::ElementId, r: &dv_core::tree::TreeRow, open: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .size_full()
@@ -120,13 +120,13 @@ fn dir_row(id: gpui::ElementId, r: &dv_core::tree::TreeRow, open: bool) -> gpui:
         .pl(px(8. + r.depth as f32 * 14.))
         .pr(px(8.))
         .glass_row(false)
-        .text_size(tx(12.5))
+        .text_size(tx(TEXT))
         .whitespace_nowrap()
         .cursor_pointer()
         .text_color(c(FG_FOLDER))
         .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(12.)).text_color(c(FG_DIM)))
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(r.label.clone()))
-        .child(counts(r.additions, r.deletions, 10.5))
+        .child(counts(r.additions, r.deletions))
 }
 
 pub fn tree_layout(n: usize) -> Layout {
@@ -137,76 +137,28 @@ pub fn results_layout(r: &SearchResult) -> Layout {
     Layout::new(r.files.iter().flat_map(|f| std::iter::once(ux(H_RESULT_FILE)).chain(std::iter::repeat_n(ux(H_RESULT_HIT), f.count as usize))))
 }
 
-fn toggle(id: &'static str, label: &'static str, on: bool, mono: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .w(px(26.))
-        .h(px(22.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .text_size(tx(11.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .when(mono, |d| d.font_family(MONO_FONT))
-        .bg(if on { ca(ACTIVE_SCOPE) } else { ca(CLEAR) })
-        .text_color(c(if on { FG_ACTIVE } else { FG_DIM }))
-        .cursor_pointer()
-        .hover(|s| s.bg(ca(HOVER_STRONG)))
-        .child(label)
-}
-
-fn nav_button(id: &'static str, icon: IconName) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .w(px(24.))
-        .h(px(22.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .glass_button()
-        .text_color(c(FG))
-        .cursor_pointer()
-        .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
-        .child(Icon::new(icon).size(px(13.)))
-}
-
 /// A field that searches a list of the panel; its buttons go after it.
 pub fn search_field(input: &Entity<InputState>, window: &Window, cx: &App) -> gpui::Div {
     div()
         .flex()
         .items_center()
-        .gap(px(4.))
-        .h(px(30.))
+        .gap(px(2.))
+        .h(px(CONTROL_H))
         .pl(px(3.))
-        .pr(px(4.))
+        .pr(px(3.))
         .glass_field(input.focus_handle(cx).is_focused(window))
         // As in the find bar.
         .on_action(|_: &gpui_component::input::Enter, _, _| {})
         .child(
-            div().size(px(24.)).flex_none().flex().items_center().justify_center().text_color(c(FG_DIM)).child(Icon::new(IconName::Search).size(px(14.))),
+            div().size(px(INNER_H)).flex_none().flex().items_center().justify_center().text_color(c(FG_DIM)).child(Icon::new(IconName::Search).size(px(13.))),
         )
-        .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).font_family(MONO_FONT).text_size(tx(12.))))
+        .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).px(px(0.)).font_family(MONO_FONT).text_size(tx(SECONDARY))))
 }
 
 /// Empties a search field.
 pub fn clear_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
+    inner_button(id, Icon::new(IconName::Close))
         .debug_selector(move || id.into())
-        .size(px(22.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .text_color(c(FG_DIM))
-        .cursor_pointer()
-        .hover(|s| s.bg(ca(HOVER_STRONG)))
-        .child(Icon::new(IconName::Close).size(px(12.)))
         .tip("Clear")
 }
 
@@ -220,20 +172,20 @@ pub(crate) fn path_row(id: gpui::ElementId, status: Option<dv_core::model::FileS
         .items_center()
         .gap(px(6.))
         .px(px(8.))
-        .rounded(px(5.))
-        .text_size(tx(12.))
+        .glass_row(false)
+        .text_size(tx(SECONDARY))
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(|s| s.bg(ca(HOVER)))
         .map(|d| match status {
             Some(s) => d.child(
-                div().font_family(MONO_FONT).text_size(tx(10.5)).font_weight(FontWeight::BOLD).text_color(c(status_color(s))).child(s.letter().to_string()),
+                div().font_family(MONO_FONT).text_size(tx(SMALL)).font_weight(FontWeight::BOLD).text_color(c(status_color(s))).child(s.letter().to_string()),
             ),
             None => d.child(crate::file_mark::glyph(path)),
         })
         .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
-        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(11.)).text_color(c(FG_DIM)).child(dir.to_owned()))
-        .when(hits > 0, |d| d.child(div().text_size(tx(11.)).text_color(c(FG_HIT_COUNT)).child(hits.to_string())))
+        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(SMALL)).text_color(c(FG_DIM)).child(dir.to_owned()))
+        .when(hits > 0, |d| d.child(div().text_size(tx(SMALL)).text_color(c(FG_HIT_COUNT)).child(hits.to_string())))
 }
 
 /// A line that something was found in; `sign`: how it changed, in a diff.
@@ -255,7 +207,7 @@ pub(crate) fn hit_row(
         .pr(px(8.))
         .rounded(px(5.))
         .font_family(MONO_FONT)
-        .text_size(tx(11.5))
+        .text_size(tx(SECONDARY))
         .whitespace_nowrap()
         .overflow_hidden()
         .cursor_pointer()
@@ -267,39 +219,40 @@ pub(crate) fn hit_row(
 }
 
 impl Review {
-    /// The side panel beside what this tab shows. A file gone to from a diff has the diff's, as it
+    /// The side panel beside what this tab shows. A file gone to from a list has that list's, as it
     /// was there.
-    pub fn render_side(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.file.is_none() {
-            return Some(self.render_side_panel(shows, window, cx).into_any_element());
+    pub fn render_side(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match self.list_beside(cx) {
+            Some(list) => {
+                self.explorer_left();
+                list.update(cx, |r, cx| {
+                    if r.comments.stale {
+                        r.load_comments(cx);
+                    }
+                    r.render_side_panel(1., true, window, cx).into_any_element()
+                })
+            }
+            None => self.render_side_panel(shows, false, window, cx).into_any_element(),
         }
-        if !self.has_panel {
-            return None;
-        }
-        Some(match self.panel_owner(cx) {
-            Some(diff) => diff.update(cx, |r, cx| {
-                if r.comments.stale {
-                    r.load_comments(cx);
-                }
-                r.render_side_panel(1., window, cx).into_any_element()
-            }),
-            None => self.render_side_panel(shows, window, cx).into_any_element(),
-        })
     }
 
-    /// `shows`: how far what the diff brought has faded in.
-    pub fn render_side_panel(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `shows`: how far what the diff brought has faded in; `aside`: it is beside another tab's file.
+    pub fn render_side_panel(&mut self, shows: f32, aside: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Trackpad input, in step with frames, before anything reads where things are.
         crate::smooth::apply(&mut self.side_wheel_input, &self.side_scroll, window);
         self.update_found(window, cx);
-        // A file on its own has no diff to list, only what is searched for.
-        let alone = self.file.is_some();
+        // A file has no diff to list: what is searched for, or the files of its version.
+        let file = self.file.clone();
+        let alone = file.is_some();
         let has_query = self.showing_results();
+        if has_query {
+            self.explorer_left();
+        }
         // In a commit: its files, as those of the whole comparison are listed.
         let commits = self.panel == Panel::Commits && !self.in_commit();
         let comments = self.panel == Panel::Comments;
         let list = match (has_query, commits) {
-            _ if alone && !has_query => div().flex_1().into_any_element(),
+            _ if alone && !has_query => self.render_explorer(window, cx),
             _ if comments => self.render_comments(window, cx),
             (true, _) if self.lists_found() => self.render_found(cx),
             (true, _) if self.searching_all_commits() => self.render_all_hits(cx),
@@ -307,8 +260,12 @@ impl Review {
             (false, true) => self.render_commits(cx),
             (false, false) => self.render_tree(window, cx),
         };
-        // They are of the diff, and so is the filter.
-        let totals = (!comments && !alone && !self.lists_found()).then(|| self.render_totals(cx)).flatten();
+        // The other lists have one of their own.
+        let line = match (alone, has_query || comments || commits) {
+            (_, true) => None,
+            (true, _) => Some(self.render_explorer_line(cx)),
+            (false, _) => self.render_totals(window, cx),
+        };
         glass::panel(div()
             .debug_selector(|| "side-panel".into())
             .relative()
@@ -320,10 +277,13 @@ impl Review {
             .min_h_0()
             .flex()
             .flex_col()
-            .children((!alone).then(|| self.render_panel_tabs(cx)))
+            .map(|d| match &file {
+                Some(file) => d.child(self.render_explorer_head(file, aside, cx)),
+                None => d.child(self.render_panel_tabs(cx)),
+            })
             .children(self.render_commit_bar(cx))
             .children((!comments).then(|| self.render_search_block(window, cx)))
-            .child(div().flex_1().min_h_0().flex().flex_col().opacity(shows).children(totals).child(list))
+            .child(div().flex_1().min_h_0().flex().flex_col().opacity(shows).children(line).child(list))
             .child(crate::ui::resize_handle(crate::ui::Edge::SidePanel)))
     }
 
@@ -333,11 +293,11 @@ impl Review {
         let field = search_field(&self.search_input, window, cx)
             .when(has_query, |d| d.child(clear_button("clear-search").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear_search(window, cx)))))
             .child(
-                toggle("match-case", "Aa", o.case_sensitive, false).tip("Match case")
+                sign_toggle("match-case", "Aa", o.case_sensitive).tip("Match case")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.case_sensitive = !o.case_sensitive, cx))),
             )
             .child(
-                toggle("regex", ".*", o.regex, true).tip("Regular expression")
+                sign_toggle("regex", ".*", o.regex).tip("Regular expression")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.regex = !o.regex, cx))),
             );
         let all_commits = self.searching_all_commits();
@@ -351,31 +311,13 @@ impl Review {
         } else {
             self.results_summary()
         };
-        let scope = |id: &'static str, label: &'static str, on: bool| {
-            div()
-                .id(id)
-                .h(px(22.))
-                .min_w(px(30.))
-                .px(px(7.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(11.))
-                .border_1()
-                .border_color(ca(if on { ACTIVE_BORDER } else { GLASS_BUTTON_EDGE }))
-                .bg(if on { ca(ACTIVE_SCOPE) } else { ca(CLEAR) })
-                .text_color(c(if on { FG_ACTIVE } else { FG_FAINT }))
-                .font_family(MONO_FONT)
-                .text_size(tx(11.))
-                .cursor_pointer()
-                .child(label)
-        };
+        let scope = |id: &'static str, sign: &'static str, on: bool| sign_toggle(id, sign, on).size(px(CONTROL_H)).text_size(tx(TEXT));
         let controls = div()
             .flex()
             .items_center()
             .gap(px(4.))
-            .text_size(tx(12.))
-            .text_color(c(FG_FAINT))
+            .text_size(tx(SECONDARY))
+            .text_color(c(FG_DIM))
             // Only a diff has lines that were added or removed.
             .when(!found, |d| d.child(scope("scope-add", "+", o.added).tip("Added lines").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.added = !o.added, cx))))
                 .child(scope("scope-del", "−", o.removed).tip("Removed lines").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.removed = !o.removed, cx))))
@@ -383,19 +325,31 @@ impl Review {
             .child(
                 div().flex_1().min_w_0().overflow_hidden().text_ellipsis().px(px(4.)).whitespace_nowrap().when(!found, |d| d.text_right()).child(summary),
             )
-            .child(nav_button("prev-match", IconName::ChevronUp).tip_keys("Previous match", Some("⇧↩")).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.step_match(false, window, cx))))
-            .child(nav_button("next-match", IconName::ChevronDown).tip_keys("Next match", Some("↩")).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.step_match(true, window, cx))));
+            .child(icon_button("prev-match", Icon::new(IconName::ChevronUp)).debug_selector(|| "prev-match".into()).tip_keys("Previous match", Some("⇧↩")).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.step_match(false, window, cx))))
+            .child(icon_button("next-match", Icon::new(IconName::ChevronDown)).debug_selector(|| "next-match".into()).tip_keys("Next match", Some("↩")).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.step_match(true, window, cx))));
         let scope = self.render_commit_scope(cx).or_else(|| self.render_scopes(cx));
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(10.))
-            .pt(px(10.))
-            .pb(px(8.))
-            .child(field)
+            .gap(px(PANEL_GAP))
+            .px(px(PANEL_INSET))
+            .pt(px(self.under_head()))
+            .pb(px(PANEL_GAP))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(PANEL_INSET))
+                    .child(field.debug_selector(|| "search-field".into()).flex_1().min_w_0())
+                    // What else there is to do with the list.
+                    .child(if self.file.is_some() { self.render_fold_explorer(cx) } else { self.render_funnel(cx) }),
+            )
             .children(scope)
             .when(has_query, |d| d.child(controls))
+    }
+
+    /// Over the search field: less under the panel's tabs than under a commit's header.
+    pub fn under_head(&self) -> f32 {
+        if self.on_commit() { PANEL_GAP } else { UNDER_PANEL_HEAD }
     }
 
     /// Visible part of a side list.
@@ -410,7 +364,7 @@ impl Review {
 
     /// Visible part of a side list, with `overlay` (and its height) over its top: rows start
     /// under it.
-    fn side_list_with(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, overlay: Option<(AnyElement, f32)>, cx: &Context<Self>) -> gpui::Div {
+    pub fn side_list_with(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, overlay: Option<(AnyElement, f32)>, cx: &Context<Self>) -> gpui::Div {
         let content = layout.total() + 10.;
         let y = crate::vlist::scroll_top(f32::from(self.side_scroll.offset().y), content, f32::from(self.side_scroll.bounds().size.height));
         let h = f32::from(self.side_scroll.bounds().size.height).max(600.);
@@ -426,7 +380,7 @@ impl Review {
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&self.side_scroll)
-                .px(px(6.))
+                .px(px(PANEL_INSET))
                 .child(
                     crate::smooth::content(div(), cx, |r| Some(&mut r.side_wheel_input))
                         .relative()
@@ -441,11 +395,11 @@ impl Review {
 
     /// The folders of the rows at the top of the tree, pinned over it; a click scrolls back
     /// to the folder.
-    fn render_pinned_dirs(&self, cx: &mut Context<Self>) -> Option<(AnyElement, f32)> {
+    pub fn render_pinned_dirs(&self, tree: &[TreeRow], layout: &Layout, cx: &Context<Self>) -> Option<(AnyElement, f32)> {
         let h = ux(H_TREE);
         let view = f32::from(self.side_scroll.bounds().size.height);
         let max = ((view * 0.4) / h).floor().max(1.) as usize;
-        let (pinned, push) = sticky_dirs(&self.tree_rows, self.side_y(&self.tree_layout), h, max);
+        let (pinned, push) = sticky_dirs(tree, self.side_y(layout), h, max);
         if pinned.is_empty() {
             return None;
         }
@@ -454,7 +408,7 @@ impl Review {
             .iter()
             .enumerate()
             .map(|(k, &ix)| {
-                let r = &self.tree_rows[ix];
+                let r = &tree[ix];
                 let TreeRowKind::Dir { path, open } = &r.kind else { return div().into_any_element() };
                 // Pushed up, the innermost slides under its parent: clipped there.
                 let push = if k == n - 1 { push } else { 0. };
@@ -485,8 +439,8 @@ impl Review {
                 .id("tree-pinned")
                 .absolute()
                 .top_0()
-                .left(px(6.))
-                .right(px(6.))
+                .left(px(PANEL_INSET))
+                .right(px(PANEL_INSET))
                 .h(px(pinned_h))
                 .border_b_1()
                 .border_color(ca(HAIRLINE))
@@ -498,7 +452,7 @@ impl Review {
     }
 
     fn render_tree(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let pinned = self.render_pinned_dirs(cx);
+        let pinned = self.render_pinned_dirs(&self.tree_rows, &self.tree_layout, cx);
         let Some(doc) = &self.doc else { return div().into_any_element() };
         let current = self.current_file();
         let rows = |ix: usize| -> AnyElement {
@@ -513,7 +467,7 @@ impl Review {
                 .pl(px(pad))
                 .pr(px(8.))
                 .glass_row(false)
-                .text_size(tx(12.5))
+                .text_size(tx(TEXT))
                 .whitespace_nowrap()
                 .cursor_pointer();
             let target = match &r.kind {
@@ -524,6 +478,7 @@ impl Review {
                 TreeRowKind::Dir { path, open } => {
                     let path = path.clone();
                     dir_row(eid("tree", ix), r, *open)
+                        .debug_selector(move || format!("tree-row-{ix}"))
                         .hover(|s| s.bg(ca(HOVER)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_dir(&path, cx)))
                         .into_any_element()
@@ -533,6 +488,7 @@ impl Review {
                     let f = &doc.diff.files[file];
                     let generated = doc.cards[file].is_some_and(|c| c.is_generated());
                     base.relative()
+                        .debug_selector(move || format!("tree-row-{ix}"))
                         .text_color(c(FG))
                         .when(current == Some(file), |d| d.glass_row(true))
                         .when(current != Some(file), |d| d.hover(|s| s.bg(ca(HOVER))))
@@ -540,9 +496,9 @@ impl Review {
                         .child(crate::file_mark::letter(f.status))
                         .child(crate::file_mark::glyph(f.path()))
                         .child(crate::file_mark::name(r.label.clone(), f.status).flex_1().min_w_0().overflow_hidden().text_ellipsis())
-                        .when(generated, |d| d.child(tag("generated", FG_FAINT, c(TAG_BORDER))))
+                        .when(generated, |d| d.child(tag("generated", FG_DIM, NUMBER_BG)))
                         .children(self.comments.open_in.get(&file).map(|&n| crate::comments_panel::comment_count(n)))
-                        .child(div().flex_none().debug_selector(move || format!("tree-counts-{ix}")).child(counts(r.additions, r.deletions, 10.5)))
+                        .child(div().flex_none().debug_selector(move || format!("tree-counts-{ix}")).child(counts(r.additions, r.deletions)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.emit(crate::review::ReviewEvent::Jump(this.look()));
                             this.go_to_file(file, cx)
@@ -558,7 +514,7 @@ impl Review {
     fn render_results(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(doc) = &self.doc else { return div().into_any_element() };
         if self.search.matches.is_empty() {
-            return div().p(px(10.)).text_size(tx(12.5)).text_color(c(FG_FAINT)).child("No matches.").into_any_element();
+            return note("No matches").into_any_element();
         }
         let mono = font(MONO_FONT);
         let row_el = |ix: usize| -> AnyElement {

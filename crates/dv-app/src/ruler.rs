@@ -119,6 +119,11 @@ fn scroll_for(height: f32, content: f32, viewport: f32, top: f32) -> f32 {
     if travel <= 0. { 0. } else { (top / travel).clamp(0., 1.) * (content - viewport).max(0.) }
 }
 
+/// The room beside what has no ruler, as wide as one.
+pub fn ruler_space() -> impl IntoElement {
+    div().w(px(RULER_W)).flex_none().mr(px(RULER_INSET))
+}
+
 impl Review {
     pub fn render_ruler(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let height = self.viewport_height();

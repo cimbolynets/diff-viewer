@@ -1,7 +1,8 @@
-//! Folder tree of changed files with per-folder totals.
+//! Folder trees: of changed files, with per-folder totals, and of all the files of a version.
 
 use crate::model::Diff;
 use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 
 #[derive(Debug, Default)]
 struct Dir {
@@ -153,6 +154,87 @@ fn join(a: &str, b: &str) -> String {
     if a.is_empty() { b.to_owned() } else { format!("{a}/{b}") }
 }
 
+/// All the files of a version. Rows are made only of what the open folders show, so one with
+/// many files costs no more than what is looked at.
+#[derive(Debug, Default)]
+pub struct PathTree {
+    /// Sorted, so the files of a folder are next to each other.
+    paths: Vec<String>,
+}
+
+impl PathTree {
+    pub fn new(mut paths: Vec<String>) -> PathTree {
+        paths.sort_unstable();
+        paths.dedup();
+        PathTree { paths }
+    }
+
+    /// The path of a row's file.
+    pub fn path(&self, file: usize) -> &str {
+        &self.paths[file]
+    }
+
+    /// How many files there are.
+    pub fn files(&self) -> usize {
+        self.paths.len()
+    }
+
+    /// Visible rows, as [`FileTree::rows`] has them. Folders are closed unless their path is in
+    /// `open`.
+    pub fn rows(&self, open: &HashSet<String>) -> Vec<TreeRow> {
+        let mut out = Vec::new();
+        self.walk(0..self.paths.len(), 0, 0, open, &mut out);
+        out
+    }
+
+    /// The rows of the folder whose files are `files`, their paths being in it after `at` bytes.
+    fn walk(&self, files: Range<usize>, at: usize, depth: u32, open: &HashSet<String>, out: &mut Vec<TreeRow>) {
+        let row = |label: &str, kind, n: usize| TreeRow { depth, label: label.to_owned(), kind, additions: 0, deletions: 0, file_count: n as u64 };
+        let (mut dirs, mut own) = (Vec::new(), Vec::new());
+        let mut i = files.start;
+        while i < files.end {
+            match self.folder(i, at) {
+                Some(name) => {
+                    let end = i + self.paths[i..files.end].partition_point(|p| p[at..].starts_with(name));
+                    dirs.push((name, i..end));
+                    i = end;
+                }
+                None => {
+                    own.push(i);
+                    i += 1;
+                }
+            }
+        }
+        // By name: `a` before `a-b`, though `a-b/` sorts before `a/`.
+        dirs.sort_by_key(|(name, _)| &name[..name.len() - 1]);
+        for (name, files) in dirs {
+            let mut to = at + name.len();
+            // Alone in it, a folder is on the same row.
+            while let Some(next) = self.folder(files.start, to).filter(|next| self.paths[files.end - 1][to..].starts_with(next)) {
+                to += next.len();
+            }
+            let path = &self.paths[files.start][..to - 1];
+            let is_open = open.contains(path);
+            out.push(row(&path[at..], TreeRowKind::Dir { path: path.to_owned(), open: is_open }, files.len()));
+            if is_open {
+                self.walk(files, to, depth + 1, open, out);
+            }
+        }
+        out.extend(own.into_iter().map(|file| row(&self.paths[file][at..], TreeRowKind::File { file }, 1)));
+    }
+
+    /// The folder that file `i` is in under the one its path is in after `at` bytes, with its slash.
+    fn folder(&self, i: usize, at: usize) -> Option<&str> {
+        let rest = &self.paths[i][at..];
+        rest.find('/').map(|n| &rest[..=n])
+    }
+}
+
+/// The folders that `path` is in, from the outermost.
+pub fn folders_of(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(i, _)| &path[..i])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,6 +262,42 @@ mod tests {
         let view: Vec<_> = t.rows(&d, &HashSet::new()).iter().map(|r| (r.depth, r.label.clone(), r.additions, r.file_count)).collect();
         assert_eq!(view, vec![(0, "src".to_owned(), 2, 1), (1, "c.ts".to_owned(), 2, 1), (0, "README.md".to_owned(), 1, 1)]);
         assert_eq!(t.file_order(&d), vec![1, 2]);
+    }
+
+    #[test]
+    fn a_version_lists_what_its_open_folders_show() {
+        let t = PathTree::new(["src/b.ts", "src/a/deep/x.ts", "README.md", "src/a-b/y.ts", "src/a/deep/w.ts", "lib/only/one.ts", "src/b.ts"].map(str::to_owned).to_vec());
+        let view = |open: &[&str]| -> Vec<(u32, String, u64)> {
+            t.rows(&open.iter().map(|o| (*o).to_owned()).collect()).into_iter().map(|r| (r.depth, r.label, r.file_count)).collect()
+        };
+        let row = |depth: u32, label: &str, n: u64| (depth, label.to_owned(), n);
+        assert_eq!(view(&[]), [row(0, "lib/only", 1), row(0, "src", 4), row(0, "README.md", 1)]);
+        assert_eq!(
+            view(&["src", "src/a/deep"]),
+            [row(0, "lib/only", 1), row(0, "src", 4), row(1, "a/deep", 2), row(2, "w.ts", 1), row(2, "x.ts", 1), row(1, "a-b", 1), row(1, "b.ts", 1), row(0, "README.md", 1)]
+        );
+        // Open, but in one that isn't.
+        assert_eq!(view(&["src/a/deep"]).len(), 3);
+        // What opens the way to a file.
+        let open: HashSet<String> = folders_of("src/a/deep/x.ts").map(str::to_owned).collect();
+        assert_eq!(open.len(), 3);
+        let rows = t.rows(&open);
+        let x = rows.iter().find(|r| r.label == "x.ts").unwrap();
+        let TreeRowKind::File { file } = x.kind else { panic!("a file") };
+        assert_eq!(t.path(file), "src/a/deep/x.ts");
+        assert_eq!((PathTree::default().rows(&open).len(), folders_of("README.md").count()), (0, 0));
+    }
+
+    /// The same files, all open: the rows of both trees.
+    #[test]
+    fn both_trees_have_the_same_order() {
+        let paths = ["a/b/c.ts", "a/b.ts", "a-1/x/y/z.ts", "a.ts", "B/q.ts", "a/b/d/e.ts", "z"];
+        let patch: String = paths.map(|p| format!("diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-a\n+b\n")).concat();
+        let d = parse(patch.as_bytes()).unwrap();
+        let of_diff: Vec<_> = FileTree::build(&d).rows(&d, &HashSet::new()).into_iter().map(|r| (r.depth, r.label)).collect();
+        let open = paths.iter().flat_map(|p| folders_of(p)).map(str::to_owned).collect();
+        let of_paths: Vec<_> = PathTree::new(paths.map(str::to_owned).to_vec()).rows(&open).into_iter().map(|r| (r.depth, r.label)).collect();
+        assert_eq!(of_paths, of_diff);
     }
 
     #[test]

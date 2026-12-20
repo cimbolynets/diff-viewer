@@ -3,7 +3,8 @@
 
 use crate::actions::*;
 use crate::review::{Review, ReviewEvent, app_icon};
-use crate::glass::{self, Glass};
+use crate::glass;
+use crate::popup;
 use crate::theme::*;
 use crate::vlist::Layout;
 use dv_core::repo::{self, RefEntry, RefKind};
@@ -13,7 +14,7 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point, prelude::FluentBuilder,
     px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 
 /// Which side of the comparison is being picked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +50,17 @@ pub fn ref_arg(refs: &[RefEntry], i: usize) -> String {
     format!("{prefix}{}", r.name)
 }
 
+/// Of a branch or a tag.
+pub fn ref_icon(kind: RefKind) -> gpui_component::Icon {
+    let name = if kind == RefKind::Tag { "tag" } else { "git-branch" };
+    app_icon(name).size(px(14.)).flex_none().text_color(c(BRANCH_ICON))
+}
+
+/// Of the files on disk.
+pub fn disk_icon() -> gpui_component::Icon {
+    app_icon("folder-git-2").size(px(14.)).flex_none().text_color(c(WORKTREE_ICON))
+}
+
 pub fn items(refs: &[RefEntry], query: &str, target: bool) -> Vec<Item> {
     let q = query.trim().to_lowercase();
     let words: Vec<&str> = q.split_whitespace().collect();
@@ -68,7 +80,6 @@ pub fn items(refs: &[RefEntry], query: &str, target: bool) -> Vec<Item> {
     out
 }
 
-const ROW_H: f32 = 30.;
 const VISIBLE_ROWS: usize = 10;
 
 pub struct RefPicker {
@@ -89,7 +100,9 @@ pub struct RefPicker {
 impl Review {
     pub fn open_ref_picker(&mut self, side: PickSide, window: &mut Window, cx: &mut Context<Self>) {
         self.compare_open = false;
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Branch, tag or commit"));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if side == PickSide::Base { "Base: branch, tag or commit" } else { "Target: branch, tag or commit" })
+        });
         let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 let q = input.read(cx).value().to_string();
@@ -167,15 +180,7 @@ impl Review {
             return;
         }
         p.selected = (p.selected as isize + delta).rem_euclid(n as isize) as usize;
-        // Keep it in view.
-        let top = p.selected as f32 * ux(ROW_H);
-        let y = f32::from(-p.scroll.offset().y);
-        let h = f32::from(p.scroll.bounds().size.height).max(ux(ROW_H));
-        if top < y {
-            p.scroll.set_offset(point(px(0.), px(-top)));
-        } else if top + ux(ROW_H) > y + h {
-            p.scroll.set_offset(point(px(0.), px(-(top + ux(ROW_H) - h))));
-        }
+        popup::reveal(&p.scroll, &p.layout(), p.selected, p.selected);
         cx.notify();
     }
 
@@ -242,61 +247,6 @@ impl Review {
     /// The picker, to be placed under the chip of its side.
     pub fn render_ref_picker(&self, side: PickSide, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.ref_picker.as_ref().filter(|p| p.side == side)?;
-        let row_h = ux(ROW_H);
-        let layout = Layout::new(std::iter::repeat_n(row_h, p.items.len()));
-        let list_h = (p.items.len().clamp(1, VISIBLE_ROWS) as f32) * row_h;
-        let y = crate::vlist::scroll_top(f32::from(p.scroll.offset().y), layout.total(), list_h);
-        let refs = p.refs.as_deref().unwrap_or_default();
-        let rows: Vec<AnyElement> = layout
-            .visible(y, list_h, 4)
-            .map(|ix| {
-                let (icon, label, note): (&str, String, String) = match &p.items[ix] {
-                    Item::WorkingTree => ("file-diff", "Working tree".into(), "uncommitted".into()),
-                    Item::Ref(i) => {
-                        let r = &refs[*i];
-                        let icon = match r.kind {
-                            RefKind::Local => "git-branch",
-                            RefKind::Remote => "cloud",
-                            RefKind::Tag => "tag",
-                        };
-                        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(r.time.max(0) as u64);
-                        (icon, r.name.clone(), crate::compare_bar::ago(t))
-                    }
-                    Item::Rev(rev) => ("git-commit-horizontal", format!("Use {rev}"), "revision".into()),
-                };
-                let on = ix == p.selected;
-                div()
-                    .id(crate::diff_pane::eid("ref-item", ix))
-                    .absolute()
-                    .top(px(layout.top(ix)))
-                    .left_0()
-                    .right_0()
-                    .h(px(row_h))
-                    .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .px(px(10.))
-                    .glass_row(on)
-                    .when(!on, |d| d.hover(|s| s.bg(ca(HOVER_SOFT))))
-                    .cursor_pointer()
-                    .child(app_icon(icon).size(px(14.)).text_color(c(FG_DIM)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .font_family(MONO_FONT)
-                            .text_size(tx(12.))
-                            .text_color(c(FG))
-                            .child(label),
-                    )
-                    .child(div().flex_none().text_size(tx(11.)).text_color(c(FG_DIM)).child(note))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.confirm_picker(Some(ix), window, cx)))
-                    .into_any_element()
-            })
-            .collect();
         let status: Option<SharedString> = if let Some(e) = &p.error {
             Some(e.clone().into())
         } else if p.refs.is_none() {
@@ -306,82 +256,48 @@ impl Review {
         } else {
             None
         };
+        let refs = p.refs.as_deref().unwrap_or_default();
+        let row = |ix: usize, cx: &mut Context<Self>| {
+            let (label, icon, time) = match &p.items[ix] {
+                Item::WorkingTree => ("Working tree".to_owned(), Some(disk_icon()), None),
+                Item::Ref(i) => (ref_arg(refs, *i), Some(ref_icon(refs[*i].kind)), Some(dv_core::when::short(refs[*i].time))),
+                Item::Rev(rev) => (format!("Use {rev}"), None, None),
+            };
+            popup::row(crate::diff_pane::eid("ref-item", ix), ix == p.selected)
+                .child(popup::mark().children(icon))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(MONO_FONT).text_size(tx(SECONDARY)).child(label))
+                .children(time.map(popup::aside))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.confirm_picker(Some(ix), window, cx)))
+                .into_any_element()
+        };
+        let layout = p.layout();
+        let height = ux(popup::ROW_H) * p.items.len().min(VISIBLE_ROWS) as f32;
+        let rows = (!p.items.is_empty())
+            .then(|| popup::rows("ref-list", (&layout, height), &p.scroll, |r: &mut Self| r.ref_picker.as_mut().map(|p| &mut p.wheel_input), cx, row));
         Some(
-            glass::popover(div()
-                .id("ref-picker")
-                .occlude()
+            glass::popover(popup::frame("ref-picker", ux(400.))
                 .absolute()
                 .top(px(36.))
                 .left_0()
-                .w(px(ux(400.)))
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .key_context(PALETTE)
                 .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_picker(-1, cx)))
                 .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_picker(1, cx)))
                 .on_action(cx.listener(|this, _: &PaletteConfirm, window, cx| this.confirm_picker(None, window, cx)))
                 .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.close_ref_picker(window, cx)))
                 .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_ref_picker(window, cx)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .h(px(ux(38.)))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .px(px(10.))
-                        .border_b_1()
-                        .border_color(ca(HAIRLINE))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(tx(10.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(c(FG_DIM))
-                                .child(if side == PickSide::Base { "BASE" } else { "TARGET" }),
-                        )
-                        .child(div().flex_1().child(Input::new(&p.input).appearance(false).text_size(tx(12.5)))),
-                )
-                .when_some(status, |d, s| {
-                    d.child(
-                        div()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .text_size(tx(12.))
-                            .text_color(c(if p.error.is_some() { FG_DEL } else { FG_FAINT }))
-                            .child(s),
-                    )
-                })
-                .when(!p.items.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .relative()
-                            .h(px(list_h + 8.))
-                            .child(
-                                div()
-                                    .id("ref-list")
-                                    .size_full()
-                                    .p(px(4.))
-                                    .overflow_y_scroll()
-                                    .track_scroll(&p.scroll)
-                                    .child(
-                                        crate::smooth::content(div(), cx, |r| r.ref_picker.as_mut().map(|p| &mut p.wheel_input))
-                                            .relative()
-                                            .w_full()
-                                            .h(px(layout.total()))
-                                            .children(rows),
-                                    ),
-                            )
-                            .child(crate::ui::scrollbar("ref-scrollbar", &p.scroll)),
-                    )
-                })).into_any_element(),
+                .child(popup::search(&p.input, false, None))
+                .when_some(status, |d, s| d.child(popup::note(s).when(p.error.is_some(), |d| d.text_color(c(FG_DEL)))))
+                .children(rows))
+            .into_any_element(),
         )
     }
 }
 
 impl RefPicker {
+    fn layout(&self) -> Layout {
+        Layout::new(std::iter::repeat_n(ux(popup::ROW_H), self.items.len()))
+    }
+
     fn refilter(&mut self, query: &str) {
         let refs = self.refs.as_deref().unwrap_or_default();
         self.items = items(refs, query, self.side == PickSide::Target && self.on_disk);
@@ -395,7 +311,7 @@ mod tests {
     use super::*;
 
     fn r(name: &str, kind: RefKind) -> RefEntry {
-        RefEntry { name: name.into(), kind, time: 0 }
+        RefEntry { name: name.into(), kind, time: 0, commit: String::new() }
     }
 
     #[test]

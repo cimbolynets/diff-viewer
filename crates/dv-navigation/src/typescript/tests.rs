@@ -1,6 +1,6 @@
 use super::TypeScript;
 use crate::testing::{Sandbox, ask, commit_all, git, places, write};
-use crate::{Action, Provider, Results};
+use crate::{Action, Preparation, Provider, Results};
 use std::path::{Path, PathBuf};
 
 struct Project {
@@ -75,6 +75,145 @@ fn each_revision_is_read_as_it_was() {
     write(&p.root, "b.ts", b"// gone\n// gone\n");
     let gone = p.provider.query(&stale).unwrap();
     assert!(gone.definitions.is_empty() && gone.note.is_some());
+}
+
+#[test]
+fn definitions_between_references_and_edits_do_not_mix_them_up() {
+    let mut p = Project::new(&[
+        ("a.ts", "export class A { run() {} }\nexport class B { run() {} }\n"),
+        ("b.ts", "import {A} from './a';\nnew A().run();\n"),
+        ("c.ts", "import {A} from './a';\nnew A().run();\n"),
+    ]);
+    let rev = commit_all(&p.root, "before", 1_700_000_000);
+    for (name, want) in [("A", vec!["b.ts:2 run", "c.ts:2 run"]), ("B", vec!["b.ts:2 run"])] {
+        write(&p.root, "c.ts", format!("import {{{name}}} from './a';\nnew {name}().run();\n").as_bytes());
+        assert_eq!(p.references("b.ts", ".‸run()"), want);
+        assert_eq!(p.definition("b.ts", ".‸run()"), ["a.ts:1 run"]);
+        assert_eq!(p.references("b.ts", ".‸run()"), want);
+    }
+    let then = p.at(Some(&rev), "b.ts", ".‸run()", Action::References);
+    assert_eq!(places(&then.references), ["b.ts:2 run", "c.ts:2 run"]);
+    assert_eq!(p.references("b.ts", ".‸run()"), ["b.ts:2 run"]);
+}
+
+/// Two packages that refer to nothing of each other, and one name in both.
+const APART: &[(&str, &str)] = &[
+    ("one/tsconfig.json", r#"{"compilerOptions":{"strict":true},"exclude":["**/*.spec.ts"]}"#),
+    ("one/a.ts", "export function run() {}\n"),
+    ("one/b.ts", "import {run} from './a';\nrun();\n"),
+    ("one/c.ts", "import {run} from './a';\nrun();\nexport const other = 1;\n"),
+    ("one/d.ts", "import {other} from './c';\nother;\n"),
+    ("one/d.spec.ts", "import {other} from './c';\nother;\n"),
+    ("two/tsconfig.json", r#"{"compilerOptions":{"strict":false}}"#),
+    ("two/a.ts", "export function run() {}\n"),
+    ("two/b.ts", "import {run} from './a';\nrun();\n"),
+];
+
+const OTHER: [&str; 4] = ["one/d.spec.ts:1 other", "one/d.spec.ts:2 other", "one/d.ts:1 other", "one/d.ts:2 other"];
+
+#[test]
+fn what_was_read_is_kept_for_the_next_question() {
+    let mut p = Project::new(APART);
+    let ask = |p: &mut Project| {
+        assert_eq!(p.definition("one/b.ts", "‸run();"), ["one/a.ts:1 run"]);
+        assert_eq!(p.definition("one/a.ts", "function ‸run"), ["one/a.ts:1 run"]);
+        assert_eq!(p.references("one/b.ts", "‸run();"), ["one/b.ts:1 run", "one/b.ts:2 run", "one/c.ts:1 run", "one/c.ts:2 run"]);
+        assert_eq!(p.references("one/d.ts", "‸other;"), OTHER);
+        assert_eq!(p.definition("two/b.ts", "‸run();"), ["two/a.ts:1 run"]);
+        assert_eq!(p.references("two/b.ts", "‸run();"), ["two/b.ts:1 run", "two/b.ts:2 run"]);
+    };
+    ask(&mut p);
+    let built = p.provider.built();
+    ask(&mut p);
+    ask(&mut p);
+    assert_eq!(p.provider.built(), built, "nothing changed, so nothing is put together again");
+    // One edit is read once, by each that has the file.
+    write(&p.root, "one/b.ts", b"import {run} from './a';\n\nrun();\n");
+    assert_eq!(p.references("one/a.ts", "function ‸run"), ["one/b.ts:1 run", "one/b.ts:3 run", "one/c.ts:1 run", "one/c.ts:2 run"]);
+    assert_eq!(p.definition("one/b.ts", "‸run();"), ["one/a.ts:1 run"]);
+    assert_eq!(p.definition("one/b.ts", "‸run();"), ["one/a.ts:1 run"]);
+    assert_eq!(p.provider.built(), built + 2);
+}
+
+#[test]
+fn a_file_that_comes_or_goes_counts() {
+    let mut p = Project::new(APART);
+    assert_eq!(p.references("one/b.ts", "‸run();").len(), 4);
+    write(&p.root, "one/new.ts", b"import {run} from './a';\nrun();\n");
+    assert_eq!(p.references("one/b.ts", "‸run();").len(), 6);
+    assert_eq!(p.definition("one/new.ts", "‸run();"), ["one/a.ts:1 run"]);
+    std::fs::remove_file(p.root.join("one/c.ts")).unwrap();
+    assert_eq!(p.references("one/b.ts", "‸run();").len(), 4);
+    assert_eq!(p.definition("one/d.ts", "import {‸other}"), [""; 0]);
+}
+
+#[test]
+fn a_prepared_project_answers_the_same_without_putting_it_together() {
+    let mut p = Project::new(APART);
+    let rev = commit_all(&p.root, "first", 1_700_000_000);
+    for rev in [None, Some(rev.as_str())] {
+        let what = Preparation {
+            root: p.root.clone(),
+            rev: rev.map(str::to_owned),
+            paths: ["gone.ts", "readme.md", "one/b.ts", "two/b.ts", "one/d.ts"].map(str::to_owned).to_vec(),
+        };
+        let parts = (0..).take_while(|&part| p.provider.prepare(&what, part).unwrap()).count() + 1;
+        assert_eq!(parts, 3, "both projects, and the uses in the first one's");
+        let built = p.provider.built();
+        assert_eq!(places(&p.at(rev, "one/d.ts", "‸other;", Action::References).references), OTHER);
+        for (path, line, want) in [("one/b.ts", "‸run();", "one/a.ts:1 run"), ("one/d.ts", "‸other;", "one/c.ts:3 other"), ("two/b.ts", "‸run();", "two/a.ts:1 run")] {
+            assert_eq!(places(&p.at(rev, path, line, Action::Definition).definitions), [want]);
+        }
+        assert_eq!(p.provider.built(), built, "{rev:?}");
+    }
+}
+
+#[test]
+fn copies_of_an_installed_package_do_not_undo_what_was_read() {
+    let mut p = Project::new(&[
+        ("package.json", r#"{"name":"app"}"#),
+        (".gitignore", "node_modules\n"),
+        ("a.ts", "import {one} from 'one';\nimport {two} from 'two';\none.same; two.same;\nexport const here = 1;\nhere;\n"),
+    ]);
+    for (package, of) in [("one", "one"), ("two", "two")] {
+        let at = format!("node_modules/{package}");
+        write(&p.root, &format!("{at}/package.json"), format!(r#"{{"name":"{package}","version":"1.0.0","types":"index.d.ts"}}"#).as_bytes());
+        write(&p.root, &format!("{at}/index.d.ts"), format!("import {{Same}} from 'same';\nexport const {of}: Same;\n").as_bytes());
+        write(&p.root, &format!("{at}/node_modules/same/package.json"), br#"{"name":"same","version":"2.0.0","types":"index.d.ts"}"#);
+        write(&p.root, &format!("{at}/node_modules/same/index.d.ts"), b"export interface Same { same: number }\n");
+    }
+    assert_eq!(p.definition("a.ts", "‸here;"), ["a.ts:4 here"]);
+    let built = p.provider.built();
+    for _ in 0..3 {
+        assert_eq!(p.definition("a.ts", "‸here;"), ["a.ts:4 here"]);
+    }
+    assert_eq!(p.provider.built(), built);
+    // One that really is another counts.
+    write(&p.root, "node_modules/two/index.d.ts", b"export const two: { same: string };\n");
+    assert_eq!(p.definition("a.ts", "‸here;"), ["a.ts:4 here"]);
+    assert_eq!(p.provider.built(), built + 1);
+}
+
+#[test]
+fn node16_in_a_commonjs_package_follows_imports_without_extensions() {
+    let mut p = Project::new(&[
+        ("tsconfig.json", r#"{"compilerOptions":{"module":"node16","moduleResolution":"node16"}}"#),
+        ("package.json", r#"{"type":"commonjs"}"#),
+        ("a.ts", "export class A { run() {} }\n"),
+        ("b.ts", "import {A} from './a';\nnew A().run();\n"),
+    ]);
+    assert_eq!(p.definition("b.ts", ".‸run()"), ["a.ts:1 run"]);
+}
+
+#[test]
+fn it_is_said_when_a_source_was_too_large_to_search() {
+    let text = "export function run() {}\nrun();\n";
+    let mut p = Project::new(&[("a.ts", text)]);
+    assert!(!p.at(None, "a.ts", "‸run();", Action::References).incomplete);
+    write(&p.root, "large.ts", &vec![b' '; 4 * 1024 * 1024 + 1]);
+    let found = p.at(None, "a.ts", "‸run();", Action::References);
+    assert_eq!((places(&found.references), found.incomplete), (vec!["a.ts:2 run".to_owned()], true));
+    assert!(!p.at(None, "a.ts", "‸run();", Action::Definition).incomplete);
 }
 
 #[test]
@@ -393,4 +532,20 @@ fn only_workspace_members_supply_built_modules() {
             assert!(p.definition("main.ts", &format!("‸{name};")).is_empty(), "{config}: {name}");
         }
     }
+}
+
+#[test]
+fn repeated_references_pick_up_new_uses_and_changes_in_other_files() {
+    let mut p = Project::new(&[("a.ts", "export function run() {}\n"), ("b.ts", "import { run } from './a';\nrun();\n")]);
+    let first = commit_all(&p.root, "first", 1_700_000_000);
+    let at = |p: &mut Project, rev| places(&p.at(rev, "a.ts", "function ‸run", Action::References).references);
+    let old = ["b.ts:1 run", "b.ts:2 run"];
+    assert_eq!(at(&mut p, Some(&first)), old);
+    assert_eq!(at(&mut p, Some(&first)), old);
+    assert_eq!(at(&mut p, None), old);
+    write(&p.root, "b.ts", b"import { run } from './a';\n\nrun();\n");
+    assert_eq!(at(&mut p, None), ["b.ts:1 run", "b.ts:3 run"]);
+    write(&p.root, "c.ts", b"import { run } from './a';\nrun();\n");
+    assert_eq!(at(&mut p, None).len(), 4);
+    assert_eq!(at(&mut p, Some(&first)), old);
 }

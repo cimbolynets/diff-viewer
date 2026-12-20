@@ -5,11 +5,11 @@ use crate::actions::{Dismiss, SETTINGS};
 use crate::backdrop::{self, Background};
 use crate::editor::Editor;
 use crate::persist::{self, CODE_FONT_SIZES, SCROLL_SPEEDS, Settings, UI_FONT_SIZES};
-use crate::glass::{self, Glass};
+use crate::glass;
 use crate::review::app_icon;
 use crate::theme::*;
 use crate::themes::ColorTheme;
-use crate::ui::TipExt;
+use crate::ui::{TAG_RADIUS, TipExt, heading, icon_button, icon_button_if, inner_button, text_button};
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight, Global, Image,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, font,
@@ -109,6 +109,16 @@ fn step(v: f32, up: bool, steps: &[f32]) -> f32 {
     } else {
         steps.iter().rev().copied().find(|&s| s < v - 0.001).unwrap_or(v)
     }
+}
+
+/// The diff's text a size larger or smaller, or as it is without a setting (`None`).
+pub fn step_text(up: Option<bool>, cx: &mut App) {
+    update(cx, |s| {
+        s.code_font_size = match up {
+            Some(up) => step(s.code_font_size, up, &sizes(&CODE_FONT_SIZES)),
+            None => Settings::default().code_font_size,
+        }
+    });
 }
 
 fn sizes(range: &std::ops::RangeInclusive<f32>) -> Vec<f32> {
@@ -354,7 +364,7 @@ impl SettingsView {
 
     /// The backgrounds, as tiles.
     fn render_backgrounds(&self, s: &Settings, cx: &mut Context<Self>) -> impl IntoElement {
-        let blank = || div().w_full().h(px(ux(54.))).flex().items_center().justify_center().rounded(px(8.)).overflow_hidden();
+        let blank = || div().w_full().h(px(ux(54.))).flex().items_center().justify_center().rounded(px(TAG_RADIUS)).overflow_hidden();
         let glyph = |icon: Icon| blank().bg(ca(GLASS_TRACK)).text_color(c(FG_MUTED)).child(icon.size(px(20.)));
         let light = self.look;
         let mut tiles: Vec<AnyElement> = Vec::new();
@@ -366,7 +376,7 @@ impl SettingsView {
             };
             let picture = match (&b, backdrop::thumb(&b, light, cx)) {
                 (Background::Desktop, _) => glyph(app_icon("app-window")),
-                (_, Some(i)) => blank().child(gpui::img(i).size_full().object_fit(gpui::ObjectFit::Cover).rounded(px(8.))),
+                (_, Some(i)) => blank().child(gpui::img(i).size_full().object_fit(gpui::ObjectFit::Cover).rounded(px(TAG_RADIUS))),
                 // An empty space until it is drawn.
                 (_, None) => blank().bg(ca(GLASS_TRACK)),
             };
@@ -384,22 +394,15 @@ impl SettingsView {
                     .when_some(own, |d, file| {
                         let id: SharedString = format!("remove-{file}").into();
                         d.child(
-                            div()
-                                .id(id.clone())
+                            inner_button(id.clone(), Icon::new(IconName::Close))
                                 .debug_selector(move || id.to_string())
                                 .absolute()
-                                .top(px(9.))
-                                .right(px(9.))
-                                .size(px(20.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
+                                .top(px(8.))
+                                .right(px(8.))
                                 .bg(c(POPOVER_BG))
                                 .text_color(c(FG))
                                 .opacity(0.)
                                 .group_hover(group, |s| s.opacity(1.))
-                                .child(Icon::new(IconName::Close).size(px(11.)))
                                 .tip("Remove")
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
@@ -464,15 +467,15 @@ impl SettingsView {
             .pb(px(28.))
             .flex()
             .flex_col()
-            .child(section("THEME"))
+            .child(section("Theme"))
             .child(render_themes(s))
             .child(row("Appearance", {
                 use persist::Appearance;
                 let seg = |a: Appearance, label: &'static str| {
-                    crate::compare_bar::segment(SharedString::from(format!("appearance-{label}")).into(), label, s.appearance == a, true)
+                    crate::ui::segment(SharedString::from(format!("appearance-{label}")), label, s.appearance == a, true)
                         .on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.appearance = a))
                 };
-                crate::compare_bar::segments()
+                crate::ui::segments()
                     .child(seg(Appearance::System, "System"))
                     .child(seg(Appearance::Light, "Light"))
                     .child(seg(Appearance::Dark, "Dark"))
@@ -484,12 +487,12 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(section("BACKGROUND").pt(px(0.)).pb(px(0.)))
+                    .child(section("Background").pt(px(0.)).pb(px(0.)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(tx(11.))
+                            .text_size(tx(SMALL))
                             .text_right()
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -499,20 +502,20 @@ impl SettingsView {
                     )
                     .child({
                         let seg = |light: bool, id: &'static str, label: &'static str| {
-                            crate::compare_bar::segment(SharedString::from(id).into(), label, self.look == light, true)
+                            crate::ui::segment(SharedString::from(id), label, self.look == light, true)
                                 .debug_selector(move || id.into())
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.look = light;
                                     cx.notify();
                                 }))
                         };
-                        crate::compare_bar::segments()
+                        crate::ui::segments()
                             .child(seg(true, "background-for-light", "Light"))
                             .child(seg(false, "background-for-dark", "Dark"))
                     }),
             )
             .child(self.render_backgrounds(s, cx))
-            .child(section("DIFF"))
+            .child(section("Diff"))
             .child(row(
                 "Font size",
                 stepper(
@@ -524,7 +527,7 @@ impl SettingsView {
                 ),
             ))
             .child(row("Word wrap", toggle("word-wrap", s.word_wrap, |cx| update(cx, |s| s.word_wrap = !s.word_wrap))))
-            .child(section("INTERFACE"))
+            .child(section("Interface"))
             .child(row(
                 "Font size",
                 stepper(
@@ -535,7 +538,7 @@ impl SettingsView {
                     move |up, cx| update(cx, |s| s.ui_font_size = step(s.ui_font_size, up, &ui_steps)),
                 ),
             ))
-            .child(section("SCROLLING"))
+            .child(section("Scrolling"))
             .child(row(
                 "Speed",
                 stepper(
@@ -547,7 +550,7 @@ impl SettingsView {
                 ),
             ))
             .child(row("Smooth scrolling", toggle("smooth-scroll", s.smooth_scroll, |cx| update(cx, |s| s.smooth_scroll = !s.smooth_scroll))))
-            .child(section("EDITOR"))
+            .child(section("Editor"))
             .child(self.render_editors(s, cx))
             .child(row("Command", {
                 let on = Opener::of(s) == Opener::Command;
@@ -555,7 +558,7 @@ impl SettingsView {
             }))
             .child(
                 div().pt(px(28.)).flex().child(
-                    crate::ui::text_button("settings-reset", "Restore Defaults")
+                    text_button("settings-reset", "Restore Defaults")
                         .when(!reset_on, |d| d.opacity(0.4))
                         .when(reset_on, |d| {
                             d.on_click(|_: &ClickEvent, _, cx| {
@@ -653,7 +656,7 @@ fn choice(id: impl Into<SharedString>, picture: gpui::Div, name: impl Into<Share
         .flex_col()
         .items_center()
         .gap(px(6.))
-        .rounded(px(12.))
+        .rounded(px(glass::ROW_RADIUS))
         .border_1()
         .border_color(if on { c(ACCENT) } else { ca(HAIRLINE) })
         .when(on, |d| d.bg(ca(SELECTION)))
@@ -664,7 +667,7 @@ fn choice(id: impl Into<SharedString>, picture: gpui::Div, name: impl Into<Share
             div()
                 .w_full()
                 .text_center()
-                .text_size(tx(11.))
+                .text_size(tx(SMALL))
                 .line_height(tx(14.))
                 .whitespace_nowrap()
                 .overflow_hidden()
@@ -681,13 +684,9 @@ impl Focusable for SettingsView {
 }
 
 pub fn section(title: &'static str) -> gpui::Div {
-    div()
+    heading(title)
         .pt(px(22.))
         .pb(px(6.))
-        .text_size(tx(11.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(FG_DIM))
-        .child(title)
 }
 
 fn row(label: &'static str, control: impl IntoElement) -> gpui::Div {
@@ -698,22 +697,8 @@ fn row(label: &'static str, control: impl IntoElement) -> gpui::Div {
         .gap(px(16.))
         .border_b_1()
         .border_color(ca(HAIRLINE))
-        .child(div().flex_1().text_size(tx(13.)).child(label))
+        .child(div().flex_1().text_size(tx(TEXT)).child(label))
         .child(control)
-}
-
-fn square_button(id: &'static str, label: &'static str, enabled: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .size(px(ux(26.)))
-        .flex()
-        .items_center()
-        .justify_center()
-        .glass_button()
-        .text_size(tx(14.))
-        .when(!enabled, |d| d.opacity(0.35))
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(ca(GLASS_BUTTON_HOVER))))
-        .child(label)
 }
 
 /// `[−] value [+]`; the value column has a fixed width so stepping never shifts the row.
@@ -730,12 +715,12 @@ fn stepper(
         .items_center()
         .gap(px(6.))
         .child(
-            square_button(if id == "code" { "code-down" } else if id == "ui" { "ui-down" } else { "speed-down" }, "−", can_down)
+            icon_button_if(if id == "code" { "code-down" } else if id == "ui" { "ui-down" } else { "speed-down" }, Icon::new(IconName::Minus), can_down)
                 .when(can_down, |d| d.on_click(move |_: &ClickEvent, _, cx| down(false, cx))),
         )
-        .child(div().w(px(ux(52.))).text_center().font_family(MONO_FONT).text_size(tx(12.5)).child(value))
+        .child(div().w(px(ux(52.))).text_center().font_family(MONO_FONT).text_size(tx(TEXT)).child(value))
         .child(
-            square_button(if id == "code" { "code-up" } else if id == "ui" { "ui-up" } else { "speed-up" }, "+", can_up)
+            icon_button_if(if id == "code" { "code-up" } else if id == "ui" { "ui-up" } else { "speed-up" }, Icon::new(IconName::Plus), can_up)
                 .when(can_up, |d| d.on_click(move |_: &ClickEvent, _, cx| on(true, cx))),
         )
 }
@@ -748,13 +733,13 @@ pub fn toggle(id: impl Into<SharedString>, on: bool, f: impl Fn(&mut App) + 'sta
         .w(px(34.))
         .h(px(20.))
         .flex_none()
-        .rounded(px(10.))
+        .rounded_full()
         .p(px(2.))
         .flex()
         .when(on, |d| d.justify_end())
         .bg(c(if on { ACCENT } else { SWITCH_OFF }))
         .cursor_pointer()
-        .child(div().size(px(16.)).rounded(px(8.)).bg(c(ON_ACCENT)))
+        .child(div().size(px(16.)).rounded_full().bg(c(ON_ACCENT)))
         .on_click(move |_: &ClickEvent, _, cx| f(cx))
 }
 
@@ -783,30 +768,20 @@ impl Render for SettingsView {
             .pr(px(14.))
             .border_b_1()
             .border_color(ca(HAIRLINE))
-            .child(div().flex_1().text_size(tx(16.)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
+            .child(div().flex_1().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
             .child({
                 let seg = |page: Page, id: &'static str, label: &'static str| {
-                    crate::compare_bar::segment(SharedString::from(id).into(), label, self.page == page, true)
+                    crate::ui::segment(SharedString::from(id), label, self.page == page, true)
                         .debug_selector(move || id.into())
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open(page, window, cx)))
                 };
-                crate::compare_bar::segments()
+                crate::ui::segments()
                     .child(seg(Page::General, "settings-general", "General"))
                     .child(seg(Page::Navigation, "settings-navigation", "Code Navigation"))
             })
             .child(div().flex_1().flex().justify_end().child(
-                div()
-                    .id("settings-close")
+                icon_button("settings-close", Icon::new(IconName::Close))
                     .debug_selector(|| "settings-close".into())
-                    .size(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .text_color(c(FG_MUTED))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(HOVER_STRONG)))
-                    .child(Icon::new(IconName::Close).size(px(14.)))
                     .tip_keys("Close", Some("⌘W"))
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Closed))),
             ));

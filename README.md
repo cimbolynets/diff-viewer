@@ -28,9 +28,26 @@ dv comments             # the review comments you left on this branch
 
 `dv help` lists every option.
 
+## Keys
+
+? lists them all. The ones to start with:
+
+| | |
+|---|---|
+| ⌘P, ⇧⌘P | go to a file, run a command |
+| ⇧⌘E | all the files, in a tab of their own |
+| J K, ⇧J ⇧K, M ⇧M | next and previous hunk, file, comment |
+| F, ⇧F | fold the file, all files |
+| S, ⌥Z, ⌘+ ⌘− ⌘0 | split or unified, word wrap, text size |
+| ⌘1–⌘9, ⇧⌘T | go to a tab (⌘9: the last one), open the closed one again |
+| ⌃G | go to a line |
+| ⌘R | fetch, or the references of a name ⌘ is held over |
+
+They work on the Slovak and Ukrainian layouts too, the digits without shift.
+
 ## Comparing
 
-Presets (⌘1–⌘5) cover the usual comparisons. Click BASE or TARGET (or Custom) to pick any
+Presets (⌥1–⌥5) cover the usual comparisons. Click Base or Target (or Custom) to pick any
 branch, tag or commit; a picked ref makes the comparison Custom. ⌘L has the mode
 (merge-base or direct) and the working-tree option.
 
@@ -42,7 +59,7 @@ changed keeps your place: the same line on screen, the same files folded.
 ⌘F finds in the current file: the one in the middle of the view, marked in the tree. ⇧⌘F
 searches every file from the side panel, or the whole repository (see Code navigation). Both start with the selected text, if it is within a line.
 
-The funnel next to the file count leaves files out of the diff, the tree and search, in a
+The funnel beside the search field leaves files out of the diff, the tree and search, in a
 commit too. Untick a kind (tests, lock files, …) to hide it in every tab from now on. Tests are told by name (`.test.`, `.spec.`, `_test.go`, `test_*`, …) or folder (`tests/`,
 `__tests__/`, `e2e/`, …), fixtures and snapshots included. Going to a hidden file, by its
 comment or with ⌘P, shows that file only.
@@ -56,7 +73,7 @@ src/*/x.ts   a glob with "/" matches the whole path
 !legacy      drop what matches
 ```
 
-Panels: ⌘0 the workspace sidebar, ⌘B the Files/Commits/Comments panel (⌃1, ⌃2 and ⌃3 show its
+Panels: ⌥⌘B the workspace sidebar, ⌘B the Files/Commits/Comments panel (⌃1, ⌃2 and ⌃3 show its
 tabs, also when it is hidden); drag their edges to resize (double-click resets). A commit clicked
 in Commits opens there with its own files; ⌃2 again goes back to the list, ⌥↑ and ⌥↓ to the
 commits beside it. In the tree, the folders of the rows at the top stay pinned; click
@@ -64,7 +81,7 @@ one to scroll back to it.
 
 ## Reading the diff
 
-Click a file's header to fold it. Deleted files start folded, and Expand all (⌥⌘]) leaves
+Click a file's header to fold it, or press F. Deleted files start folded, and Expand all (⌥⌘]) leaves
 them so. In split view, a file that only adds or only removes lines takes one column. Long
 lines scroll sideways per file: shift + wheel or a sideways swipe over the file, or its
 scrollbar.
@@ -77,7 +94,7 @@ Drag to select text (in split view, on one side), double-click for a word, tripl
 for a line; file paths in headers select too. ⌘C copies, ⌘A selects the current file,
 Esc clears. ⌥⌘C copies the current file's path, ⌥⇧⌘C its path in the repository.
 Right-click the diff, a file or folder in the tree, or a commit for the same and more
-(Open in New Tab, Copy Hash, Copy Subject, Open in Editor).
+(Open Whole File, Browse Files, Copy Hash, Copy Subject, Open in Editor).
 
 ## Review comments
 
@@ -126,23 +143,24 @@ next to it), never in the repository.
 
 ## Code navigation
 
-Hold ⌘ over a name to see where it is defined, and click to go there. The keys are about the name
+Hold ⌘ over a name to preview its definition, and click to go there. The keys are about the name
 under the pointer, else the selected one, else the one gone to last:
 
 | | |
 |---|---|
 | D, F12, ⌘ click | its definition (on the definition itself: its references) |
-| R, ⇧F12 | its references, in the side panel: those in the diff first, then the others |
+| R, ⇧F12 | its references, listed beside the code |
 | ⇧R | its text in the whole repository |
-| ⌘[ and ⌘], or a mouse's side buttons | back and forward |
+| ⌘[ and ⌘], ⌃- and ⌃⇧-, or a mouse's side buttons | back and forward |
 
 Names are looked up in the version they are read in: one on a removed line in the base, under the
-file's old name, also in deleted files. What isn't in the diff opens in a tab beside the list, and
-the next such file takes that tab. While there is a query, Diff, Repository and References under
-the search field say what is listed; Aa and `.*` apply to the repository too.
+file's old name, also in deleted files. Files gone to open whole, in the temporary tab (see
+[Tabs](#tabs)), and leave the diff where it was. References, or several definitions, are a list
+beside the code: it stays while its tab goes through the files.
 
 Answers are exact or missing, never guessed from text. TypeScript and JavaScript (TSX and JSX too)
-are built in and work in any commit. Other languages are asked of a language server, which reads
+are built in and work in any commit. The projects of the diff's
+files are read in the background as soon as it opens. Other languages are asked of a language server, which reads
 the files on disk: it answers for the working tree, and for a commit that is checked out without
 changes. The app uses the rust-analyzer, ty (Python) and gopls it finds, or installs them when you
 first ask, into `~/Library/Application Support/Diff Viewer/servers`. What they build goes to
@@ -154,12 +172,35 @@ adds other servers: a language, its file extensions, and the program with its ar
 under `navigation` in `settings.json`, where a server can also have `settings` (what it is told when
 it asks for its own) and `project_files` (the files that mark a project's folder).
 
+## Tabs
+
+A file opens in one temporary tab, *slanted* and with a dashed edge: the next file takes its place.
+Double-click the tab (or drag it) to keep it. A file that has a tab already is shown there. ⌘[
+brings back what the tab showed before, with the list it was in. ⇧⌘T opens a closed tab again, where
+it was and on the same line.
+
 ## Whole files
 
 ⌘P goes to a file: the changed ones first, then the rest of the repository. A changed file is
-shown in the diff; any other opens whole, in a tab of its own, as the compared version has it.
+shown in the diff; any other opens whole, as the compared version has it. ⌘↵ opens either whole in a
+tab that stays, ⌥↵ in the editor; a `:` before a number goes to that line of the current file.
 The page icon in a changed file's header opens that file the same way, where you were reading
 it (a deleted one as it was). Closing the tab returns to the one it was opened from.
+
+Beside a file are the files of the project as that version has them, the changed ones marked. The
+field over them searches that version. ⌃1 shows them, ⌃2 and ⌃3 go to the diff's commits and
+comments.
+
+Over them is the version: the comparison's target or base, or one of its commits. ⌥↑ and ⌥↓, or
+the arrows beside it, go to the file's previous and next version in the comparison, through the
+commits that changed it (renames followed) to the base and back. ⌘L lists the base, the commits
+oldest first (● where the file changed) and the target, and finds any branch, tag or commit by its
+name or hash. The file stays where you were reading it, the tree as it was. With the side panel
+closed the version is over the file.
+
+⇧⌘E shows all the files of what is shown in a tab of their own, none of them open yet; a
+right-click on a commit, or on a branch in the sidebar, does it for that one. There ⌥↑ and ⌥↓ go
+from commit to commit.
 
 ## Settings
 

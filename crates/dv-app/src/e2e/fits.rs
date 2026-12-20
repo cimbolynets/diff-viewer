@@ -79,7 +79,9 @@ fn what_is_on_a_comments_card_fits_in_it(cx: &mut TestAppContext) {
         let side = dv_core::comments::Side::New;
         let new = dv_core::comments::NewThread { branch: "feature", commit: &commit, uncommitted: false, path: name, side, start: 10, end: 14, text, content: &content };
         let id = store.add(&new).unwrap().id;
-        store.reply(id, Some("Claude"), "An answer that is longer than the one row it has").unwrap();
+        for _ in 0..2 {
+            store.reply(id, Some("Claude"), "An answer that is longer than the one row it has").unwrap();
+        }
     }
     let (_ws, cx) = open(cx, &repo.path);
     click(cx, "panel-comments");
@@ -94,13 +96,18 @@ fn what_is_on_a_comments_card_fits_in_it(cx: &mut TestAppContext) {
             assert!(time.right() < card.right() && reply.right() < card.right(), "{font} px, {side} wide: {time:?} {reply:?} {card:?}");
             assert!(reply.bottom() < card.bottom() - px(4.), "{font} px, {side} wide: {reply:?} {card:?}");
         }
+        for (card, number, last) in [("comment-row-1", "comment-row-number-1", "comment-row-message-1-3"), ("comment-row-2", "comment-row-number-2", "comment-row-message-2-3")] {
+            let [card, number, last] = [card, number, last].map(|n| cx.debug_bounds(n).unwrap());
+            assert!(number.left() > card.left() && number.top() > card.top(), "{font} px, {side} wide: {number:?} {card:?}");
+            assert!(last.bottom() < card.bottom() - px(4.), "{font} px, {side} wide: {last:?} {card:?}");
+        }
         let [one, two] = ["comment-row-1", "comment-row-2"].map(|n| cx.debug_bounds(n).unwrap().size.height);
         assert!(two > one, "two rows of text are higher than one");
         // With all its messages listed.
         click(cx, "comment-row-more-2");
-        let [card, text, reply, more] = ["comment-row-2", "comment-row-message-2-1", "comment-row-message-2-2", "comment-row-more-2"].map(|n| cx.debug_bounds(n).unwrap());
-        assert!(text.bottom() <= reply.top() && reply.bottom() < card.bottom() - px(4.), "{font} px, {side} wide: {text:?} {reply:?} {card:?}");
-        assert!(reply.left() > card.left() && reply.right() < card.right() && more.right() <= reply.right(), "{font} px, {side} wide: {reply:?} {more:?} {card:?}");
+        let [card, text, reply, more] = ["comment-row-2", "comment-row-message-2-1", "comment-row-message-2-3", "comment-row-more-2"].map(|n| cx.debug_bounds(n).unwrap());
+        assert!(text.bottom() <= more.top() && more.bottom() <= reply.top() && reply.bottom() < card.bottom() - px(4.), "{font} px, {side} wide: {text:?} {reply:?} {card:?}");
+        assert!(reply.left() > card.left() && reply.right() < card.right() && more.right() < card.right(), "{font} px, {side} wide: {reply:?} {more:?} {card:?}");
         click(cx, "comment-row-more-2");
     }
 }
@@ -146,6 +153,7 @@ fn with_many_tabs_the_active_one_and_the_button_stay_in_view(cx: &mut TestAppCon
     for i in 0..14 {
         diff.update(cx, |r, cx| r.open_file(i, None, cx));
         cx.run_until_parked();
+        ws.update(cx, |w, cx| w.keep_tab(w.active, cx));
     }
     assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 15);
     for (i, tab) in [(14, "tab-14"), (0, "tab-0"), (9, "tab-9")] {
@@ -179,4 +187,140 @@ fn with_many_tabs_the_active_one_and_the_button_stay_in_view(cx: &mut TestAppCon
     let [whole, longest] = widths(cx);
     assert!((short - whole).abs() <= 1., "{short} of {whole}");
     assert!(long >= 160. && long < longest, "{long} of {longest}");
+}
+
+#[gpui::test]
+fn both_panels_keep_their_controls_at_minimum_width(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    cx.update(|_, cx| crate::ui::set_panels(cx, |p| {
+        p.sidebar_open = true;
+        p.sidebar_w = 100.;
+    }));
+    for font in [11., 13., 14., 16.] {
+        sized(cx, font, 800., 100.);
+        let [workspace, label, side] = ["workspace-panel", "workspace-label", "side-panel"].map(|id| cx.debug_bounds(id).unwrap());
+        assert!(workspace.size.width >= px(200.) && label.right() <= workspace.right());
+        assert!(workspace.right() <= side.left() && side.size.width >= px(240.) && side.right() < px(600.));
+        for (tab, text) in [("panel-files", "panel-files-label"), ("panel-commits", "panel-commits-label"), ("panel-comments", "panel-comments-label")] {
+            let [tab, text] = [tab, text].map(|id| cx.debug_bounds(id).unwrap());
+            assert!(tab.left() <= text.left() && text.right() <= tab.right(), "{font}: {text:?} in {tab:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn large_numbers_fit_in_the_line_over_the_tree(cx: &mut TestAppContext) {
+    // Some left out, so that the line says the most: one file with many lines, and many files.
+    let mut files = vec![("src/a.rs".to_owned(), lines(2_000, |i| format!("old {i}")), lines(12_345, |i| format!("new {i}")))];
+    files.extend((0..1_100).map(|i| (format!("src/m{}/f{i}.rs", i % 7), "a\n".to_owned(), "b\n".to_owned())));
+    files.push(("src/b.test.ts".to_owned(), "a\n".to_owned(), "b\n".to_owned()));
+    let files: Vec<_> = files.iter().map(|(n, a, b)| (n.as_str(), a.clone(), b.clone())).collect();
+    let repo = Fixture::new(&files);
+    let (_ws, cx) = open(cx, &repo.path);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_files = vec![crate::file_mark::Kind::Test]));
+    cx.run_until_parked();
+    for (font, side) in [(11., 300.), (13., 300.), (14., 300.), (16., 300.), (14., 250.), (14., 420.)] {
+        sized(cx, font, 1440., side);
+        let [funnel, field, panel, totals, row] = ["filter-files", "search-field", "side-panel", "totals", "tree-row-0"].map(|n| cx.debug_bounds(n).unwrap());
+        assert!(funnel.size.width == px(crate::ui::CONTROL_H) && funnel.right() < panel.right(), "{font} px, {side} wide: {funnel:?} {panel:?}");
+        assert!(field.size.width > px(120.) && field.right() < funnel.left(), "{font} px, {side} wide: {field:?} {funnel:?}");
+        let said = cx.debug_bounds("totals-said").unwrap();
+        assert!(totals.bottom() <= row.top() && said.right() <= row.right() - px(8.), "{font} px, {side} wide: {said:?} {row:?}");
+    }
+}
+
+#[gpui::test]
+fn the_head_of_the_panel_is_even(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    for (font, side) in [(11., 250.), (13., 320.), (14., 320.), (14., 645.), (16., 645.)] {
+        sized(cx, font, 1920., side);
+        let says = format!("{font} px, {side} wide");
+        let [tabs, field, filter, line, row] = ["panel-tabs", "search-field", "filter-files", "totals", "tree-row-0"].map(|n| cx.debug_bounds(n).unwrap());
+        // One left edge and one right edge, from the tabs down to the rows.
+        assert_eq!((tabs.left(), tabs.right()), (row.left(), row.right()), "{says}");
+        assert_eq!((field.left(), filter.right()), (row.left(), row.right()), "{says}");
+        assert!(field.right() < filter.left() && field.center().y == filter.center().y, "{says}: {field:?} {filter:?}");
+        assert!(line.left() > row.left() && line.right() <= row.right(), "{says}: {line:?} {row:?}");
+        // As far from one to the next, all the way.
+        assert_eq!([field.top() - tabs.bottom(), line.top() - field.bottom()], [px(8.); 2], "{says}");
+        assert!(row.top() > line.bottom() && row.top() - line.bottom() <= px(8.), "{says}: {line:?} {row:?}");
+        let [files, commits, comments] = ["panel-files", "panel-commits", "panel-comments"].map(|n| cx.debug_bounds(n).unwrap().size.width);
+        assert!((files - commits).abs() < px(1.) && (commits - comments).abs() < px(1.), "{says}: {files:?} {commits:?} {comments:?}");
+    }
+}
+
+#[gpui::test]
+fn each_list_of_the_panel_has_one_line_over_it(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    sized(cx, 14., 1440., 320.);
+    let at = |cx: &mut VisualTestContext, names: [&'static str; 4]| names.map(|n| cx.debug_bounds(n));
+    let [field, filter, totals, first] = at(cx, ["search-field", "filter-files", "totals", "tree-row-0"]);
+    click(cx, "panel-commits");
+    let commits = at(cx, ["search-field", "filter-files", "commits-summary", "commit-row-0"]);
+    assert_eq!([commits[0], commits[1]], [field, filter]);
+    assert!(cx.debug_bounds("totals").is_none(), "the files aren't listed here");
+    assert_eq!(commits[2].unwrap().top(), totals.unwrap().top());
+    assert_eq!(commits[3].unwrap().top(), first.unwrap().top());
+    // What is found has a line of its own.
+    click(cx, "panel-files");
+    review.update_in(cx, |r, window, cx| r.set_query_text("const", window, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("next-match").is_some() && cx.debug_bounds("totals").is_none());
+    assert_eq!(at(cx, ["search-field", "filter-files", "panel-tabs", "panel-files"])[..2], [field, filter]);
+}
+
+#[gpui::test]
+fn counts_end_in_line_with_and_without_removed_lines(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.rs", "a\n".into(), "a\nb\n".into()), ("b.rs", "a\n".into(), "b\n".into())]);
+    let (_ws, cx) = open(cx, &repo.path);
+    let [added, both] = ["tree-counts-0", "tree-counts-1"].map(|n| cx.debug_bounds(n).unwrap());
+    assert_eq!(added.right(), both.right());
+    let mono = gpui::font(crate::theme::MONO_FONT);
+    let width = cx.update(|window, _| crate::ui::text_width("+1", mono, crate::theme::tx(crate::theme::SMALL), window));
+    assert!((added.size.width - width).abs() < px(1.), "nothing after the number: {added:?}, {width:?}");
+}
+
+#[gpui::test]
+fn the_preset_in_use_is_in_view_in_a_narrow_window(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let in_view = |cx: &mut VisualTestContext, preset: &'static str| {
+        let [preset, presets] = [preset, "presets"].map(|n| cx.debug_bounds(n).unwrap());
+        assert!(presets.left() <= preset.left() && preset.right() <= presets.right(), "{preset:?} in {presets:?}");
+    };
+    sized(cx, 14., 760., 300.);
+    review.update(cx, |r, cx| r.set_explicit(dv_core::DiffSpec::direct("HEAD~1", "HEAD"), cx));
+    cx.run_until_parked();
+    in_view(cx, "preset-custom");
+    review.update(cx, |r, cx| r.pick_preset(dv_core::compare::Preset::Uncommitted, cx));
+    cx.run_until_parked();
+    in_view(cx, "preset-0");
+    // And when the window is made narrower.
+    sized(cx, 14., 1440., 300.);
+    review.update(cx, |r, cx| r.set_explicit(dv_core::DiffSpec::direct("HEAD~1", "HEAD"), cx));
+    cx.run_until_parked();
+    sized(cx, 14., 760., 300.);
+    in_view(cx, "preset-custom");
+}
+
+#[gpui::test]
+fn a_header_too_narrow_for_the_path_shows_the_files_name(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("packages/some-long-folder/src/node/server/bundled.ts", "a\n".into(), "b\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let bounds = |cx: &mut VisualTestContext| {
+        let shown = cx.debug_bounds("header-path-0").unwrap();
+        (shown, review.read_with(cx, |r, _| r.header_text.borrow().iter().find(|h| h.painted.get()).unwrap().layout.bounds()))
+    };
+    sized(cx, 14., 1440., 300.);
+    let (shown, text) = bounds(cx);
+    assert!(shown.left() == text.left() && text.right() <= shown.right() + px(1.), "{text:?} in {shown:?}");
+    sized(cx, 14., 860., 300.);
+    let (shown, text) = bounds(cx);
+    assert!(text.size.width > shown.size.width && (text.right() - shown.right()).abs() < px(1.), "{text:?} in {shown:?}");
 }

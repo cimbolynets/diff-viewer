@@ -15,12 +15,15 @@ use std::process::Command;
 mod comments;
 mod commits;
 mod entrance;
+mod explorer;
 mod files;
 mod filter;
 mod fits;
 mod frames;
+mod keys;
 mod navigation;
 mod refresh;
+mod revisions;
 mod settings;
 mod view;
 
@@ -429,6 +432,33 @@ fn go_to_file_opens_the_file_picked_in_the_palette(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_found_opens_in_a_tab_that_stays_with_cmd(cx: &mut TestAppContext) {
+    let repo = nav_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let tabs = |cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| w.tabs.iter().skip(1).map(|t| (t.read(cx).file.as_ref().unwrap().path.clone(), t.read(cx).temporary)).collect::<Vec<_>>());
+    let version = diff.read_with(cx, |r, _| r.version(false).unwrap());
+    diff.update(cx, |_, cx| cx.emit(crate::review::ReviewEvent::OpenFile { file: crate::file_tab::FileRef { path: "src/b.ts".into(), version }, line: None, keep: false }));
+    cx.run_until_parked();
+    assert_eq!(tabs(cx), [("src/b.ts".to_owned(), true)]);
+    // A changed file, which ↵ would show in the diff; the temporary tab is left alone.
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("c.ts");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(tabs(cx), [("src/c.ts".to_owned(), false), ("src/b.ts".to_owned(), true)]);
+    assert_eq!(ws.read_with(cx, |w, _| w.active), 1);
+    // The one shown already is kept.
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("b.ts");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(tabs(cx), [("src/c.ts".to_owned(), false), ("src/b.ts".to_owned(), false)]);
+}
+
+#[gpui::test]
 fn search_finds_and_opens_a_match_in_a_collapsed_file(cx: &mut TestAppContext) {
     let repo = nav_repo();
     let (ws, cx) = open(cx, &repo.path);
@@ -638,9 +668,9 @@ fn a_file_gone_to_is_outlined_for_a_moment(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.show_file("src/b.ts".into(), Some(60), cx));
     cx.run_until_parked();
     assert_eq!(outlined(cx), Some(On::File(b)));
-    // It goes by itself.
+    // It goes by itself: nothing else draws the window.
     std::thread::sleep(crate::flash::LASTS);
-    review.update(cx, |_, cx| cx.notify());
+    cx.executor().advance_clock(crate::flash::LASTS);
     cx.run_until_parked();
     assert_eq!(outlined(cx), None);
     // Staying on a file while the layout changes isn't going to one.
@@ -1230,13 +1260,13 @@ fn the_diff_follows_its_width_at_once(cx: &mut TestAppContext) {
     };
     let both = laid_out(cx);
     // Nothing but the keys: no pointer move to draw the window again.
-    cx.simulate_keystrokes("cmd-0");
+    cx.simulate_keystrokes("alt-cmd-b");
     let no_sidebar = laid_out(cx);
     assert!(no_sidebar.0 > both.0 && no_sidebar.1 < both.1, "{no_sidebar:?} after {both:?}");
     cx.simulate_keystrokes("cmd-b");
     let alone = laid_out(cx);
     assert!(alone.0 > no_sidebar.0 && alone.1 < no_sidebar.1, "{alone:?} after {no_sidebar:?}");
-    cx.simulate_keystrokes("cmd-0 cmd-b");
+    cx.simulate_keystrokes("alt-cmd-b cmd-b");
     assert_eq!(laid_out(cx), both);
     cx.simulate_resize(size(px(1000.), px(900.)));
     assert!(laid_out(cx).0 < both.0);

@@ -1,7 +1,7 @@
 //! The Comments tab of the side panel: a search field over the branch's comments, each on a
 //! card of its own: the open ones first, then the resolved ones, the latest first.
 
-use crate::comment_cards::{avatar, lines_of, message_text, tag_pill, text_rows};
+use crate::comment_cards::{avatar, lines_of, message_text, number_tag, tag_pill, text_rows};
 use crate::comments::{CardId, Shown};
 use crate::commits_view::Panel;
 use crate::diff_pane::eid;
@@ -11,6 +11,7 @@ use crate::review::{Review, app_icon, kbd};
 use crate::side_panel::{clear_button, search_field};
 use crate::theme::*;
 use crate::vlist::Layout;
+use crate::ui::{PANEL_INSET, note};
 use dv_core::comments::Message;
 use dv_core::follow::Place;
 use dv_core::search::{SearchOptions, matcher};
@@ -28,6 +29,9 @@ const H_SECTION: f32 = 32.;
 const H_HEAD: f32 = 18.;
 const H_TEXT: f32 = 18.;
 const H_REPLY: f32 = 18.;
+/// Between a comment and its answers: the line that unfolds them, or just a line.
+const H_FOLD: f32 = 20.;
+const H_LINE: f32 = 10.;
 /// Inside a card, above and below; between its parts; and between cards.
 const PAD_Y: f32 = 7.;
 const PART_GAP: f32 = 3.;
@@ -35,9 +39,6 @@ const CARD_GAP: f32 = 6.;
 const PAD_X: f32 = 10.;
 /// Beside the rows of a card, in their fill.
 const ROW_PAD: f32 = 5.;
-/// Beside the cards, within the list's own margins: as wide as the search field, and clear of
-/// the scrollbar.
-const INSET: f32 = 4.;
 /// Rows of text an open comment shows at most.
 const MAX_ROWS: usize = 2;
 /// The most of a message that is laid out: more than fits in the widest panel.
@@ -63,9 +64,8 @@ struct Card<'a> {
     /// The answers listed under it: all of them, or the last one (the one found, in a search).
     replies: Vec<(&'a Message, Text)>,
     whole: bool,
-    /// The button that lists all of them is on the first answer's row, not on the comment's: it
-    /// stays where it is when it is pressed.
-    more_below: bool,
+    /// What the line over the answers says it unfolds, if it does.
+    fold: Option<SharedString>,
     /// The message a click on the card goes to.
     to: u32,
 }
@@ -91,7 +91,12 @@ pub struct Listed {
 
 impl Card<'_> {
     fn height(&self) -> f32 {
-        2. + 2. * PAD_Y + ux(H_HEAD) + PART_GAP + self.rows as f32 * ux(H_TEXT) + self.replies.len() as f32 * (ux(H_REPLY) + PART_GAP)
+        let line = match &self.fold {
+            Some(_) => PART_GAP + ux(H_FOLD),
+            None if self.replies.is_empty() => 0.,
+            None => H_LINE,
+        };
+        2. + 2. * PAD_Y + ux(H_HEAD) + PART_GAP + self.rows as f32 * ux(H_TEXT) + line + self.replies.len() as f32 * (ux(H_REPLY) + PART_GAP)
     }
 }
 
@@ -102,7 +107,7 @@ pub fn comment_count(n: usize) -> gpui::Div {
         .flex()
         .items_center()
         .gap(px(3.))
-        .text_size(tx(11.))
+        .text_size(tx(SMALL))
         .text_color(c(NOTE_COUNT))
         .child(app_icon("message-square").size(px(12.)))
         .child(n.to_string())
@@ -173,6 +178,13 @@ fn card<'a>(s: &'a Shown, whole: bool, hits: Option<Hits>, width: f32, window: &
     let last = &t.messages[t.messages.len() - 1];
     let answers = &t.messages[1..];
     let one = found.filter(|m| m.id != t.messages[0].id).or(answers.last().filter(|_| open));
+    let fold = match (answers.len() - usize::from(one.is_some()), one) {
+        (0, _) => None,
+        (1, None) => Some("1 answer".into()),
+        (n, None) => Some(format!("{n} answers").into()),
+        (n, Some(m)) if m.id == last.id => Some(format!("{n} earlier").into()),
+        (n, Some(_)) => Some(format!("{n} more").into()),
+    };
     let run = |len: usize, weight: FontWeight, color: Tone| TextRun {
         len,
         font: gpui::Font { weight, ..font(UI_FONT) },
@@ -181,7 +193,7 @@ fn card<'a>(s: &'a Shown, whole: bool, hits: Option<Hits>, width: f32, window: &
         underline: None,
         strikethrough: None,
     };
-    let (weight, fg, accent, text) = if open { (FontWeight::SEMIBOLD, FG, NOTE_COUNT, FG_MUTED) } else { (FontWeight::MEDIUM, FG_FAINT, FG_DIM, FG_DIM) };
+    let (weight, fg, accent, text) = if open { (FontWeight::SEMIBOLD, FG, NOTE_COUNT, FG_MUTED) } else { (FontWeight::MEDIUM, FG_DIM, FG_DIM, FG_DIM) };
     let runs = [run(path.len(), weight, fg), run(place.len() - path.len(), weight, accent)];
     let part = |r: Range<usize>| (SharedString::from(place[r.clone()].to_owned()), clip(&runs, r, &place_hits));
     let text = preview(&t.messages[0].text, c(text), hits_in, if open { ROOM } else { ROOM_ROW });
@@ -189,7 +201,7 @@ fn card<'a>(s: &'a Shown, whole: bool, hits: Option<Hits>, width: f32, window: &
         s,
         name: part(name..path.len()),
         lines: part(path.len()..place.len()),
-        number: (number.clone().into(), clip(&[run(number.len(), FontWeight::NORMAL, FG_DIM)], 0..number.len(), &number_hits)),
+        number: (number.clone().into(), clip(&[TextRun { font: gpui::Font { weight: FontWeight::SEMIBOLD, ..font(MONO_FONT) }, ..run(number.len(), FontWeight::SEMIBOLD, if open { FG_MUTED } else { FG_DIM }) }], 0..number.len(), &number_hits)),
         rows: if open { text_rows(text.0.clone(), &text.1, width, tx(12.5), window).clamp(1, MAX_ROWS) } else { 1 },
         text,
         replies: if whole { answers } else { one.map_or(&[][..], std::slice::from_ref) }
@@ -197,13 +209,17 @@ fn card<'a>(s: &'a Shown, whole: bool, hits: Option<Hits>, width: f32, window: &
             .map(|m| (m, preview(&m.text, c(FG_DIM), hits_in, ROOM_ROW)))
             .collect(),
         whole,
-        more_below: one.is_some(),
+        fold,
         to: found.unwrap_or(last).id,
     })
 }
 
 fn styled((text, runs): &Text) -> StyledText {
     StyledText::new(text.clone()).with_runs(runs.clone())
+}
+
+fn hairline() -> gpui::Div {
+    div().h(px(1.)).w_full().bg(ca(HAIRLINE))
 }
 
 /// What is searched for, as found in a text.
@@ -214,7 +230,7 @@ fn finder(query: &str) -> impl Fn(&str) -> Vec<Range<usize>> {
 
 /// The room for a listed comment's text: the panel's border and the list's margins, then the card's.
 fn text_width(cx: &gpui::App) -> f32 {
-    crate::ui::panels(cx).side_w - glass::GAP - 2. - 2. * (6. + INSET) - 2. - 2. * PAD_X
+    crate::ui::panels(cx).side_w - glass::GAP - 2. - 2. * PANEL_INSET - 2. - 2. * PAD_X
 }
 
 impl Review {
@@ -273,7 +289,7 @@ impl Review {
                 (_, true) => "No comments",
                 _ => "No matches",
             };
-            div().flex_1().min_h_0().px(px(16.)).py(px(10.)).text_size(tx(12.5)).text_color(c(FG_FAINT)).child(none).into_any_element()
+            note(none).flex_1().min_h_0().into_any_element()
         } else {
             let shown = &self.comments.shown;
             let current = rows.iter().position(|r| matches!(*r, Row::Card { at, .. } if self.comments.current == Some(shown[at].thread.id)));
@@ -301,13 +317,13 @@ impl Review {
             .py(px(9.))
             .border_t_1()
             .border_color(ca(HAIRLINE))
-            .text_size(tx(11.5))
-            .text_color(c(FG_FAINT))
+            .text_size(tx(SECONDARY))
+            .text_color(c(FG_DIM))
             .child(div().flex().items_center().gap(px(5.)).child(kbd("C")).child("Comment on selection"));
         let field = (!self.comments.shown.is_empty()).then(|| {
             let clear = (!self.comments.query.is_empty())
                 .then(|| clear_button("clear-comment-search").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.set_comment_query("", window, cx))));
-            div().px(px(10.)).pt(px(10.)).pb(px(4.)).child(search_field(&self.comments_input, window, cx).debug_selector(|| "comment-search".into()).children(clear))
+            div().px(px(PANEL_INSET)).pt(px(self.under_head())).pb(px(4.)).child(search_field(&self.comments_input, window, cx).debug_selector(|| "comment-search".into()).children(clear))
         });
         div().flex_1().min_h_0().flex().flex_col().children(field).child(list).child(footer).into_any_element()
     }
@@ -319,7 +335,6 @@ impl Review {
         let searching = !self.comments.query.trim().is_empty();
         div()
             .size_full()
-            .px(px(INSET))
             .pb(px(2.))
             .child(
                 div()
@@ -330,12 +345,12 @@ impl Review {
                     .items_center()
                     .gap(px(7.))
                     .px(px(PAD_X))
-                    .rounded(px(9.))
-                    .text_size(tx(12.5))
+                    .rounded(px(glass::ROW_RADIUS))
+                    .text_size(tx(TEXT))
                     .text_color(c(fg))
                     .child(app_icon(icon).size(px(ux(15.))).flex_none().text_color(c(tint)))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                    .child(div().text_size(tx(11.5)).text_color(c(FG_DIM)).child(dv_core::doc::fmt_thousands(n as u64)))
+                    .child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(dv_core::doc::fmt_thousands(n as u64)))
                     .child(div().flex_1())
                     .when(!searching, |d| {
                         d.cursor_pointer()
@@ -371,9 +386,10 @@ impl Review {
             .items_center()
             .gap(px(7.))
             .h(px(ux(H_HEAD)))
-            .text_size(tx(11.5))
+            .text_size(tx(SECONDARY))
             .text_color(c(FG_DIM))
             .whitespace_nowrap()
+            .child(number_tag(styled(&card.number)).debug_selector(move || format!("comment-row-number-{id}")))
             .child(
                 div()
                     .min_w_0()
@@ -382,21 +398,23 @@ impl Review {
                     .child(div().min_w_0().overflow_hidden().text_ellipsis().font_weight(card.name.1[0].font.weight).child(styled(&card.name)))
                     .child(div().flex_none().child(styled(&card.lines))),
             )
-            .when(!crowded, |d| d.child(div().flex_none().child(styled(&card.number))))
             .child(div().flex_1())
             .children(tag.map(tag_pill))
             .when(!crowded, |d| {
                 d.children(t.resolved.as_ref().map(|r| avatar(r.agent.as_deref(), ux(15.), cx)))
-                    .child(div().flex_none().text_size(tx(11.)).debug_selector(move || format!("comment-row-time-{id}")).child(short(time)))
+                    .child(div().flex_none().text_size(tx(SMALL)).debug_selector(move || format!("comment-row-time-{id}")).child(short(time)))
             });
-        let mut toggle = (t.messages.len() > 1).then(|| self.messages_toggle(id, t.messages.len() - 1, card.whole, cx));
-        let text = div().min_w_0().flex_1().line_height(px(ux(H_TEXT))).text_size(tx(12.5)).text_ellipsis().child(styled(&card.text));
+        let text = div().min_w_0().flex_1().line_height(px(ux(H_TEXT))).text_size(tx(TEXT)).text_ellipsis().child(styled(&card.text));
         let text = if card.rows > 1 { text.line_clamp(card.rows) } else { text.overflow_hidden().whitespace_nowrap() };
         let text = self
             .listed_message(card, &t.messages[0], cx)
             .h(px(card.rows as f32 * ux(H_TEXT)))
-            .child(text)
-            .children(toggle.take_if(|_| !card.more_below));
+            .child(text);
+        let line = match &card.fold {
+            Some(says) => Some(self.messages_fold(id, says.clone(), card.whole, cx)),
+            None if card.replies.is_empty() => None,
+            None => Some(div().h(px(H_LINE)).pt(px(5.)).child(hairline()).into_any_element()),
+        };
         let replies: Vec<AnyElement> = card
             .replies
             .iter()
@@ -405,12 +423,11 @@ impl Review {
                     .h(px(ux(H_REPLY)))
                     .items_center()
                     .gap(px(6.))
-                    .text_size(tx(11.5))
+                    .text_size(tx(SECONDARY))
                     .text_color(c(FG_DIM))
                     .whitespace_nowrap()
                     .child(avatar(m.agent.as_deref(), ux(16.), cx))
                     .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(styled(said)))
-                    .children(toggle.take())
                     .into_any_element()
             })
             .collect();
@@ -418,11 +435,10 @@ impl Review {
         let (fill, edge, hover) = match (current, t.is_open()) {
             (true, _) => (SELECTION, ACTIVE_BORDER, SELECTION),
             (_, true) => (LISTED_BG, GLASS_BUTTON_EDGE, LISTED_HOVER),
-            _ => (CLEAR, HAIRLINE, HOVER_FAINT),
+            _ => (CLEAR, HAIRLINE, HOVER),
         };
         div()
             .size_full()
-            .px(px(INSET))
             .pb(px(CARD_GAP))
             .child(
                 div()
@@ -431,7 +447,7 @@ impl Review {
                     .size_full()
                     .px(px(PAD_X))
                     .py(px(PAD_Y))
-                    .rounded(px(10.))
+                    .rounded(px(glass::ROW_RADIUS))
                     .border_1()
                     .border_color(ca(edge))
                     .bg(ca(fill))
@@ -439,6 +455,7 @@ impl Review {
                     .cursor_pointer()
                     .child(head)
                     .child(text)
+                    .children(line)
                     .children(replies)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.jump_to_message(id, to, cx))),
             )
@@ -458,7 +475,7 @@ impl Review {
             .px(px(ROW_PAD))
             .mt(px(PART_GAP))
             .flex()
-            .rounded(px(6.))
+            .rounded(px(glass::ROW_RADIUS))
             .when(card.whole, |d| {
                 d.when(current, |d| d.bg(ca(HOVER_STRONG)))
                     .hover(|s| s.bg(ca(HOVER_STRONG)))
@@ -467,25 +484,24 @@ impl Review {
             })
     }
 
-    /// The button that lists all the messages of a comment, with how many answers it has.
-    fn messages_toggle(&self, id: u32, answers: usize, whole: bool, cx: &Context<Self>) -> AnyElement {
+    /// The line between a comment and its answers that lists all of them, under it.
+    fn messages_fold(&self, id: u32, says: SharedString, whole: bool, cx: &Context<Self>) -> AnyElement {
         div()
             .id(eid("comment-row-more", id as usize))
             .debug_selector(move || format!("comment-row-more-{id}"))
-            .flex_none()
-            .h(px(ux(H_REPLY)))
-            .mr(px(-ROW_PAD))
-            .ml(px(6.))
-            .px(px(ROW_PAD))
+            .h(px(ux(H_FOLD)))
+            .mt(px(PART_GAP))
             .flex()
             .items_center()
-            .gap(px(2.))
-            .rounded(px(6.))
-            .text_size(tx(11.))
+            .gap(px(6.))
+            .text_size(tx(SMALL))
+            .whitespace_nowrap()
             .text_color(c(FG_DIM))
-            .hover(|s| s.bg(ca(HOVER_STRONG)).text_color(c(FG)))
-            .when(answers > 1, |d| d.child(answers.to_string()))
-            .child(Icon::new(if whole { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(ux(13.))))
+            .hover(|s| s.text_color(c(FG)))
+            // Over the pictures of who answered.
+            .child(div().w(px(ux(16.))).flex_none().flex().justify_center().child(Icon::new(if whole { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(ux(13.)))))
+            .child(says)
+            .child(div().flex_1().child(hairline()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.comments.toggle_listed_whole(id);
@@ -545,6 +561,45 @@ impl Review {
         };
         self.comments.show_current = true;
         let (id, message) = found[next];
+        self.jump_to_message(id, message, cx);
+    }
+
+    /// M: goes to the next open comment of the diff, or the one before: from the one last gone to,
+    /// else from where the view is.
+    pub fn next_comment(&mut self, forward: bool, cx: &mut Context<Self>) {
+        use dv_core::follow::Place;
+        let Some(doc) = &self.doc else { return };
+        let in_commit = matches!(self.shown, crate::commits_view::Selection::Commit(_));
+        let mut found: Vec<_> = self.comments.shown.iter().filter(|s| s.thread.is_open() && (!in_commit || s.at.unchanged())).filter_map(|s| {
+            let file = self.file_of(&s.at.path, s.thread.side == dv_core::comments::Side::Old);
+            if in_commit && file.is_none() {
+                return None;
+            }
+            let line = match s.at.place {
+                Some(Place::Lines { start, .. }) => start,
+                Some(Place::Removed { after }) => after,
+                None => u32::MAX,
+            };
+            // Those of files that aren't in the diff are after it.
+            Some(((file.map_or(u32::MAX, |f| doc.position[f]), line, s.thread.id), file, s.thread.messages.last()?.id))
+        }).collect();
+        if found.is_empty() {
+            return self.say("No open comments".into(), cx);
+        }
+        found.sort_unstable();
+        let top = |&((_, _, id), file, _): &((u32, u32, u32), Option<usize>, u32)| {
+            let header = || Some(self.layout.top(doc.file_rows[file?] as usize));
+            self.card_top(crate::comments::CardId::Thread(id)).map(|(y, _)| y).or_else(header).unwrap_or(f32::MAX)
+        };
+        let (n, y) = (found.len(), self.nav_y());
+        let next = match (found.iter().position(|f| self.comments.current == Some(f.0.2)), forward) {
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+            (None, true) => found.iter().position(|f| top(f) >= y).unwrap_or(0),
+            (None, false) => found.iter().rposition(|f| top(f) < y).unwrap_or(n - 1),
+        };
+        self.comments.show_current = true;
+        let ((_, _, id), _, message) = found[next];
         self.jump_to_message(id, message, cx);
     }
 

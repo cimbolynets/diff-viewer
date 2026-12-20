@@ -1,16 +1,18 @@
 //! What is gone to, a file or a message of a comment, is outlined for a moment, so that the eye
 //! finds it: the outline, always right on its edge, shrinks from thick to thin while the view
-//! glides there, then fades.
+//! glides there, stays until the eye has caught up, then fades.
 
 use crate::diff_pane::{CARD_GAP, CARD_INSET, CARD_RADIUS, file_span};
 use crate::review::Review;
 use crate::smooth::GLIDE;
 use crate::theme::*;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Task, Window, div, px};
 use std::time::{Duration, Instant};
 
-const FADE: Duration = Duration::from_millis(300);
-pub const LASTS: Duration = GLIDE.saturating_add(FADE);
+/// Until it begins to fade: the view moved first, and the eye followed it.
+const STAYS: Duration = GLIDE.saturating_add(Duration::from_millis(650));
+const FADE: Duration = Duration::from_millis(400);
+pub const LASTS: Duration = STAYS.saturating_add(FADE);
 /// How thick the outline is at first, and once it has shrunk.
 const THICK: f32 = 4.;
 const THIN: f32 = 2.;
@@ -28,6 +30,9 @@ pub struct Flash {
     pub on: On,
     /// When it was first drawn.
     began: Option<Instant>,
+    /// Wakes it to fade: until then it stands still, and no frame is asked for.
+    wakes: Option<Task<()>>,
+    fades: bool,
     /// How thick the outline is in this frame, and how much of it shows.
     now: (f32, f32),
 }
@@ -42,7 +47,7 @@ impl Flash {
     }
 
     fn on(on: On) -> Flash {
-        Flash { on, began: None, now: (0., 0.) }
+        Flash { on, began: None, wakes: None, fades: false, now: (0., 0.) }
     }
 
     /// The outline over a message of a comment, inside its edges: the card cuts off the rest.
@@ -58,12 +63,12 @@ impl Flash {
 fn at(t: Duration) -> Option<(f32, f32)> {
     let part = |t: Duration, of: Duration| (t.as_secs_f32() / of.as_secs_f32()).min(1.);
     let left = (1. - part(t, GLIDE)).powi(3);
-    let fade = part(t.saturating_sub(GLIDE), FADE);
+    let fade = part(t.saturating_sub(STAYS), FADE);
     (t < LASTS).then_some((THIN + (THICK - THIN) * left, 1. - fade * fade))
 }
 
 impl Review {
-    /// The outline as of this frame (asks for the next one until it is over): a file's. A
+    /// The outline as of this frame (asks for the next one while it changes): a file's. A
     /// message's is drawn with it.
     pub fn render_flash(&mut self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let flash = self.flash.as_mut()?;
@@ -79,11 +84,27 @@ impl Review {
         if crate::entrance::opening(cx) {
             return None;
         }
-        let Some((thick, opacity)) = at(flash.began.get_or_insert_with(Instant::now).elapsed()) else {
+        let t = flash.began.get_or_insert_with(Instant::now).elapsed();
+        let Some((thick, opacity)) = at(t) else {
             self.flash = None;
             return None;
         };
-        window.request_animation_frame();
+        if flash.wakes.is_none() {
+            let stays = cx.background_executor().timer(STAYS);
+            flash.wakes = Some(cx.spawn(async move |this, cx| {
+                stays.await;
+                this.update(cx, |this, cx| {
+                    if let Some(flash) = &mut this.flash {
+                        flash.fades = true;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+        if t < GLIDE || flash.fades {
+            window.request_animation_frame();
+        }
         let thick = if cx.reduce_motion() { THIN } else { thick };
         flash.now = (thick, opacity);
         let On::File(file) = flash.on else { return None };
@@ -127,14 +148,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shrinks_then_fades_and_is_soon_over() {
+    fn shrinks_stays_then_fades() {
         assert_eq!(at(Duration::ZERO), Some((THICK, 1.)));
         let (thick, opacity) = at(GLIDE / 2).unwrap();
         assert!(thick > THIN && thick < THICK && opacity == 1., "{thick} {opacity}");
         assert_eq!(at(GLIDE), Some((THIN, 1.)));
-        let (thick, opacity) = at(GLIDE + FADE / 2).unwrap();
+        // Long enough to be found after the view stopped moving.
+        assert_eq!(at(GLIDE + Duration::from_millis(600)), Some((THIN, 1.)));
+        let (thick, opacity) = at(LASTS - FADE / 2).unwrap();
         assert!(thick == THIN && opacity > 0. && opacity < 1., "{thick} {opacity}");
         assert_eq!(at(LASTS), None);
-        assert!(LASTS < Duration::from_millis(500));
+        assert!(LASTS < Duration::from_millis(1500));
     }
 }

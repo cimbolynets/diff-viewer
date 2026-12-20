@@ -388,8 +388,12 @@ fn refs_are_listed_newest_first_without_remote_heads() {
     git(&r, &["update-ref", "refs/remotes/origin/main", &old]);
     git(&r, &["update-ref", "refs/remotes/origin/feature", &new]);
     git(&r, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    git(&r, &["tag", "-a", "-m", "Second", "v2.0.0", &old]);
 
-    let refs = repo::list_refs(&Repo::new(&r)).unwrap();
+    let mut refs = repo::list_refs(&Repo::new(&r)).unwrap();
+    // It is of now, and at the commit it tags.
+    let tagged = refs.remove(0);
+    assert_eq!((tagged.name.as_str(), tagged.kind, tagged.commit), ("v2.0.0", RefKind::Tag, old));
     let names: Vec<(&str, RefKind)> = refs.iter().map(|e| (e.name.as_str(), e.kind)).collect();
     // Newest first; within a time, local branches, then remote ones, then tags.
     assert_eq!(
@@ -402,7 +406,7 @@ fn refs_are_listed_newest_first_without_remote_heads() {
             ("v1.0.0", RefKind::Tag),
         ]
     );
-    assert_eq!(refs[0], RefEntry { name: "feature".into(), kind: RefKind::Local, time: 1_700_000_500 });
+    assert_eq!(refs[0], RefEntry { name: "feature".into(), kind: RefKind::Local, time: 1_700_000_500, commit: new });
 }
 
 /// A clone of a one-commit repository, with a tag only the clone has.

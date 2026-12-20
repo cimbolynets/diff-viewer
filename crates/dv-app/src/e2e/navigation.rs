@@ -101,6 +101,29 @@ fn summary(review: &Entity<Review>, cx: &mut VisualTestContext) -> String {
     review.read_with(cx, |r, _| r.found_summary().to_string())
 }
 
+/// Keeps the tab shown.
+fn keep(ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    ws.update(cx, |w, cx| w.keep_tab(w.active, cx));
+    cx.run_until_parked();
+}
+
+/// The tabs: a file's name, `~` before a temporary one; and the one shown.
+fn tabs(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Vec<String>, usize) {
+    ws.read_with(cx, |w, cx| {
+        let name = |r: &Review| format!("{}{}", if r.temporary { "~" } else { "" }, r.file.as_ref().map_or("diff", |f| f.name()));
+        (w.tabs.iter().map(|t| name(t.read(cx))).collect(), w.active)
+    })
+}
+
+fn double_click(cx: &mut VisualTestContext, name: &'static str) {
+    let position = cx.debug_bounds(name).unwrap().center();
+    for click_count in [1, 2] {
+        cx.simulate_event(gpui::MouseDownEvent { position, click_count, button: gpui::MouseButton::Left, ..Default::default() });
+        cx.simulate_event(gpui::MouseUpEvent { position, click_count, button: gpui::MouseButton::Left, ..Default::default() });
+    }
+    cx.run_until_parked();
+}
+
 fn has(cx: &mut VisualTestContext, name: &'static str) -> bool {
     cx.debug_bounds(name).is_some()
 }
@@ -113,18 +136,19 @@ fn a_click_with_cmd_goes_to_the_definition_and_back(cx: &mut TestAppContext) {
     let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
     let y = diff.read_with(cx, |r, _| r.scroll_y());
     cmd_click(cx, call);
-    assert_eq!(place(&ws, cx), at("diff", "src/queue.ts:105"));
+    assert_eq!(place(&ws, cx), at("src/queue.ts", "src/queue.ts:105"));
     assert!(has(cx, "landed") && !has(cx, "peek"));
-    let there = diff.read_with(cx, |r, _| r.scroll_y());
-    assert!(there != y);
+    let file = active(&ws, cx);
+    let there = file.read_with(cx, |r, _| r.scroll_y());
+    assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), y);
 
     cx.simulate_keystrokes("cmd-[");
     cx.run_until_parked();
     assert_eq!(diff.read_with(cx, |r, _| (r.scroll_y(), r.nav.landed.is_none())), (y, true));
     cx.simulate_keystrokes("cmd-]");
     cx.run_until_parked();
-    assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), there);
-    assert_eq!(place(&ws, cx), at("diff", "src/queue.ts:105"));
+    assert_eq!(active(&ws, cx).read_with(cx, |r, _| r.scroll_y()), there);
+    assert_eq!(place(&ws, cx), at("src/queue.ts", "src/queue.ts:105"));
     // By the buttons too; there is nothing further.
     click(cx, "go-back");
     assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), y);
@@ -132,13 +156,13 @@ fn a_click_with_cmd_goes_to_the_definition_and_back(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), y);
     click(cx, "go-forward");
-    assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), there);
+    assert_eq!(active(&ws, cx).read_with(cx, |r, _| r.scroll_y()), there);
     // And by those on the side of a mouse.
     for (way, to) in [(gpui::NavigationDirection::Back, y), (gpui::NavigationDirection::Forward, there)] {
         cx.simulate_mouse_down(call, gpui::MouseButton::Navigate(way), Modifiers::default());
         cx.simulate_mouse_up(call, gpui::MouseButton::Navigate(way), Modifiers::default());
         cx.run_until_parked();
-        assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), to, "{way:?}");
+        assert_eq!(active(&ws, cx).read_with(cx, |r, _| r.scroll_y()), to, "{way:?}");
     }
 }
 
@@ -198,12 +222,27 @@ fn a_name_on_the_old_side_is_looked_up_there(cx: &mut TestAppContext) {
         assert_eq!(diff.read_with(cx, |r, _| r.split), split);
         let call = find(&diff, cx, ("src/main.ts", true), "legacy()", "legacy");
         cmd_click(cx, call);
-        assert_eq!(place(&ws, cx), at("diff", "src/legacy.ts:1"), "in the deleted file");
+        assert_eq!(place(&ws, cx), at("src/legacy.ts", "src/legacy.ts:1"), "in the deleted file");
+        click(cx, "go-back");
         let use_of = find(&diff, cx, ("src/main.ts", true), "moved } from './old'", "moved");
         cmd_click(cx, use_of);
-        let landed = diff.read_with(cx, |r, _| r.nav.landed.clone()).unwrap();
+        let landed = active(&ws, cx).read_with(cx, |r, _| r.nav.landed.clone()).unwrap();
         assert_eq!((landed.path.as_str(), landed.line, landed.version.base), ("src/old.ts", 1, true), "under its old name");
+        click(cx, "go-back");
     }
+}
+
+#[gpui::test]
+fn cmd_r_over_a_name_lists_its_references(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
+    focus_diff(&diff, cx);
+    hover(cx, call, Modifiers::command());
+    cx.simulate_keystrokes("cmd-r");
+    cx.run_until_parked();
+    assert_eq!(active(&ws, cx).read_with(cx, |r, _| (r.scope(), r.query.clone())), (Scope::References, "drop".into()));
 }
 
 #[gpui::test]
@@ -216,26 +255,29 @@ fn references_are_listed_and_open_beside_their_list(cx: &mut TestAppContext) {
     focus_diff(&diff, cx);
     cx.simulate_keystrokes("r");
     cx.run_until_parked();
-    assert_eq!(diff.read_with(cx, |r, _| (r.scope(), r.query.clone())), (Scope::References, "drop".into()));
-    // The definition, those in the diff, and the others. Not the word in a comment.
+    let results = active(&ws, cx);
+    assert_ne!(results, diff);
+    assert_eq!(diff.read_with(cx, |r, _| (r.scope(), r.query.clone())), (Scope::Diff, String::new()));
+    assert_eq!(place(&ws, cx), at("src/main.ts", "src/main.ts:104"));
+    assert_eq!(results.read_with(cx, |r, _| (r.scope(), r.query.clone())), (Scope::References, "drop".into()));
+    // The definition, uses in this file, then the others. Not the word in a comment.
     let all = ["src/queue.ts:105", "src/main.ts:104", "src/tail.ts:122", "src/worker.ts:122"];
-    assert_eq!(listed(&diff, cx), all);
-    assert_eq!(summary(&diff, cx), "3 in 3 files");
-    diff.read_with(cx, |r, _| assert_eq!(r.highlights().0.matches.len(), 2, "in the diff only they are marked"));
+    assert_eq!(listed(&results, cx), all);
+    assert_eq!(summary(&results, cx), "3 in 3 files");
+    results.read_with(cx, |r, _| assert_eq!(r.highlights().0.matches.len(), 1, "only this file is marked"));
 
-    // One in a file that isn't in the diff: in a tab of its own, with the list beside it.
+    // One in another file: in the same tab, with the list beside it.
     click(cx, "found-2");
     assert_eq!(place(&ws, cx), at("src/tail.ts", "src/tail.ts:122"));
-    assert_eq!(summary(&diff, cx), "2 / 3");
+    assert_eq!(summary(&results, cx), "2 / 3");
     assert!(has(cx, "found-3"), "the list is still there");
-    // The next file takes its place.
     cx.simulate_keystrokes("n");
     cx.run_until_parked();
     assert_eq!(place(&ws, cx), at("src/worker.ts", "src/worker.ts:122"));
     assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 2);
-    // And one in the diff shows there.
+    // The source is in the results tab, leaving the diff alone.
     click(cx, "found-1");
-    assert_eq!(place(&ws, cx), at("diff", "src/main.ts:104"));
+    assert_eq!(place(&ws, cx), at("src/main.ts", "src/main.ts:104"));
     // Back through them, the tab's earlier file too.
     cx.simulate_keystrokes("cmd-[");
     cx.run_until_parked();
@@ -243,10 +285,11 @@ fn references_are_listed_and_open_beside_their_list(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-[");
     cx.run_until_parked();
     assert_eq!(place(&ws, cx), at("src/tail.ts", "src/tail.ts:122"));
+    assert!(has(cx, "found-3"), "with their list");
     assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 2);
     cx.simulate_keystrokes("cmd-] cmd-]");
     cx.run_until_parked();
-    assert_eq!(place(&ws, cx), at("diff", "src/main.ts:104"));
+    assert_eq!(place(&ws, cx), at("src/main.ts", "src/main.ts:104"));
 }
 
 #[gpui::test]
@@ -256,12 +299,14 @@ fn the_definition_itself_leads_to_its_references(cx: &mut TestAppContext) {
     let diff = active(&ws, cx);
     let own = find(&diff, cx, ("src/queue.ts", false), "drop(id", "drop");
     cmd_click(cx, own);
-    assert_eq!(diff.read_with(cx, |r, _| r.scope()), Scope::References);
-    assert_eq!(listed(&diff, cx).len(), 4);
+    let results = active(&ws, cx);
+    assert_ne!(diff, results);
+    assert_eq!(results.read_with(cx, |r, _| r.scope()), Scope::References);
+    assert_eq!(listed(&results, cx).len(), 4);
     // Typing looks for another text; that isn't a reference.
-    diff.update_in(cx, |r, window, cx| r.set_query_text("Queue", window, cx));
+    results.update_in(cx, |r, window, cx| r.set_query_text("Queue", window, cx));
     cx.run_until_parked();
-    assert_eq!(diff.read_with(cx, |r, _| r.scope()), Scope::Diff);
+    assert_eq!(results.read_with(cx, |r, _| r.scope()), Scope::Repository);
 }
 
 #[gpui::test]
@@ -366,21 +411,22 @@ fn a_file_on_its_own_searches_the_repository(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn files_opened_from_each_other_share_one_panel(cx: &mut TestAppContext) {
+fn files_opened_from_each_other_are_of_one_diff(cx: &mut TestAppContext) {
     let repo = clients();
     let (ws, cx) = open(cx, &repo.path);
     let open_from_shown = |cx: &mut VisualTestContext, path: &str| {
         let file = crate::file_tab::FileRef { path: path.into(), version: active(&ws, cx).read_with(cx, |r, _| r.version(false)).unwrap() };
-        active(&ws, cx).update(cx, |_, cx| cx.emit(crate::review::ReviewEvent::OpenFile { file, line: None }));
+        active(&ws, cx).update(cx, |_, cx| cx.emit(crate::review::ReviewEvent::OpenFile { file, line: None, keep: false }));
         cx.run_until_parked();
         active(&ws, cx)
     };
     let tail = open_from_shown(cx, "src/tail.ts");
+    keep(&ws, cx);
     let worker = open_from_shown(cx, "src/worker.ts");
     assert_eq!(open_from_shown(cx, "src/tail.ts"), tail);
     let diff = ws.read_with(cx, |w, _| w.tabs[0].clone());
     for file in [tail, worker] {
-        assert_eq!(file.read_with(cx, |r, cx| r.panel_owner(cx)), Some(diff.clone()));
+        assert_eq!(file.read_with(cx, |r, cx| r.diff_of(cx)), Some(diff.clone()));
     }
 }
 
@@ -394,16 +440,18 @@ fn back_opens_a_file_again_that_was_closed(cx: &mut TestAppContext) {
     click(cx, "found-0");
     let tail = at("src/tail.ts", "src/tail.ts:122");
     assert_eq!(place(&ws, cx), tail);
-    // To the definition, and the file is closed.
+    // To the definition, which takes its tab, and that is closed.
     let file = active(&ws, cx);
     let call = find(&file, cx, ("src/tail.ts", false), "new Queue().drop", "drop");
     cmd_click(cx, call);
-    assert_eq!(place(&ws, cx), at("diff", "src/queue.ts:105"));
+    assert_eq!(place(&ws, cx), at("src/queue.ts", "src/queue.ts:105"));
     ws.update_in(cx, |w, window, cx| w.close_tab(1, window, cx));
     cx.run_until_parked();
+    assert_eq!(active(&ws, cx), diff, "what the files were opened from");
     cx.simulate_keystrokes("cmd-[");
     cx.run_until_parked();
     assert_eq!(place(&ws, cx).0, "src/tail.ts");
+    assert!(has(cx, "found-0"), "beside the search it is from");
     assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 2);
 }
 
@@ -563,8 +611,17 @@ fn a_lookup_waits_for_a_server_to_be_installed(cx: &mut TestAppContext) {
     let quoted: Vec<String> = [&server.command].into_iter().chain(&server.args).map(|a| format!("'{a}'")).collect();
     std::fs::write(&program, format!("#!/bin/sh\nexec {}\n", quoted.join(" "))).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    state(cx, State::Ready(Found { program, version: "1".into(), ours: Some(1) }));
+    let ready = State::Ready(Found { program, version: "1".into(), ours: Some(1) });
+    state(cx, ready.clone());
     assert_eq!(place(&ws, cx), at("lib.py", "lib.py:1"), "and the lookup goes on");
+
+    // On the first hover, discovery may still be running. No need to move the pointer again.
+    click(cx, "go-back");
+    state(cx, State::Unknown);
+    hover(cx, call, Modifiers::command());
+    assert!(!has(cx, "peek"));
+    state(cx, ready);
+    assert!(has(cx, "peek"));
 }
 
 #[gpui::test]
@@ -597,11 +654,11 @@ fn a_name_gone_to_is_in_view_sideways_too(cx: &mut TestAppContext) {
     ]);
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
-    for (name, tab) in [("hidden", "diff"), ("other", "other.ts")] {
+    for name in ["hidden", "other"] {
         let call = find(&diff, cx, ("main.ts", false), &format!("import {{ {name}"), name);
         cmd_click(cx, call);
         let path = format!("{name}.ts");
-        assert_eq!(place(&ws, cx), at(tab, &format!("{path}:61")));
+        assert_eq!(place(&ws, cx), at(&path, &format!("{path}:61")));
         active(&ws, cx).read_with(cx, |r, _| {
             let spot = r.nav.landed.clone().unwrap();
             let (row, side) = r.row_of_spot(&spot).unwrap();
@@ -609,6 +666,7 @@ fn a_name_gone_to_is_in_view_sideways_too(cx: &mut TestAppContext) {
             let width = r.code_width(r.file_of(&path, false).unwrap());
             assert!(shown.w > 10. && shown.x + shown.w <= r.code_x0(side) + width, "{name}: {shown:?} of {width}");
         });
+        click(cx, "go-back");
     }
 }
 
@@ -619,7 +677,7 @@ fn search(review: &Entity<Review>, cx: &mut VisualTestContext, query: &str) {
 
 fn references(review: &Entity<Review>, cx: &mut VisualTestContext, file: &str, line: &str, word: &str) {
     let at = find(review, cx, (file, false), line, word);
-    review.update_in(cx, |r, w, cx| r.find_references(r.name_at(at).unwrap(), w, cx));
+    review.update(cx, |r, cx| r.find_references(r.name_at(at).unwrap(), cx));
     cx.run_until_parked();
 }
 
@@ -749,10 +807,11 @@ fn removed_references_go_away(cx: &mut TestAppContext) {
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
     let diff = active(&ws, cx);
     references(&diff, cx, "a.ts", "const used", "used");
-    assert_eq!(listed(&diff, cx).len(), 2);
+    let results = active(&ws, cx);
+    assert_eq!(listed(&results, cx).len(), 2);
     come_back(cx, || std::fs::write(repo.path.join("a.ts"), "// 😀 changed\n// no call\n").unwrap());
-    assert!(listed(&diff, cx).is_empty());
-    assert_eq!(diff.read_with(cx, |r, _| r.found_note()), Some("This line has changed".into()));
+    assert!(listed(&results, cx).is_empty());
+    assert_eq!(results.read_with(cx, |r, _| r.found_note()), Some("This line has changed".into()));
 }
 
 #[gpui::test]
@@ -864,14 +923,15 @@ fn references_follow_a_moving_branch(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
     references(&diff, cx, "a.ts", "const used", "used");
+    let results = active(&ws, cx);
     let held = hold("lookup");
     come_back(cx, || {
         std::fs::write(repo.path.join("a.ts"), "const used = 1;\nused;\nused;\n").unwrap();
         git(&repo.path, &["commit", "-qam", "use again"]);
     });
-    assert_eq!(listed(&diff, cx).len(), 2);
+    assert_eq!(listed(&results, cx).len(), 2);
     release(held, cx);
-    assert_eq!(listed(&diff, cx), ["a.ts:1", "a.ts:2", "a.ts:3"]);
+    assert_eq!(listed(&results, cx), ["a.ts:1", "a.ts:2", "a.ts:3"]);
 }
 
 #[gpui::test]
@@ -881,10 +941,10 @@ fn references_from_context_keep_the_old_side(cx: &mut TestAppContext) {
     let diff = active(&ws, cx);
     let call = find(&diff, cx, ("a.ts", true), "foo();", "foo");
     cmd_click(cx, call);
-    assert_eq!(place(&ws, cx), at("diff", "a.ts:1"));
-    diff.update_in(cx, |r, w, cx| r.references_of_meant(w, cx));
+    assert_eq!(place(&ws, cx), at("a.ts", "a.ts:1"));
+    active(&ws, cx).update(cx, |r, cx| r.references_of_meant(cx));
     cx.run_until_parked();
-    assert_eq!(listed(&diff, cx), ["a.ts:1", "a.ts:2", "a.ts:3"]);
+    assert_eq!(listed(&active(&ws, cx), cx), ["a.ts:1", "a.ts:2", "a.ts:3"]);
 }
 
 #[gpui::test]
@@ -893,12 +953,16 @@ fn the_selected_hit_decides_which_references(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
     references(&diff, cx, "a.ts", "const same = 1", "same");
-    assert_eq!(listed(&diff, cx), ["a.ts:1", "a.ts:2"]);
+    let first = active(&ws, cx);
+    assert_eq!(listed(&first, cx), ["a.ts:1", "a.ts:2"]);
+    keep(&ws, cx);
+    click(cx, "go-back");
     search(&diff, cx, "same");
     click(cx, "found-3");
     diff.update_in(cx, |r, w, cx| r.pick_scope(Scope::References, w, cx));
     cx.run_until_parked();
-    assert_eq!(listed(&diff, cx), ["a.ts:3", "a.ts:4"]);
+    assert_eq!(listed(&active(&ws, cx), cx), ["a.ts:3", "a.ts:4"]);
+    assert_eq!(listed(&first, cx), ["a.ts:1", "a.ts:2"]);
 }
 
 #[gpui::test]
@@ -985,7 +1049,7 @@ fn a_reused_file_takes_the_new_panel(cx: &mut TestAppContext) {
     search(&second, cx, "const tail");
     click(cx, "found-0");
     assert_eq!(active(&ws, cx), file);
-    assert_eq!(file.read_with(cx, |r, cx| r.panel_owner(cx)), Some(second));
+    assert_eq!(file.read_with(cx, |r, cx| r.list_beside(cx)), Some(second));
 }
 
 #[gpui::test]
@@ -1048,4 +1112,195 @@ fn no_matches_says_when_files_were_left_out(cx: &mut TestAppContext) {
     let diff = active(&ws, cx);
     search(&diff, cx, "needle");
     assert_eq!(diff.read_with(cx, |r, _| r.found_note()), Some("No matches, some files unread".into()));
+}
+
+#[gpui::test]
+fn clicking_during_a_hover_uses_that_lookup_and_keeps_the_source(cx: &mut TestAppContext) {
+    let repo = uses();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let call = find(&diff, cx, ("a.ts", false), "used;", "used");
+    let held = hold("lookup");
+    hover(cx, call, Modifiers::command());
+    cmd_click(cx, call);
+    assert_eq!(active(&ws, cx), diff, "no second request overtook the hover");
+    release(held, cx);
+    assert_eq!(place(&ws, cx), at("a.ts", "a.ts:1"));
+    let file = active(&ws, cx);
+    let call = find(&file, cx, ("a.ts", false), "used;", "used");
+    cmd_click(cx, call);
+    assert_eq!(active(&ws, cx), file, "a jump within a file stays in its tab");
+    assert_eq!(place(&ws, cx), at("a.ts", "a.ts:1"));
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    assert_eq!(active(&ws, cx), diff);
+}
+
+#[gpui::test]
+fn several_definitions_open_together_in_a_separate_tab(cx: &mut TestAppContext) {
+    let (repo, server) = python();
+    let location = |path: &str, line: usize| serde_json::json!({
+        "uri": format!("file://{}/{path}", repo.path.display()),
+        "range": { "start": {"line": line, "character": 4}, "end": {"line": line, "character": 9} }
+    });
+    std::fs::write(repo.path.join("other.py"), "def greet(): pass\n").unwrap();
+    let table = serde_json::json!({"textDocument/definition": [location("lib.py", 0), location("other.py", 0)]});
+    std::fs::write(repo.path.join(".git/fake/table"), table.to_string()).unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    let allowed = permission(&repo);
+    cx.update(|_, cx| crate::settings::update(cx, |s| {
+        s.navigation.servers.push(server);
+        s.navigation.allow(&allowed);
+    }));
+    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    cmd_click(cx, call);
+    let definitions = active(&ws, cx);
+    assert_ne!(definitions, diff);
+    assert_eq!(place(&ws, cx), at("lib.py", "lib.py:1"));
+    assert_eq!(listed(&definitions, cx), ["lib.py:1", "other.py:1"]);
+    click(cx, "found-1");
+    assert_eq!(place(&ws, cx), at("other.py", "other.py:1"));
+    assert!(diff.read_with(cx, |r, _| r.nav.beside.is_none() && r.query.is_empty()));
+}
+
+#[gpui::test]
+fn only_enabled_bundled_sources_are_prepared(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let what = diff.read_with(cx, |r, cx| r.preparation(cx)).unwrap();
+    assert!(what.paths.contains(&"src/main.ts".to_owned()) && what.paths.iter().all(|p| dv_navigation::bundled(p)), "{:?}", what.paths);
+    assert_eq!(what.rev.as_deref(), Some(dv_core::repo::resolve(&dv_core::Repo::new(&repo.path), "feature").unwrap().unwrap().as_str()));
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.off.push("typescript".to_owned())));
+    assert!(diff.read_with(cx, |r, cx| r.preparation(cx)).is_none());
+}
+
+#[gpui::test]
+fn files_gone_to_take_one_tab_until_it_is_kept(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let jump = |from: &Entity<Review>, cx: &mut VisualTestContext, file: &str, line: &str, word: &str| {
+        let call = find(from, cx, (file, false), line, word);
+        cmd_click(cx, call);
+    };
+    jump(&diff, cx, "src/main.ts", "queue.drop('a')", "drop");
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "~queue.ts".into()], 1));
+    // The next one takes its place, from wherever it is gone to.
+    click(cx, "tab-0");
+    jump(&diff, cx, "src/main.ts", "\nmoved".trim(), "moved");
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "~new.ts".into()], 1));
+    diff.update(cx, |r, cx| r.open_file(file_index(r, "src/main.ts"), None, cx));
+    cx.run_until_parked();
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "~main.ts".into()], 1));
+    let main = active(&ws, cx);
+    jump(&main, cx, "src/main.ts", "queue.drop('a')", "drop");
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "~queue.ts".into()], 1));
+    // Kept, it stays, and the next one is beside it.
+    let queue = active(&ws, cx);
+    double_click(cx, "tab-1");
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "queue.ts".into()], 1));
+    // Its ring goes, so it is not shown again when the tab moves.
+    assert!(has(cx, "kept-ring"));
+    wait(cx, 1000);
+    assert!(!has(cx, "kept-ring"));
+    click(cx, "tab-0");
+    jump(&diff, cx, "src/main.ts", "\nmoved".trim(), "moved");
+    assert!(!has(cx, "kept-ring"));
+    assert_eq!(tabs(&ws, cx).0.len(), 3);
+    assert!(tabs(&ws, cx).0.contains(&"~new.ts".to_owned()));
+    // What is in a kept tab is shown there.
+    click(cx, "tab-0");
+    jump(&diff, cx, "src/main.ts", "queue.drop('a')", "drop");
+    assert_eq!(active(&ws, cx), queue);
+    assert_eq!(tabs(&ws, cx).0.len(), 3);
+}
+
+#[gpui::test]
+fn a_list_goes_through_its_files_in_its_own_tab(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    references(&diff, cx, "src/main.ts", "queue.drop('a')", "drop");
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "~main.ts".into()], 1));
+    // Kept, it goes on doing so.
+    double_click(cx, "tab-1");
+    click(cx, "found-2");
+    click(cx, "found-3");
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "worker.ts".into()], 1));
+    assert!(has(cx, "found-0"));
+    // From the code: in the temporary tab, without the list.
+    let worker = active(&ws, cx);
+    let call = find(&worker, cx, ("src/worker.ts", false), "new Queue().drop", "drop");
+    cmd_click(cx, call);
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "worker.ts".into(), "~queue.ts".into()], 2));
+    assert!(!has(cx, "found-0"));
+    // Other references take the temporary tab; back, the list that was there before comes again.
+    cx.simulate_keystrokes("cmd-[ cmd-w");
+    cx.run_until_parked();
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "~queue.ts".into()], 0), "closed onto what it was opened from");
+    references(&diff, cx, "src/main.ts", "queue.drop('a')", "drop");
+    click(cx, "found-2");
+    click(cx, "tab-0");
+    references(&diff, cx, "src/main.ts", "const queue", "queue");
+    assert_eq!(tabs(&ws, cx).0.len(), 2);
+    assert_eq!(listed(&active(&ws, cx), cx).len(), 2);
+}
+
+#[gpui::test]
+fn back_returns_to_a_list_whose_tab_was_taken(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    references(&diff, cx, "src/main.ts", "queue.drop('a')", "drop");
+    click(cx, "found-2");
+    let tail = active(&ws, cx);
+    let call = find(&tail, cx, ("src/tail.ts", false), "new Queue().drop", "drop");
+    cmd_click(cx, call);
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "~queue.ts".into()], 1));
+    assert!(!has(cx, "found-0"));
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert_eq!((place(&ws, cx).0.as_str(), tabs(&ws, cx).0.len()), ("src/tail.ts", 2));
+    assert!(has(cx, "found-3"), "with its list");
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert_eq!(place(&ws, cx), at("src/main.ts", "src/main.ts:104"));
+    assert!(has(cx, "found-3"));
+    click(cx, "found-3");
+    assert_eq!((place(&ws, cx).0.as_str(), tabs(&ws, cx).0.len()), ("src/worker.ts", 2));
+}
+
+#[gpui::test]
+fn a_list_beside_another_file_follows_the_repository(cx: &mut TestAppContext) {
+    let repo = uses();
+    std::fs::write(repo.path.join("b.ts"), "import { used } from './a';\nused;\n").unwrap();
+    std::fs::write(repo.path.join("a.ts"), "export const used = 1;\nused;\n").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    references(&diff, cx, "a.ts", "const used", "used");
+    let list = active(&ws, cx);
+    let b = listed(&list, cx).iter().position(|h| h == "b.ts:2").unwrap();
+    click(cx, &format!("found-{b}"));
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "~b.ts".into()], 1));
+    come_back(cx, || std::fs::write(repo.path.join("b.ts"), "import { used } from './a';\nused;\nused;\n").unwrap());
+    assert!(listed(&list, cx).contains(&"b.ts:3".to_owned()), "{:?}", listed(&list, cx));
+}
+
+#[gpui::test]
+fn a_moved_tab_is_kept_and_a_temporary_one_is_still_that_after_a_restart(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    diff.update(cx, |r, cx| r.open_file(file_index(r, "src/main.ts"), None, cx));
+    cx.run_until_parked();
+    let state = ws.read_with(cx, |w, cx| w.state(cx));
+    let state: crate::persist::State = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+    assert_eq!(state.tabs.iter().map(|t| t.temporary).collect::<Vec<_>>(), [false, true]);
+    ws.update(cx, |w, cx| w.move_tab(1, 0, cx));
+    assert_eq!(tabs(&ws, cx).0, ["main.ts", "diff"]);
+    let (again, cx) = cx.add_window_view(|window, cx| Workspace::new(state, None, window, cx));
+    cx.run_until_parked();
+    assert_eq!(tabs(&again, cx), (vec!["diff".into(), "~main.ts".into()], 1));
 }

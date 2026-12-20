@@ -103,6 +103,12 @@ impl Arrival {
         Arrival(Some(Instant::now()))
     }
 
+    /// Whether it is fading in still.
+    #[cfg(test)]
+    pub fn fading(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// How much of it shows in this frame (and asks for the next one until it all does).
     pub fn opacity(&mut self, window: &Window, cx: &App) -> f32 {
         let Some(came) = self.0 else { return 1. };

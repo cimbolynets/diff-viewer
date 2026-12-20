@@ -253,6 +253,12 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                             };
                             r.show_file(path, line, cx)
                         }),
+                        // `open:<path>`: a file of the version shown, whole, in its own tab.
+                        "open" => review()?.update(cx, |r, cx| {
+                            let version = r.version(false).ok_or("no version")?;
+                            cx.emit(crate::review::ReviewEvent::OpenFile { file: crate::file_tab::FileRef { path: arg, version }, line: None, keep: false });
+                            Ok::<_, String>(())
+                        })?,
                         // expand:<gap>[:all] on the current file; gap "end" = after the last hunk.
                         "expand" => review()?.update(cx, |r, cx| {
                             let Some(f) = r.current_file() else { return };

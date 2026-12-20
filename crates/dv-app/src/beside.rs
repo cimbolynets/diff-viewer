@@ -6,7 +6,7 @@ use crate::language_servers::State;
 use crate::navigation::{Beside, Need, Peek, Shows, spot_of};
 use crate::review::{Review, app_icon, kbd};
 use crate::theme::*;
-use crate::ui::{main_button, text_button};
+use crate::ui::{TAG_RADIUS, main_button, quiet_button};
 use dv_core::model::LineKind;
 use dv_navigation::Hit;
 use dv_navigation::servers::Known;
@@ -48,7 +48,7 @@ fn place(path: &str, line: u32) -> gpui::Div {
         .whitespace_nowrap()
         .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_DIM)).child(dir))
         .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
-        .child(div().flex_none().font_family(MONO_FONT).text_size(tx(11.5)).text_color(c(FG_DIM)).child(format!(":{line}")))
+        .child(div().flex_none().font_family(MONO_FONT).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(format!(":{line}")))
 }
 
 impl Review {
@@ -100,7 +100,7 @@ impl Review {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .text_size(tx(12.5))
+                .text_size(tx(TEXT))
                 .child(
                     div()
                         .h(px(H_HEADER))
@@ -121,7 +121,7 @@ impl Review {
                             .border_color(ca(HAIRLINE))
                             .bg(c(WINDOW_BG))
                             // Inside the popover's edge.
-                            .rounded_b(px(glass::POPOVER_RADIUS - 1.))
+                            .rounded_b(px(glass::SURFACE_RADIUS - 1.))
                             .font_family(MONO_FONT)
                             .text_size(px(m.code))
                             .overflow_hidden()
@@ -147,11 +147,11 @@ impl Review {
                 .flex_col()
                 .justify_center()
                 .gap(px(2.))
-                .rounded(px(9.))
+                .rounded(px(glass::ROW_RADIUS))
                 .cursor_pointer()
                 .hover(|s| s.bg(ca(HOVER_STRONG)))
-                .child(div().flex().gap(px(7.)).text_size(tx(12.5)).children(self.status_letter(beside, &hit.path)).child(place(&hit.path, hit.line)))
-                .child(div().font_family(MONO_FONT).text_size(tx(11.5)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(hit.text.trim().to_owned()))
+                .child(div().flex().gap(px(7.)).text_size(tx(TEXT)).children(self.status_letter(beside, &hit.path)).child(place(&hit.path, hit.line)))
+                .child(div().font_family(MONO_FONT).text_size(tx(SECONDARY)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(hit.text.trim().to_owned()))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go_to(to.clone(), rev.clone(), cx)))
                 .into_any_element()
         }).collect();
@@ -173,7 +173,7 @@ impl Review {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .text_size(tx(12.5))
+                .text_size(tx(TEXT))
                 .whitespace_nowrap()
                 .when(busy, |d| d.child(spinner()))
                 .child(text)
@@ -230,15 +230,15 @@ impl Review {
                         .flex()
                         .items_center()
                         .gap(px(9.))
-                        .child(div().text_size(tx(14.5)).font_weight(FontWeight::SEMIBOLD).child(need.title.clone()))
-                        .child(div().flex_1().font_family(MONO_FONT).text_size(tx(12.)).text_color(c(FG_DIM)).child(need.server.clone()))
-                        .child(div().text_size(tx(12.)).text_color(c(FG_DIM)).child(size)),
+                        .child(div().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).child(need.title.clone()))
+                        .child(div().flex_1().font_family(MONO_FONT).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(need.server.clone()))
+                        .child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(size)),
                 )
                 .child(
                     div()
                         .pt(px(8.))
                         .pb(px(13.))
-                        .text_size(tx(12.5))
+                        .text_size(tx(TEXT))
                         .text_color(c(FG_DIM))
                         .map(|d| match &failed {
                             Some(e) => d.text_color(c(FG_DEL)).child(e.clone()),
@@ -252,13 +252,13 @@ impl Review {
                         .items_center()
                         .justify_end()
                         .gap(px(8.))
-                        .when(installing, |d| d.text_size(tx(12.5)).child(spinner()).child("Installing…"))
+                        .when(installing, |d| d.text_size(tx(TEXT)).child(spinner()).child("Installing…"))
                         .when(!installing, |d| {
-                            d.child(text_button("need-later", "Not Now").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            d.child(quiet_button("need-later", "Not Now").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.dismiss_beside(cx);
                             })))
                             .child(
-                                main_button("need-allow", label)
+                                main_button("need-allow", label, true)
                                     .debug_selector(|| "need-allow".into())
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.allow_server(&asked, cx))),
                             )
@@ -281,7 +281,7 @@ impl Review {
         let room = self.area_w - 2. * MARGIN;
         let (below, above) = (height - y - line_h - OFF - MARGIN, y - self.head_h() - OFF);
         let card = match &beside.shows {
-            Shows::Nothing => return None,
+            Shows::Nothing | Shows::Discovering | Shows::Previewing => return None,
             Shows::Looking => {
                 let busy = dv_navigation::progress().map_or_else(|| "Looking up…".into(), SharedString::from);
                 self.tip_card(busy, true, false, cx)
@@ -350,7 +350,7 @@ impl Review {
                         .top(px(at.y - clip + 1.))
                         .w(px(at.w + 6.))
                         .h(px(line_h - 2.))
-                        .rounded(px(5.))
+                        .rounded(px(TAG_RADIUS))
                         .border_2()
                         .border_color(c(MATCH_EDGE))
                         .bg(ca(LANDED_BG))

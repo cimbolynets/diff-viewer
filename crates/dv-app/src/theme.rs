@@ -132,7 +132,6 @@ pub const TITLE_BG: Tone = role(|r| r.chrome);
 pub const POPOVER_BG: Tone = role(|r| r.popover);
 pub const PANEL_BG: Tone = role(|r| r.panel);
 pub const BORDER: Tone = role(|r| r.border);
-pub const CHIP_BORDER: Tone = role(|r| r.edge);
 pub const SELECTION: Tone = role(|r| r.selection);
 
 // Glass (RGBA): see `glass.rs`.
@@ -146,6 +145,9 @@ pub const FROST_CAPSULE: Tone = role(|r| if r.light { alpha(r.base, 0.55) } else
 pub const FROST_POPOVER: Tone = role(|r| if r.light { alpha(r.popover, 0.68) } else { alpha(r.popover, 0.5) });
 /// The bright edge of a panel.
 pub const GLASS_EDGE: Tone = t(0xffffff1f, 0xffffffd9);
+/// Around a tab that the next file takes, in dashes; and while the pointer is on it.
+pub const TEMPORARY_EDGE: Tone = t(0xffffff4d, 0x1b293766);
+pub const TEMPORARY_EDGE_HOVER: Tone = t(0xffffffb3, 0x1b2937cc);
 pub const GLASS_SHINE: Tone = t(0xffffff24, 0xffffffe6);
 pub const ROW_SHINE: Tone = t(0xffffff1a, 0xffffffb3);
 pub const GLASS_BUTTON: Tone = t(0xffffff17, 0xffffff99);
@@ -174,7 +176,6 @@ pub const FG: Tone = role(|r| r.fg);
 pub const FG_CODE: Tone = t(0xf0f6fc, 0x1f2328);
 pub const FG_MUTED: Tone = role(|r| r.fg_soft);
 pub const FG_DIM: Tone = role(|r| r.fg_dim);
-pub const FG_FAINT: Tone = role(|r| mix(r.fg_soft, r.fg_dim, 0.6));
 pub const FG_LINE_NO: Tone = role(|r| r.faint);
 pub const FG_ADD: Tone = role(|r| r.add);
 pub const FG_DEL: Tone = role(|r| r.del);
@@ -193,7 +194,6 @@ pub const HUNK_GUTTER_BG: Tone = role(|r| tint(r, 0.21, 0.13));
 pub const SPLIT_EMPTY_BG: Tone = t(0xffffff06, 0x1729420b);
 pub const HUNK_FG: Tone = role(|r| mix(r.fg_dim, r.accent, 0.5));
 pub const CARD_BG: Tone = role(|r| r.base);
-pub const TAG_BORDER: Tone = role(|r| r.edge);
 
 // Interaction.
 pub const ACCENT: Tone = role(|r| r.fill);
@@ -202,11 +202,10 @@ pub const ON_ACCENT: Tone = t(0xffffff, 0xffffff);
 /// Text in a selected segment, tab or row (brighter than [`FG`] in dark mode).
 pub const FG_ON: Tone = role(|r| if r.light { r.fg } else { 0xffffff });
 pub const INPUT_SELECTION: Tone = role(|r| wash(r, 0.4, 0.25));
-pub const HOVER_FAINT: Tone = t(0xffffff0a, 0x14223a0a);
-pub const HOVER_SOFT: Tone = t(0xffffff0d, 0x14223a0d);
 pub const HOVER: Tone = t(0xffffff0f, 0x14223a0f);
 pub const HOVER_STRONG: Tone = t(0xffffff14, 0x14223a14);
-pub const PRESSED: Tone = t(0xffffff1a, 0x14223a1a);
+/// Around a control the pointer is on: on some backgrounds a fill alone hardly shows.
+pub const HOVER_EDGE: Tone = t(0xffffff59, 0x1b293766);
 /// Transparent.
 pub const CLEAR: Tone = t(0, 0);
 /// Text and icons of an active filter or search scope.
@@ -220,9 +219,6 @@ pub const FG_RANGE: Tone = role(|r| r.fg_soft);
 /// An unchecked checkbox or radio's ring.
 pub const CHECK_BORDER: Tone = role(|r| mix(r.faint, r.edge, 0.25));
 pub const SWITCH_OFF: Tone = role(|r| if r.light { r.faint } else { r.edge });
-/// Previous/next and the panel's header buttons.
-pub const NAV_HOVER: Tone = role(hovered);
-pub const MUTED_BG: Tone = role(|r| if r.light { r.track } else { r.segment });
 pub const THUMB: Tone = t(0xffffff26, 0x26344694);
 pub const THUMB_HOVER: Tone = t(0xffffff50, 0x263446bd);
 pub const RESIZE_HOVER: Tone = role(|r| wash(r, 0.4, 0.25));
@@ -233,11 +229,8 @@ pub const TOAST_BG: Tone = role(|r| mix(r.popover, r.red, if r.light { 0.08 } el
 pub const TOAST_BORDER: Tone = role(|r| alpha(r.red, 0.35));
 pub const ACTIVE_SCOPE: Tone = role(|r| wash(r, 0.22, 0.13));
 pub const ACTIVE_BORDER: Tone = role(|r| alpha(r.fill, 0.67));
-pub const FIND_TOGGLE_ON: Tone = role(|r| wash(r, 0.4, 0.25));
 pub const WORKTREE_ICON: Tone = role(|r| r.amber);
 pub const BRANCH_ICON: Tone = role(|r| mix(r.fg_dim, r.info, 0.35));
-pub const UNPUSHED_BORDER: Tone = role(|r| alpha(r.amber, 0.55));
-pub const FG_CUSTOM_OFF: Tone = role(|r| r.fg_dim);
 pub const HEADER_SHADOW: Tone = t(0x000000c0, 0x14233830);
 /// The local and remote parts of a compared ref, and their text.
 pub const LOCAL_BG: Tone = role(|r| wash(r, 0.22, 0.11));
@@ -255,6 +248,8 @@ pub const RESOLVED_FG: Tone = role(|r| mix(r.violet, r.fg, if r.light { 0.2 } el
 /// An open comment in the side panel's list.
 pub const LISTED_BG: Tone = t(0xffffff0e, 0xffffff80);
 pub const LISTED_HOVER: Tone = t(0xffffff1a, 0xffffffcc);
+/// Under a comment's number.
+pub const NUMBER_BG: Tone = t(0xffffff17, 0x14223a14);
 /// A comment whose lines changed, and the lines it was written on.
 pub const OUTDATED_FG: Tone = role(|r| r.amber);
 pub const OUTDATED_BG: Tone = role(|r| alpha(r.amber, if r.light { 0.13 } else { 0.18 }));
@@ -264,9 +259,7 @@ pub const RULER_NOTE: Tone = role(|r| r.accent);
 pub const CODE_SPAN_BG: Tone = role(|r| alpha(r.fg, if r.light { 0.08 } else { 0.12 }));
 
 /// Behind dialogs: the switcher, the command palette, the comparison options.
-pub const SCRIM: Tone = t(0x00000066, 0x11182740);
 pub const SCRIM_SOFT: Tone = t(0x00000033, 0x11182726);
-pub const SCRIM_FAINT: Tone = t(0x00000024, 0x1118271a);
 
 /// A repository's colour as shown: what's stored (`workspace.json`) identifies it in
 /// both modes; light mode shows a darker shade. Unknown colours show as they are.
@@ -381,6 +374,14 @@ pub fn tx(size: f32) -> gpui::Pixels {
     px((size * metrics().ui * 2.).round() / 2.)
 }
 
+/// Interface text: what a surface is about, its text, what is said beside that, and the smallest.
+/// What an empty view says.
+pub const HEADLINE: f32 = 16.;
+pub const TITLE: f32 = 14.;
+pub const TEXT: f32 = 13.;
+pub const SECONDARY: f32 = 12.;
+pub const SMALL: f32 = 11.;
+
 /// File-kind glyphs: gray, so status keeps the only color.
 pub const GLYPH: Tone = role(|r| r.faint);
 
@@ -414,6 +415,32 @@ pub fn syntax(style: Style) -> u32 {
         Style::Quote => t(0x7ee787, 0x116329),
     }
     .get()
+}
+
+/// The colours of a picture drawn on the code's background, by the names it has for them.
+pub fn picture_colors() -> [(&'static str, String); 15] {
+    let r = roles();
+    let by_mode = |dark: f32, light: f32| if r.light { light } else { dark };
+    let hex = |x: u32| format!("#{x:06x}");
+    let ink = |dark, light| hex(mix(r.base, r.fg, by_mode(dark, light)));
+    let code = |style| hex(mix(r.base, syntax(style), by_mode(0.72, 0.55)));
+    [
+        ("paper", ink(0.04, 0.)),
+        ("head", ink(0.085, 0.035)),
+        ("edge", ink(0.2, 0.16)),
+        ("soft", ink(0.17, 0.13)),
+        ("ink", ink(0.36, 0.26)),
+        ("strong", ink(0.75, 0.6)),
+        ("pointer", hex(r.fg)),
+        ("accent", hex(r.accent)),
+        ("selected", hex(tint(r, 0.4, 0.13))),
+        ("keyword", code(Style::Keyword)),
+        ("string", code(Style::String)),
+        ("constant", code(Style::Constant)),
+        ("function", code(Style::Function)),
+        ("shade", by_mode(0.5, 0.14).to_string()),
+        ("glow", by_mode(0.13, 0.1).to_string()),
+    ]
 }
 
 pub struct LineColors {
@@ -669,7 +696,6 @@ mod tests {
                     ("text", FG),
                     ("soft text", FG_MUTED),
                     ("dim text", FG_DIM),
-                    ("faint text", FG_FAINT),
                     ("added", FG_ADD),
                     ("deleted", FG_DEL),
                     ("modified", WIP),
@@ -716,7 +742,6 @@ mod tests {
                     ("a segment", FG_MUTED, track, main),
                     ("dim text on the ground", FG_DIM, ground, minor),
                     ("dim text on a panel", FG_DIM, sheet, minor),
-                    ("faint text on a panel", FG_FAINT, sheet, minor),
                     ("added", FG_ADD, sheet, minor),
                     ("deleted", FG_DEL, sheet, minor),
                     ("modified", WIP, sheet, minor),
@@ -756,7 +781,6 @@ mod tests {
                     ("soft text on a panel", FG_MUTED, panel),
                     ("dim text on a panel", FG_DIM, panel),
                     ("dim text in a dialog", FG_DIM, popover),
-                    ("faint text on a panel", FG_FAINT, panel),
                     ("a button's caption", FG_MUTED, button),
                     ("a tab's branch", FG, capsule),
                     ("a tab's repository", FG_DIM, capsule),
@@ -774,6 +798,26 @@ mod tests {
             }
         }
         assert!(weak.is_empty(), "{weak:#?}");
+    }
+
+    /// Whatever the background, what the pointer is on stands out from what it is not.
+    #[test]
+    fn what_is_hovered_stands_out_over_any_background() {
+        use crate::backdrop::{Background, behind_glass};
+        let mut weak = Vec::new();
+        for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
+            set_roles(theme, light);
+            for p in Background::patterns(light).iter().map(|&p| Some(p)).chain([None]) {
+                for behind in behind_glass(p, light) {
+                    let capsule = over(FROST_CAPSULE.get(), behind);
+                    let edge = contrast(over(HOVER_EDGE.get(), over(HOVER_STRONG.get(), capsule)), capsule);
+                    if edge < 2. {
+                        weak.push(format!("{theme:?} light={light}, {p:?}: {edge:.2}"));
+                    }
+                }
+            }
+        }
+        assert!(weak.is_empty(), "{} of them: {weak:#?}", weak.len());
     }
 
     #[test]
