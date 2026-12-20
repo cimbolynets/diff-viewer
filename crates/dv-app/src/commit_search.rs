@@ -168,7 +168,7 @@ impl Review {
                     let mut hits: Vec<CommitHits> = Vec::new();
                     let mut left = opts.limit;
                     for (commit, diff) in patches.iter().enumerate() {
-                        let order: Vec<u32> = FileTree::build_with(diff, |f| filter.matches(&diff.files[f]))
+                        let order: Vec<u32> = FileTree::build_with(diff, |f| filter.shows(&diff.files[f]))
                             .file_order(diff)
                             .into_iter()
                             .map(|i| i as u32)

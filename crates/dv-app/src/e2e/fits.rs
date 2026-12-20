@@ -50,6 +50,20 @@ fn the_files_of_a_commit_show_their_counts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_filter_menu_fits_its_panel(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    click(cx, "filter-files");
+    for (font, side) in [(13., 300.), (14., 300.), (16., 300.), (14., 200.)] {
+        sized(cx, font, 1440., side);
+        let [menu, kind, funnel, panel] = ["filter-menu", "kind-Code", "filter-files", "side-panel"].map(|n| cx.debug_bounds(n).unwrap());
+        assert!(panel.left() <= menu.left() && menu.right() <= panel.right(), "{font} px, {side} wide: {menu:?} {panel:?}");
+        assert!(menu.left() < kind.left() && kind.right() < menu.right(), "{font} px, {side} wide: {kind:?} {menu:?}");
+        assert!(funnel.right() <= panel.right() && funnel.bottom() <= menu.top(), "{font} px, {side} wide: {funnel:?} {menu:?}");
+    }
+}
+
+#[gpui::test]
 fn the_comparison_bar_fits_half_a_screen(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (_ws, cx) = open(cx, &repo.path);

@@ -39,15 +39,21 @@ changed keeps your place: the same line on screen, the same files folded.
 
 ## Search and filter
 
-⌘F finds in the current file. ⇧⌘F searches every file from the side panel; its leading
-button switches the field to filtering the changed files by path. The filter applies to
-the diff, the tree, search and the commits' file lists:
+⌘F finds in the current file. ⇧⌘F searches every file from the side panel.
+
+The funnel next to the file count leaves files out of the diff, the tree, search and the
+commits' file lists. Untick a kind (tests, lock files, …) to hide it in every tab from now
+on. Tests are told by name (`.test.`, `.spec.`, `_test.go`, `test_*`, …) or folder (`tests/`,
+`__tests__/`, `e2e/`, …), fixtures and snapshots included. Going to a hidden file, by its
+comment or with ⌘P, shows that file only.
+
+What is typed in the menu applies to its tab:
 
 ```
 api          paths containing "api"
 *.ts *.tsx   file names matching either glob
 src/*/x.ts   a glob with "/" matches the whole path
-!test        drop what matches
+!legacy      drop what matches
 ```
 
 Panels: ⌘0 the workspace sidebar, ⌘B the Files/Commits/Comments panel; drag their edges to resize

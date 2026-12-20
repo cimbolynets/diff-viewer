@@ -3,6 +3,7 @@
 //! (`DV_STATE_DIR` overrides it, for development).
 
 use crate::backdrop::Background;
+use crate::file_mark::Kind;
 use crate::themes::ColorTheme;
 use dv_core::compare::{Comparison, Preset};
 use dv_core::{DiffSpec, Target};
@@ -225,6 +226,9 @@ pub struct Settings {
     pub scroll_speed: f32,
     /// Keyboard jumps and wheel steps glide instead of jumping.
     pub smooth_scroll: bool,
+    /// Kinds of files left out of every diff.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_files: Vec<Kind>,
     /// Light or dark.
     pub appearance: Appearance,
     /// The colours.
@@ -260,6 +264,7 @@ impl Default for Settings {
             word_wrap: false,
             scroll_speed: 1.5,
             smooth_scroll: false,
+            hidden_files: Vec::new(),
             appearance: Appearance::System,
             theme: ColorTheme::GitHub,
             background_light: Background::default_for(true),
@@ -356,6 +361,18 @@ mod tests {
         assert_eq!(s.scroll_speed, 2.5);
         assert_eq!(s.background_dark, Background::default_for(false), "a retired pattern falls back to the default");
         assert_eq!(s.code_font_size, Settings::default().code_font_size, "the bad one takes its default");
+    }
+
+    #[test]
+    fn the_kinds_hidden_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let s = Settings { hidden_files: vec![Kind::Test, Kind::Lock], ..Settings::default() };
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), s);
+        std::fs::write(&path, r#"{"hidden_files":["test","no-such-kind"],"word_wrap":true}"#).unwrap();
+        let s = Settings::load(&path);
+        assert!(s.hidden_files.is_empty() && s.word_wrap);
     }
 
     #[test]

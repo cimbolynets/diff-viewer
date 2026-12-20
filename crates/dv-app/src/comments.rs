@@ -996,9 +996,7 @@ impl Review {
         if let Some(doc) = &self.doc {
             let file = doc.diff.files.iter().position(|f| if side == Side::Old { f.old_path.as_ref() == Some(&path) } else { f.new_path.as_ref() == Some(&path) });
             if let Some(f) = file {
-                if !doc.is_shown(f) {
-                    self.drop_filter(cx);
-                }
+                self.show_hidden(&[f], cx);
                 if let Some(doc) = self.doc.as_mut() {
                     doc.set_folded(f, false);
                     doc.set_card_open(f, true);

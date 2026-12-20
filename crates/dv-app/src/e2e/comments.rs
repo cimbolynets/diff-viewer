@@ -435,6 +435,26 @@ fn the_list_goes_to_comments_wherever_they_are(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn a_comment_on_a_hidden_file_shows_that_file_alone(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/old.ts", Side::Old, (15, 15), "why gone?");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let hidden = vec![crate::file_mark::Kind::Code];
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_files = hidden.clone()));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().order.is_empty()));
+    click(cx, "panel-comments");
+    click(cx, "comment-row-1");
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.doc.as_ref().unwrap().order, [file_index(r, "src/old.ts") as u32]);
+        assert!(under(r, CardId::Thread(1)).is_some());
+    });
+    assert!(cx.debug_bounds("comment-1").is_some());
+    assert_eq!(cx.update(|_, cx| crate::settings::settings(cx).hidden_files), hidden);
+}
+
 /// The row of new line `no` of `path`, revealed lines included.
 fn row_of_any(r: &Review, path: &str, no: u32) -> usize {
     let doc = r.doc.as_ref().unwrap();

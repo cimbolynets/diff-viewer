@@ -2,8 +2,7 @@
 
 use crate::diff_pane::{counts, eid, tag};
 use crate::commits_view::Panel;
-use crate::file_filter::SearchMode;
-use crate::review::{Review, app_icon};
+use crate::review::Review;
 use crate::ui::TipExt;
 use crate::review::MenuTarget;
 use crate::glass::{self, Glass};
@@ -178,7 +177,6 @@ fn nav_button(id: &'static str, icon: IconName) -> gpui::Stateful<gpui::Div> {
 impl Review {
     /// `shows`: how far what the diff brought has faded in.
     pub fn render_side_panel(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // While filtering, the tree shows what the filter keeps (search results wait).
         let has_query = self.showing_results();
         let commits = self.panel == Panel::Commits;
         let comments = self.panel == Panel::Comments;
@@ -189,33 +187,7 @@ impl Review {
             (false, true) => self.render_commits(cx),
             (false, false) => self.render_tree(window, cx),
         };
-        let totals = self.doc.as_ref().filter(|_| !has_query && !commits && !comments).map(|doc| {
-            let (shown, all) = (doc.order.len(), doc.diff.files.len());
-            let (adds, dels) = if shown == all {
-                (doc.diff.additions(), doc.diff.deletions())
-            } else {
-                doc.order.iter().map(|&f| &doc.diff.files[f as usize]).fold((0, 0), |(a, d), f| (a + f.additions as u64, d + f.deletions as u64))
-            };
-            let n = |v: usize| dv_core::doc::fmt_thousands(v as u64);
-            div()
-                .flex()
-                .items_baseline()
-                .gap(px(8.))
-                .px(px(16.))
-                .pt(px(2.))
-                .pb(px(8.))
-                .text_size(tx(12.))
-                .text_color(c(FG_FAINT))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(4.))
-                        .child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(n(shown)))
-                        .when(shown != all, |d| d.child(format!("of {}", n(all))))
-                        .child("files"),
-                )
-                .child(counts(adds, dels, 11.5))
-        });
+        let totals = (!comments).then(|| self.render_totals(cx)).flatten();
         glass::panel(div()
             .debug_selector(|| "side-panel".into())
             .relative()
@@ -234,29 +206,9 @@ impl Review {
     }
 
     fn render_search_block(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let files = self.search_mode == SearchMode::Files;
-        let input = if files { &self.filter_input } else { &self.search_input };
-        let focused = input.read(cx).focus_handle(cx).is_focused(window);
+        let focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
         let has_query = !self.query.is_empty();
-        let has_text = if files { !self.filter_text.is_empty() } else { has_query };
         let o = self.search_opts;
-        let mode_button = div()
-            .id("search-mode")
-            .size(px(24.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .text_color(c(if files { ICON_ACTIVE } else { FG_DIM }))
-            .cursor_pointer()
-            .hover(|s| s.bg(ca(HOVER_STRONG)))
-            .child(if files { app_icon("funnel") } else { Icon::new(IconName::Search) }.size(px(14.)))
-            .tip_keys(if files { "Search all files" } else { "Filter files" }, if files { Some("⇧⌘F") } else { None })
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                let next = if files { SearchMode::Content } else { SearchMode::Files };
-                this.set_search_mode(next, window, cx);
-            }));
         let field = div()
             .flex()
             .items_center()
@@ -265,26 +217,11 @@ impl Review {
             .pl(px(3.))
             .pr(px(4.))
             .glass_field(focused)
-            .child(mode_button)
-            .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).font_family(MONO_FONT).text_size(tx(12.))))
-            .when(has_text && files, |d| {
-                d.child(
-                    div()
-                        .id("clear-filter")
-                        .size(px(22.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .text_color(c(FG_DIM))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca(HOVER_STRONG)))
-                        .child(Icon::new(IconName::Close).size(px(12.)))
-                        .tip("Clear")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear_filter(window, cx))),
-                )
-            })
-            .when(has_text && !files, |d| {
+            .child(
+                div().size(px(24.)).flex_none().flex().items_center().justify_center().text_color(c(FG_DIM)).child(Icon::new(IconName::Search).size(px(14.))),
+            )
+            .child(div().flex_1().min_w_0().child(Input::new(&self.search_input).appearance(false).font_family(MONO_FONT).text_size(tx(12.))))
+            .when(has_query, |d| {
                 d.child(
                     div()
                         .id("clear-search")
@@ -302,51 +239,14 @@ impl Review {
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear_search(window, cx))),
                 )
             })
-            .when(!files, |d| d.child(
+            .child(
                 toggle("match-case", "Aa", o.case_sensitive, false).tip("Match case")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.case_sensitive = !o.case_sensitive, cx))),
             )
             .child(
                 toggle("regex", ".*", o.regex, true).tip("Regular expression")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.regex = !o.regex, cx))),
-            ));
-        // An active filter stays in sight while searching content.
-        let filter_chip = (!files && !self.filter.is_empty()).then(|| {
-            div()
-                .id("filter-chip")
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(24.))
-                .pl(px(8.))
-                .pr(px(2.))
-                .rounded_full()
-                .bg(ca(ACTIVE_CHIP))
-                .text_size(tx(11.5))
-                .text_color(c(FG_ACTIVE))
-                .cursor_pointer()
-                .child(app_icon("funnel").size(px(12.)).flex_none())
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(MONO_FONT).child(self.filter_text.clone()))
-                .child(
-                    div()
-                        .id("filter-chip-clear")
-                        .size(px(20.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .hover(|s| s.bg(ca(HOVER_STRONG)))
-                        .child(Icon::new(IconName::Close).size(px(11.)))
-                        .tip("Clear filter")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.clear_filter(window, cx);
-                        })),
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.set_search_mode(SearchMode::Files, window, cx)))
-        });
-
+            );
         let all_commits = self.searching_all_commits();
         let summary: SharedString = if let Some(s) = self.all_hits_summary().filter(|_| all_commits && !self.search_error) {
             s
@@ -395,9 +295,8 @@ impl Review {
             .pt(px(10.))
             .pb(px(8.))
             .child(field)
-            .children(filter_chip)
             .children(scope)
-            .when(has_query && !files, |d| d.child(controls))
+            .when(has_query, |d| d.child(controls))
     }
 
     /// Visible part of a side list.

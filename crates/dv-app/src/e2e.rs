@@ -15,6 +15,7 @@ use std::process::Command;
 mod comments;
 mod entrance;
 mod files;
+mod filter;
 mod fits;
 mod refresh;
 mod settings;
@@ -526,7 +527,7 @@ fn a_request_for_a_filtered_out_file_clears_the_filter(cx: &mut TestAppContext) 
     review.update(cx, |r, cx| r.show_file("src/c.ts".into(), Some(70), cx));
     cx.run_until_parked();
     review.read_with(cx, |r, cx| {
-        assert_eq!(r.filter_text, "");
+        assert_eq!(r.filter.text, "");
         assert_eq!(r.filter_input.read(cx).value(), "");
         assert!(on_screen(r, row_of(r, "src/c.ts", 70)));
     });

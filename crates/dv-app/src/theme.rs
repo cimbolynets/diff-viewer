@@ -234,7 +234,6 @@ pub const ERROR_BORDER: Tone = role(|r| alpha(r.red, 0.35));
 pub const TOAST_BG: Tone = role(|r| mix(r.popover, r.red, if r.light { 0.08 } else { 0.15 }));
 pub const TOAST_BORDER: Tone = role(|r| alpha(r.red, 0.35));
 pub const ACTIVE_SCOPE: Tone = role(|r| wash(r, 0.22, 0.13));
-pub const ACTIVE_CHIP: Tone = role(|r| wash(r, 0.14, 0.08));
 pub const ACTIVE_BORDER: Tone = role(|r| alpha(r.fill, 0.67));
 pub const FIND_TOGGLE_ON: Tone = role(|r| wash(r, 0.4, 0.25));
 pub const WORKTREE_ICON: Tone = role(|r| r.amber);

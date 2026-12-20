@@ -4,10 +4,12 @@
 use crate::review::app_icon;
 use crate::theme::*;
 use dv_core::model::FileStatus;
+use serde::{Deserialize, Serialize};
 use gpui::{FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder, px};
 
-/// What kind of file a path is, by its name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What kind of file a path is, by its name (and in `settings.json`, the kinds hidden).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Code,
     Test,
@@ -51,19 +53,69 @@ pub fn kind(path: &str) -> Kind {
         },
         _ => Kind::Other,
     };
-    let test = name.contains(".test.")
+    if base == Kind::Code && is_test(path) { Kind::Test } else { base }
+}
+
+/// Whether a path is a test's, by its name or a folder it is in: there, also what tests use.
+fn is_test(path: &str) -> bool {
+    const FOLDERS: &[&str] = &["test", "tests", "__tests__", "__mocks__", "__snapshots__", "e2e"];
+    let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
+    if folders.split('/').any(|f| FOLDERS.iter().any(|t| f.eq_ignore_ascii_case(t))) {
+        return true;
+    }
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    // `CartTest.java`, but not `Latest.java`.
+    let camel = matches!(ext, "java" | "kt" | "cs" | "swift" | "php" | "scala" | "groovy") && (stem.ends_with("Test") || stem.ends_with("Tests"));
+    let (name, stem) = (name.to_ascii_lowercase(), stem.to_ascii_lowercase());
+    camel
+        || name.contains(".test.")
         || name.contains(".spec.")
         || name.starts_with("test_")
-        || name.ends_with("_test.go")
-        || name.ends_with("_test.rs")
-        || name.ends_with("_test.py")
-        || p.contains("__tests__/")
-        || p.starts_with("tests/")
-        || p.contains("/tests/");
-    if base == Kind::Code && test { Kind::Test } else { base }
+        || stem.ends_with("_test")
+        || stem.ends_with("_spec")
+        || name.ends_with(".snap")
 }
 
 impl Kind {
+    /// All of them, as the filter lists them.
+    pub const ALL: [Kind; 10] = [
+        Kind::Code,
+        Kind::Test,
+        Kind::Style,
+        Kind::Markup,
+        Kind::Data,
+        Kind::Config,
+        Kind::Docs,
+        Kind::Image,
+        Kind::Lock,
+        Kind::Other,
+    ];
+
+    /// What the filter takes a path for: everything tests consist of is one kind.
+    pub fn to_filter(path: &str) -> Kind {
+        if is_test(path) { Kind::Test } else { kind(path) }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Code => "Code",
+            Kind::Test => "Tests",
+            Kind::Data => "Data",
+            Kind::Config => "Config",
+            Kind::Docs => "Docs",
+            Kind::Style => "Styles",
+            Kind::Markup => "Markup",
+            Kind::Image => "Images",
+            Kind::Lock => "Lock files",
+            Kind::Other => "Other",
+        }
+    }
+
+    /// Its gray glyph.
+    pub fn glyph(self) -> impl IntoElement {
+        app_icon(self.icon()).size(px(14.)).flex_none().text_color(c(GLYPH))
+    }
+
     fn icon(self) -> &'static str {
         match self {
             Kind::Code => "kind-code",
@@ -82,7 +134,7 @@ impl Kind {
 
 /// The gray glyph of `path`'s kind.
 pub fn glyph(path: &str) -> impl IntoElement {
-    app_icon(kind(path).icon()).size(px(14.)).flex_none().text_color(c(GLYPH))
+    kind(path).glyph()
 }
 
 /// Git's letter for the status, in its color.
@@ -156,6 +208,41 @@ mod tests {
         ];
         for (path, want) in cases {
             assert_eq!(kind(path), want, "{path}");
+        }
+    }
+
+    #[test]
+    fn tests_are_told_by_name_or_folder() {
+        let tests = [
+            "src/cart.test.ts",
+            "src/order.spec.ts",
+            "pkg/server_test.go",
+            "tool/test_parse.py",
+            "spec/models/cart_spec.rb",
+            "src/test/java/CartTest.java",
+            "Sources/CartTests.swift",
+            "Shop/CartTests.cs",
+            "e2e/checkout.ts",
+            "crates/app/src/e2e/fits.rs",
+            "web/__mocks__/api.ts",
+            // What tests use, whatever it is.
+            "tests/fixtures/orders.json",
+            "src/__snapshots__/cart.snap",
+            "src/__tests__/data.yml",
+        ];
+        for path in tests {
+            assert_eq!(Kind::to_filter(path), Kind::Test, "{path}");
+        }
+        for (path, want) in [
+            ("src/latest.ts", Kind::Code),
+            ("src/Latest.java", Kind::Code),
+            ("src/contest/entry.ts", Kind::Code),
+            ("src/testing.ts", Kind::Code),
+            ("docs/tests.md", Kind::Docs),
+            ("spec/openapi.yaml", Kind::Config),
+            ("Cargo.lock", Kind::Lock),
+        ] {
+            assert_eq!(Kind::to_filter(path), want, "{path}");
         }
     }
 }

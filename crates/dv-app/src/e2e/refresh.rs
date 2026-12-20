@@ -311,7 +311,7 @@ fn a_file_asked_for_where_no_file_is_shown(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().order.is_empty()));
     review.update(cx, |r, cx| r.show_file("a.ts".into(), None, cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert!(r.filter_text.is_empty() && r.current_file().is_some()));
+    review.read_with(cx, |r, _| assert!(r.filter.text.is_empty() && r.current_file().is_some()));
 }
 
 // ---- reads that overlap, and what changes between them --------------------------------------

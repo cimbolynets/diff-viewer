@@ -214,7 +214,7 @@ impl Command {
             Command::ExpandAllFolders => review.set_all_dirs_collapsed(false, cx),
             Command::Search => window.dispatch_action(Box::new(FocusSearch), cx),
             Command::FindInFile => window.dispatch_action(Box::new(FindInFile), cx),
-            Command::FilterFiles => review.set_search_mode(crate::file_filter::SearchMode::Files, window, cx),
+            Command::FilterFiles => review.open_filter(window, cx),
             Command::GoToFile => window.dispatch_action(Box::new(GoToFile), cx),
             Command::CopyPath => review.copy_path(true, cx),
             Command::CopyRelativePath => review.copy_path(false, cx),

@@ -205,11 +205,12 @@ pub struct Review {
     pub tree_layout: Layout,
     pub collapsed_dirs: HashSet<String>,
     pub search_input: Entity<InputState>,
-    /// Content search or the file filter.
-    pub search_mode: crate::file_filter::SearchMode,
     pub filter_input: Entity<InputState>,
-    pub filter_text: String,
-    pub filter: dv_core::filter::PathFilter,
+    /// Which files are shown.
+    pub filter: crate::file_filter::FileFilter,
+    /// The menu under the funnel is open; where the funnel was last drawn.
+    pub filter_open: bool,
+    pub(crate) filter_button: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     pub query: String,
     pub search_opts: SearchOptions,
     pub search: SearchResult,
@@ -282,7 +283,7 @@ pub struct Review {
     /// The tab a file was opened from: shown again when this one closes.
     pub opener: Option<gpui::WeakEntity<Review>>,
     /// The filter was cleared without a window: the input still shows the old text.
-    filter_input_stale: bool,
+    pub(crate) filter_input_stale: bool,
     pub(crate) generation: u64,
     /// Bumped with each read of the repository: an older one that ends later is dropped.
     repo_reads: u64,
@@ -392,7 +393,9 @@ impl Review {
     /// A review of `spec`; reading starts now when `load`, else on [`Review::ensure_loaded`].
     pub fn new(spec: TabSpec, load: bool, sidebar: AnyView, window: &mut Window, cx: &mut Context<Self>) -> Review {
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search diff").clean_on_escape());
-        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files  *.ts  !test"));
+        // A file opened in its own tab is shown, whatever it is.
+        let hidden = if spec.file.is_none() { crate::settings::settings(cx).hidden_files } else { Vec::new() };
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("*.ts  !legacy"));
         let subs = vec![
             cx.subscribe_in(&search_input, window, Self::on_search_input),
             cx.subscribe_in(&filter_input, window, Self::on_filter_input),
@@ -459,10 +462,10 @@ impl Review {
             tree_layout: Layout::default(),
             collapsed_dirs: HashSet::new(),
             search_input,
-            search_mode: crate::file_filter::SearchMode::Content,
             filter_input,
-            filter_text: String::new(),
-            filter: dv_core::filter::PathFilter::default(),
+            filter: crate::file_filter::FileFilter::hiding(&hidden),
+            filter_open: false,
+            filter_button: Default::default(),
             query: String::new(),
             search_opts: SearchOptions { limit: MAX_MATCHES, ..SearchOptions::default() },
             search: SearchResult::default(),
@@ -587,7 +590,7 @@ impl Review {
     }
 
     /// Goes to the pending target once the comparison is settled and its diff shown (and
-    /// laid out: render tries again). A file the filter hides clears the filter.
+    /// laid out: render tries again). A hidden file is shown.
     pub fn apply_pending_target(&mut self, cx: &mut Context<Self>) {
         // A preset asked for with it is still to be read.
         let settled = match self.file {
@@ -605,9 +608,7 @@ impl Review {
             return self.say(gone.into(), cx);
         };
         let line = *line;
-        if !doc.is_shown(file) {
-            self.drop_filter(cx);
-        }
+        self.show_hidden(&[file], cx);
         // Only now: without a file to show, the diff's list isn't there and never has a size.
         if self.diff_scroll.bounds().size.height <= px(0.) {
             cx.notify();
@@ -618,15 +619,6 @@ impl Review {
             Some(n) => self.go_to_line(file, n, cx),
             None => self.go_to_file(file, cx),
         }
-    }
-
-    /// Shows every file again.
-    pub fn drop_filter(&mut self, cx: &mut Context<Self>) {
-        self.filter_text.clear();
-        self.filter = dv_core::filter::PathFilter::default();
-        self.filter_input_stale = true;
-        self.apply_filter();
-        self.rerun_commit_search(cx);
     }
 
     pub fn spec_path(&self) -> &Path {
@@ -1352,6 +1344,7 @@ impl Review {
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
         let s = crate::settings::settings(cx);
         (self.wrap, self.smooth) = (s.word_wrap, s.smooth_scroll);
+        let hidden = s.hidden_files.clone();
         if !self.smooth {
             self.settle_scroll();
         }
@@ -1367,6 +1360,7 @@ impl Review {
                 h.relayout();
             }
         }
+        self.hide_kinds(&hidden, cx);
         cx.notify();
     }
 
@@ -1888,7 +1882,7 @@ impl Review {
     /// Closes the palette and the ref picker: something else takes the keys, and left open
     /// they could only be closed with the mouse.
     pub fn close_overlays(&mut self, cx: &mut Context<Self>) {
-        let open = self.palette.take().is_some() | self.ref_picker.take().is_some();
+        let open = self.palette.take().is_some() | self.ref_picker.take().is_some() | std::mem::take(&mut self.filter_open);
         if open {
             cx.notify();
         }
@@ -1919,6 +1913,10 @@ impl Review {
             match ev {
                 PaletteEvent::File(f) if same_diff => this.go_to_file(*f, cx),
                 PaletteEvent::OpenInEditor(path) => this.edit(path, None, cx),
+                // Changed, but hidden.
+                PaletteEvent::Other(path) if this.file.is_none() && this.doc.as_ref().is_some_and(|d| d.diff.files.iter().any(|f| f.path() == path)) => {
+                    this.show_file(path.clone(), None, cx)
+                }
                 PaletteEvent::Other(path) => {
                     if let Some(version) = version.clone() {
                         cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: None });
@@ -1954,6 +1952,8 @@ impl Review {
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if this.find.is_some() {
                     this.close_find(window, cx);
+                } else if this.filter_open {
+                    this.close_filter(window, cx);
                 } else if this.compare_open {
                     this.toggle_compare(cx);
                 } else if this.clear_selection() {
@@ -1981,12 +1981,13 @@ impl Review {
             return el;
         }
         el.on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
-            .on_action(cx.listener(|this, _: &FilterFiles, window, cx| {
-                this.set_search_mode(crate::file_filter::SearchMode::Files, window, cx)
-            }))
+            .on_action(cx.listener(|this, _: &FilterFiles, window, cx| this.open_filter(window, cx)))
             .on_action(cx.listener(|this, _: &PrevCommit, _, cx| this.step_commit(false, cx)))
             .on_action(cx.listener(|this, _: &NextCommit, _, cx| this.step_commit(true, cx)))
-            .on_action(cx.listener(|this, _: &CompareOptions, _, cx| this.toggle_compare(cx)))
+            .on_action(cx.listener(|this, _: &CompareOptions, window, cx| {
+                this.close_filter(window, cx);
+                this.toggle_compare(cx);
+            }))
             .on_action(cx.listener(|this, _: &SwapSides, _, cx| this.swap(cx)))
             .on_action(cx.listener(|this, _: &PresetUncommitted, _, cx| this.pick_preset(Preset::Uncommitted, cx)))
             .on_action(cx.listener(|this, _: &PresetLocalBase, _, cx| this.pick_preset(Preset::LocalBase, cx)))
@@ -2100,8 +2101,11 @@ impl Render for Review {
             cx.defer_in(window, |this, _, cx| this.apply_pending_target(cx));
         }
         if std::mem::take(&mut self.filter_input_stale) {
-            let text = self.filter_text.clone();
+            let text = self.filter.text.clone();
             self.filter_input.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        if self.filter_open && !crate::ui::panels(cx).side_open {
+            cx.defer_in(window, |this, window, cx| this.close_filter(window, cx));
         }
         if self.comments.stale {
             self.load_comments(cx);
@@ -2180,6 +2184,7 @@ impl Render for Review {
                 )
             })
             .when(self.compare_open, |el| el.child(self.render_compare_popover(cx)))
+            .children(self.render_filter_menu(window, cx))
             .when_some(self.palette.clone(), |el, p| el.child(p))
     }
 }

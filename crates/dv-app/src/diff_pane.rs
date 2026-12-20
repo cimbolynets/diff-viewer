@@ -662,10 +662,14 @@ impl Review {
         }
         if doc.order.is_empty() {
             return pane.child(
-                div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.)).text_color(c(FG_FAINT)).child(glass::label("No file matches the filter")).child(
-                    crate::ui::text_button("clear-filter-empty", "Clear Filter")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear_filter(window, cx))),
-                ),
+                div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.)).text_color(c(FG_FAINT)).child(glass::label(match doc.diff.files.len() {
+                    1 => "1 file hidden".to_owned(),
+                    n => format!("{} files hidden", dv_core::doc::fmt_thousands(n as u64)),
+                }))
+                .child(div().debug_selector(|| "show-hidden".into()).child(crate::ui::text_button("show-hidden", "Show").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let all = this.doc.as_ref().map_or(0, |d| d.diff.files.len());
+                    this.show_hidden(&(0..all).collect::<Vec<_>>(), cx);
+                })))),
             );
         }
 
