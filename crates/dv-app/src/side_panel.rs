@@ -12,10 +12,10 @@ use dv_core::model::LineKind;
 use dv_core::search::SearchResult;
 use dv_core::tree::TreeRowKind;
 use gpui::{
-    AnyElement, ClickEvent, Focusable, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, ClickEvent, Entity, Focusable, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, StyledText, Styled, TextRun, Window, div, font, prelude::FluentBuilder, px,
 };
-use gpui_component::input::Input;
+use gpui_component::input::{Input, InputState};
 use gpui_component::{Icon, IconName};
 
 const H_TREE: f32 = 24.;
@@ -174,15 +174,52 @@ fn nav_button(id: &'static str, icon: IconName) -> gpui::Stateful<gpui::Div> {
         .child(Icon::new(icon).size(px(13.)))
 }
 
+/// A field that searches a list of the panel; its buttons go after it.
+pub fn search_field(input: &Entity<InputState>, window: &Window, cx: &App) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .h(px(30.))
+        .pl(px(3.))
+        .pr(px(4.))
+        .glass_field(input.focus_handle(cx).is_focused(window))
+        // As in the find bar.
+        .on_action(|_: &gpui_component::input::Enter, _, _| {})
+        .child(
+            div().size(px(24.)).flex_none().flex().items_center().justify_center().text_color(c(FG_DIM)).child(Icon::new(IconName::Search).size(px(14.))),
+        )
+        .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).font_family(MONO_FONT).text_size(tx(12.))))
+}
+
+/// Empties a search field.
+pub fn clear_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .size(px(22.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .text_color(c(FG_DIM))
+        .cursor_pointer()
+        .hover(|s| s.bg(ca(HOVER_STRONG)))
+        .child(Icon::new(IconName::Close).size(px(12.)))
+        .tip("Clear")
+}
+
 impl Review {
     /// `shows`: how far what the diff brought has faded in.
     pub fn render_side_panel(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let has_query = self.showing_results();
-        let commits = self.panel == Panel::Commits;
+        // In a commit: its files, as those of the whole comparison are listed.
+        let commits = self.panel == Panel::Commits && !self.in_commit();
         let comments = self.panel == Panel::Comments;
         let list = match (has_query, commits) {
-            _ if comments => self.render_comments(cx),
-            (true, true) if self.searching_all_commits() => self.render_all_hits(cx),
+            _ if comments => self.render_comments(window, cx),
+            (true, _) if self.searching_all_commits() => self.render_all_hits(cx),
             (true, _) => self.render_results(window, cx),
             (false, true) => self.render_commits(cx),
             (false, false) => self.render_tree(window, cx),
@@ -200,47 +237,17 @@ impl Review {
             .flex()
             .flex_col()
             .child(self.render_panel_tabs(cx))
+            .children(self.render_commit_bar(cx))
             .children((!comments).then(|| self.render_search_block(window, cx)))
             .child(div().flex_1().min_h_0().flex().flex_col().opacity(shows).children(totals).child(list))
             .child(crate::ui::resize_handle(crate::ui::Edge::SidePanel)))
     }
 
     fn render_search_block(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
         let has_query = !self.query.is_empty();
         let o = self.search_opts;
-        let field = div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .h(px(30.))
-            .pl(px(3.))
-            .pr(px(4.))
-            .glass_field(focused)
-            // As in the find bar.
-            .on_action(|_: &gpui_component::input::Enter, _, _| {})
-            .child(
-                div().size(px(24.)).flex_none().flex().items_center().justify_center().text_color(c(FG_DIM)).child(Icon::new(IconName::Search).size(px(14.))),
-            )
-            .child(div().flex_1().min_w_0().child(Input::new(&self.search_input).appearance(false).font_family(MONO_FONT).text_size(tx(12.))))
-            .when(has_query, |d| {
-                d.child(
-                    div()
-                        .id("clear-search")
-                        .debug_selector(|| "clear-search".into())
-                        .size(px(22.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .text_color(c(FG_DIM))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca(HOVER_STRONG)))
-                        .child(Icon::new(IconName::Close).size(px(12.)))
-                        .tip("Clear")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear_search(window, cx))),
-                )
-            })
+        let field = search_field(&self.search_input, window, cx)
+            .when(has_query, |d| d.child(clear_button("clear-search").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear_search(window, cx)))))
             .child(
                 toggle("match-case", "Aa", o.case_sensitive, false).tip("Match case")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.case_sensitive = !o.case_sensitive, cx))),
@@ -445,7 +452,7 @@ impl Review {
                         .child(crate::file_mark::name(r.label.clone(), f.status).flex_1().min_w_0().overflow_hidden().text_ellipsis())
                         .when(generated, |d| d.child(tag("generated", FG_FAINT, c(TAG_BORDER))))
                         .children(self.comments.open_in.get(&file).map(|&n| crate::comments_panel::comment_count(n)))
-                        .child(counts(r.additions, r.deletions, 10.5))
+                        .child(div().flex_none().debug_selector(move || format!("tree-counts-{ix}")).child(counts(r.additions, r.deletions, 10.5)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go_to_file(file, cx)))
                         .into_any_element()
                 }

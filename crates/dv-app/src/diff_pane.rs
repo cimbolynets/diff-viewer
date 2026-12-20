@@ -24,6 +24,11 @@ pub const H_CARD: f32 = 50.;
 pub const H_EXPAND: f32 = 24.;
 /// Empty space after the last file.
 pub const BOTTOM_PAD: f32 = 160.;
+/// The buttons over the diff's corner: from the bottom, and their bar's height.
+const TOOLS_BOTTOM: f32 = 16.;
+const TOOLS_H: f32 = 36.;
+/// What isn't to be under them stays this far from the bottom.
+pub const TOOLS_CLEAR: f32 = TOOLS_BOTTOM + TOOLS_H + 8.;
 
 /// Each file is a solid card on the window's glass: inset from the sides, a gap above its
 /// header, rounded corners, and a strip at its bottom that holds its horizontal scrollbar (and
@@ -876,6 +881,7 @@ impl Review {
         let tool = |id: &'static str, icon: &str, disabled: bool, tip: &'static str, keys: &'static str| {
             div()
                 .id(id)
+                .debug_selector(move || id.to_owned())
                 .tip_keys(tip, Some(keys))
                 .size(px(28.))
                 .flex()
@@ -889,7 +895,8 @@ impl Review {
         let toolbar = (!whole).then(|| glass::bar(div()
             .occlude()
             .absolute()
-            .bottom(px(16.))
+            .bottom(px(TOOLS_BOTTOM))
+            .h(px(TOOLS_H))
             .right(px(30.))
             .flex()
             .gap(px(2.))

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod comments;
+mod commits;
 mod entrance;
 mod files;
 mod filter;
@@ -172,6 +173,12 @@ fn click(cx: &mut VisualTestContext, name: &str) {
 
 fn file_index(r: &Review, path: &str) -> usize {
     r.doc.as_ref().unwrap().diff.files.iter().position(|f| f.path() == path).unwrap()
+}
+
+/// The files in the side panel's tree.
+fn files_listed(r: &Review) -> Vec<usize> {
+    let file = |row: &dv_core::tree::TreeRow| if let dv_core::tree::TreeRowKind::File { file } = row.kind { Some(file) } else { None };
+    r.tree_rows.iter().filter_map(file).collect()
 }
 
 /// The text of the current match's line (diff-wide search, or the find bar's).
@@ -694,7 +701,7 @@ fn hunk_keys_without_files_in_one_file_mode(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_filtered_out_file_leaves_the_commit_list(cx: &mut TestAppContext) {
+fn a_filtered_out_file_leaves_the_commits_files(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
@@ -702,12 +709,7 @@ fn a_filtered_out_file_leaves_the_commit_list(cx: &mut TestAppContext) {
     cx.run_until_parked();
     set_filter(&review, cx, "a.ts");
     review.read_with(cx, |r, _| {
-        let crate::commits_view::CommitsState::Ready(c) = &r.commits else { panic!("commits") };
-        let files: Vec<usize> = c.rows.iter().filter_map(|row| match row {
-            crate::commits_view::CommitRow::File(f) => Some(*f),
-            _ => None,
-        }).collect();
-        assert_eq!(files, vec![file_index(r, "src/a.ts")]);
+        assert_eq!(files_listed(r), vec![file_index(r, "src/a.ts")]);
     });
     // Going to a hidden file does nothing.
     review.update(cx, |r, cx| {

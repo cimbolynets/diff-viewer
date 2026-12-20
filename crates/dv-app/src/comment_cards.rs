@@ -2,8 +2,8 @@
 //! single line, the composer, and cards for files that aren't in the diff any more. Heights
 //! are measured before anything is laid out, so nothing moves once it is drawn.
 
-use crate::comments::{CardId, Draft, DraftOn, Reveal, Shown};
-use crate::diff_pane::{CARD_FOOT, CARD_GAP, CARD_INSET, CARD_RADIUS, H_EXPAND, eid};
+use crate::comments::{CardId, Draft, DraftOn, Reveal, Shown, earlier};
+use crate::diff_pane::{CARD_FOOT, CARD_GAP, CARD_INSET, CARD_RADIUS, H_EXPAND, TOOLS_CLEAR, eid};
 use crate::glass;
 use crate::review::{Review, app_icon};
 use crate::theme::*;
@@ -35,6 +35,10 @@ const FOLDED_MARGIN: f32 = 6.;
 const FOLDED_H: f32 = 28.;
 const HEAD_H: f32 = 36.;
 const FOOT_H: f32 = 44.;
+/// The line that shows the earlier messages.
+const EARLIER_H: f32 = 32.;
+/// The button that folds a card without a line over its messages.
+const FOLD: f32 = 22.;
 const SNIPPET_PAD: f32 = 6.;
 const MESSAGE_PAD: f32 = 10.;
 const TEXT_H: f32 = 19.;
@@ -49,7 +53,7 @@ const FIELD_PAD_Y: f32 = 8.;
 const FIELD_ROWS: (usize, usize) = (3, 14);
 
 /// A message as it is drawn: `code` in the code font, without its backticks.
-fn message_text(text: &str) -> (SharedString, Vec<TextRun>) {
+pub fn message_text(text: &str) -> (SharedString, Vec<TextRun>) {
     let (ui, mono) = (font(UI_FONT), font(MONO_FONT));
     let run = |len: usize, code: bool| TextRun {
         len,
@@ -85,9 +89,9 @@ fn message_text(text: &str) -> (SharedString, Vec<TextRun>) {
     (out.into(), runs)
 }
 
-/// Rows `text` takes at `width`.
-fn text_rows(text: SharedString, runs: &[TextRun], width: f32, window: &Window) -> usize {
-    let lines = window.text_system().shape_text(text, tx(13.), runs, Some(px(width.max(1.))), None);
+/// Rows `text` takes at `width`, `size` large.
+pub fn text_rows(text: SharedString, runs: &[TextRun], width: f32, size: gpui::Pixels, window: &Window) -> usize {
+    let lines = window.text_system().shape_text(text, size, runs, Some(px(width.max(1.))), None);
     lines.map_or(1, |l| l.iter().map(|l| l.wrap_boundaries().len() + 1).sum())
 }
 
@@ -127,6 +131,24 @@ fn author(agent: Option<&str>) -> SharedString {
     agent.map_or("You".into(), |a| a.to_owned().into())
 }
 
+/// The picture of who wrote something, `size` large: a registered agent's, or an initial.
+pub fn avatar(agent: Option<&str>, size: f32, cx: &gpui::App) -> gpui::Div {
+    let round = div().size(px(size)).flex_none();
+    if let Some(image) = agent.and_then(|name| crate::agents::avatar(name, cx)) {
+        return round.child(img(image).size_full().rounded_full().object_fit(ObjectFit::Cover));
+    }
+    round
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(c(if agent.is_some() { AGENT } else { ACCENT }))
+        .text_color(c(ON_ACCENT))
+        .text_size(px(size / 2.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(author(agent).chars().next().unwrap_or('?').to_uppercase().to_string())
+}
+
 pub fn tag_pill(label: &'static str) -> gpui::Div {
     div()
         .flex_none()
@@ -150,6 +172,7 @@ fn check() -> Icon {
 fn card_box(id: gpui::ElementId, at: Span, margin: f32, h: f32) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .relative()
         .mt(px(margin))
         .mb(px(margin))
         .ml(px(at.x))
@@ -246,7 +269,7 @@ impl Review {
             self.comments.measured = Some(key(self));
         }
         if let Some((card, how)) = self.comments.reveal {
-            let found = self.reveal_card(card, how);
+            let found = self.reveal_card(card, how, window, cx);
             // Not there yet: being read.
             if found || self.comments.placed && !self.comments.stale {
                 self.comments.reveal = None;
@@ -276,11 +299,17 @@ impl Review {
         if !lines.is_empty() {
             h += snippet_h(lines);
         }
-        h += s.thread.messages.iter().map(|m| self.message_h(s.thread.id, m, w, window, cx)).sum::<f32>();
-        h + match self.comments.reply_to(s.thread.id) {
-            Some(d) => self.field_h(d, w, window, cx) + FIELD_MARGIN + ux(FOOT_H),
-            None => ux(FOOT_H),
+        if earlier(&s.thread.messages) > 0 {
+            h += ux(EARLIER_H);
         }
+        let shown = &s.thread.messages[self.comments.first_shown(&s.thread)..];
+        h += shown.iter().map(|m| self.message_h(s.thread.id, m, w, window, cx)).sum::<f32>();
+        h + self.thread_foot_h(s.thread.id, w, window, cx)
+    }
+
+    /// What is under a comment's messages: the answer being written, and the buttons.
+    fn thread_foot_h(&self, thread: u32, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
+        ux(FOOT_H) + self.comments.reply_to(thread).map_or(0., |d| self.field_h(d, w, window, cx) + FIELD_MARGIN)
     }
 
     fn message_h(&self, thread: u32, m: &Message, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
@@ -289,7 +318,7 @@ impl Review {
             return frame + 4. + self.field_rows_h(d, message_w(w), window, cx) + ux(EDIT_BUTTONS_H);
         }
         let (text, runs) = message_text(&m.text);
-        frame + text_rows(text, &runs, message_w(w), window) as f32 * ux(TEXT_H)
+        frame + text_rows(text, &runs, message_w(w), tx(13.), window) as f32 * ux(TEXT_H)
     }
 
     fn composer_h(&self, d: &Draft, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
@@ -306,7 +335,7 @@ impl Review {
         let text = d.input.read(cx).value();
         let run = TextRun { len: text.len(), font: font(UI_FONT), color: c(FG), background_color: None, underline: None, strikethrough: None };
         // The caret needs a little room at the end of a row.
-        let rows = text_rows(text, &[run], w - 2. - 2. * FIELD_PAD_X - 4., window);
+        let rows = text_rows(text, &[run], w - 2. - 2. * FIELD_PAD_X - 4., tx(13.), window);
         let h = rows.clamp(FIELD_ROWS.0, FIELD_ROWS.1) as f32 * ux(TEXT_H) + 2. * FIELD_PAD_Y + 2.;
         self.comments.fields.borrow_mut().insert(d.id, h);
         h
@@ -352,8 +381,32 @@ impl Review {
         after(&c.end).map(|y| (self.layout.total() + y + CARD_GAP, h(&card) - CARD_GAP))
     }
 
+    /// The part of its comment's card where draft `id` is written: the space under it, and its
+    /// height. A new comment's is all of its card.
+    fn written_part(&self, id: u32, window: &Window, cx: &Context<Self>) -> Option<(f32, f32)> {
+        let (thread, message) = match *self.comments.draft(id)?.on() {
+            DraftOn::New { .. } => return None,
+            DraftOn::Reply(thread) => (thread, None),
+            DraftOn::Edit { thread, message } => (thread, Some(message)),
+        };
+        let s = self.comments.thread(thread)?;
+        let w = self.card_w(s);
+        let foot = self.thread_foot_h(thread, w, window, cx);
+        let (under, h) = match message {
+            None => (0., foot),
+            Some(message) => {
+                let messages = &s.thread.messages;
+                let i = messages.iter().position(|m| m.id == message)?;
+                let h = |m: &Message| self.message_h(thread, m, w, window, cx);
+                (foot + messages[i + 1..].iter().map(h).sum::<f32>(), h(&messages[i]))
+            }
+        };
+        let after_diff = self.comments.end.contains(&CardId::Thread(thread));
+        Some((under + 1. + ux(MARGIN) + if after_diff { CARD_FOOT } else { 0. }, h))
+    }
+
     /// Scrolls so that `card` is in view; whether it is in the diff.
-    fn reveal_card(&mut self, card: CardId, how: Reveal) -> bool {
+    fn reveal_card(&mut self, card: CardId, how: Reveal, window: &Window, cx: &Context<Self>) -> bool {
         // In one-file mode, its file; after the diff, the last one.
         let row = self.comments.slots.iter().find(|s| s.cards.contains(&card)).map(|s| s.row as usize);
         if let Some(row) = row {
@@ -366,15 +419,28 @@ impl Review {
             self.view_file = last;
             self.rows_changed();
         }
-        let Some((top, h)) = self.card_top(card) else { return false };
+        let Some((mut top, mut h)) = self.card_top(card) else { return false };
+        if let Reveal::Writing(draft) = how
+            && let Some((under, part)) = self.written_part(draft, window, cx)
+        {
+            let end = top + h + if row.is_some() { ux(FOLDED_MARGIN) } else { 0. };
+            (top, h) = (end - under - part, part);
+        }
         let (y, view) = (self.nav_y(), self.viewport_height());
         let head = self.head_h();
-        let fits = top >= y + head && top + h <= y + view;
+        // The button that saves what is written isn't to be under the diff's own.
+        let writing = matches!(how, Reveal::Writing(_));
+        let clear = if writing { TOOLS_CLEAR } else { 0. };
+        let fits = top >= y + head && top + h + clear <= y + view;
         match how {
             _ if fits => {}
-            Reveal::Nearest => {
-                let down = y + (top + h + 10. - (y + view)).max(0.);
-                self.glide_to(down.min(top - head - 10.));
+            Reveal::Nearest | Reveal::Writing(_) => {
+                let foot = clear.max(10.);
+                let down = y + (top + h + foot - (y + view)).max(0.);
+                // Of text too tall for the view, its end: that is where it is typed.
+                let too_tall = h + 10. + foot > view - head;
+                let up = if too_tall && writing { top + h + foot - view } else { top - head - 10. };
+                self.glide_to(down.min(up));
             }
             Reveal::Go => {
                 // Its line too, above it.
@@ -511,7 +577,9 @@ impl Review {
         let tag = tag_of(s, in_diff).filter(|_| in_diff);
         let name = if in_diff { "comment" } else { "comment-end" };
         if !self.comments.expanded(s) {
-            let r = t.resolved.as_ref();
+            // Who resolved it, or spoke last.
+            let last = &t.messages[t.messages.len() - 1];
+            let (by, time) = t.resolved.as_ref().map_or((last.agent.as_deref(), last.time), |r| (r.agent.as_deref(), r.time));
             let margin = ux(FOLDED_MARGIN);
             return card_box(eid(name, id as usize), at, margin, h - 2. * margin)
                 .debug_selector(move || format!("comment-{id}"))
@@ -524,13 +592,13 @@ impl Review {
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
-                .child(check())
+                .child(if t.is_open() { app_icon("message-square").size(px(ux(15.))).flex_none().text_color(c(NOTE_COUNT)) } else { check() })
                 .child(div().flex_none().text_color(c(FG_DIM)).child(format!("#{id}")))
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_MUTED)).child(first_line(&t.messages[0].text)))
                 .children(tag.map(tag_pill))
-                .children(r.filter(|_| at.w >= ux(FOLDED_NARROW)).map(|r| div().flex_none().text_size(tx(12.)).text_color(c(FG_DIM)).child(format!("{} · {}", author(r.agent.as_deref()), when(r.time)))))
+                .when(at.w >= ux(FOLDED_NARROW), |d| d.child(div().flex_none().text_size(tx(12.)).text_color(c(FG_DIM)).child(format!("{} · {}", author(by), when(time)))))
                 .child(Icon::new(IconName::ChevronRight).size(px(14.)).flex_none().text_color(c(FG_DIM)))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_comment(id, cx)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_comment(id, window, cx)))
                 .into_any_element();
         }
         let margin = ux(MARGIN);
@@ -539,7 +607,6 @@ impl Review {
         let mut card = card_box(eid(name, id as usize), at, margin, h - 2. * margin).debug_selector(move || format!("comment-{id}")).flex().flex_col();
         if has_head(s, in_diff) {
             let resolved = t.resolved.as_ref().map(|r| format!("Resolved by {}", r.agent.as_deref().unwrap_or("you")));
-            let folds = resolved.is_some();
             card = card.child(
                 line(div())
                     .h(px(ux(HEAD_H)))
@@ -547,6 +614,7 @@ impl Review {
                     .child(
                         div()
                             .id(eid("comment-head", id as usize))
+                            .debug_selector(move || format!("comment-fold-{id}"))
                             .size_full()
                             .rounded_t(px(9.))
                             .flex()
@@ -558,21 +626,80 @@ impl Review {
                             .children(tag.map(tag_pill))
                             .child(div().flex_1())
                             .when(tag.is_some(), |d| d.child(div().flex_none().text_size(tx(12.)).text_color(c(FG_DIM)).child(on_commit(&t.commit))))
-                            .when(folds, |d| {
-                                d.cursor_pointer()
-                                    .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
-                                    .child(Icon::new(IconName::ChevronDown).size(px(14.)).flex_none().text_color(c(FG_DIM)))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_comment(id, cx)))
-                            }),
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
+                            .child(Icon::new(IconName::ChevronDown).size(px(14.)).flex_none().text_color(c(FG_DIM)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_comment(id, window, cx))),
                     ),
             );
         }
         if !lines.is_empty() {
             card = card.child(snippet(lines, 32., 12.));
         }
-        for (i, m) in t.messages.iter().enumerate() {
-            card = card.child(self.message(s, i, m, i > 0 || !lines.is_empty(), cx));
+        let (earlier, first) = (earlier(&t.messages), self.comments.first_shown(t));
+        let headless = !has_head(s, in_diff);
+        if earlier > 0 {
+            let whole = self.comments.is_whole(id);
+            card = card.child(
+                div()
+                    .id(eid("comment-earlier", id as usize))
+                    .debug_selector(move || format!("comment-earlier-{id}"))
+                    .h(px(ux(EARLIER_H)))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(14.))
+                    .when(!lines.is_empty(), |d| d.border_t_1().border_color(ca(HAIRLINE)))
+                    .when(headless && lines.is_empty(), |d| d.rounded_t(px(9.)))
+                    .text_size(tx(12.))
+                    .text_color(c(FG_DIM))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
+                    .child(
+                        div().w(px(ux(AVATAR))).flex_none().flex().justify_center().child(Icon::new(if whole { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(14.))),
+                    )
+                    .child(if earlier == 1 { "1 earlier message".to_owned() } else { format!("{earlier} earlier messages") })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_earlier(id, cx))),
+            );
         }
+        for (i, m) in t.messages.iter().enumerate().skip(first) {
+            // The button that folds the card is over its first line.
+            let room = if headless && lines.is_empty() && earlier == 0 && i == first { ux(FOLD) } else { 0. };
+            card = card.child(self.message(s, i, m, i > first || earlier > 0 || !lines.is_empty(), room, cx));
+        }
+        let fold = |name: &'static str, icon: IconName| {
+            div()
+                .id(eid(name, id as usize))
+                .debug_selector(move || format!("{name}-{id}"))
+                .size(px(ux(FOLD)))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .text_color(c(FG_DIM))
+                .cursor_pointer()
+                .hover(|s| s.bg(ca(HOVER_STRONG)).text_color(c(FG)))
+                .child(Icon::new(icon).size(px(14.)))
+                .tip("Fold")
+        };
+        if headless {
+            let top = if lines.is_empty() { (ux(EARLIER_H) - ux(FOLD)) / 2. } else { SNIPPET_PAD };
+            card = card.child(
+                fold("comment-fold", IconName::ChevronDown)
+                    .absolute()
+                    .top(px(top))
+                    .right(px(8.))
+                    .occlude()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_comment(id, window, cx))),
+            );
+        }
+        // At the end of a card taller than the view, the one at its top is out of sight.
+        let fold_end = (h > self.viewport_height() - self.head_h()).then(|| {
+            fold("comment-fold-end", IconName::ChevronUp)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_comment(id, window, cx)))
+        });
         let (start, end) = lines_of(s);
         let number = match (start == end, off || !in_diff) {
             (true, false) => format!("#{id}"),
@@ -600,14 +727,16 @@ impl Review {
                         )
                         .child(toggle)
                         .child(div().flex_1())
-                        .child(number),
+                        .child(number)
+                        .children(fold_end),
                 )
             }
         };
         card.into_any_element()
     }
 
-    fn message(&self, s: &Shown, i: usize, m: &Message, line: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// The `i`th message, with a `line` over it and `room` left at the end of its first line.
+    fn message(&self, s: &Shown, i: usize, m: &Message, line: bool, room: f32, cx: &mut Context<Self>) -> AnyElement {
         let (thread, message) = (s.thread.id, m.id);
         let edit = self.comments.edit_of(thread, message);
         let group = SharedString::from(format!("message-{thread}-{message}"));
@@ -664,25 +793,8 @@ impl Review {
                 .child(small("message-edit", "pencil").tip("Edit").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.edit_message(thread, message, window, cx))))
                 .child(small("message-delete", "trash").tip("Delete").on_click(delete))
         });
-        let avatar = match m.agent.as_deref().and_then(|name| crate::agents::avatar(name, cx)) {
-            Some(image) => div()
-                .debug_selector(move || format!("avatar-{thread}-{message}"))
-                .flex_none()
-                .size(px(ux(AVATAR)))
-                .child(img(image).size_full().rounded_full().object_fit(ObjectFit::Cover)),
-            None => div()
-                .size(px(ux(AVATAR)))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(c(if m.agent.is_some() { AGENT } else { ACCENT }))
-                .text_color(c(ON_ACCENT))
-                .text_size(tx(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(author(m.agent.as_deref()).chars().next().unwrap_or('?').to_uppercase().to_string()),
-        };
+        let pictured = m.agent.as_deref().is_some_and(|name| crate::agents::avatar(name, cx).is_some());
+        let avatar = avatar(m.agent.as_deref(), ux(AVATAR), cx).when(pictured, |d| d.debug_selector(move || format!("avatar-{thread}-{message}")));
         let edited = if m.edited.is_some() { " · edited" } else { "" };
         let body = match edit {
             Some(d) => {
@@ -698,6 +810,7 @@ impl Review {
         };
         div()
             .group(group)
+            .debug_selector(move || format!("message-{thread}-{message}"))
             .flex_none()
             .flex()
             .gap(px(10.))
@@ -713,6 +826,7 @@ impl Review {
                     .child(
                         div()
                             .h(px(ux(TEXT_H)))
+                            .pr(px(room))
                             .flex()
                             .items_center()
                             .gap(px(4.))
@@ -774,6 +888,7 @@ impl Review {
         let h = self.comments.fields.borrow().get(&id).copied().unwrap_or_default();
         div()
             .id(eid("field", id as usize))
+            .debug_selector(|| "draft-field".into())
             .w(px(w))
             .h(px(h))
             .flex_none()

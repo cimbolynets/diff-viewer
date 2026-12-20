@@ -134,8 +134,6 @@ pub const PANEL_BG: Tone = role(|r| r.panel);
 pub const BORDER: Tone = role(|r| r.border);
 pub const CHIP_BORDER: Tone = role(|r| r.edge);
 pub const SELECTION: Tone = role(|r| r.selection);
-/// Under the current file of the shown commit in the commits list.
-pub const FILE_UNDERLINE: Tone = role(|r| r.violet);
 
 // Glass (RGBA): see `glass.rs`.
 /// Over the blurred desktop, under everything.
@@ -253,6 +251,10 @@ pub const NOTE_BORDER: Tone = role(|r| r.edge);
 /// The agent, and what it or the user resolved.
 pub const AGENT: Tone = role(|r| if r.light { r.violet } else { mix(r.violet, 0x000000, 0.18) });
 pub const RESOLVED: Tone = role(|r| r.violet);
+pub const RESOLVED_FG: Tone = role(|r| mix(r.violet, r.fg, if r.light { 0.2 } else { 0.4 }));
+/// An open comment in the side panel's list.
+pub const LISTED_BG: Tone = t(0xffffff0e, 0xffffff80);
+pub const LISTED_HOVER: Tone = t(0xffffff1a, 0xffffffcc);
 /// A comment whose lines changed, and the lines it was written on.
 pub const OUTDATED_FG: Tone = role(|r| r.amber);
 pub const OUTDATED_BG: Tone = role(|r| alpha(r.amber, if r.light { 0.13 } else { 0.18 }));

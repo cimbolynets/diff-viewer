@@ -386,6 +386,112 @@ fn comments_on_files_that_are_gone_are_after_the_diff(cx: &mut TestAppContext) {
     assert!(seen(cx));
 }
 
+/// A message taller than the window.
+fn long_text() -> String {
+    lines(80, |i| format!("point {i}"))
+}
+
+/// Whether the field being typed in and its buttons are on screen, over the diff's own buttons.
+fn field_seen(review: &Entity<Review>, cx: &mut VisualTestContext) -> bool {
+    let (field, save) = (cx.debug_bounds("draft-field").expect("a field"), cx.debug_bounds("draft-save").expect("its buttons"));
+    let tools = cx.debug_bounds("collapse-all").expect("the diff's buttons");
+    review.read_with(cx, |r, _| field.top() >= r.diff_scroll.bounds().top() + px(r.head_h()) && save.bottom() <= tools.top())
+}
+
+/// Types a little, a row and then many, looking for the field after each.
+fn type_and_look(review: &Entity<Review>, cx: &mut VisualTestContext) {
+    assert!(field_seen(review, cx), "when it opens");
+    for _ in 0..3 {
+        cx.simulate_input("word ");
+        assert!(field_seen(review, cx), "while typing");
+    }
+    let y = review.read_with(cx, |r, _| r.scroll_y());
+    cx.simulate_input("more");
+    assert_eq!(review.read_with(cx, |r, _| r.scroll_y()), y, "in view, nothing moves");
+    for _ in 0..20 {
+        cx.simulate_keystrokes("enter");
+        assert!(field_seen(review, cx), "as it grows");
+    }
+    // Scrolled away from, it is back with the next letter.
+    scroll_to(review, cx, |_| 0.);
+    cx.simulate_input("x");
+    assert!(field_seen(review, cx), "after scrolling away");
+}
+
+#[gpui::test]
+fn the_answer_to_a_comment_taller_than_the_window_stays_in_view(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    store(&repo).reply(1, Some("Claude"), &long_text()).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.update(|window, cx| review.update(cx, |r, cx| r.reply_to_comment(1, window, cx)));
+    cx.run_until_parked();
+    type_and_look(&review, cx);
+}
+
+#[gpui::test]
+fn the_end_of_an_answer_taller_than_the_window_stays_in_view(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    store(&repo).reply(1, Some("Claude"), &long_text()).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_resize(size(px(800.), px(480.)));
+    cx.update(|window, cx| review.update(cx, |r, cx| r.reply_to_comment(1, window, cx)));
+    cx.run_until_parked();
+    for _ in 0..20 {
+        cx.simulate_keystrokes("enter");
+        let (field, save) = (cx.debug_bounds("draft-field").unwrap(), cx.debug_bounds("draft-save").unwrap());
+        let (area, tools) = (review.read_with(cx, |r, _| r.diff_scroll.bounds()), cx.debug_bounds("collapse-all").unwrap());
+        assert!(field.bottom() > area.top() && save.bottom() <= tools.top());
+    }
+}
+
+#[gpui::test]
+fn a_message_being_changed_in_a_comment_taller_than_the_window_stays_in_view(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    let store = store(&repo);
+    store.reply(1, Some("Claude"), &long_text()).unwrap();
+    store.reply(1, None, "then do it").unwrap();
+    store.reply(1, Some("Claude"), &long_text()).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.update(|window, cx| review.update(cx, |r, cx| r.edit_message(1, 3, window, cx)));
+    cx.run_until_parked();
+    type_and_look(&review, cx);
+    // With an answer begun under it as well.
+    cx.update(|window, cx| review.update(cx, |r, cx| r.reply_to_comment(1, window, cx)));
+    cx.run_until_parked();
+    cx.simulate_input("and");
+    cx.update(|window, cx| review.update(cx, |r, cx| r.edit_message(1, 3, window, cx)));
+    cx.run_until_parked();
+    cx.simulate_input("x");
+    let field = review.read_with(cx, |r, _| {
+        let d = r.comments.edit_of(1, 3).unwrap().id;
+        r.comments.focused == Some(d)
+    });
+    assert!(field, "the edit has the keys");
+}
+
+#[gpui::test]
+fn the_answer_to_a_long_comment_after_the_diff_stays_in_view(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/b.ts", Side::New, (20, 20), "is this used?");
+    leave(&repo, "src/b.ts", Side::New, (30, 30), "and this?");
+    store(&repo).reply(1, Some("Claude"), &long_text()).unwrap();
+    store(&repo).reply(2, Some("Claude"), &long_text()).unwrap();
+    git(&repo.path, &["rm", "-q", "src/b.ts"]);
+    git(&repo.path, &["commit", "-q", "-m", "drop b"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.comments.end, [CardId::Thread(1), CardId::Thread(2)]));
+    cx.update(|window, cx| review.update(cx, |r, cx| r.reply_to_comment(1, window, cx)));
+    cx.run_until_parked();
+    type_and_look(&review, cx);
+}
+
 #[gpui::test]
 fn the_list_goes_to_comments_wherever_they_are(cx: &mut TestAppContext) {
     let repo = repo();
@@ -1144,5 +1250,291 @@ fn comments_and_hidden_lines_of_converted_files(cx: &mut TestAppContext) {
             assert_eq!(at.now.iter().find(|l| l.commented).unwrap().text, "new 5");
         });
         cx.update(|window, _| window.remove_window());
+    }
+}
+
+/// The messages of comment `thread` that are drawn.
+fn messages_drawn(cx: &mut VisualTestContext, thread: u32, n: u32) -> Vec<u32> {
+    (1..=n).filter(|m| cx.debug_bounds(Box::leak(format!("message-{thread}-{m}").into_boxed_str())).is_some()).collect()
+}
+
+/// Comment 1 with answers by `who` (the user: none).
+fn talk(repo: &Fixture, who: &[Option<&str>]) {
+    leave(repo, "src/a.ts", Side::New, (22, 22), "why?");
+    for (i, w) in who.iter().enumerate() {
+        store(repo).reply(1, *w, &format!("answer {i}")).unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_comment_shows_what_each_side_said_last(cx: &mut TestAppContext) {
+    let (you, claude) = (None, Some("Claude"));
+    let repo = repo();
+    talk(&repo, &[claude, you, claude, you, you]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    assert_eq!(messages_drawn(cx, 1, 6), [4, 5, 6], "two answers in a row are both the last");
+    let h = |cx: &mut VisualTestContext| f32::from(cx.debug_bounds("comment-1").unwrap().size.height);
+    let (short, at) = (h(cx), cx.debug_bounds("comment-earlier-1").unwrap());
+    click(cx, "comment-earlier-1");
+    assert_eq!(messages_drawn(cx, 1, 6), [1, 2, 3, 4, 5, 6]);
+    assert!(h(cx) > short);
+    assert_eq!(cx.debug_bounds("comment-earlier-1").unwrap(), at, "what was clicked stays where it was");
+    click(cx, "comment-earlier-1");
+    assert_eq!((messages_drawn(cx, 1, 6), h(cx)), (vec![4, 5, 6], short));
+
+    // An earlier message being changed stays, also when the others are hidden.
+    click(cx, "comment-earlier-1");
+    cx.update(|window, cx| review.update(cx, |r, cx| r.edit_message(1, 3, window, cx)));
+    cx.run_until_parked();
+    click(cx, "comment-earlier-1");
+    assert_eq!(messages_drawn(cx, 1, 6), [3, 4, 5, 6]);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(messages_drawn(cx, 1, 6), [4, 5, 6]);
+
+    // The next answer takes the place of the last.
+    store(&repo).reply(1, claude, "done").unwrap();
+    tell(&ws, cx, &repo);
+    assert_eq!(messages_drawn(cx, 1, 7), [5, 6, 7]);
+}
+
+#[gpui::test]
+fn a_short_comment_hides_nothing(cx: &mut TestAppContext) {
+    let repo = repo();
+    talk(&repo, &[Some("Claude"), Some("Codex")]);
+    let (_ws, cx) = open(cx, &repo.path);
+    assert_eq!(messages_drawn(cx, 1, 3), [1, 2, 3], "agents are one side");
+    assert!(cx.debug_bounds("comment-earlier-1").is_none());
+}
+
+#[gpui::test]
+fn an_open_comment_folds_to_a_line(cx: &mut TestAppContext) {
+    let repo = repo();
+    talk(&repo, &[Some("Claude")]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let total = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.layout.total());
+    let card = total(cx);
+    click(cx, "comment-fold-1");
+    assert!(messages_drawn(cx, 1, 2).is_empty());
+    assert!(total(cx) < card);
+    review.read_with(cx, |r, _| assert_eq!(r.comments.open_count(), 1, "still open"));
+    // An answer doesn't open it.
+    store(&repo).reply(1, Some("Claude"), "one more thing").unwrap();
+    tell(&ws, cx, &repo);
+    assert!(messages_drawn(cx, 1, 3).is_empty());
+    click(cx, "comment-1");
+    assert_eq!(messages_drawn(cx, 1, 3), [1, 2, 3]);
+    // Going to it does.
+    click(cx, "comment-fold-1");
+    click(cx, "panel-comments");
+    click(cx, "comment-row-1");
+    assert_eq!(messages_drawn(cx, 1, 3), [1, 2, 3]);
+}
+
+#[gpui::test]
+fn a_comment_taller_than_the_window_folds_from_its_end_too(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    leave(&repo, "src/b.ts", Side::New, (20, 20), "short");
+    store(&repo).reply(1, Some("Claude"), &long_text()).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    scroll_to(&review, cx, |r| {
+        let (top, h) = r.card_top(CardId::Thread(1)).unwrap();
+        top + h - r.viewport_height() / 2.
+    });
+    click(cx, "comment-fold-end-1");
+    assert!(messages_drawn(cx, 1, 2).is_empty());
+    let line = cx.debug_bounds("comment-1").expect("its line");
+    review.read_with(cx, |r, _| {
+        let area = r.diff_scroll.bounds();
+        assert!(line.top() >= area.top() + px(r.head_h()) && line.bottom() <= area.bottom(), "in view");
+    });
+    click(cx, "panel-comments");
+    click(cx, "comment-row-2");
+    assert!(cx.debug_bounds("comment-2").is_some() && cx.debug_bounds("comment-fold-end-2").is_none(), "a short one has no need");
+}
+
+#[gpui::test]
+fn folding_a_comment_keeps_the_answer_begun_in_it(cx: &mut TestAppContext) {
+    let repo = repo();
+    talk(&repo, &[Some("Claude")]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "comment-reply-1");
+    cx.simulate_input("half a thought");
+    click(cx, "comment-fold-1");
+    assert!(messages_drawn(cx, 1, 2).is_empty());
+    cx.update(|window, cx| assert!(review.read(cx).diff_focus.is_focused(window)));
+    click(cx, "comment-1");
+    click(cx, "comment-reply-1");
+    assert_eq!(texts(&review, cx), ["half a thought"]);
+}
+
+#[gpui::test]
+fn control_and_a_digit_change_the_panels_tab(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let panel = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.panel);
+    // The second three: digits typed with shift (Slovak).
+    for keys in [["ctrl-3", "ctrl-2", "ctrl-1"], ["ctrl-š", "ctrl-ľ", "ctrl-+"]] {
+        for (key, shown) in keys.into_iter().zip([Panel::Comments, Panel::Commits, Panel::Files]) {
+            cx.simulate_keystrokes(key);
+            assert_eq!(panel(cx), shown, "{key}");
+        }
+    }
+    // From the search field, which the comments don't have: the keys are the diff's then.
+    cx.simulate_keystrokes("cmd-shift-f ctrl-3");
+    cx.update(|window, cx| assert!(review.read(cx).diff_focus.is_focused(window)));
+    // A hidden panel opens.
+    cx.simulate_keystrokes("cmd-b");
+    assert!(cx.debug_bounds("side-panel").is_none());
+    cx.simulate_keystrokes("ctrl-2");
+    assert!(cx.debug_bounds("side-panel").is_some());
+    assert_eq!(panel(cx), Panel::Commits);
+    // An answer being written keeps the keys.
+    click(cx, "comment-reply-1");
+    cx.simulate_input("a");
+    cx.simulate_keystrokes("ctrl-3");
+    cx.simulate_input("b");
+    assert_eq!((panel(cx), texts(&review, cx)), (Panel::Comments, vec!["ab".to_owned()]));
+}
+
+/// The comments in the panel's list.
+fn listed(cx: &mut VisualTestContext, n: u32) -> Vec<u32> {
+    (1..=n).filter(|id| cx.debug_bounds(Box::leak(format!("comment-row-{id}").into_boxed_str())).is_some()).collect()
+}
+
+/// 1, 2 and 3 open (2 answered twice), 4 resolved.
+fn four(repo: &Fixture) {
+    leave(repo, "src/a.ts", Side::New, (22, 22), "Where does this come from?");
+    leave(repo, "src/b.ts", Side::New, (20, 20), "Use `findMany` here");
+    leave(repo, "src/long.ts", Side::New, (70, 72), &format!("{}needle", "Some words before it. ".repeat(40)));
+    leave(repo, "src/a.ts", Side::New, (25, 25), "Is this needed?");
+    let store = store(repo);
+    store.reply(2, Some("Claude"), "It can't, the ids are strings").unwrap();
+    store.reply(2, None, "then map them").unwrap();
+    store.resolve(4, Some("Claude"), Some("Gone, it was a leftover")).unwrap();
+}
+
+#[gpui::test]
+fn the_lists_sections_fold(cx: &mut TestAppContext) {
+    let repo = repo();
+    four(&repo);
+    let (_ws, cx) = open(cx, &repo.path);
+    click(cx, "panel-comments");
+    assert_eq!(listed(cx, 4), [1, 2, 3, 4]);
+    let at = cx.debug_bounds("comments-resolved").unwrap();
+    click(cx, "comments-resolved");
+    assert_eq!(listed(cx, 4), [1, 2, 3]);
+    assert_eq!(cx.debug_bounds("comments-resolved").unwrap(), at, "its line stays");
+    click(cx, "comments-open");
+    assert!(listed(cx, 4).is_empty());
+    click(cx, "comments-resolved");
+    click(cx, "comments-open");
+    assert_eq!(listed(cx, 4), [1, 2, 3, 4]);
+}
+
+#[gpui::test]
+fn comments_are_searched_by_their_words_files_and_numbers(cx: &mut TestAppContext) {
+    let repo = repo();
+    four(&repo);
+    let (_ws, cx) = open(cx, &repo.path);
+    cx.simulate_keystrokes("ctrl-3");
+    click(cx, "comments-resolved");
+    // ⌃3 once more: the field has the keys.
+    cx.simulate_keystrokes("ctrl-3");
+    let mut search = |query: &str| {
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.simulate_input(query);
+        cx.run_until_parked();
+        listed(cx, 4)
+    };
+    assert_eq!(search("WHERE does"), [1], "whatever the case");
+    assert_eq!(search("use findmany here"), [2], "as shown, without backticks");
+    assert_eq!(search("strings"), [2], "in an answer that isn't the last");
+    assert_eq!(search("needle"), [3], "far into a message");
+    assert_eq!(search("leftover"), [4], "among the folded ones too, in their answers");
+    assert_eq!(search("a.ts"), [1, 4]);
+    assert_eq!(search("a.ts:22"), [1]);
+    assert_eq!(search("#3"), [3]);
+    assert_eq!(search("nowhere"), Vec::<u32>::new());
+    assert_eq!(search("  "), [1, 2, 3], "nothing is searched for: the folded ones stay so");
+}
+
+#[gpui::test]
+fn enter_goes_through_the_comments_found(cx: &mut TestAppContext) {
+    let repo = repo();
+    four(&repo);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("ctrl-3 ctrl-3");
+    cx.simulate_input("a.ts");
+    let current = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.comments.current);
+    for (key, id) in [("enter", 1), ("enter", 4), ("enter", 1), ("shift-enter", 4)] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(current(cx), Some(id), "{key}");
+        assert!(cx.debug_bounds(Box::leak(format!("comment-{id}").into_boxed_str())).is_some(), "shown in the diff");
+    }
+    // Esc ends the search; the list is whole again, and the field keeps the keys.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(listed(cx, 4), [1, 2, 3, 4]);
+    cx.simulate_input("#2");
+    assert_eq!(listed(cx, 4), [2]);
+    click(cx, "clear-comment-search");
+    assert_eq!(listed(cx, 4), [1, 2, 3, 4]);
+    // The field goes with its tab: the keys are the diff's.
+    cx.simulate_keystrokes("ctrl-3 ctrl-1");
+    cx.update(|window, cx| assert!(review.read(cx).diff_focus.is_focused(window)));
+}
+
+#[gpui::test]
+fn the_list_scrolls_to_the_comment_gone_to(cx: &mut TestAppContext) {
+    let repo = repo();
+    for i in 1..=30 {
+        leave(&repo, "src/long.ts", Side::New, (i, i), &format!("number {i}"));
+    }
+    let (_ws, cx) = open(cx, &repo.path);
+    cx.simulate_keystrokes("ctrl-3 ctrl-3 shift-enter");
+    cx.run_until_parked();
+    let (card, panel) = (cx.debug_bounds("comment-row-30").expect("the last one"), cx.debug_bounds("side-panel").unwrap());
+    assert!(card.bottom() <= panel.bottom() && card.top() > panel.top());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let (card, field) = (cx.debug_bounds("comment-row-1").expect("the first one"), cx.debug_bounds("comment-search").unwrap());
+    assert!(card.top() >= field.bottom());
+}
+
+#[gpui::test]
+fn the_diff_is_where_it_was_after_a_commit(cx: &mut TestAppContext) {
+    let repo = repo();
+    // Its card, above what is read, is there for the whole comparison only once it was read.
+    leave(&repo, "src/a.ts", Side::New, (22, 22), &lines(30, |i| format!("said {i}\n")));
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let (card, below) = review.read_with(cx, |r, _| (row_of(r, "src/a.ts", 22), row_of(r, "src/b.ts", 21)));
+    // At a line under the card, then in the middle of the card.
+    for (row, into) in [(below, 5.), (card, 300.)] {
+        review.update(cx, |r, cx| {
+            r.set_scroll_y(r.layout.top(row) - r.head_h() + into);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let at = |r: &Review| (r.top_row(), r.layout.top(r.top_row()) - r.scroll_y());
+        let before = review.read_with(cx, |r, _| at(r));
+        assert_eq!(before.0, row);
+        review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| assert_eq!((r.shown, r.scroll_y()), (Selection::Commit(0), 0.)));
+        review.update(cx, |r, cx| r.select(Selection::All, cx));
+        review.read_with(cx, |r, _| assert_eq!(at(r), before, "at once"));
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| assert_eq!(at(r), before, "and once the comments are read again"));
     }
 }

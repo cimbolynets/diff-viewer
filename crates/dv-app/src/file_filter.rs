@@ -272,7 +272,7 @@ impl Review {
                     .gap(px(4.))
                     .child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(n(shown)))
                     .when(shown != all, |d| d.child(format!("of {}", n(all))))
-                    .child("files"),
+                    .child(if all == 1 { "file" } else { "files" }),
             )
             .child(crate::diff_pane::counts(adds, dels, 11.5))
             .child(div().flex_1())
@@ -395,7 +395,7 @@ impl Review {
 }
 
 /// Puts the keys in `input`, its text selected.
-fn focus_whole(input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Review>) {
+pub fn focus_whole(input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Review>) {
     input.update(cx, |s, cx| {
         s.focus(window, cx);
         s.select_all(window, cx);

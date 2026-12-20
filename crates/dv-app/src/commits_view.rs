@@ -1,5 +1,6 @@
-//! Commits panel: the comparison's commits, each one's diff on its own, and the
-//! uncommitted changes, plus the header above the diff while one of them is shown.
+//! Commits panel: the comparison's commits, each one's diff on its own, and the uncommitted
+//! changes. While one of them is shown, the panel lists its files as it does the whole
+//! comparison's, under a header that tells which it is and goes back.
 
 use crate::diff_pane::eid;
 use crate::review::{Review, Stash, kbd};
@@ -10,14 +11,16 @@ use crate::vlist::Layout;
 use dv_core::commits::{self, Commit};
 use dv_core::{DiffDocument, DiffSpec, Target, repo};
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    AnyElement, ClickEvent, Context, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, IconName};
 use std::collections::HashSet;
 
 const H_COMMIT: f32 = 48.;
-const H_FILE: f32 = 24.;
+/// In the header of the commit shown: a row of its subject (there are two), and what is under it.
+const H_SUBJECT: f32 = 18.;
+const H_ABOUT: f32 = 17.;
 /// A commit's dot in the graph: its size, and the space above it.
 const DOT: f32 = 10.;
 const DOT_TOP: f32 = 11.;
@@ -47,8 +50,6 @@ pub enum CommitRow {
     All,
     Commit(usize),
     Wip,
-    /// A file of the shown commit (index into the shown document's files).
-    File(usize),
 }
 
 pub struct Commits {
@@ -104,6 +105,20 @@ pub use dv_core::when::when;
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", dv_core::doc::fmt_thousands(n as u64), if n == 1 { one } else { many })
+}
+
+fn unpushed_badge() -> gpui::Div {
+    div()
+        .flex_none()
+        .px(px(4.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(ca(UNPUSHED_BORDER))
+        .text_size(tx(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .line_height(tx(15.))
+        .text_color(c(FG_HIT_COUNT))
+        .child("unpushed")
 }
 
 impl Review {
@@ -223,33 +238,20 @@ impl Review {
         self.rerun_commit_search(cx);
     }
 
-    /// Rebuilds the commits list rows: the shown entry expands into its files.
+    /// Rebuilds the commits list's rows.
     pub fn commit_rows_changed(&mut self) {
-        let shown = self.shown;
-        let files: Vec<usize> = match &self.doc {
-            Some(doc) if shown != Selection::All => doc.order.iter().map(|&f| f as usize).collect(),
-            _ => Vec::new(),
-        };
         let wip = self.loaded_spec.as_ref().is_some_and(|s| s.target == Target::WorkingTree) && self.dirty > 0;
         let CommitsState::Ready(c) = &mut self.commits else { return };
         c.wip = wip;
         let mut rows = Vec::new();
         if !c.list.is_empty() {
             rows.push(CommitRow::All);
-            for i in 0..c.list.len() {
-                rows.push(CommitRow::Commit(i));
-                if shown == Selection::Commit(i) {
-                    rows.extend(files.iter().map(|&f| CommitRow::File(f)));
-                }
-            }
+            rows.extend((0..c.list.len()).map(CommitRow::Commit));
             if c.wip {
                 rows.push(CommitRow::Wip);
-                if shown == Selection::Wip {
-                    rows.extend(files.iter().map(|&f| CommitRow::File(f)));
-                }
             }
         }
-        c.layout = Layout::new(rows.iter().map(|r| if matches!(r, CommitRow::File(_)) { ux(H_FILE) } else { ux(H_COMMIT) }));
+        c.layout = Layout::new(rows.iter().map(|_| ux(H_COMMIT)));
         c.rows = rows;
     }
 
@@ -261,6 +263,29 @@ impl Review {
     }
 
     // ---- selection -------------------------------------------------------------------
+
+    /// Whether one commit is shown, or the uncommitted changes: not the whole comparison.
+    pub fn in_commit(&self) -> bool {
+        self.shown != Selection::All
+    }
+
+    /// Whether the side panel is about the commit shown: not the hits in all of them.
+    fn on_commit(&self) -> bool {
+        self.in_commit() && !self.searching_all_commits()
+    }
+
+    /// Back to the list of commits, for the tab it is in pressed again.
+    fn leave_commit(&mut self, cx: &mut Context<Self>) {
+        if self.on_commit() {
+            self.select(Selection::All, cx);
+        }
+    }
+
+    /// Whether the side panel lists what the diff shows, or the commits; not what was searched
+    /// for, or the comments.
+    fn lists_shown(&self) -> bool {
+        self.panel != Panel::Comments && !self.showing_results()
+    }
 
     /// Shows the whole comparison, one commit, or the uncommitted changes.
     pub fn select(&mut self, sel: Selection, cx: &mut Context<Self>) {
@@ -281,15 +306,26 @@ impl Review {
         let load: Box<dyn FnOnce() -> Loaded + Send> = match sel {
             Selection::All => {
                 if let Some(stash) = self.stash.take() {
-                    self.shown = Selection::All;
+                    let left = std::mem::replace(&mut self.shown, Selection::All);
                     self.set_doc(stash.doc);
                     if let Some(f) = stash.view_file.filter(|&f| self.doc.as_ref().is_some_and(|d| d.is_shown(f))) {
                         self.view_file = f;
-                        self.rows_changed();
                     }
+                    if let Some(cards) = stash.cards {
+                        self.comments.put_back(cards);
+                    }
+                    self.rows_changed();
                     self.put_texts_back(stash.texts);
-                    self.set_scroll_y(stash.scroll);
+                    if let Some(place) = stash.place {
+                        self.go_back_to(&place, place.file);
+                    }
                     self.commit_rows_changed();
+                    if self.lists_shown() {
+                        // The list is where it was, the commit that was shown in view.
+                        let y = if stash.side.0 == self.panel { stash.side.1 } else { 0. };
+                        self.side_scroll.set_offset(gpui::point(px(0.), px(y)));
+                        self.reveal_commit_row(left);
+                    }
                     if std::mem::take(&mut self.refresh_all) {
                         self.refresh_diff(cx);
                     }
@@ -326,9 +362,13 @@ impl Review {
                 match loaded {
                     Ok((doc, side)) => {
                         if this.shown == Selection::All {
-                            let (scroll, view_file) = (this.nav_y(), Some(this.view_file));
+                            let (place, cards, view_file) = (this.place(), this.comments.cards(), Some(this.view_file));
                             let texts = std::mem::take(&mut this.file_texts);
-                            this.stash = this.doc.take().map(|doc| Stash { doc, scroll, view_file, texts });
+                            let side = (this.panel, if this.lists_shown() { f32::from(this.side_scroll.offset().y) } else { 0. });
+                            this.stash = this.doc.take().map(|doc| Stash { doc, place, cards, view_file, texts, side });
+                        }
+                        if this.lists_shown() {
+                            this.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         }
                         this.shown = sel;
                         if side.is_some() {
@@ -336,8 +376,6 @@ impl Review {
                         }
                         this.set_doc(doc);
                         this.commit_rows_changed();
-                        // The previous commit's files folded away: rows above may have moved.
-                        this.reveal_commit_row(sel);
                         if let Some(m) = this.pending_match.take() {
                             this.go_to_match(m, cx);
                         }
@@ -356,7 +394,7 @@ impl Review {
 
     /// Scrolls the commits list so `sel`'s row is in view (while the list is shown).
     fn reveal_commit_row(&mut self, sel: Selection) {
-        if self.panel != Panel::Commits || self.showing_results() {
+        if self.panel != Panel::Commits || self.showing_results() || self.in_commit() {
             return;
         }
         let CommitsState::Ready(c) = &self.commits else { return };
@@ -381,7 +419,6 @@ impl Review {
         let Some(at) = seq.iter().position(|&s| s == self.selection) else { return };
         let next = if forward { seq.get(at + 1) } else { at.checked_sub(1).and_then(|k| seq.get(k)) };
         if let Some(&s) = next {
-            self.panel = Panel::Commits;
             self.select(s, cx);
         }
     }
@@ -393,6 +430,26 @@ impl Review {
             self.rerun_commit_search(cx);
             cx.notify();
         }
+    }
+
+    /// ⌃1–⌃3: shows `panel`, also when the side panel is hidden. What is typed in keeps the keys,
+    /// unless it goes. ⌃3 with the comments there already searches them, and ⌃2 in a commit goes
+    /// back to the list.
+    pub fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        if panel == Panel::Commits && self.panel == panel && crate::ui::panels(cx).side_open {
+            self.leave_commit(cx);
+        }
+        if panel == Panel::Comments && self.panel == panel && crate::ui::panels(cx).side_open {
+            return self.focus_comment_search(window, cx);
+        }
+        self.close_filter(window, cx);
+        self.set_panel(panel, cx);
+        let comments = panel == Panel::Comments;
+        if comments && self.search_input.focus_handle(cx).is_focused(window) || !comments && self.comment_search_focused(window, cx) {
+            window.focus(&self.diff_focus, cx);
+        }
+        crate::ui::set_panels(cx, |p| p.side_open = true);
+        cx.notify();
     }
 
     // ---- rendering -------------------------------------------------------------------
@@ -410,7 +467,7 @@ impl Review {
         // As wide as their words need, whatever the counts are; a narrow panel has room for the
         // words only.
         let narrow = crate::ui::panels(cx).side_w < ux(270.);
-        let tab = |id: &'static str, label: &'static str, share: f32, count: String, on: bool| {
+        let tab = |id: &'static str, label: &'static str, keys: &'static str, share: f32, count: String, on: bool| {
             div()
                 .id(id)
                 .debug_selector(move || id.to_owned())
@@ -432,6 +489,7 @@ impl Review {
                 .text_size(tx(if narrow { 11. } else { 12.5 }))
                 .text_color(c(if on { FG_ON } else { FG_MUTED }))
                 .cursor_pointer()
+                .tip_keys(label, Some(keys))
                 .child(label)
                 .when(!count.is_empty() && !narrow, |d| d.child(div().text_size(tx(11.)).text_color(c(FG_FAINT)).child(count)))
         };
@@ -442,15 +500,19 @@ impl Review {
                 .p(px(2.))
                 .glass_track()
                 .child(
-                    tab("panel-files", "Files", 0.8, String::new(), self.panel == Panel::Files)
+                    tab("panel-files", "Files", "⌃1", 0.8, String::new(), self.panel == Panel::Files)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Files, cx))),
                 )
                 .child(
-                    tab("panel-commits", "Commits", 1.1, count, self.panel == Panel::Commits)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Commits, cx))),
+                    tab("panel-commits", "Commits", "⌃2", 1.1, count, self.panel == Panel::Commits)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| match this.panel {
+                            // As a list's tab does: from what was opened in it back to the list.
+                            Panel::Commits => this.leave_commit(cx),
+                            _ => this.set_panel(Panel::Commits, cx),
+                        })),
                 )
                 .child(
-                    tab("panel-comments", "Comments", 1.2, open, self.panel == Panel::Comments)
+                    tab("panel-comments", "Comments", "⌃3", 1.2, open, self.panel == Panel::Comments)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Comments, cx))),
                 ),
         )
@@ -495,7 +557,6 @@ impl Review {
             let el = self.render_commit_row(cs, cs.rows[ix], ix, cx);
             let target = match cs.rows[ix] {
                 CommitRow::Commit(i) => Some(crate::review::MenuTarget::Commit(i)),
-                CommitRow::File(file) => self.doc.as_ref().map(|d| crate::review::MenuTarget::File { path: d.diff.files[file].path().to_owned(), file, line: None }),
                 _ => None,
             };
             match target {
@@ -568,6 +629,7 @@ impl Review {
             let on = self.selection == sel;
             div()
                 .id(eid("commit-row", id))
+                .debug_selector(move || format!("commit-row-{id}"))
                 .size_full()
                 .flex()
                 .gap(px(10.))
@@ -604,19 +666,7 @@ impl Review {
                                         .child(subject),
                                 )
                                 .when(badge, |d| {
-                                    d.child(
-                                        div()
-                                            .flex_none()
-                                            .px(px(4.))
-                                            .rounded(px(4.))
-                                            .border_1()
-                                            .border_color(ca(UNPUSHED_BORDER))
-                                            .text_size(tx(10.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .line_height(tx(15.))
-                                            .text_color(c(FG_HIT_COUNT))
-                                            .child("unpushed"),
-                                    )
+                                    d.child(unpushed_badge())
                                 }),
                         )
                         .child(
@@ -678,51 +728,6 @@ impl Review {
                 plural(self.dirty, "file", "files"),
                 None,
             ),
-            CommitRow::File(file) => {
-                let Some(doc) = &self.doc else { return div().into_any_element() };
-                let f = &doc.diff.files[file];
-                let path = f.path();
-                let (dir, name) = match path.rfind('/') {
-                    Some(i) => (&path[..i], &path[i + 1..]),
-                    None => ("", path),
-                };
-                let on = self.current_file() == Some(file);
-                div()
-                    .id(eid("commit-file", ix))
-                    .relative()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .pl(px(8.))
-                    .pr(px(8.))
-                    .glass_row(false)
-                    .text_size(tx(12.5))
-                    .whitespace_nowrap()
-                    .hover(|s| s.bg(ca(HOVER_FAINT)))
-                    .cursor_pointer()
-                    // The current file: underlined, so it doesn't read as another selection.
-                    .when(on, |d| d.child(div().absolute().bottom(px(1.)).left(px(36.)).right(px(8.)).h(px(2.)).rounded(px(1.)).bg(c(FILE_UNDERLINE))))
-                    .child(rail(true, None))
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .ml(px(6.))
-                            .flex_none()
-                            .text_center()
-                            .font_family(MONO_FONT)
-                            .text_size(tx(10.5))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(c(status_color(f.status)))
-                            .child(f.status.letter().to_string()),
-                    )
-                    .child(crate::file_mark::glyph(path))
-                    .child(crate::file_mark::name(name.to_owned(), f.status).min_w_0().max_w(px(160.)).overflow_hidden().text_ellipsis())
-                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(11.)).text_color(c(FG_DIM)).child(dir.to_owned()))
-                    .child(div().flex_none().debug_selector(move || format!("commit-file-counts-{ix}")).child(crate::diff_pane::counts(f.additions as u64, f.deletions as u64, 10.5)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go_to_file(file, cx)))
-                    .into_any_element()
-            }
         }
     }
 
@@ -733,7 +738,124 @@ impl Review {
         Some((cm.sha.clone(), cm.subject.clone()))
     }
 
-    /// Above the diff while one commit (or the uncommitted changes) is shown.
+    /// Under the side panel's tabs while one commit (or the uncommitted changes) is shown: which
+    /// it is, the way back, and to the ones beside it. As high for every commit, so that what is
+    /// under it stays in place from one to the next.
+    pub fn render_commit_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.on_commit() {
+            return None;
+        }
+        // The uncommitted changes have a way back also when no commits are listed.
+        let cs = if let CommitsState::Ready(cs) = &self.commits { Some(cs) } else { None };
+        let sel = if self.selection == Selection::All { self.shown } else { self.selection };
+        let (subject, hash, meta, unpushed, place) = match sel {
+            Selection::All => return None,
+            Selection::Commit(i) => {
+                let cs = cs?;
+                let cm = cs.list.get(i)?;
+                let place = format!("{} of {}", i + 1, cs.list.len());
+                (cm.subject.clone(), short(&cm.sha).to_owned(), format!("{} · {}", cm.author, when(cm.time)), cs.is_unpushed(i), place)
+            }
+            Selection::Wip => ("Uncommitted".to_owned(), String::new(), "working tree".to_owned(), false, String::new()),
+        };
+        let seq = cs.map(Commits::sequence).unwrap_or_default();
+        let at = seq.iter().position(|&s| s == sel);
+        // "All changes", before the first, is what the way back is for.
+        let (before, after) = (at.is_some_and(|at| at > 1), at.is_some_and(|at| at + 1 < seq.len()));
+        let narrow = crate::ui::panels(cx).side_w < ux(270.);
+        let step = |id: &'static str, icon: IconName, tip: &'static str, keys: &'static str, there: bool| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .w(px(26.))
+                .h(px(24.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .glass_button()
+                .text_color(c(if there { FG } else { FG_DISABLED }))
+                .child(Icon::new(icon).size(px(14.)))
+                .tip_keys(tip, Some(keys))
+                .when(there, |d| d.cursor_pointer().hover(|s| s.bg(ca(GLASS_BUTTON_HOVER))))
+        };
+        let in_commits = self.panel == Panel::Commits;
+        let back = div()
+            .id("commit-back")
+            .debug_selector(|| "commit-back".into())
+            .h(px(24.))
+            .flex_none()
+            .pl(px(6.))
+            .pr(px(11.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .glass_button()
+            .text_size(tx(12.))
+            .text_color(c(FG))
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
+            .child(Icon::new(IconName::ChevronLeft).size(px(14.)))
+            .child(if in_commits { "Commits" } else { "All changes" })
+            .tip_keys("Back", in_commits.then_some("⌃2"))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select(Selection::All, cx)));
+        let buttons = div()
+            .h(px(24.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .whitespace_nowrap()
+            .child(back)
+            .child(div().flex_1())
+            .when(!narrow, |d| d.child(div().mr(px(4.)).text_size(tx(11.5)).text_color(c(FG_FAINT)).child(place)))
+            .child(step("commit-prev", IconName::ChevronUp, "Previous commit", "⌥↑", before).when(before, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(false, cx)))))
+            .child(step("commit-next", IconName::ChevronDown, "Next commit", "⌥↓", after).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(true, cx))));
+        let about = div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .h(px(ux(H_ABOUT)))
+            .mt(px(2.))
+            .whitespace_nowrap()
+            .text_size(tx(11.5))
+            .text_color(c(FG_DIM))
+            .when(!hash.is_empty(), |d| d.child(div().flex_none().font_family(MONO_FONT).text_size(tx(11.)).child(hash)).child("·"))
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().child(meta))
+            .child(div().flex_1())
+            .when(unpushed, |d| d.child(unpushed_badge()));
+        let h = 10. + 24. + 8. + 2. * ux(H_SUBJECT) + 2. + ux(H_ABOUT) + 8.;
+        let bar = div()
+            .debug_selector(|| "commit-bar".into())
+            .flex_none()
+            .h(px(h))
+            .px(px(10.))
+            .pt(px(10.))
+            .border_b_1()
+            .border_color(ca(HAIRLINE))
+            .child(buttons)
+            .child(
+                div().mt(px(8.)).px(px(6.)).child(
+                    div()
+                        .debug_selector(|| "commit-subject".into())
+                        .line_height(px(ux(H_SUBJECT)))
+                        .text_size(tx(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_ellipsis()
+                        .line_clamp(2)
+                        .child(subject),
+                )
+                .child(about),
+            )
+            .into_any_element();
+        Some(match sel {
+            Selection::Commit(i) => self.with_list_menu(div().flex_none().h(px(h)).child(crate::menus::menu_row(bar, crate::review::MenuTarget::Commit(i), cx)), cx).into_any_element(),
+            _ => bar,
+        })
+    }
+
+    /// Above the diff while one commit (or the uncommitted changes) is shown and the side panel,
+    /// which tells it otherwise, is hidden.
     pub fn render_commit_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let CommitsState::Ready(cs) = &self.commits else { return None };
         let (subject, hash, meta, pos) = match self.selection {
@@ -759,6 +881,7 @@ impl Review {
         let button = |id: &'static str, icon: IconName| {
             div()
                 .id(id)
+                .debug_selector(move || id.into())
                 .size(px(28.))
                 .flex()
                 .items_center()
@@ -783,8 +906,8 @@ impl Review {
                     div()
                         .flex()
                         .gap(px(4.))
-                        .child(button("commit-prev", IconName::ChevronUp).tip_keys("Previous commit", Some("⌥↑")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(false, cx))))
-                        .child(button("commit-next", IconName::ChevronDown).tip_keys("Next commit", Some("⌥↓")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(true, cx)))),
+                        .child(button("header-commit-prev", IconName::ChevronUp).tip_keys("Previous commit", Some("⌥↑")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(false, cx))))
+                        .child(button("header-commit-next", IconName::ChevronDown).tip_keys("Next commit", Some("⌥↓")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(true, cx)))),
                 )
                 .child(
                     div()

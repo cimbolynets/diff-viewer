@@ -5,7 +5,7 @@ use crate::commits_view::{CommitsState, Selection};
 use crate::diff_pane::file_span;
 use crate::review::{LoadState, Review, ReviewEvent};
 use crate::selection::SelSide;
-use dv_core::comments::{CommentError, NewThread, Side, Store, Thread, branch_of};
+use dv_core::comments::{CommentError, Message, NewThread, Side, Store, Thread, branch_of};
 use dv_core::doc::{FileDisplay, NO_ROW};
 use dv_core::follow::{self, Code, Located, Place, Versions, excerpt};
 use dv_core::model::LineKind;
@@ -32,6 +32,12 @@ pub struct Shown {
     code: Code,
     /// Resolved, and its work is part of the base by now: in the list, not in the diff.
     pub past: bool,
+}
+
+/// Where the comments are in a diff, and how high their cards.
+pub struct Cards {
+    at: HashMap<u32, (Located, bool)>,
+    heights: HashMap<CardId, f32>,
 }
 
 /// What a draft becomes.
@@ -104,6 +110,8 @@ pub struct Slot {
 pub enum Reveal {
     /// Only as much as it takes to see it.
     Nearest,
+    /// The same for the part of it where this draft is written.
+    Writing(u32),
     /// Its line a third down the view, unless all of it is in view.
     Go,
 }
@@ -119,10 +127,20 @@ pub struct Comments {
     kept: Vec<Kept>,
     /// Resolved comments the user opened.
     opened: HashSet<u32>,
+    /// Open ones the user folded.
+    folded: HashSet<u32>,
+    /// Comments that show their earlier messages too.
+    whole: HashSet<u32>,
     /// The message whose delete button was pressed once.
     pub confirm_delete: Option<(u32, u32)>,
     /// The comment last gone to from the list.
     pub current: Option<u32>,
+    /// Scroll the list to it at the next frame.
+    pub show_current: bool,
+    /// What the list is searched for.
+    pub query: String,
+    /// The sections of the list that are folded: the open comments, the resolved ones.
+    folded_sections: [bool; 2],
     /// Read them again at the next frame.
     pub stale: bool,
     /// They are being read.
@@ -211,11 +229,44 @@ impl Comments {
         self.drafts.iter().find(|d| *d.on() == DraftOn::Edit { thread, message })
     }
 
-    /// Whether a comment shows as a card, not as one line: it is open, or was opened.
+    /// Whether a comment shows as a card, not as one line: an open one unless it was folded, a
+    /// resolved one if it was opened.
     pub fn expanded(&self, s: &Shown) -> bool {
         let id = s.thread.id;
-        let writing = |d: &Draft| matches!(*d.on(), DraftOn::Reply(t) | DraftOn::Edit { thread: t, .. } if t == id);
-        s.thread.is_open() || self.opened.contains(&id) || self.drafts.iter().any(writing)
+        let shown = if s.thread.is_open() { !self.folded.contains(&id) } else { self.opened.contains(&id) };
+        shown || self.written_in(id).next().is_some()
+    }
+
+    /// The drafts in comment `thread`: an answer, and changes to its messages.
+    fn written_in(&self, thread: u32) -> impl Iterator<Item = &Draft> {
+        self.drafts.iter().filter(move |d| matches!(*d.on(), DraftOn::Reply(t) | DraftOn::Edit { thread: t, .. } if t == thread))
+    }
+
+    /// Shows comment `id` as a card, or as one line.
+    fn set_expanded(&mut self, id: u32, on: bool) {
+        let open = self.thread(id).is_some_and(|s| s.thread.is_open());
+        let (set, is_in) = if open { (&mut self.folded, !on) } else { (&mut self.opened, on) };
+        if is_in { set.insert(id) } else { set.remove(&id) };
+    }
+
+    /// Whether a comment shows its earlier messages too.
+    pub fn is_whole(&self, thread: u32) -> bool {
+        self.whole.contains(&thread)
+    }
+
+    /// The first message a comment's card shows: of the [`earlier`] ones, one being changed.
+    pub fn first_shown(&self, t: &Thread) -> usize {
+        let earlier = if self.is_whole(t.id) { 0 } else { earlier(&t.messages) };
+        (0..earlier).find(|&i| self.edit_of(t.id, t.messages[i].id).is_some()).unwrap_or(earlier)
+    }
+
+    /// Whether the list's `open` comments, or its resolved ones, are folded.
+    pub fn is_section_folded(&self, open: bool) -> bool {
+        self.folded_sections[usize::from(!open)]
+    }
+
+    pub fn fold_section(&mut self, open: bool, fold: bool) {
+        self.folded_sections[usize::from(!open)] = fold;
     }
 
     pub fn open_count(&self) -> usize {
@@ -244,6 +295,23 @@ impl Comments {
     /// The comments are those of `repository` (its common git directory), as far as known.
     pub fn may_be_of(&self, repository: &Path) -> bool {
         self.store.as_ref().is_none_or(|s| s.repository() == repository)
+    }
+
+    /// Where they are in the diff shown, for when it is shown again.
+    pub fn cards(&self) -> Option<Cards> {
+        let at = || self.shown.iter().map(|s| (s.thread.id, (s.at.clone(), s.past))).collect();
+        self.placed.then(|| Cards { at: at(), heights: self.heights.clone() })
+    }
+
+    /// Back in the diff `cards` are of: until they are read again they are where they were.
+    pub fn put_back(&mut self, mut cards: Cards) {
+        for s in &mut self.shown {
+            if let Some((at, past)) = cards.at.remove(&s.thread.id) {
+                (s.at, s.past) = (at, past);
+            }
+        }
+        self.heights = cards.heights;
+        self.placed = true;
     }
 
     /// Finds the rows the cards go under. Where a file is folded (or hidden by the filter)
@@ -875,7 +943,7 @@ impl Review {
         let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change | InputEvent::Focus | InputEvent::Blur => {
                 this.comments.serial += 1;
-                this.comments.reveal = matches!(ev, InputEvent::Change).then_some(this.comments.card_of(id)).flatten().map(|c| (c, Reveal::Nearest));
+                this.comments.reveal = matches!(ev, InputEvent::Change).then_some(this.comments.card_of(id)).flatten().map(|c| (c, Reveal::Writing(id)));
                 cx.notify();
             }
             InputEvent::PressEnter { secondary: true, .. } => {
@@ -895,7 +963,7 @@ impl Review {
     fn focus_draft(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.comments.draft(id).map(|d| d.input.clone()) else { return };
         input.update(cx, |s, cx| s.focus(window, cx));
-        self.comments.reveal = self.comments.card_of(id).map(|c| (c, Reveal::Nearest));
+        self.comments.reveal = self.comments.card_of(id).map(|c| (c, Reveal::Writing(id)));
         cx.notify();
     }
 
@@ -954,18 +1022,36 @@ impl Review {
 
     // ---- the cards' buttons ----------------------------------------------------------
 
-    /// Opens a resolved comment, or folds it again.
-    pub fn toggle_comment(&mut self, id: u32, cx: &mut Context<Self>) {
-        if !self.comments.opened.remove(&id) {
-            self.comments.opened.insert(id);
+    /// Folds a comment to one line, or opens it again. What is being written in it is kept, as
+    /// with Esc.
+    pub fn toggle_comment(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(on) = self.comments.thread(id).map(|s| !self.comments.expanded(s)) else { return };
+        if !on {
+            if self.comments.written_in(id).any(|d| d.saving) {
+                return;
+            }
+            for draft in self.comments.written_in(id).map(|d| d.id).collect::<Vec<_>>() {
+                self.cancel_draft(draft, true, window, cx);
+            }
         }
+        self.comments.set_expanded(id, on);
         self.comments.reveal = Some((CardId::Thread(id), Reveal::Nearest));
+        self.heights_changed();
+        cx.notify();
+    }
+
+    /// Shows the earlier messages of a comment, or hides them again.
+    pub fn toggle_earlier(&mut self, id: u32, cx: &mut Context<Self>) {
+        if !self.comments.whole.remove(&id) {
+            self.comments.whole.insert(id);
+        }
         self.heights_changed();
         cx.notify();
     }
 
     pub fn resolve_comment(&mut self, id: u32, cx: &mut Context<Self>) {
         self.comments.opened.remove(&id);
+        self.comments.folded.remove(&id);
         self.comments.reveal = Some((CardId::Thread(id), Reveal::Nearest));
         self.change_comments(move |store| store.resolve(id, None, None).map(|_| None), None, cx);
     }
@@ -988,9 +1074,7 @@ impl Review {
     pub fn go_to_comment(&mut self, id: u32, cx: &mut Context<Self>) {
         let Some(s) = self.comments.thread(id) else { return };
         let (side, path) = (s.thread.side, s.at.path.clone());
-        if !s.thread.is_open() {
-            self.comments.opened.insert(id);
-        }
+        self.comments.set_expanded(id, true);
         self.comments.current = Some(id);
         self.comments.reveal = Some((CardId::Thread(id), Reveal::Go));
         if let Some(doc) = &self.doc {
@@ -1013,6 +1097,14 @@ impl Review {
         }
         cx.notify();
     }
+}
+
+/// How many of a comment's messages are earlier than what was said last: what the user wrote
+/// last and what an agent did, each with the messages right before it by the same side.
+pub fn earlier(messages: &[Message]) -> usize {
+    let side = |m: &Message| m.agent.is_some();
+    let turns = messages.chunk_by(|a, b| side(a) == side(b));
+    messages.len() - turns.rev().take(2).map(<[Message]>::len).sum::<usize>()
 }
 
 impl Comments {

@@ -1,0 +1,178 @@
+//! One commit of the comparison: opened from the list, its files in the panel, and back.
+
+use super::*;
+use crate::commits_view::{Panel, Selection};
+
+/// `n` commits on the branch, the `i`th (from 1) changing `src/f<i>.ts` only; every other one
+/// with a subject that takes two rows.
+fn history(n: usize) -> Fixture {
+    let repo = Fixture::new(&[("src/first.ts", lines(5, |i| format!("a{i}")), lines(60, |i| format!("a{i}")))]);
+    for i in 2..=n {
+        std::fs::write(repo.path.join(format!("src/f{i}.ts")), lines(60, |l| format!("f{i} {l}"))).unwrap();
+        let subject = if i % 2 == 0 { format!("change {i}") } else { format!("change {i}, whose subject is so long that it takes more than a row of the panel") };
+        git(&repo.path, &["add", "-A"]);
+        git(&repo.path, &["commit", "-q", "-m", &subject]);
+    }
+    repo
+}
+
+fn has(cx: &mut VisualTestContext, name: &'static str) -> bool {
+    cx.debug_bounds(name).is_some()
+}
+
+fn shown(review: &Entity<Review>, cx: &mut VisualTestContext) -> (Panel, Selection, usize) {
+    review.read_with(cx, |r, _| (r.panel, r.shown, files_listed(r).len()))
+}
+
+#[gpui::test]
+fn a_commit_opens_as_the_files_do_and_goes_back(cx: &mut TestAppContext) {
+    let repo = history(4);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("ctrl-2");
+    assert!(has(cx, "commit-row-0") && has(cx, "commit-row-4") && !has(cx, "commit-bar"));
+    // Rows: all changes, then the commits.
+    click(cx, "commit-row-2");
+    assert_eq!(shown(&review, cx), (Panel::Commits, Selection::Commit(1), 1));
+    assert!(has(cx, "commit-bar") && has(cx, "tree-counts-1") && has(cx, "filter-files"));
+    assert!(!has(cx, "commit-row-0"), "instead of the list, not in it");
+    click(cx, "commit-back");
+    assert_eq!(shown(&review, cx), (Panel::Commits, Selection::All, 4));
+    assert!(has(cx, "commit-row-2") && !has(cx, "commit-bar"));
+    // The same by key, and by a click on the tab.
+    for tab in [false, true] {
+        click(cx, "commit-row-3");
+        assert_eq!(shown(&review, cx).1, Selection::Commit(2));
+        if tab { click(cx, "panel-commits") } else { cx.simulate_keystrokes("ctrl-2") }
+        cx.run_until_parked();
+        assert_eq!(shown(&review, cx).1, Selection::All);
+    }
+}
+
+#[gpui::test]
+fn the_list_is_where_it_was_after_a_commit(cx: &mut TestAppContext) {
+    let repo = history(60);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("ctrl-2");
+    let y = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| f32::from(-r.side_scroll.offset().y));
+    review.update(cx, |r, cx| {
+        r.side_scroll.set_offset(gpui::point(px(0.), px(-900.)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "commit-row-24");
+    assert_eq!((shown(&review, cx).1, y(cx)), (Selection::Commit(23), 0.), "its files from the top");
+    click(cx, "commit-back");
+    assert_eq!(y(cx), 900.);
+    // Gone on to one far from there: that one is in view.
+    click(cx, "commit-row-24");
+    for _ in 0..25 {
+        cx.simulate_keystrokes("alt-down");
+        cx.run_until_parked();
+    }
+    click(cx, "commit-back");
+    let (row, panel) = (cx.debug_bounds("commit-row-49").expect("the one left"), cx.debug_bounds("side-panel").unwrap());
+    assert!(row.top() > panel.top() && row.bottom() < panel.bottom());
+}
+
+#[gpui::test]
+fn from_one_commit_to_the_next_nothing_moves(cx: &mut TestAppContext) {
+    let repo = history(5);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("ctrl-2");
+    click(cx, "commit-row-1");
+    let at = |cx: &mut VisualTestContext| ["commit-back", "commit-prev", "commit-next", "filter-files"].map(|n| cx.debug_bounds(n).unwrap());
+    let before = at(cx);
+    for i in 1..5 {
+        click(cx, "commit-next");
+        assert_eq!((shown(&review, cx).1, at(cx)), (Selection::Commit(i), before), "long subject or short");
+    }
+    // After the last there is none, and before the first only the way back.
+    click(cx, "commit-next");
+    assert_eq!(shown(&review, cx).1, Selection::Commit(4));
+    for _ in 0..6 {
+        click(cx, "commit-prev");
+    }
+    assert_eq!(shown(&review, cx).1, Selection::Commit(0));
+    cx.simulate_keystrokes("alt-up");
+    cx.run_until_parked();
+    assert_eq!(shown(&review, cx).1, Selection::All);
+}
+
+#[gpui::test]
+fn a_commit_stays_when_the_panels_tab_changes(cx: &mut TestAppContext) {
+    let repo = history(3);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("ctrl-2");
+    click(cx, "commit-row-2");
+    let diff = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.diff_scroll.bounds());
+    let before = diff(cx);
+    for (key, panel) in [("ctrl-1", Panel::Files), ("ctrl-3", Panel::Comments), ("ctrl-2", Panel::Commits)] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(shown(&review, cx), (panel, Selection::Commit(1), 1));
+        assert!(has(cx, "commit-bar"));
+        assert_eq!(diff(cx), before, "the diff doesn't move");
+    }
+    // Stepping keeps the tab too.
+    cx.simulate_keystrokes("ctrl-1 alt-down");
+    cx.run_until_parked();
+    assert_eq!(shown(&review, cx), (Panel::Files, Selection::Commit(2), 1));
+    click(cx, "commit-back");
+    assert_eq!(shown(&review, cx), (Panel::Files, Selection::All, 3));
+    // Without the panel, it is told over the diff.
+    cx.simulate_keystrokes("alt-down");
+    cx.run_until_parked();
+    assert!(!has(cx, "header-commit-next"));
+    cx.simulate_keystrokes("cmd-b");
+    assert!(has(cx, "header-commit-next") && !has(cx, "commit-bar"));
+}
+
+#[gpui::test]
+fn hits_in_all_commits_stay_in_place_when_one_is_opened(cx: &mut TestAppContext) {
+    let repo = history(4);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    search_commits(&review, cx, "f3 1");
+    cx.run_until_parked();
+    let funnel = cx.debug_bounds("filter-files").unwrap();
+    review.update(cx, |r, cx| r.step_hit(true, cx));
+    cx.run_until_parked();
+    assert_eq!(shown(&review, cx).1, Selection::Commit(2));
+    assert!(!has(cx, "commit-bar"), "they are of every commit");
+    assert_eq!(cx.debug_bounds("filter-files").unwrap(), funnel);
+    // The tab, there already, leaves them and the commit alone.
+    cx.simulate_keystrokes("ctrl-2");
+    cx.run_until_parked();
+    assert_eq!(shown(&review, cx).1, Selection::Commit(2));
+    // Without the search it is that commit's files.
+    review.update_in(cx, |r, window, cx| r.set_query_text("", window, cx));
+    cx.run_until_parked();
+    assert!(has(cx, "commit-bar") && has(cx, "tree-counts-1"));
+    click(cx, "commit-back");
+    assert!(has(cx, "commit-row-3"));
+}
+
+#[gpui::test]
+fn uncommitted_changes_have_a_way_back_without_commits_too(cx: &mut TestAppContext) {
+    let repo = history(3);
+    std::fs::write(repo.path.join("src/f2.ts"), "edited\n").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("ctrl-2");
+    // All changes, three commits, then these.
+    click(cx, "commit-row-4");
+    assert_eq!(shown(&review, cx), (Panel::Commits, Selection::Wip, 1));
+    assert!(has(cx, "commit-bar"));
+    // The base has the commits by now: none are left to list.
+    git(&repo.path, &["branch", "-f", "main", "feature"]);
+    review.update(cx, |r, cx| r.refresh(cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(commit_list(r).list.is_empty()));
+    assert_eq!(shown(&review, cx).1, Selection::Wip);
+    click(cx, "commit-back");
+    assert_eq!(shown(&review, cx).1, Selection::All);
+}

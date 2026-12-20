@@ -42,9 +42,8 @@ changed keeps your place: the same line on screen, the same files folded.
 ⌘F finds in the current file: the one in the middle of the view, marked in the tree. ⇧⌘F
 searches every file from the side panel. Both start with the selected text, if it is within a line.
 
-The funnel next to the file count leaves files out of the diff, the tree, search and the
-commits' file lists. Untick a kind (tests, lock files, …) to hide it in every tab from now
-on. Tests are told by name (`.test.`, `.spec.`, `_test.go`, `test_*`, …) or folder (`tests/`,
+The funnel next to the file count leaves files out of the diff, the tree and search, in a
+commit too. Untick a kind (tests, lock files, …) to hide it in every tab from now on. Tests are told by name (`.test.`, `.spec.`, `_test.go`, `test_*`, …) or folder (`tests/`,
 `__tests__/`, `e2e/`, …), fixtures and snapshots included. Going to a hidden file, by its
 comment or with ⌘P, shows that file only.
 
@@ -57,8 +56,10 @@ src/*/x.ts   a glob with "/" matches the whole path
 !legacy      drop what matches
 ```
 
-Panels: ⌘0 the workspace sidebar, ⌘B the Files/Commits/Comments panel; drag their edges to resize
-(double-click resets). In the tree, the folders of the rows at the top stay pinned; click
+Panels: ⌘0 the workspace sidebar, ⌘B the Files/Commits/Comments panel (⌃1, ⌃2 and ⌃3 show its
+tabs, also when it is hidden); drag their edges to resize (double-click resets). A commit clicked
+in Commits opens there with its own files; ⌃2 again goes back to the list, ⌥↑ and ⌥↓ to the
+commits beside it. In the tree, the folders of the rows at the top stay pinned; click
 one to scroll back to it.
 
 ## Reading the diff
@@ -89,8 +90,11 @@ dv reply 7 'Why not a set here?'   # answers, without resolving it
 dv resolve 7 'Uses a set now.'     # resolves, saying why
 ```
 
-The open window shows answers as they come. Resolved comments fold to a line; a reply of yours
-opens one again. The Comments tab of the side panel lists all of the branch's.
+The open window shows answers as they come. A comment shows what you and the agent said last; the
+line over it opens the earlier messages, and the arrow in its corner folds it to a line. Resolved
+comments are folded; a reply of yours opens one again. The Comments tab of the side
+panel lists all of the branch's. Search them there (⌃3 again): by what they and their answers
+say, by file or by number; ↩ and ⇧↩ go through what is found.
 
 A comment belongs to its branch (under its new name too, if you rename it) and to the commit it
 was written on, and is found again by its text: it moves with its lines, through renames, rebases

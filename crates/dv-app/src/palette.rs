@@ -98,6 +98,9 @@ pub enum WindowCommand {
     ViewUnified,
     ViewSplit,
     ToggleSidePanel,
+    ShowFiles,
+    ShowCommits,
+    ShowComments,
     Settings,
 }
 
@@ -125,6 +128,9 @@ impl Command {
         Command::Window(WindowCommand::CloseTab),
         Command::Window(WindowCommand::ToggleSidebar),
         Command::Window(WindowCommand::ToggleSidePanel),
+        Command::Window(WindowCommand::ShowFiles),
+        Command::Window(WindowCommand::ShowCommits),
+        Command::Window(WindowCommand::ShowComments),
         Command::Window(WindowCommand::Settings),
         Command::Window(WindowCommand::AddRepository),
         Command::Search,
@@ -162,6 +168,9 @@ impl Command {
                 WindowCommand::CloseTab => "Close tab",
                 WindowCommand::ToggleSidebar => "Toggle workspace sidebar",
                 WindowCommand::ToggleSidePanel => "Toggle files panel",
+                WindowCommand::ShowFiles => "Show files",
+                WindowCommand::ShowCommits => "Show commits",
+                WindowCommand::ShowComments => "Show comments",
                 WindowCommand::Settings => "Settings",
                 WindowCommand::AddRepository => "Add repository…",
                 WindowCommand::OpenInEditor => "Open in editor",
@@ -176,10 +185,11 @@ impl Command {
     /// Whether it acts on a comparison, so not in a file's own tab.
     fn needs_comparison(self) -> bool {
         use Command::*;
+        use WindowCommand as W;
         matches!(
             self,
             CollapseAllFiles | ExpandAllFiles | CollapseAllFolders | ExpandAllFolders | Search | FilterFiles | CompareOptions | Swap | Preset(_)
-        ) || self == Window(WindowCommand::ToggleSidePanel)
+        ) || matches!(self, Window(W::ToggleSidePanel | W::ShowFiles | W::ShowCommits | W::ShowComments))
     }
 
     pub fn key(self) -> &'static str {
@@ -199,6 +209,9 @@ impl Command {
             Command::Window(WindowCommand::CloseTab) => "⌘W",
             Command::Window(WindowCommand::ToggleSidebar) => "⌘0",
             Command::Window(WindowCommand::ToggleSidePanel) => "⌘B",
+            Command::Window(WindowCommand::ShowFiles) => "⌃1",
+            Command::Window(WindowCommand::ShowCommits) => "⌃2",
+            Command::Window(WindowCommand::ShowComments) => "⌃3",
             Command::Window(WindowCommand::Settings) => "⌘,",
             Command::Window(WindowCommand::AddRepository) => "⌘O",
             Command::Window(WindowCommand::OpenInEditor) => "⌘E",
@@ -229,6 +242,9 @@ impl Command {
                     WindowCommand::CloseTab => Box::new(CloseTab),
                     WindowCommand::ToggleSidebar => Box::new(ToggleSidebar),
                     WindowCommand::ToggleSidePanel => Box::new(ToggleSidePanel),
+                    WindowCommand::ShowFiles => Box::new(ShowFiles),
+                    WindowCommand::ShowCommits => Box::new(ShowCommits),
+                    WindowCommand::ShowComments => Box::new(ShowComments),
                     WindowCommand::Settings => Box::new(OpenSettings),
                     WindowCommand::AddRepository => Box::new(AddRepository),
                     WindowCommand::OpenInEditor => Box::new(OpenInEditor),

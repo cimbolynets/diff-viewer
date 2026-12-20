@@ -206,6 +206,8 @@ pub struct Review {
     pub collapsed_dirs: HashSet<String>,
     pub search_input: Entity<InputState>,
     pub filter_input: Entity<InputState>,
+    /// Searches the comments' list.
+    pub comments_input: Entity<InputState>,
     /// Which files are shown.
     pub filter: crate::file_filter::FileFilter,
     /// The menu under the funnel is open; where the funnel was last drawn.
@@ -330,11 +332,14 @@ pub(crate) struct Read {
 /// The whole comparison while one of its commits is shown, and where the reader was in it.
 pub struct Stash {
     pub doc: DiffDocument,
-    pub scroll: f32,
+    pub place: Option<crate::place::Place>,
+    pub cards: Option<crate::comments::Cards>,
     /// The file shown in one-file mode.
     pub view_file: Option<usize>,
     /// What the lines shown around the hunks are from.
     pub texts: HashMap<usize, crate::context::FileText>,
+    /// The side panel's tab, and its list's scroll offset.
+    pub side: (Panel, f32),
 }
 
 /// Reads `spec`'s diff, its first screen highlighted.
@@ -398,8 +403,10 @@ impl Review {
         // A file opened in its own tab is shown, whatever it is.
         let hidden = if spec.file.is_none() { crate::settings::settings(cx).hidden_files } else { Vec::new() };
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("*.ts  !legacy"));
+        let comments_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search comments").clean_on_escape());
         let subs = vec![
             cx.subscribe_in(&search_input, window, Self::on_search_input),
+            cx.subscribe_in(&comments_input, window, Self::on_comment_search),
             cx.subscribe_in(&filter_input, window, Self::on_filter_input),
             cx.observe_global::<crate::persist::Settings>(|this, cx| this.settings_changed(cx)),
         ];
@@ -465,6 +472,7 @@ impl Review {
             collapsed_dirs: HashSet::new(),
             search_input,
             filter_input,
+            comments_input,
             filter: crate::file_filter::FileFilter::hiding(&hidden),
             filter_open: false,
             filter_button: Default::default(),
@@ -995,7 +1003,7 @@ impl Review {
                             this.set_doc(read.doc);
                         } else {
                             // A commit was picked and loaded first: keep this for "All changes".
-                            this.stash = Some(Stash { doc: read.doc, scroll: 0., view_file: None, texts: HashMap::new() });
+                            this.stash = Some(Stash { doc: read.doc, place: None, cards: None, view_file: None, texts: HashMap::new(), side: (Panel::default(), 0.) });
                         }
                         // Listed again meanwhile: by what the refs are now.
                         let ends = (!this.refresh_all).then_some(read.ends);
@@ -2003,6 +2011,9 @@ impl Review {
         }
         el.on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
             .on_action(cx.listener(|this, _: &FilterFiles, window, cx| this.open_filter(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowFiles, window, cx| this.show_panel(Panel::Files, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowCommits, window, cx| this.show_panel(Panel::Commits, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowComments, window, cx| this.show_panel(Panel::Comments, window, cx)))
             .on_action(cx.listener(|this, _: &PrevCommit, _, cx| this.step_commit(false, cx)))
             .on_action(cx.listener(|this, _: &NextCommit, _, cx| this.step_commit(true, cx)))
             .on_action(cx.listener(|this, _: &CompareOptions, window, cx| {
@@ -2144,13 +2155,14 @@ impl Render for Review {
         if self.wheel_input.active() {
             window.request_animation_frame();
         }
+        let side_open = crate::ui::panels(cx).side_open;
         let (doc_shows, repo_shows) = (self.doc_came.opacity(window, cx), self.repo_came.opacity(window, cx));
         let body = div()
             .flex()
             .flex_1()
             .min_h_0()
             .child(self.sidebar.clone())
-            .when(crate::ui::panels(cx).side_open && self.file.is_none(), |d| d.child(self.render_side_panel(doc_shows, window, cx)))
+            .when(side_open && self.file.is_none(), |d| d.child(self.render_side_panel(doc_shows, window, cx)))
             .child(
                 div()
                     .flex_1()
@@ -2159,7 +2171,7 @@ impl Render for Review {
                     .flex()
                     .flex_col()
                     .opacity(doc_shows)
-                    .children(self.file.is_none().then(|| self.render_commit_header(cx)).flatten())
+                    .children((self.file.is_none() && !side_open).then(|| self.render_commit_header(cx)).flatten())
                     .child(self.render_diff_pane(window, cx)),
             );
         let root = div()

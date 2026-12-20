@@ -41,11 +41,15 @@ fn the_files_of_a_commit_show_their_counts(cx: &mut TestAppContext) {
         r.select(crate::commits_view::Selection::Commit(0), cx);
     });
     cx.run_until_parked();
-    // The rows: all changes, the commit, then its file.
+    // The rows: the folder, then its file.
     for (font, side) in [(13., 300.), (14., 300.), (16., 300.), (14., 200.)] {
         sized(cx, font, 1440., side);
-        let (counts, panel) = (right_of(cx, "commit-file-counts-2"), right_of(cx, "side-panel"));
+        let (counts, panel) = (right_of(cx, "tree-counts-1"), right_of(cx, "side-panel"));
         assert!(counts <= panel, "{font} px, {side} wide: the counts end at {counts}, the panel at {panel}");
+        // And what tells which commit it is, over them.
+        let [bar, back, prev, next, subject] = ["commit-bar", "commit-back", "commit-prev", "commit-next", "commit-subject"].map(|n| cx.debug_bounds(n).unwrap());
+        assert!(bar.left() < back.left() && back.right() < prev.left() && next.right() < bar.right(), "{font} px, {side} wide: {back:?} {prev:?} {next:?} {bar:?}");
+        assert!(back.bottom() < subject.top() && subject.bottom() < bar.bottom(), "{font} px, {side} wide: {subject:?} {bar:?}");
     }
 }
 
@@ -60,6 +64,38 @@ fn the_filter_menu_fits_its_panel(cx: &mut TestAppContext) {
         assert!(panel.left() <= menu.left() && menu.right() <= panel.right(), "{font} px, {side} wide: {menu:?} {panel:?}");
         assert!(menu.left() < kind.left() && kind.right() < menu.right(), "{font} px, {side} wide: {kind:?} {menu:?}");
         assert!(funnel.right() <= panel.right() && funnel.bottom() <= menu.top(), "{font} px, {side} wide: {funnel:?} {menu:?}");
+    }
+}
+
+#[gpui::test]
+fn what_is_on_a_comments_card_fits_in_it(cx: &mut TestAppContext) {
+    let name = "src/a-file-with-quite-a-long-name-for-the-panel.service.spec.ts";
+    let repo = Fixture::new(&[(name, lines(40, |i| format!("a {i}")), lines(40, |i| format!("b {i}")))]);
+    let git = dv_core::Repo::new(&repo.path);
+    let store = dv_core::comments::Store::open(&repo.path.join(".git/dv-state"), &git).unwrap();
+    let commit = dv_core::repo::resolve(&git, "feature").unwrap().unwrap();
+    let content = git.read_file(Some("feature"), name).unwrap().unwrap();
+    for text in ["short", "A comment that takes more than the two rows it has in the list, however wide the panel is: it goes on, and on, and then on."] {
+        let side = dv_core::comments::Side::New;
+        let new = dv_core::comments::NewThread { branch: "feature", commit: &commit, uncommitted: false, path: name, side, start: 10, end: 14, text, content: &content };
+        let id = store.add(&new).unwrap().id;
+        store.reply(id, Some("Claude"), "An answer that is longer than the one row it has").unwrap();
+    }
+    let (_ws, cx) = open(cx, &repo.path);
+    click(cx, "panel-comments");
+    for (font, side) in [(11., 300.), (13., 300.), (14., 300.), (16., 300.), (14., 200.), (14., 420.)] {
+        sized(cx, font, 1440., side);
+        let panel = cx.debug_bounds("side-panel").unwrap();
+        for (card, reply, time) in [("comment-row-1", "comment-row-reply-1", "comment-row-time-1"), ("comment-row-2", "comment-row-reply-2", "comment-row-time-2")] {
+            let [card, reply, time] = [card, reply, time].map(|n| cx.debug_bounds(n).unwrap());
+            assert!(panel.left() < card.left() && card.right() < panel.right(), "{font} px, {side} wide: {card:?} {panel:?}");
+            let field = cx.debug_bounds("comment-search").unwrap();
+            assert_eq!((card.left(), card.right()), (field.left(), field.right()), "in line with the search field");
+            assert!(time.right() < card.right() && reply.right() < card.right(), "{font} px, {side} wide: {time:?} {reply:?} {card:?}");
+            assert!(reply.bottom() < card.bottom() - px(4.), "{font} px, {side} wide: {reply:?} {card:?}");
+        }
+        let [one, two] = ["comment-row-1", "comment-row-2"].map(|n| cx.debug_bounds(n).unwrap().size.height);
+        assert!(two > one, "two rows of text are higher than one");
     }
 }
 

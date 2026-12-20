@@ -1,7 +1,7 @@
 //! Leaving files out: the menu under the funnel, the kinds it hides and what is typed there.
 
 use super::*;
-use crate::commits_view::{CommitRow, CommitsState, Panel, Selection};
+use crate::commits_view::{Panel, Selection};
 use crate::file_mark::Kind;
 use crate::file_tab::FileRef;
 use crate::review::ReviewEvent;
@@ -245,10 +245,7 @@ fn a_commits_files_and_the_search_of_all_commits_leave_tests_out(cx: &mut TestAp
         r.select(Selection::Commit(0), cx);
     });
     cx.run_until_parked();
-    review.read_with(cx, |r, _| {
-        let CommitsState::Ready(c) = &r.commits else { panic!("commits") };
-        assert_eq!(c.rows.iter().filter(|row| matches!(row, CommitRow::File(_))).count(), 3);
-    });
+    review.read_with(cx, |r, _| assert_eq!(files_listed(r).len(), 3));
     assert!(has(cx, "filter-files"), "the funnel is there too");
     search_commits(&review, cx, "total 7");
     cx.run_until_parked();
