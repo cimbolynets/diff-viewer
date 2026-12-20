@@ -315,6 +315,7 @@ impl Review {
         if ev.modifiers.shift && dx == 0. {
             (dx, dy) = (dy, 0.);
         }
+        self.drop_peek(cx);
         if dx.abs() > dy.abs() {
             if !self.wrap
                 && let Some(file) = self.file_under(ev.position)
@@ -441,7 +442,7 @@ impl Review {
         let Some(row) = doc.line_row(line) else { return };
         let file = doc.rows[row as usize].file as usize;
         let text = doc.display_text(line as usize);
-        let at = |o: u32| crate::wrap::columns(&text[..(o as usize).min(text.len())]) as f32 * metrics().char_w;
+        let at = |o: u32| crate::wrap::columns(&text[..text.floor_char_boundary(o as usize)]) as f32 * metrics().char_w;
         let (x0, x1) = (at(start), at(end));
         let w = self.code_width(file);
         let x = self.file_x(file);
@@ -557,6 +558,12 @@ pub(crate) fn expand_tabs(text: &str) -> (std::borrow::Cow<'_, str>, Option<Vec<
     (out.into(), Some(map))
 }
 
+/// A byte of the original line, possibly past its displayed part.
+pub(crate) fn expanded_offset(text: &str, map: Option<&[u32]>, offset: usize) -> usize {
+    let at = text.floor_char_boundary(offset);
+    map.map_or(at, |m| m[at] as usize)
+}
+
 impl Review {
     pub fn render_diff_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.hl_after_frame) {
@@ -666,15 +673,22 @@ impl Review {
             );
         }
         if doc.order.is_empty() {
-            return pane.child(
-                div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.)).text_color(c(FG_FAINT)).child(glass::label(match doc.diff.files.len() {
+            let hidden = div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.)).text_color(c(FG_FAINT)).child(glass::label(match doc.diff.files.len() {
                     1 => "1 file hidden".to_owned(),
                     n => format!("{} files hidden", dv_core::doc::fmt_thousands(n as u64)),
                 }))
                 .child(div().debug_selector(|| "show-hidden".into()).child(crate::ui::text_button("show-hidden", "Show").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     let all = this.doc.as_ref().map_or(0, |d| d.diff.files.len());
                     this.show_hidden(&(0..all).collect::<Vec<_>>(), cx);
-                })))),
+                }))));
+            if self.comments.end.is_empty() {
+                return pane.child(hidden);
+            }
+            return pane.child(
+                div().id("end-cards").size_full().overflow_y_scroll().track_scroll(&self.diff_scroll)
+                    .child(hidden.h(px(self.hidden_message_h())))
+                    .children(self.render_end_cards(cx))
+                    .child(div().h(px(BOTTOM_PAD))),
             );
         }
 
@@ -876,6 +890,9 @@ impl Review {
                     .child(self.file_header(doc, sticky_file, Some(push), cx)),
             ));
 
+        let marks = self.render_marks(clip);
+        let beside = self.render_beside(cx);
+        let Some(doc) = &self.doc else { return pane };
         let all_folded = doc.folded_count() == doc.diff.files.len();
         let none_folded = doc.folded_count() == 0;
         let tool = |id: &'static str, icon: &str, disabled: bool, tip: &'static str, keys: &'static str| {
@@ -971,16 +988,30 @@ impl Review {
                     .bg(c(WINDOW_BG))
                     .shadow(glass::card_shadow())
             })
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| this.select_press(ev, cx)))
-            // Over the diff; past its edges the listeners in `follow` take over.
-            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
-                if ev.pressed_button == Some(MouseButton::Left) {
-                    this.select_drag(ev.position, cx);
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                if ev.modifiers.platform
+                    && let Some(name) = this.link_at(ev.position, cx)
+                {
+                    return this.go_to_definition(name, window, cx);
                 }
+                this.dismiss_beside(cx);
+                this.nav.landed = None;
+                this.select_press(ev, cx)
+            }))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if !over {
+                    this.point_away(cx);
+                }
+            }))
+            // Over the diff; past its edges the listeners in `follow` take over.
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| match ev.pressed_button {
+                Some(MouseButton::Left) => this.select_drag(ev.position, cx),
+                _ => this.point(ev.position, ev.modifiers.platform, window, cx),
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.select_release(cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
                 this.menu_target = this.target_at(ev.position);
+                this.menu_name = this.name_at(ev.position);
                 let side = this.side_at(f32::from(ev.position.x));
                 this.menu_row = this.pos_at(ev.position, side, true).map(|p| (p.row as usize, side)).filter(|&(row, side)| this.file.is_none() && this.plus_lines(row, side).is_some());
             }))
@@ -1009,6 +1040,7 @@ impl Review {
                                     .overflow_hidden()
                                     .children(shadows)
                                     .children(rows)
+                                    .children(marks)
                                     .children(end),
                             ),
                     ),
@@ -1019,6 +1051,7 @@ impl Review {
             .children(sticky.map(|s| div().absolute().top_0().left_0().right_0().h(px(head_h() + 24.)).overflow_hidden().child(s)))
             .children(flash)
             .children(toolbar)
+            .children(beside)
             .children(self.render_find_bar(cx))
             .children(follow)
             .context_menu(crate::menus::diff_menu(cx.entity().downgrade()));
@@ -1178,11 +1211,11 @@ impl Review {
         let selected = sel.as_ref().map(|(r, _)| r.start as u32..r.end as u32);
         let runs = runs(text, doc.highlights.line(li), doc.emphasis[li], colors.emphasis, matches, current, selected);
         let (shown, map) = expand_tabs(text);
-        let at = |o: u32| map.as_ref().map_or(o, |m| m[o as usize]);
+        let at = |o: u32| expanded_offset(text, map.as_deref(), o as usize);
         let mut text_runs: Vec<TextRun> = runs
             .iter()
             .map(|r| TextRun {
-                len: (at(r.end) - at(r.start)) as usize,
+                len: at(r.end) - at(r.start),
                 font: mono.clone(),
                 color: ca(r.fg),
                 background_color: r.bg.map(ca),

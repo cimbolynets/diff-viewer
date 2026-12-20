@@ -49,7 +49,7 @@ const EXCERPT_BEFORE: usize = 12;
 /// [`EXCERPT_BYTES`] long; and its runs, (bytes, hit).
 fn excerpt_text(text: &str, hits: &[dv_core::Match], at: &dv_core::Match) -> (String, Vec<(usize, bool)>) {
     let lead = text.len() - text.trim_start().len();
-    let at_start = (at.start as usize).clamp(lead, text.len());
+    let at_start = text.floor_char_boundary((at.start as usize).max(lead));
     let start = text[lead..at_start].char_indices().rev().nth(EXCERPT_BEFORE - 1).map_or(lead, |(i, _)| lead + i);
     let prefix = if start > lead { "…" } else { "" };
     let mut end = (start + EXCERPT_BYTES).min(text.len());
@@ -59,7 +59,7 @@ fn excerpt_text(text: &str, hits: &[dv_core::Match], at: &dv_core::Match) -> (St
     // Tabs only occur in the leading whitespace we cut, or are 1:1 replaced.
     let shown = format!("{prefix}{}", text[start..end].replace('\t', " "));
     // Where `text`'s byte `b` is in `shown`.
-    let to_shown = |b: usize| (b.clamp(start, end) - start + prefix.len()).min(shown.len());
+    let to_shown = |b: usize| text.floor_char_boundary(b.clamp(start, end)) - start + prefix.len();
     let mut runs: Vec<(usize, bool)> = Vec::new();
     let mut pos = 0usize;
     for hm in hits {
@@ -210,21 +210,105 @@ pub fn clear_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .tip("Clear")
 }
 
+/// A file that something was found in: its name, folder, and how many.
+pub(crate) fn path_row(id: gpui::ElementId, status: Option<dv_core::model::FileStatus>, path: &str, hits: usize) -> gpui::Stateful<gpui::Div> {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    div()
+        .id(id)
+        .h(px(26.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(8.))
+        .rounded(px(5.))
+        .text_size(tx(12.))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(|s| s.bg(ca(HOVER)))
+        .map(|d| match status {
+            Some(s) => d.child(
+                div().font_family(MONO_FONT).text_size(tx(10.5)).font_weight(FontWeight::BOLD).text_color(c(status_color(s))).child(s.letter().to_string()),
+            ),
+            None => d.child(crate::file_mark::glyph(path)),
+        })
+        .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
+        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(11.)).text_color(c(FG_DIM)).child(dir.to_owned()))
+        .when(hits > 0, |d| d.child(div().text_size(tx(11.)).text_color(c(FG_HIT_COUNT)).child(hits.to_string())))
+}
+
+/// A line that something was found in; `sign`: how it changed, in a diff.
+pub(crate) fn hit_row(
+    id: gpui::ElementId,
+    no: u32,
+    sign: Option<(&'static str, gpui::Hsla)>,
+    shown: String,
+    runs: Vec<TextRun>,
+    selected: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .size_full()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .pl(px(10.))
+        .pr(px(8.))
+        .rounded(px(5.))
+        .font_family(MONO_FONT)
+        .text_size(tx(11.5))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .cursor_pointer()
+        .when(selected, |d| d.glass_row(true))
+        .when(!selected, |d| d.hover(|s| s.bg(ca(HOVER))))
+        .child(div().w(px(26.)).flex_none().text_right().text_color(c(FG_LINE_NO)).child(no.to_string()))
+        .child(div().w(px(10.)).flex_none().when_some(sign, |d, (sign, color)| d.text_color(color).child(sign)))
+        .child(div().min_w_0().overflow_hidden().child(StyledText::new(SharedString::from(shown)).with_runs(runs)))
+}
+
 impl Review {
+    /// The side panel beside what this tab shows. A file gone to from a diff has the diff's, as it
+    /// was there.
+    pub fn render_side(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.file.is_none() {
+            return Some(self.render_side_panel(shows, window, cx).into_any_element());
+        }
+        if !self.has_panel {
+            return None;
+        }
+        Some(match self.panel_owner(cx) {
+            Some(diff) => diff.update(cx, |r, cx| {
+                if r.comments.stale {
+                    r.load_comments(cx);
+                }
+                r.render_side_panel(1., window, cx).into_any_element()
+            }),
+            None => self.render_side_panel(shows, window, cx).into_any_element(),
+        })
+    }
+
     /// `shows`: how far what the diff brought has faded in.
     pub fn render_side_panel(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Trackpad input, in step with frames, before anything reads where things are.
+        crate::smooth::apply(&mut self.side_wheel_input, &self.side_scroll, window);
+        self.update_found(window, cx);
+        // A file on its own has no diff to list, only what is searched for.
+        let alone = self.file.is_some();
         let has_query = self.showing_results();
         // In a commit: its files, as those of the whole comparison are listed.
         let commits = self.panel == Panel::Commits && !self.in_commit();
         let comments = self.panel == Panel::Comments;
         let list = match (has_query, commits) {
+            _ if alone && !has_query => div().flex_1().into_any_element(),
             _ if comments => self.render_comments(window, cx),
+            (true, _) if self.lists_found() => self.render_found(cx),
             (true, _) if self.searching_all_commits() => self.render_all_hits(cx),
             (true, _) => self.render_results(window, cx),
             (false, true) => self.render_commits(cx),
             (false, false) => self.render_tree(window, cx),
         };
-        let totals = (!comments).then(|| self.render_totals(cx)).flatten();
+        // They are of the diff, and so is the filter.
+        let totals = (!comments && !alone && !self.lists_found()).then(|| self.render_totals(cx)).flatten();
         glass::panel(div()
             .debug_selector(|| "side-panel".into())
             .relative()
@@ -236,7 +320,7 @@ impl Review {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.render_panel_tabs(cx))
+            .children((!alone).then(|| self.render_panel_tabs(cx)))
             .children(self.render_commit_bar(cx))
             .children((!comments).then(|| self.render_search_block(window, cx)))
             .child(div().flex_1().min_h_0().flex().flex_col().opacity(shows).children(totals).child(list))
@@ -257,7 +341,10 @@ impl Review {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.regex = !o.regex, cx))),
             );
         let all_commits = self.searching_all_commits();
-        let summary: SharedString = if let Some(s) = self.all_hits_summary().filter(|_| all_commits && !self.search_error) {
+        let found = self.lists_found();
+        let summary: SharedString = if found {
+            self.found_summary()
+        } else if let Some(s) = self.all_hits_summary().filter(|_| all_commits && !self.search_error) {
             s
         } else if all_commits && !self.search_error {
             "…".into()
@@ -289,13 +376,16 @@ impl Review {
             .gap(px(4.))
             .text_size(tx(12.))
             .text_color(c(FG_FAINT))
-            .child(scope("scope-add", "+", o.added).tip("Added lines").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.added = !o.added, cx))))
-            .child(scope("scope-del", "−", o.removed).tip("Removed lines").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.removed = !o.removed, cx))))
-            .child(scope("scope-ctx", "·", o.context).tip("Context lines").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.context = !o.context, cx))))
-            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_right().pr(px(4.)).whitespace_nowrap().child(summary))
+            // Only a diff has lines that were added or removed.
+            .when(!found, |d| d.child(scope("scope-add", "+", o.added).tip("Added lines").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.added = !o.added, cx))))
+                .child(scope("scope-del", "−", o.removed).tip("Removed lines").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.removed = !o.removed, cx))))
+                .child(scope("scope-ctx", "·", o.context).tip("Context lines").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_search_opt(|o| o.context = !o.context, cx)))))
+            .child(
+                div().flex_1().min_w_0().overflow_hidden().text_ellipsis().px(px(4.)).whitespace_nowrap().when(!found, |d| d.text_right()).child(summary),
+            )
             .child(nav_button("prev-match", IconName::ChevronUp).tip_keys("Previous match", Some("⇧↩")).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.step_match(false, window, cx))))
             .child(nav_button("next-match", IconName::ChevronDown).tip_keys("Next match", Some("↩")).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.step_match(true, window, cx))));
-        let scope = self.render_commit_scope(cx);
+        let scope = self.render_commit_scope(cx).or_else(|| self.render_scopes(cx));
         div()
             .flex()
             .flex_col()
@@ -453,7 +543,10 @@ impl Review {
                         .when(generated, |d| d.child(tag("generated", FG_FAINT, c(TAG_BORDER))))
                         .children(self.comments.open_in.get(&file).map(|&n| crate::comments_panel::comment_count(n)))
                         .child(div().flex_none().debug_selector(move || format!("tree-counts-{ix}")).child(counts(r.additions, r.deletions, 10.5)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go_to_file(file, cx)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.emit(crate::review::ReviewEvent::Jump(this.look()));
+                            this.go_to_file(file, cx)
+                        }))
                         .into_any_element()
                 }
             };
@@ -475,41 +568,11 @@ impl Review {
             let file = fm.file as usize;
             if ix == header {
                 let f = &doc.diff.files[file];
-                let path = f.path();
-                let (dir, name) = match path.rfind('/') {
-                    Some(i) => (&path[..i], &path[i + 1..]),
-                    None => ("", path),
-                };
-                return div()
-                    .pt(px(4.))
-                    .size_full()
-                    .child(
-                        div()
-                            .id(eid("result-file", ix))
-                            .h(px(26.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .px(px(8.))
-                            .rounded(px(5.))
-                            .text_size(tx(12.))
-                            .whitespace_nowrap()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(ca(HOVER)))
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(tx(10.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(c(status_color(f.status)))
-                                    .child(f.status.letter().to_string()),
-                            )
-                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
-                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(11.)).text_color(c(FG_DIM)).child(dir.to_owned()))
-                            .child(div().text_size(tx(11.)).text_color(c(FG_HIT_COUNT)).child(fm.count.to_string()))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go_to_file(file, cx))),
-                    )
-                    .into_any_element();
+                let row = path_row(eid("result-file", ix), Some(f.status), f.path(), fm.count as usize).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.emit(crate::review::ReviewEvent::Jump(this.look()));
+                    this.go_to_file(file, cx)
+                }));
+                return div().pt(px(4.)).size_full().child(row).into_any_element();
             }
             let mi = fm.start as usize + (ix - header - 1);
             let m = self.search.matches[mi];
@@ -518,26 +581,11 @@ impl Review {
             let no = if line.kind == LineKind::Removed { line.old_no } else { line.new_no };
             let (shown, runs) = excerpt(doc.diff.line_text(line), self.search.for_line(m.line), &m, &mono);
             let selected = self.current_match == Some(mi);
-            div()
-                .id(eid("result-hit", ix))
-                .size_full()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .pl(px(10.))
-                .pr(px(8.))
-                .rounded(px(5.))
-                .font_family(MONO_FONT)
-                .text_size(tx(11.5))
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .cursor_pointer()
-                .when(selected, |d| d.glass_row(true))
-                .when(!selected, |d| d.hover(|s| s.bg(ca(HOVER))))
-                .child(div().w(px(26.)).flex_none().text_right().text_color(c(FG_LINE_NO)).child(no.to_string()))
-                .child(div().w(px(10.)).flex_none().text_color(c(colors.sign_color)).child(colors.sign))
-                .child(div().min_w_0().overflow_hidden().child(StyledText::new(SharedString::from(shown)).with_runs(runs)))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_match(mi, cx)))
+            hit_row(eid("result-hit", ix), no, Some((colors.sign, c(colors.sign_color))), shown, runs, selected)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.emit(crate::review::ReviewEvent::Jump(this.look()));
+                    this.select_match(mi, cx)
+                }))
                 .into_any_element()
         };
         let rows = |ix: usize| -> AnyElement {

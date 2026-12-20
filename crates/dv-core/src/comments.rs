@@ -9,7 +9,7 @@
 use crate::compare::Subject;
 use crate::files::{FileError, io_at, lock, read_json, sha, write_atomic, write_json};
 use crate::git::{GitError, Repo};
-use crate::repo::RepoInfo;
+use crate::repo::{RepoInfo, directory_identity};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::collections::HashSet;
@@ -149,13 +149,6 @@ struct RepoFile {
     next: u32,
 }
 
-/// What tells a directory from any other there was on its disk: macOS doesn't reuse file numbers.
-fn identity(dir: &Path) -> Option<String> {
-    let meta = fs::metadata(dir).ok()?;
-    let born = meta.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some(format!("{}-{}.{:09}", meta.ino(), born.as_secs(), born.subsec_nanos()))
-}
-
 const REPO_FILE: &str = "repo.json";
 const SAVED_DIR: &str = "files";
 
@@ -207,7 +200,7 @@ impl Store {
                 Err(_) => {}
             }
         }
-        let mine = identity(&self.common_dir);
+        let mine = directory_identity(&self.common_dir);
         if let Some((dir, f)) = folders.iter().find(|(_, f)| f.identity.is_some() && f.identity == mine) {
             if f.repository != self.common_dir {
                 self.claim(dir, mine)?;
@@ -242,7 +235,7 @@ impl Store {
     fn elsewhere(&self, f: &RepoFile) -> bool {
         let Some(number) = f.identity.as_deref().and_then(|i| i.split('-').next()) else { return false };
         let Ok(disk) = fs::metadata(&self.common_dir).map(|m| m.dev()) else { return false };
-        identity(Path::new(&format!("/.vol/{disk}/{number}"))) == f.identity
+        directory_identity(Path::new(&format!("/.vol/{disk}/{number}"))) == f.identity
     }
 
     /// The repository's name, for its folder.
@@ -276,7 +269,7 @@ impl Store {
         let id = sha(format!("{}\0{}", self.common_dir.display(), root.as_deref().unwrap_or("")).as_bytes());
         let dir = self.new_folder(&format!("{}-{}", self.name(), &id[..8]))?;
         fs::create_dir_all(dir.join(SAVED_DIR)).map_err(io_at(&dir))?;
-        let file = RepoFile { repository: self.common_dir.clone(), identity: identity(&self.common_dir), root, next: 1 };
+        let file = RepoFile { repository: self.common_dir.clone(), identity: directory_identity(&self.common_dir), root, next: 1 };
         write_json(&dir.join(REPO_FILE), &file)?;
         Ok(self.dir.get_or_init(|| dir))
     }

@@ -15,7 +15,7 @@ use dv_core::compare::Preset;
 use dv_core::repo::{self, Head};
 use gpui::{
     AnyElement, AnyView, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    MouseButton, NavigationDirection, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, IconName, InteractiveElementExt};
@@ -225,6 +225,8 @@ pub struct Workspace {
     /// The active tab, and how many there were, when the user scrolled the tabs. Until then,
     /// and from the next change on, the active one is kept in view.
     tabs_scrolled: Option<(usize, usize)>,
+    /// Back and forward.
+    pub history: crate::history::History,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -232,6 +234,10 @@ impl Workspace {
     pub fn new(state: State, open: Option<TabSpec>, window: &mut Window, cx: &mut Context<Self>) -> Workspace {
         let weak = cx.weak_entity();
         let sidebar = cx.new(|_| Sidebar::new(weak));
+        cx.defer_in(window, |this, _, cx| {
+            let ws = cx.entity();
+            this.sidebar.update(cx, |s, cx| s.follow(&ws, cx));
+        });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() && !crate::entrance::just_opened(cx) {
                 this.refresh_repos(cx);
@@ -276,6 +282,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             tab_scroll: ScrollHandle::new(),
             tabs_scrolled: None,
+            history: Default::default(),
             _subscriptions: vec![activation, bounds, quit],
         };
         for t in &state.tabs {
@@ -298,7 +305,7 @@ impl Workspace {
         ws
     }
 
-    fn make_review(&mut self, spec: TabSpec, load: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
+    pub fn make_review(&mut self, spec: TabSpec, load: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
         let sidebar: AnyView = self.sidebar.clone().into();
         let (one_file, split) = (self.one_file, self.split);
         let review = cx.new(|cx| {
@@ -324,12 +331,17 @@ impl Workspace {
         self.tabs.get(self.active)
     }
 
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub fn sidebar(&self) -> &Entity<Sidebar> {
+        &self.sidebar
+    }
+
     #[cfg(feature = "dev-tools")]
     pub fn switcher(&self) -> Option<&Entity<Switcher>> {
         self.switcher.as_ref()
     }
 
-    #[cfg(all(test, feature = "dev-tools"))]
+    #[cfg(feature = "dev-tools")]
     pub fn settings(&self) -> Option<&Entity<crate::settings::SettingsView>> {
         self.settings.as_ref()
     }
@@ -414,6 +426,11 @@ impl Workspace {
 
     pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(review) = self.tabs.get(ix).cloned() else { return };
+        if let Some(old) = self.active_review().filter(|old| **old != review).cloned() {
+            old.update(cx, |r, cx| r.dismiss_beside(cx));
+            let owner = old.read(cx).panel_owner(cx).unwrap_or(old);
+            owner.update(cx, |r, _| r.finder.cancel_step());
+        }
         self.close_overlays(cx);
         self.active = ix;
         review.update(cx, |r, cx| {
@@ -437,6 +454,15 @@ impl Workspace {
             return;
         }
         let closed = self.tabs.remove(ix);
+        // What was opened from it belongs to the tab it was opened from itself.
+        let from = closed.read(cx).opener.clone();
+        for tab in &self.tabs {
+            tab.update(cx, |r, _| {
+                if r.opener.as_ref().is_some_and(|o| *o == closed.downgrade()) {
+                    r.opener = from.clone();
+                }
+            });
+        }
         // A file closes onto the tab it was opened from.
         let opener = closed.read(cx).opener.as_ref().and_then(|o| o.upgrade()).filter(|_| ix == self.active);
         if self.tabs.is_empty() {
@@ -459,11 +485,7 @@ impl Workspace {
     fn open_file(&mut self, from: &Entity<Review>, file: &FileRef, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.tabs.iter().position(|t| t == from) else { return };
         let root = from.read(cx).root();
-        let same = |t: &Entity<Review>| {
-            let r = t.read(cx);
-            r.file.as_ref().is_some_and(|f| f.path == file.path && f.version.rev == file.version.rev) && r.root() == root
-        };
-        let ix = match self.tabs.iter().position(same) {
+        let ix = match self.tabs.iter().position(|t| t.read(cx).is_tab_of(file, &root)) {
             Some(ix) => ix,
             None => {
                 let r = from.read(cx);
@@ -477,8 +499,13 @@ impl Workspace {
                 at + 1
             }
         };
-        self.tabs[ix].clone().update(cx, |r, cx| {
-            if r.file.is_some() && ix != at {
+        let tab = self.tabs[ix].clone();
+        // Two files opened from each other: the first stays the first.
+        let circular = from.read(cx).comes_from(&tab, cx);
+        tab.update(cx, |r, cx| {
+            if r.file.is_some() && ix != at && !circular {
+                // Asked for by name: it keeps its tab.
+                r.visits = false;
                 r.opener = Some(from.downgrade());
                 // It may have been read before the diff was.
                 r.stale = r.started();
@@ -570,8 +597,14 @@ impl Workspace {
             }
             return;
         }
-        if let ReviewEvent::OpenFile { file, line } = ev {
-            return self.open_file(review, file, *line, window, cx);
+        match ev {
+            ReviewEvent::OpenFile { file, line } => {
+                self.leave(cx);
+                return self.open_file(review, file, *line, window, cx);
+            }
+            ReviewEvent::Go { to, rev, beside } => return self.go_to(review, to, rev.clone(), *beside, window, cx),
+            ReviewEvent::Jump(look) => return self.jumped(review, look.clone(), window, cx),
+            _ => {}
         }
         let is_active = self.active_review() == Some(review);
         match ev {
@@ -610,7 +643,7 @@ impl Workspace {
                 }
                 return;
             }
-            ReviewEvent::CloseRequested | ReviewEvent::OpenFile { .. } => {}
+            ReviewEvent::CloseRequested | ReviewEvent::OpenFile { .. } | ReviewEvent::Go { .. } | ReviewEvent::Jump(_) => {}
         }
         self.save(cx);
         cx.notify();
@@ -992,6 +1025,19 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_sidebar(cx)))),
             )
+            .child(glass::capsule(div().flex().flex_none().children([false, true].map(|forward| {
+                let (id, icon, tip, keys) = if forward {
+                    ("go-forward", IconName::ChevronRight, "Forward", "⌘]")
+                } else {
+                    ("go-back", IconName::ChevronLeft, "Back", "⌘[")
+                };
+                let can = self.history.can(forward);
+                icon_button(id, Icon::new(icon), tip, Some(keys))
+                    .debug_selector(move || id.into())
+                    .when(!can, |d| d.text_color(c(FG_DISABLED)).cursor_default())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .when(can, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.step_history(forward, window, cx))))
+            }))))
             .child(
                 div()
                     .h_full()
@@ -1195,7 +1241,7 @@ impl Render for Workspace {
                         cx.notify();
                     }
                 }))
-                .child(self.sidebar.clone())
+                .child(crate::sidebar::embed(self.sidebar.clone().into(), cx))
                 .child(self.render_empty(cx)),
         };
         div()
@@ -1219,6 +1265,20 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleSidePanel, _, cx| this.toggle_side_panel(cx)))
             .on_action(cx.listener(|this, _: &AddRepository, window, cx| this.prompt_add_repo(window, cx)))
+            // Wherever the keys go: ⌘ is about what is under the pointer.
+            .on_modifiers_changed(cx.listener(|this, ev: &gpui::ModifiersChangedEvent, window, cx| {
+                if let Some(r) = this.active_review().cloned() {
+                    r.update(cx, |r, cx| {
+                        if let Some(p) = r.pointer() {
+                            r.point(p, ev.modifiers.platform, window, cx);
+                        }
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| this.step_history(false, window, cx)))
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| this.step_history(true, window, cx)))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, _, window, cx| this.step_history(false, window, cx)))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|this, _, window, cx| this.step_history(true, window, cx)))
             .on_action(cx.listener(|this, _: &LayoutOneFile, _, cx| this.set_one_file(true, cx)))
             .on_action(cx.listener(|this, _: &LayoutScroll, _, cx| this.set_one_file(false, cx)))
             .on_action(cx.listener(|this, _: &ViewUnified, _, cx| this.set_split(false, cx)))

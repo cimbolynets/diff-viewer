@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 dv-core = { path = "../dv-core" }
+dv-navigation = { path = "../dv-navigation" }
 dv-cli = { path = "../dv-cli" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -44,4 +45,4 @@ tempfile = "3"
 # Scripted performance run driven by `bench-run` (DV_BENCH_OUT); see crates/dv-bench.
 bench = ["dep:dv-bench"]
 # Development only: `DV_SCRIPT` drives the app and saves screenshots (see src/dev.rs).
-dev-tools = ["gpui/test-support", "dep:gpui_platform_macos", "gpui_platform_macos/test-support"]
+dev-tools = ["gpui/test-support", "dep:gpui_platform_macos", "gpui_platform_macos/test-support", "dv-navigation/test-support"]

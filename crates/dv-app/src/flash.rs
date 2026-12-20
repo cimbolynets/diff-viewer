@@ -1,5 +1,6 @@
-//! A file that is gone to is outlined for a moment, so that the eye finds it: the outline, always
-//! right on the card's edge, shrinks from thick to thin while the view glides there, then fades.
+//! What is gone to, a file or a message of a comment, is outlined for a moment, so that the eye
+//! finds it: the outline, always right on its edge, shrinks from thick to thin while the view
+//! glides there, then fades.
 
 use crate::diff_pane::{CARD_GAP, CARD_INSET, CARD_RADIUS, file_span};
 use crate::review::Review;
@@ -16,15 +17,39 @@ const THIN: f32 = 2.;
 /// It also covers the card's own border: nothing shows between them.
 const OVER: f32 = 1.;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum On {
+    File(usize),
+    /// A message of a comment, by their numbers.
+    Message(u32, u32),
+}
+
 pub struct Flash {
-    pub file: usize,
+    pub on: On,
     /// When it was first drawn.
     began: Option<Instant>,
+    /// How thick the outline is in this frame, and how much of it shows.
+    now: (f32, f32),
 }
 
 impl Flash {
-    pub fn new(file: usize) -> Flash {
-        Flash { file, began: None }
+    pub fn file(file: usize) -> Flash {
+        Flash::on(On::File(file))
+    }
+
+    pub fn message(thread: u32, message: u32) -> Flash {
+        Flash::on(On::Message(thread, message))
+    }
+
+    fn on(on: On) -> Flash {
+        Flash { on, began: None, now: (0., 0.) }
+    }
+
+    /// The outline over a message of a comment, inside its edges: the card cuts off the rest.
+    pub fn around_message(&self, thread: u32, message: u32) -> Option<AnyElement> {
+        let (thick, opacity) = self.now;
+        (self.on == On::Message(thread, message) && opacity > 0.)
+            .then(|| div().absolute().inset_0().rounded(px(9.)).border(px(thick)).border_color(c(ACCENT)).opacity(opacity).into_any_element())
     }
 }
 
@@ -38,11 +63,14 @@ fn at(t: Duration) -> Option<(f32, f32)> {
 }
 
 impl Review {
-    /// The outline as of this frame (asks for the next one until it is over).
+    /// The outline as of this frame (asks for the next one until it is over): a file's. A
+    /// message's is drawn with it.
     pub fn render_flash(&mut self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let flash = self.flash.as_mut()?;
-        let file = flash.file;
-        let shown = self.doc.as_ref().is_some_and(|d| d.is_shown(file)) && (!self.one_file || file == self.view_file);
+        let shown = match flash.on {
+            On::File(file) => self.doc.as_ref().is_some_and(|d| d.is_shown(file)) && (!self.one_file || file == self.view_file),
+            On::Message(..) => true,
+        };
         if !shown || self.file.is_some() {
             self.flash = None;
             return None;
@@ -57,6 +85,8 @@ impl Review {
         };
         window.request_animation_frame();
         let thick = if cx.reduce_motion() { THIN } else { thick };
+        flash.now = (thick, opacity);
+        let On::File(file) = flash.on else { return None };
         let (y, h) = (self.scroll_y(), self.viewport_height());
         let (pinned, push) = self.sticky_header();
         let doc = self.doc.as_ref()?;

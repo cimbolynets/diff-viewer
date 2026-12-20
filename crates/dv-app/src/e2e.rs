@@ -18,6 +18,8 @@ mod entrance;
 mod files;
 mod filter;
 mod fits;
+mod frames;
+mod navigation;
 mod refresh;
 mod settings;
 mod view;
@@ -618,23 +620,24 @@ fn a_diff_that_fits_the_view_starts_at_its_first_file(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_file_gone_to_is_outlined_for_a_moment(cx: &mut TestAppContext) {
+    use crate::flash::On;
     let repo = nav_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let outlined = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.flash.as_ref().map(|f| f.file));
+    let outlined = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.flash.as_ref().map(|f| f.on));
     let path = |cx: &mut VisualTestContext, p: &str| review.read_with(cx, |r, _| file_index(r, p));
     assert_eq!(outlined(cx), None, "not when the diff opens");
     focus_diff(&review, cx);
     let (b, c) = (path(cx, "src/b.ts"), path(cx, "src/c.ts"));
     cx.simulate_keystrokes("shift-j");
-    assert_eq!(outlined(cx), Some(b));
+    assert_eq!(outlined(cx), Some(On::File(b)));
     cx.simulate_keystrokes("cmd-p");
     cx.simulate_input("c.ts");
     cx.simulate_keystrokes("enter");
-    assert_eq!(outlined(cx), Some(c));
+    assert_eq!(outlined(cx), Some(On::File(c)));
     review.update(cx, |r, cx| r.show_file("src/b.ts".into(), Some(60), cx));
     cx.run_until_parked();
-    assert_eq!(outlined(cx), Some(b));
+    assert_eq!(outlined(cx), Some(On::File(b)));
     // It goes by itself.
     std::thread::sleep(crate::flash::LASTS);
     review.update(cx, |_, cx| cx.notify());

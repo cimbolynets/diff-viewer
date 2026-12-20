@@ -288,6 +288,12 @@ impl Review {
     }
 
     /// Shows the whole comparison, one commit, or the uncommitted changes.
+    /// Shows what was clicked; Back returns to what was shown.
+    fn pick_commits(&mut self, sel: Selection, cx: &mut Context<Self>) {
+        cx.emit(crate::review::ReviewEvent::Jump(self.look()));
+        self.select(sel, cx);
+    }
+
     pub fn select(&mut self, sel: Selection, cx: &mut Context<Self>) {
         if sel == self.selection {
             return;
@@ -681,7 +687,7 @@ impl Review {
                                 .when_some(add_del, |d, (a, del)| d.child(crate::diff_pane::counts(a, del, 11.))),
                         ),
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(sel, cx)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_commits(sel, cx)))
                 .into_any_element()
         };
         match row {
@@ -798,7 +804,7 @@ impl Review {
             .child(Icon::new(IconName::ChevronLeft).size(px(14.)))
             .child(if in_commits { "Commits" } else { "All changes" })
             .tip_keys("Back", in_commits.then_some("⌃2"))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select(Selection::All, cx)));
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_commits(Selection::All, cx)));
         let buttons = div()
             .h(px(24.))
             .flex_none()
@@ -941,7 +947,7 @@ impl Review {
                         .cursor_pointer()
                         .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
                         .child("All changes")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select(Selection::All, cx))),
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_commits(Selection::All, cx))),
                 )).into_any_element(),
         )
     }

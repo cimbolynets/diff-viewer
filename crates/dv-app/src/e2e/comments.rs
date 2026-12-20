@@ -1461,6 +1461,8 @@ fn comments_are_searched_by_their_words_files_and_numbers(cx: &mut TestAppContex
     assert_eq!(search("leftover"), [4], "among the folded ones too, in their answers");
     assert_eq!(search("a.ts"), [1, 4]);
     assert_eq!(search("a.ts:22"), [1]);
+    assert_eq!(search("src/a.ts:22"), [1]);
+    assert_eq!(search("src/"), [1, 2, 3, 4]);
     assert_eq!(search("#3"), [3]);
     assert_eq!(search("nowhere"), Vec::<u32>::new());
     assert_eq!(search("  "), [1, 2, 3], "nothing is searched for: the folded ones stay so");
@@ -1492,6 +1494,286 @@ fn enter_goes_through_the_comments_found(cx: &mut TestAppContext) {
     // The field goes with its tab: the keys are the diff's.
     cx.simulate_keystrokes("ctrl-3 ctrl-1");
     cx.update(|window, cx| assert!(review.read(cx).diff_focus.is_focused(window)));
+}
+
+/// Where message `m` of comment `thread` is drawn, and the part of the view the file's header
+/// and the buttons over the diff leave free.
+fn message_in_view(review: &Entity<Review>, cx: &mut VisualTestContext, thread: u32, m: u32) -> (gpui::Bounds<gpui::Pixels>, f32, f32) {
+    let at = cx.debug_bounds(Box::leak(format!("message-{thread}-{m}").into_boxed_str())).unwrap_or_else(|| panic!("message {m} isn't drawn"));
+    let (top, bottom) = review.read_with(cx, |r, _| {
+        let area = r.diff_scroll.bounds();
+        (f32::from(area.top()) + r.head_h(), f32::from(area.bottom()) - crate::diff_pane::TOOLS_CLEAR)
+    });
+    (at, top, bottom)
+}
+
+#[track_caller]
+fn assert_in_view(review: &Entity<Review>, cx: &mut VisualTestContext, thread: u32, m: u32) {
+    let (at, top, bottom) = message_in_view(review, cx, thread, m);
+    assert!(f32::from(at.top()) >= top && f32::from(at.bottom()) <= bottom, "message {m}: {at:?}, the view is {top}–{bottom}");
+}
+
+/// A comment on `src/a.ts` whose conversation is taller than the window: 12 messages, the user's
+/// and the agent's in turn, the last three the agent's.
+fn long_talk(repo: &Fixture) {
+    leave(repo, "src/a.ts", Side::New, (22, 22), "why?");
+    for i in 2..=12 {
+        let who = (i % 2 == 0 || i > 10).then_some("Claude");
+        store(repo).reply(1, who, &format!("answer {i}\n{}", lines(6, |l| format!("line {l} of it")).trim_end())).unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_click_on_a_listed_comment_goes_to_what_was_said_last(cx: &mut TestAppContext) {
+    let repo = repo();
+    long_talk(&repo);
+    leave(&repo, "src/b.ts", Side::New, (20, 20), "short");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "panel-comments");
+    click(cx, "comment-row-1");
+    assert_in_view(&review, cx, 1, 12);
+    let reply = cx.debug_bounds("comment-reply-1").expect("its buttons");
+    let (_, _, bottom) = message_in_view(&review, cx, 1, 12);
+    assert!(f32::from(reply.bottom()) <= bottom, "with the button that answers it: {reply:?}");
+    // In view already: nothing moves.
+    let y = review.read_with(cx, |r, _| r.scroll_y());
+    click(cx, "comment-row-1");
+    review.read_with(cx, |r, _| assert_eq!(r.scroll_y(), y));
+    // A short one is shown with its line, a third down the view.
+    click(cx, "comment-row-2");
+    assert_in_view(&review, cx, 2, 1);
+    review.read_with(cx, |r, _| {
+        let row = under(r, CardId::Thread(2)).unwrap();
+        let (line, view) = (r.layout.top(row) - r.scroll_y() - r.head_h(), r.viewport_height() - r.head_h());
+        assert!((line - view / 3.).abs() < 1., "its line is at {line} of {view}");
+    });
+    // From below too.
+    scroll_to(&review, cx, |r| r.layout.total());
+    click(cx, "comment-row-1");
+    assert_in_view(&review, cx, 1, 12);
+}
+
+#[gpui::test]
+fn a_last_message_taller_than_the_window_is_shown_from_its_start(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    store(&repo).reply(1, Some("Claude"), &long_text()).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "panel-comments");
+    click(cx, "comment-row-1");
+    let (at, top, bottom) = message_in_view(&review, cx, 1, 2);
+    assert!(f32::from(at.size.height) > bottom - top);
+    assert!((top..top + 30.).contains(&f32::from(at.top())), "{at:?}, the view starts at {top}");
+}
+
+#[gpui::test]
+fn the_last_message_is_gone_to_wherever_its_comment_is(cx: &mut TestAppContext) {
+    let repo = repo();
+    long_talk(&repo);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "panel-comments");
+    // Folded to a line, in a folded file.
+    click(cx, "comment-fold-1");
+    review.update(cx, |r, cx| {
+        let a = file_index(r, "src/a.ts");
+        r.toggle_fold(a, cx);
+    });
+    cx.run_until_parked();
+    click(cx, "comment-row-1");
+    assert_in_view(&review, cx, 1, 12);
+    // In split view, then one file at a time.
+    ws.update(cx, |w, cx| w.set_split(true, cx));
+    cx.run_until_parked();
+    scroll_to(&review, cx, |_| 0.);
+    click(cx, "comment-row-1");
+    assert_in_view(&review, cx, 1, 12);
+    ws.update(cx, |w, cx| w.set_one_file(true, cx));
+    cx.run_until_parked();
+    scroll_to(&review, cx, |_| 0.);
+    click(cx, "comment-row-1");
+    assert_in_view(&review, cx, 1, 12);
+    // After the diff, once its file is gone from it.
+    git(&repo.path, &["rm", "-q", "-f", "src/a.ts"]);
+    git(&repo.path, &["commit", "-qm", "gone"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.comments.end, [CardId::Thread(1)]));
+    scroll_to(&review, cx, |_| 0.);
+    click(cx, "comment-row-1");
+    assert_in_view(&review, cx, 1, 12);
+    ws.update(cx, |w, cx| w.set_one_file(false, cx));
+    cx.run_until_parked();
+    scroll_to(&review, cx, |_| 0.);
+    click(cx, "comment-row-1");
+    assert_in_view(&review, cx, 1, 12);
+}
+
+#[gpui::test]
+fn end_cards_are_reached_with_every_file_hidden(cx: &mut TestAppContext) {
+    let repo = repo();
+    long_talk(&repo);
+    git(&repo.path, &["rm", "-q", "-f", "src/a.ts"]);
+    git(&repo.path, &["commit", "-qm", "gone"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_files = vec![crate::file_mark::Kind::Code]));
+    cx.run_until_parked();
+    click(cx, "panel-comments");
+    click(cx, "comment-row-1");
+    assert_in_view(&review, cx, 1, 12);
+}
+
+#[gpui::test]
+fn end_cards_scroll_in_an_empty_one_file_diff(cx: &mut TestAppContext) {
+    let repo = repo();
+    long_talk(&repo);
+    git(&repo.path, &["checkout", "-q", "main", "--", "src"]);
+    git(&repo.path, &["commit", "-qam", "undo"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    ws.update(cx, |w, cx| w.set_one_file(true, cx));
+    cx.run_until_parked();
+    click(cx, "panel-comments");
+    click(cx, "comment-row-1");
+    assert_in_view(&review, cx, 1, 12);
+}
+
+#[gpui::test]
+fn a_jump_that_cant_be_made_isnt_made_later(cx: &mut TestAppContext) {
+    let repo = repo();
+    long_talk(&repo);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "panel-comments");
+    let hide = |kinds: &[crate::file_mark::Kind], cx: &mut gpui::App| crate::settings::update(cx, |s| s.hidden_files = kinds.to_vec());
+    cx.update(|_, cx| {
+        review.update(cx, |r, cx| r.go_to_message(1, 12, cx));
+        // Its file is gone from the diff before the next frame.
+        hide(&[crate::file_mark::Kind::Code], cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| hide(&[], cx));
+    cx.run_until_parked();
+    assert_eq!(review.read_with(cx, |r, _| r.scroll_y()), 0.);
+}
+
+#[gpui::test]
+fn a_message_cancels_an_earlier_commit_switch(cx: &mut TestAppContext) {
+    let repo = repo();
+    long_talk(&repo);
+    write(&repo, "src/b.ts", "second\n");
+    git(&repo.path, &["commit", "-qam", "second"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "panel-comments");
+    let held = hold("select");
+    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    cx.run_until_parked();
+    click(cx, "comment-row-1");
+    assert_in_view(&review, cx, 1, 12);
+    release(held, cx);
+    review.read_with(cx, |r, _| assert_eq!((r.shown, r.selection), (Selection::All, Selection::All)));
+    assert_in_view(&review, cx, 1, 12);
+}
+
+/// The messages of comment `thread` that are listed in the panel.
+fn messages_listed(cx: &mut VisualTestContext, thread: u32, n: u32) -> Vec<u32> {
+    (1..=n).filter(|m| cx.debug_bounds(Box::leak(format!("comment-row-message-{thread}-{m}").into_boxed_str())).is_some()).collect()
+}
+
+#[gpui::test]
+fn a_listed_comment_opens_to_all_its_messages_and_goes_to_each(cx: &mut TestAppContext) {
+    use crate::flash::On;
+    let repo = repo();
+    long_talk(&repo);
+    leave(&repo, "src/b.ts", Side::New, (20, 20), "nobody answered");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "panel-comments");
+    assert_eq!(messages_listed(cx, 1, 12), [1, 12], "the comment and the last answer");
+    assert!(cx.debug_bounds("comment-row-more-2").is_none(), "nothing more to list");
+    let (y, more) = (review.read_with(cx, |r, _| r.scroll_y()), cx.debug_bounds("comment-row-more-1").unwrap());
+    click(cx, "comment-row-more-1");
+    assert_eq!(messages_listed(cx, 1, 12), Vec::from_iter(1..=12));
+    assert_eq!(cx.debug_bounds("comment-row-more-1").unwrap().origin, more.origin, "what was clicked stays where it was");
+    review.read_with(cx, |r, _| assert_eq!((r.scroll_y(), r.comments.current), (y, None), "it goes nowhere"));
+    assert!(messages_drawn(cx, 1, 12).iter().all(|&m| m >= 9), "the diff's card is as it was");
+
+    for m in [3, 12, 1, 7, 11, 2] {
+        click(cx, Box::leak(format!("comment-row-message-1-{m}").into_boxed_str()));
+        assert_in_view(&review, cx, 1, m);
+        review.read_with(cx, |r, _| {
+            assert_eq!((r.comments.current, r.comments.current_message), (Some(1), Some(m)));
+            assert!(r.comments.is_whole(1), "the earlier ones show once one of them is gone to");
+            assert_eq!(r.flash.as_ref().map(|f| f.on), Some(On::Message(1, m)));
+        });
+    }
+    // The card around them still goes to the last one.
+    click(cx, "comment-row-time-1");
+    assert_in_view(&review, cx, 1, 12);
+    click(cx, "comment-row-more-1");
+    assert_eq!(messages_listed(cx, 1, 12), [1, 12]);
+}
+
+#[gpui::test]
+fn a_message_that_shows_anyway_leaves_the_earlier_ones_hidden(cx: &mut TestAppContext) {
+    let repo = repo();
+    talk(&repo, &[Some("Claude"), None, Some("Claude")]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "panel-comments");
+    click(cx, "comment-row-1");
+    click(cx, "comment-row-more-1");
+    click(cx, "comment-row-message-1-3");
+    assert_eq!(messages_drawn(cx, 1, 4), [3, 4]);
+    click(cx, "comment-row-message-1-2");
+    assert_eq!(messages_drawn(cx, 1, 4), [1, 2, 3, 4]);
+    assert_in_view(&review, cx, 1, 2);
+}
+
+#[gpui::test]
+fn a_search_in_the_comments_goes_to_the_message_found(cx: &mut TestAppContext) {
+    let repo = repo();
+    long_talk(&repo);
+    four(&repo);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("ctrl-3 ctrl-3");
+    cx.simulate_input("answer 4");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_in_view(&review, cx, 1, 4);
+    assert_eq!(messages_listed(cx, 1, 12), [1, 4]);
+    // By its number: the last message.
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("#1");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_in_view(&review, cx, 1, 12);
+    // A resolved one, found by its answer: the button is on that one's row, and stays there.
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("leftover");
+    cx.run_until_parked();
+    let more = cx.debug_bounds("comment-row-more-4").unwrap();
+    click(cx, "comment-row-more-4");
+    assert_eq!(cx.debug_bounds("comment-row-more-4").unwrap(), more);
+}
+
+#[gpui::test]
+fn a_resolved_comment_lists_its_messages_too(cx: &mut TestAppContext) {
+    let repo = repo();
+    four(&repo);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "panel-comments");
+    assert_eq!(messages_listed(cx, 4, 2), [1]);
+    let more = cx.debug_bounds("comment-row-more-4").unwrap();
+    click(cx, "comment-row-more-4");
+    assert_eq!((messages_listed(cx, 4, 2), cx.debug_bounds("comment-row-more-4").unwrap()), (vec![1, 2], more));
+    click(cx, "comment-row-message-4-2");
+    assert_in_view(&review, cx, 4, 2);
 }
 
 #[gpui::test]

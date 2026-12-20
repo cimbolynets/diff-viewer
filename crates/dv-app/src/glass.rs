@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 pub const GAP: f32 = 8.;
 const SHEET_RADIUS: f32 = 14.;
 const ROW_RADIUS: f32 = 9.;
-const POPOVER_RADIUS: f32 = 18.;
+pub const POPOVER_RADIUS: f32 = 18.;
 
 /// macOS's "Reduce transparency", as of this frame: glass is solid then.
 static SOLID: AtomicBool = AtomicBool::new(false);

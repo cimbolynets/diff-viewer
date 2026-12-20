@@ -67,6 +67,11 @@ actions!(
         CopyPath,
         CopyRelativePath,
         CommentOnLines,
+        GoToDefinition,
+        FindReferences,
+        SearchRepository,
+        GoBack,
+        GoForward,
     ]
 );
 
@@ -98,6 +103,8 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-tab", PrevTab, Some(WORKSPACE)),
         KeyBinding::new("cmd-shift-]", NextTab, Some(WORKSPACE)),
         KeyBinding::new("cmd-shift-[", PrevTab, Some(WORKSPACE)),
+        KeyBinding::new("cmd-[", GoBack, Some(WORKSPACE)),
+        KeyBinding::new("cmd-]", GoForward, Some(WORKSPACE)),
         KeyBinding::new("cmd-0", ToggleSidebar, Some(WORKSPACE)),
         KeyBinding::new("cmd-b", ToggleSidePanel, Some(WORKSPACE)),
         KeyBinding::new("cmd-,", OpenSettings, Some(WORKSPACE)),
@@ -144,6 +151,14 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("pagedown", PageDown, Some(DIFF)),
         KeyBinding::new("space", PageDown, Some(DIFF_KEYS)),
         KeyBinding::new("c", CommentOnLines, Some(DIFF_KEYS)),
+        KeyBinding::new("shift-r", SearchRepository, Some(DIFF_KEYS)),
+        KeyBinding::new("f12", GoToDefinition, Some(DIFF)),
+        KeyBinding::new("shift-f12", FindReferences, Some(DIFF)),
+        // While ⌘ points at a name.
+        KeyBinding::new("cmd-r", FindReferences, Some(DIFF)),
+        // Menus show the last one.
+        KeyBinding::new("d", GoToDefinition, Some(DIFF_KEYS)),
+        KeyBinding::new("r", FindReferences, Some(DIFF_KEYS)),
         KeyBinding::new("pageup", PageUp, Some(DIFF)),
         KeyBinding::new("shift-space", PageUp, Some(DIFF_KEYS)),
         KeyBinding::new("home", ScrollToTop, Some(DIFF)),
@@ -178,6 +193,6 @@ mod tests {
             assert!(p.depth_of(&diff).is_some(), "{} works in the diff", k.key());
             assert!(p.depth_of(&field).is_none(), "{} types in a field inside the diff", k.key());
         }
-        assert_eq!(typing_keys, 9, "c; j k n space, plain and with shift");
+        assert_eq!(typing_keys, 12, "c d r; shift-r; j k n space, plain and with shift");
     }
 }

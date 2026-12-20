@@ -1,0 +1,423 @@
+//! Lookups by a language server of the user's machine, which reads the working tree from disk and
+//! may run what is in it: the caller has asked the user about the repository.
+
+mod document;
+#[cfg(test)]
+mod tests;
+mod transport;
+
+use std::collections::BTreeMap;
+use std::env;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use dv_core::Repo;
+use dv_core::snapshot::Tree;
+use serde_json::{Value, json};
+
+use self::document::{Document, Encoding, Places, Position, Worktree};
+use self::transport::Wire;
+use crate::{Action, Generation, Provider, Request, Results, Server};
+
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+/// Reading a project for the first time can mean building a part of it.
+const READING_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const QUERY_TIMEOUT: Duration = Duration::from_secs(60);
+/// The server noticed a change while it was looking: to be asked again.
+const CONTENT_MODIFIED: i64 = -32801;
+const SERVER_CANCELLED: i64 = -32802;
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// Resolve an explicit absolute path or a bare name from known installation directories.
+/// GUI launches need not inherit a login shell's PATH.
+pub fn executable(command: &str) -> Option<PathBuf> {
+    let path = Path::new(command);
+    if path.is_absolute() {
+        return is_executable(path).then(|| path.to_owned());
+    }
+    if command.is_empty() || command.contains('/') || matches!(command, "." | "..") {
+        return None;
+    }
+    executable_dirs()
+        .into_iter()
+        .map(|dir| dir.join(command))
+        .find(|path| is_executable(path))
+}
+
+/// Whether `dir` is in a project's worktree. Homebrew and version managers are clones too, and a
+/// home directory can be one.
+fn in_project(dir: &Path, home: Option<&Path>) -> bool {
+    let holds_tools = |p: &Path| {
+        let hidden = p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."));
+        Some(p) == home || hidden && p.parent() == home || p == Path::new("/opt/homebrew") || p == Path::new("/usr/local")
+    };
+    dir.ancestors().any(|p| !holds_tools(p) && !matches!(p.join(".git").try_exists(), Ok(false)))
+}
+
+pub(crate) fn executable_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let home = env::home_dir().filter(|home| home.is_absolute());
+    if let Some(home) = &home {
+        let own = [".cargo/bin", ".local/bin", "go/bin", ".local/share/mise/shims", ".asdf/shims", ".pyenv/shims", ".nix-profile/bin"];
+        dirs.extend(own.map(|dir| home.join(dir)));
+    }
+    let shared = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin", "/opt/local/bin", "/run/current-system/sw/bin", "/usr/bin", "/bin"];
+    dirs.extend(shared.map(PathBuf::from));
+    // Those of a shell the app was started from come after what is installed the usual way. A
+    // project's own could be those of the repository looked at.
+    let home = home.and_then(|home| home.canonicalize().ok());
+    for dir in env::var_os("PATH").iter().flat_map(env::split_paths).filter(|d| d.is_absolute()) {
+        if !dirs.contains(&dir) && dir.canonicalize().is_ok_and(|d| !in_project(&d, home.as_deref())) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+pub(crate) struct Lsp {
+    server: Server,
+    generation: Option<Generation>,
+    session: Option<Session>,
+}
+
+impl Lsp {
+    pub(crate) fn new(server: Server, generation: Option<Generation>) -> Self {
+        Self { server, session: None, generation }
+    }
+}
+
+impl Lsp {
+    /// The files the server reads, with their stamps.
+    fn files(&self, root: &Path) -> Result<Files> {
+        let tree = Tree::open(&Repo::new(root), None, |p| self.server.reads(p))?;
+        let paths: Vec<String> = tree.paths().map(str::to_owned).collect();
+        Ok(paths.into_iter().filter_map(|p| tree.stamp(&p).map(|s| (p, s))).collect())
+    }
+}
+
+/// By path, with what tells their versions apart.
+type Files = BTreeMap<String, String>;
+
+impl Provider for Lsp {
+    fn query(&mut self, req: &Request) -> Result<Results> {
+        ensure!(req.rev.is_none(), "Language servers can only query the working tree");
+        let tree = Worktree::new(&req.root)?;
+        let source = tree.document(Path::new(&req.path))?;
+        if source.lone_cr {
+            return Ok(Results::none("Unusual line ends"));
+        }
+        if !req.is_in(&source.text) {
+            return Ok(Results::changed());
+        }
+        let on_disk = self.files(&tree.root)?;
+        let project = tree.root.join(self.server.project(&req.path, |p| on_disk.contains_key(p)));
+        // One that failed is started again by the next lookup.
+        let mut session = match self.session.take().filter(|s| s.project == project) {
+            Some(mut session) => {
+                session.tell_changes(&tree.root, &on_disk)?;
+                session
+            }
+            None => Session::start(&tree, &project, &self.server, self.generation)?,
+        };
+        session.files = on_disk;
+        session.wait_until_read()?;
+        let deadline = Instant::now() + QUERY_TIMEOUT;
+        let mut places = Places::new(&tree, &source, session.encoding, deadline);
+        let mut results = Results::default();
+        results.definitions = places.read(&session.navigate(req, Action::Definition, &source, deadline)?)?;
+        results.note = results.definitions.is_empty().then(|| places.outside.take()).flatten();
+        if req.action == Action::References {
+            results.references = places.read(&session.navigate(req, Action::References, &source, deadline)?)?;
+        }
+        results.more = places.more;
+        self.session = Some(session);
+        if tree.document(Path::new(&req.path))?.text != source.text {
+            return Ok(Results::changed());
+        }
+        if results.definitions.is_empty() && results.note.is_none() {
+            results.note = Some("No definition found".into());
+        }
+        Ok(results)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    None,
+    Full,
+    Incremental,
+}
+
+struct Session {
+    wire: Wire,
+    language: String,
+    settings: Value,
+    /// The folder the server was started for.
+    project: PathBuf,
+    /// As the server knows them.
+    files: Files,
+    /// It says when it has read the project, and hasn't yet.
+    reading: bool,
+    folder: Value,
+    encoding: Encoding,
+    open_close: bool,
+    change: Change,
+    open: Option<Document>,
+    version: i32,
+    initialized: bool,
+}
+
+impl Session {
+    fn start(tree: &Worktree, project: &Path, server: &Server, generation: Option<Generation>) -> Result<Self> {
+        let program = executable(&server.command).with_context(|| format!("{} isn't installed", server.command))?;
+        ensure!(
+            Path::new(&server.command).is_absolute() || !program.canonicalize()?.starts_with(&tree.root),
+            "{} would run from the repository",
+            server.command
+        );
+        let dirs = executable_dirs().into_iter().filter(|dir| dir.canonicalize().is_ok_and(|path| !path.starts_with(&tree.root)));
+        let path = env::join_paths(dirs)?;
+        let uri = url::Url::from_directory_path(project).map_err(|()| anyhow::anyhow!("Can't name {}", project.display()))?;
+        let name = project.file_name().and_then(|name| name.to_str()).unwrap_or("workspace");
+        let mut session = Self {
+            wire: Wire::start(&program, &server.args, project, &path, generation)?,
+            language: server.language.clone(),
+            settings: server.settings.clone(),
+            project: project.to_owned(),
+            files: Files::new(),
+            reading: false,
+            folder: json!({ "uri": uri.as_str(), "name": name }),
+            encoding: Encoding::Utf16,
+            open_close: false,
+            change: Change::None,
+            open: None,
+            version: 0,
+            initialized: false,
+        };
+        let init = session.request(
+            "initialize",
+            json!({
+                "processId": std::process::id(),
+                "clientInfo": {"name": "Diff Viewer"},
+                "rootUri": uri.as_str(),
+                "workspaceFolders": [&session.folder],
+                "initializationOptions": &session.settings,
+                "capabilities": {
+                    "general": {"positionEncodings": ["utf-8", "utf-16", "utf-32"]},
+                    "workspace": {"configuration": true, "workspaceFolders": true, "didChangeWatchedFiles": {}},
+                    "experimental": {"serverStatusNotification": true},
+                    "textDocument": {"definition": {"linkSupport": true}},
+                    "window": {"workDoneProgress": true}
+                }
+            }),
+            Instant::now() + STARTUP_TIMEOUT,
+        )?;
+        let caps = init["capabilities"]
+            .as_object()
+            .context("Language server initialize result has no capabilities object")?;
+        if let Some(encoding) = caps.get("positionEncoding") {
+            session.encoding = match encoding.as_str() {
+                Some("utf-8") => Encoding::Utf8,
+                Some("utf-16") => Encoding::Utf16,
+                Some("utf-32") => Encoding::Utf32,
+                _ => bail!("The language server selected an unsupported position encoding"),
+            };
+        }
+        let sync = caps.get("textDocumentSync").unwrap_or(&Value::Null);
+        let mode = sync.as_u64().or_else(|| sync["change"].as_u64()).unwrap_or(0);
+        session.change = match mode {
+            1 => Change::Full,
+            2 => Change::Incremental,
+            _ => Change::None,
+        };
+        session.open_close = sync["openClose"].as_bool().unwrap_or(sync.is_number() && mode != 0);
+        session.wire.notify("initialized", json!({}))?;
+        session.initialized = true;
+        // Until then it answers from what it has read so far.
+        session.reading = init["serverInfo"]["name"] == "rust-analyzer";
+        Ok(session)
+    }
+
+    /// Servers leave watching the files to the editor.
+    fn tell_changes(&mut self, root: &Path, now: &Files) -> Result<()> {
+        const CREATED: u8 = 1;
+        const CHANGED: u8 = 2;
+        const DELETED: u8 = 3;
+        let mut changes = Vec::new();
+        let mut add = |path: &String, kind: u8| {
+            if let Ok(uri) = url::Url::from_file_path(root.join(path)) {
+                changes.push(json!({"uri": uri.as_str(), "type": kind}));
+            }
+        };
+        for (path, stamp) in now {
+            match self.files.get(path) {
+                None => add(path, CREATED),
+                Some(known) if known != stamp => add(path, CHANGED),
+                Some(_) => {}
+            }
+        }
+        self.files.keys().filter(|p| !now.contains_key(*p)).for_each(|p| add(p, DELETED));
+        if !changes.is_empty() {
+            self.wire.notify("workspace/didChangeWatchedFiles", json!({"changes": changes}))?;
+        }
+        Ok(())
+    }
+
+    /// Waits for a server that says when it has read the project.
+    fn wait_until_read(&mut self) -> Result<()> {
+        let deadline = Instant::now() + READING_TIMEOUT;
+        while self.reading {
+            let message = self.wire.receive(deadline)?;
+            self.handle(&message)?;
+        }
+        Ok(())
+    }
+
+    fn navigate(&mut self, req: &Request, action: Action, source: &Document, deadline: Instant) -> Result<Value> {
+        let position = source.position(req.line, req.column, self.encoding)?;
+        self.sync(source)?;
+        let mut params = json!({"textDocument": {"uri": source.uri}, "position": position});
+        let method = match action {
+            Action::Definition => "textDocument/definition",
+            Action::References => {
+                params["context"] = json!({"includeDeclaration": false});
+                "textDocument/references"
+            }
+        };
+        self.request(method, params, deadline)
+    }
+
+    fn sync(&mut self, source: &Document) -> Result<()> {
+        if self.open.as_ref().is_some_and(|open| open.uri == source.uri && open.text == source.text) {
+            return Ok(());
+        }
+
+        self.version = self.version.checked_add(1).context("Too many language server document updates")?;
+        let previous = self.open.take();
+        let same_file = previous.as_ref().filter(|open| open.uri == source.uri);
+        if let (Some(open), Change::Full | Change::Incremental) = (same_file, self.change) {
+            let mut change = json!({"text": &source.text});
+            if self.change == Change::Incremental {
+                change["range"] = json!({"start": Position::default(), "end": open.end(self.encoding)?});
+            }
+            self.wire.notify("textDocument/didChange", json!({
+                "textDocument": {"uri": source.uri, "version": self.version},
+                "contentChanges": [change]
+            }))?;
+        } else if self.open_close {
+            if let Some(open) = previous {
+                self.wire.notify("textDocument/didClose", json!({"textDocument": {"uri": open.uri}}))?;
+            }
+            // languageId is supplied by the approved server configuration.
+            self.wire.notify("textDocument/didOpen", json!({
+                "textDocument": {
+                    "uri": source.uri,
+                    "languageId": self.language,
+                    "version": self.version,
+                    "text": &source.text
+                }
+            }))?;
+        }
+        self.open = Some(source.clone());
+        Ok(())
+    }
+
+    fn request(&mut self, method: &str, params: Value, deadline: Instant) -> Result<Value> {
+        loop {
+            let id = self.wire.request(method, params.clone())?;
+            let reply = loop {
+                let message = self.wire.receive(deadline)?;
+                if message["method"].is_string() {
+                    self.handle(&message)?;
+                } else if message["id"].as_u64() == Some(id) {
+                    break message;
+                }
+            };
+            let Some(error) = reply.get("error") else {
+                return reply.get("result").cloned().context("The language server's answer has no result");
+            };
+            if matches!(error["code"].as_i64(), Some(CONTENT_MODIFIED | SERVER_CANCELLED)) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            let why = error["message"].as_str().unwrap_or("unknown error");
+            let why: String = why.chars().take(240).map(|c| if c.is_control() { ' ' } else { c }).collect();
+            bail!("The language server can't answer: {why}");
+        }
+    }
+
+    /// Answers what the server asks, and takes in what it tells.
+    fn handle(&mut self, message: &Value) -> Result<()> {
+        let (method, id, params) = (message["method"].as_str().unwrap_or_default(), &message["id"], &message["params"]);
+        if id.is_null() {
+            if method == "experimental/serverStatus" && params["quiescent"] == true {
+                self.reading = false;
+            }
+            return Ok(());
+        }
+        let result = match method {
+            "workspace/configuration" => {
+                let items = params["items"].as_array().map_or(0, Vec::len);
+                json!(vec![&self.settings; items])
+            }
+            "workspace/workspaceFolders" => json!([&self.folder]),
+            "window/workDoneProgress/create" | "window/showMessageRequest" | "client/registerCapability" | "client/unregisterCapability"
+            | "workspace/diagnostic/refresh" | "workspace/semanticTokens/refresh" | "workspace/inlayHint/refresh" | "workspace/codeLens/refresh" => Value::Null,
+            // Nothing is ever written.
+            "workspace/applyEdit" => json!({"applied": false}),
+            _ => return self.wire.send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Not supported"}})),
+        };
+        self.wire.send(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    }
+}
+
+/// What servers are busy with, to show while waiting.
+static PROGRESS: Mutex<Option<String>> = Mutex::new(None);
+
+/// What a language server is busy with: "Indexing 43%".
+pub fn progress() -> Option<String> {
+    PROGRESS.lock().unwrap().clone()
+}
+
+/// Takes in a `$/progress` notification.
+fn note_progress(params: &Value, titles: &mut BTreeMap<String, String>) {
+    let (token, value) = (params["token"].to_string(), &params["value"]);
+    match value["kind"].as_str() {
+        Some("begin") => {
+            titles.insert(token.clone(), value["title"].as_str().unwrap_or_default().to_owned());
+        }
+        Some("end") => {
+            titles.remove(&token);
+        }
+        _ => {}
+    }
+    let said = titles.get(&token).map(|title| match value["percentage"].as_u64() {
+        Some(percent) if percent > 0 => format!("{title} {percent}%"),
+        _ => title.clone(),
+    });
+    *PROGRESS.lock().unwrap() = said.or_else(|| titles.values().next().cloned()).filter(|s| !s.is_empty());
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        *PROGRESS.lock().unwrap() = None;
+        if !self.initialized {
+            return;
+        }
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        if self.request("shutdown", Value::Null, deadline).is_ok()
+            && self.wire.notify("exit", Value::Null).is_ok()
+        {
+            self.wire.wait_for_close(deadline);
+        }
+    }
+}

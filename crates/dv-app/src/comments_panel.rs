@@ -11,11 +11,12 @@ use crate::review::{Review, app_icon, kbd};
 use crate::side_panel::{clear_button, search_field};
 use crate::theme::*;
 use crate::vlist::Layout;
+use dv_core::comments::Message;
 use dv_core::follow::Place;
 use dv_core::search::{SearchOptions, matcher};
 use dv_core::when::short;
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, StyledText, TextRun, Window, div, font, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -32,6 +33,8 @@ const PAD_Y: f32 = 7.;
 const PART_GAP: f32 = 3.;
 const CARD_GAP: f32 = 6.;
 const PAD_X: f32 = 10.;
+/// Beside the rows of a card, in their fill.
+const ROW_PAD: f32 = 5.;
 /// Beside the cards, within the list's own margins: as wide as the search field, and clear of
 /// the scrollbar.
 const INSET: f32 = 4.;
@@ -57,19 +60,38 @@ struct Card<'a> {
     number: Text,
     text: Text,
     rows: usize,
-    /// Who wrote the message shown under it, and that.
-    reply: Option<(Option<&'a str>, Text)>,
+    /// The answers listed under it: all of them, or the last one (the one found, in a search).
+    replies: Vec<(&'a Message, Text)>,
+    whole: bool,
+    /// The button that lists all of them is on the first answer's row, not on the comment's: it
+    /// stays where it is when it is pressed.
+    more_below: bool,
+    /// The message a click on the card goes to.
+    to: u32,
 }
 
-enum Row<'a> {
+/// A row of the list: over a section, or a comment (`at` in what is shown) and the message a click
+/// on it goes to.
+enum Row {
     Section { open: bool, n: usize, unfolded: bool },
-    Card(Box<Card<'a>>),
+    Card { at: usize, whole: bool, to: u32 },
+}
+
+/// What the list's rows depend on: the comments and how they are listed, the search, the room for
+/// their text, and the sizes.
+type ListedFor = (u64, String, u32, Metrics);
+
+/// The comments listed and where; laid out again only when what that depends on changes, and of
+/// them only the cards in view are made.
+pub struct Listed {
+    of: ListedFor,
+    rows: Vec<Row>,
+    layout: Layout,
 }
 
 impl Card<'_> {
     fn height(&self) -> f32 {
-        let reply = if self.reply.is_some() { ux(H_REPLY) + PART_GAP } else { 0. };
-        2. + 2. * PAD_Y + ux(H_HEAD) + PART_GAP + self.rows as f32 * ux(H_TEXT) + reply
+        2. + 2. * PAD_Y + ux(H_HEAD) + PART_GAP + self.rows as f32 * ux(H_TEXT) + self.replies.len() as f32 * (ux(H_REPLY) + PART_GAP)
     }
 }
 
@@ -131,26 +153,26 @@ fn preview(message: &str, color: Hsla, hits: Hits, room: usize) -> Text {
     (format!("{cut}{}", &text[from..to]).into(), shown)
 }
 
-/// A comment as it is listed; none if it has none of the `hits` asked for.
-fn card<'a>(s: &'a Shown, hits: Option<Hits>, width: f32, window: &Window) -> Option<Card<'a>> {
+/// A comment as it is listed, with all its answers if `whole`; none if it has none of the `hits`
+/// asked for.
+fn card<'a>(s: &'a Shown, whole: bool, hits: Option<Hits>, width: f32, window: &Window) -> Option<Card<'a>> {
     let t = &s.thread;
     let open = t.is_open();
     let hits_in: Hits = hits.unwrap_or(&|_| Vec::new());
     let (start, end) = lines_of(s);
-    let name = s.at.path.rsplit('/').next().unwrap_or_default();
-    let place = if start == end { format!("{name}:{start}") } else { format!("{name}:{start}–{end}") };
+    let path = &s.at.path;
+    let name = path.rfind('/').map_or(0, |i| i + 1);
+    let place = if start == end { format!("{path}:{start}") } else { format!("{path}:{start}–{end}") };
     let number = format!("#{}", t.id);
     let (place_hits, number_hits) = (hits_in(&place), hits_in(&number));
-    // The answer looked for, or the last one.
-    let found = hits.and_then(|hits| t.messages.iter().skip(1).rev().find(|m| !hits(&message_text(&m.text).0.replace('\n', " ")).is_empty()));
-    if let Some(hits) = hits
-        && found.is_none()
-        && place_hits.is_empty()
-        && number_hits.is_empty()
-        && hits(&message_text(&t.messages[0].text).0.replace('\n', " ")).is_empty()
-    {
+    // The message looked for: the latest one.
+    let found = hits.and_then(|hits| t.messages.iter().rev().find(|m| !hits(&message_text(&m.text).0.replace('\n', " ")).is_empty()));
+    if hits.is_some() && found.is_none() && place_hits.is_empty() && number_hits.is_empty() {
         return None;
     }
+    let last = &t.messages[t.messages.len() - 1];
+    let answers = &t.messages[1..];
+    let one = found.filter(|m| m.id != t.messages[0].id).or(answers.last().filter(|_| open));
     let run = |len: usize, weight: FontWeight, color: Tone| TextRun {
         len,
         font: gpui::Font { weight, ..font(UI_FONT) },
@@ -160,18 +182,23 @@ fn card<'a>(s: &'a Shown, hits: Option<Hits>, width: f32, window: &Window) -> Op
         strikethrough: None,
     };
     let (weight, fg, accent, text) = if open { (FontWeight::SEMIBOLD, FG, NOTE_COUNT, FG_MUTED) } else { (FontWeight::MEDIUM, FG_FAINT, FG_DIM, FG_DIM) };
-    let runs = [run(name.len(), weight, fg), run(place.len() - name.len(), weight, accent)];
+    let runs = [run(path.len(), weight, fg), run(place.len() - path.len(), weight, accent)];
     let part = |r: Range<usize>| (SharedString::from(place[r.clone()].to_owned()), clip(&runs, r, &place_hits));
     let text = preview(&t.messages[0].text, c(text), hits_in, if open { ROOM } else { ROOM_ROW });
-    let last = t.messages.last().filter(|_| open && t.messages.len() > 1);
     Some(Card {
         s,
-        name: part(0..name.len()),
-        lines: part(name.len()..place.len()),
+        name: part(name..path.len()),
+        lines: part(path.len()..place.len()),
         number: (number.clone().into(), clip(&[run(number.len(), FontWeight::NORMAL, FG_DIM)], 0..number.len(), &number_hits)),
         rows: if open { text_rows(text.0.clone(), &text.1, width, tx(12.5), window).clamp(1, MAX_ROWS) } else { 1 },
         text,
-        reply: found.or(last).map(|m| (m.agent.as_deref(), preview(&m.text, c(FG_DIM), hits_in, ROOM_ROW))),
+        replies: if whole { answers } else { one.map_or(&[][..], std::slice::from_ref) }
+            .iter()
+            .map(|m| (m, preview(&m.text, c(FG_DIM), hits_in, ROOM_ROW)))
+            .collect(),
+        whole,
+        more_below: one.is_some(),
+        to: found.unwrap_or(last).id,
     })
 }
 
@@ -179,34 +206,66 @@ fn styled((text, runs): &Text) -> StyledText {
     StyledText::new(text.clone()).with_runs(runs.clone())
 }
 
+/// What is searched for, as found in a text.
+fn finder(query: &str) -> impl Fn(&str) -> Vec<Range<usize>> {
+    let re = matcher(query.trim(), SearchOptions::default()).ok().flatten();
+    move |text: &str| re.as_ref().map_or(Vec::new(), |re| re.find_iter(text).map(|m| m.range()).collect())
+}
+
+/// The room for a listed comment's text: the panel's border and the list's margins, then the card's.
+fn text_width(cx: &gpui::App) -> f32 {
+    crate::ui::panels(cx).side_w - glass::GAP - 2. - 2. * (6. + INSET) - 2. - 2. * PAD_X
+}
+
 impl Review {
-    /// The comments listed, under their sections: those searched for, or all of the unfolded ones.
-    fn comment_rows(&self, window: &Window, cx: &Context<Self>) -> Vec<Row<'_>> {
-        let re = matcher(self.comments.query.trim(), SearchOptions::default()).ok().flatten();
-        let find = |text: &str| re.as_ref().map_or(Vec::new(), |re| re.find_iter(text).map(|m| m.range()).collect());
-        let hits: Option<Hits> = re.as_ref().map(|_| &find as Hits);
-        // The panel's border and the list's margins, then the card's.
-        let width = crate::ui::panels(cx).side_w - glass::GAP - 2. - 2. * (6. + INSET) - 2. - 2. * PAD_X;
-        let (open, mut resolved): (Vec<&Shown>, Vec<&Shown>) = self.comments.shown.iter().partition(|s| s.thread.is_open());
-        resolved.sort_by_key(|s| std::cmp::Reverse((s.thread.resolved.as_ref().map(|r| r.time), s.thread.id)));
-        let mut rows = Vec::new();
+    /// Lists the comments, under their sections: those searched for, or all of the unfolded ones.
+    fn list_comments(&mut self, window: &Window, cx: &Context<Self>) {
+        let width = text_width(cx);
+        let of = (self.comments.list_serial(), self.comments.query.clone(), width.to_bits(), metrics());
+        if self.comments.listed.as_ref().is_some_and(|l| l.of == of) {
+            return;
+        }
+        let find = finder(&self.comments.query);
+        let searching = !self.comments.query.trim().is_empty();
+        let hits: Option<Hits> = searching.then_some(&find as Hits);
+        let shown = &self.comments.shown;
+        let (open, mut resolved): (Vec<usize>, Vec<usize>) = (0..shown.len()).partition(|&i| shown[i].thread.is_open());
+        resolved.sort_by_key(|&i| std::cmp::Reverse((shown[i].thread.resolved.as_ref().map(|r| r.time), shown[i].thread.id)));
+        let (mut rows, mut heights) = (Vec::new(), Vec::new());
         for (open, section) in [(true, open), (false, resolved)] {
             // What is searched for shows, folded or not.
             let unfolded = hits.is_some() || !self.comments.is_section_folded(open);
             let n = section.len();
-            let cards: Vec<Card> = if unfolded { section.into_iter().filter_map(|s| card(s, hits, width, window)).collect() } else { Vec::new() };
+            let cards: Vec<(Row, f32)> = if unfolded {
+                section.into_iter().filter_map(|at| {
+                    let whole = self.comments.is_listed_whole(shown[at].thread.id);
+                    let card = card(&shown[at], whole, hits, width, window)?;
+                    Some((Row::Card { at, whole, to: card.to }, card.height() + CARD_GAP))
+                }).collect()
+            } else {
+                Vec::new()
+            };
             let n = if unfolded { cards.len() } else { n };
             if n > 0 {
                 rows.push(Row::Section { open, n, unfolded });
-                rows.extend(cards.into_iter().map(|card| Row::Card(Box::new(card))));
+                heights.push(ux(H_SECTION));
+                for (row, h) in cards {
+                    rows.push(row);
+                    heights.push(h);
+                }
             }
         }
-        rows
+        self.comments.listed = Some(Listed { of, rows, layout: Layout::new(heights) });
+        #[cfg(feature = "dev-tools")]
+        {
+            self.comments.lists_made += 1;
+        }
     }
 
     pub fn render_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let show_current = std::mem::take(&mut self.comments.show_current);
-        let rows = self.comment_rows(window, cx);
+        self.list_comments(window, cx);
+        let Some(Listed { rows, layout, .. }) = self.comments.listed.as_ref() else { return div().into_any_element() };
         let list: AnyElement = if rows.is_empty() {
             // Nothing is said before they are read.
             let none = match (self.comments.placed, self.comments.shown.is_empty()) {
@@ -216,21 +275,25 @@ impl Review {
             };
             div().flex_1().min_h_0().px(px(16.)).py(px(10.)).text_size(tx(12.5)).text_color(c(FG_FAINT)).child(none).into_any_element()
         } else {
-            let layout = Layout::new(rows.iter().map(|r| match r {
-                Row::Section { .. } => ux(H_SECTION),
-                Row::Card(card) => card.height() + CARD_GAP,
-            }));
-            let current = rows.iter().position(|r| matches!(r, Row::Card(card) if self.comments.current == Some(card.s.thread.id)));
+            let shown = &self.comments.shown;
+            let current = rows.iter().position(|r| matches!(*r, Row::Card { at, .. } if self.comments.current == Some(shown[at].thread.id)));
             if let Some(ix) = current.filter(|_| show_current) {
                 let (top, bottom) = (layout.top(ix) - CARD_GAP, layout.top(ix) + layout.height(ix));
                 let (y, view) = (f32::from(-self.side_scroll.offset().y), f32::from(self.side_scroll.bounds().size.height));
                 self.side_scroll.set_offset(gpui::point(px(0.), px(-y.max(bottom - view).min(top).max(0.))));
             }
-            let row = |ix: usize| match &rows[ix] {
-                &Row::Section { open, n, unfolded } => self.comment_section(open, n, unfolded, cx),
-                Row::Card(card) => self.comment_row(card, cx),
+            // The cards in view, as they were measured.
+            let find = finder(&self.comments.query);
+            let hits: Option<Hits> = (!self.comments.query.trim().is_empty()).then_some(&find as Hits);
+            let (width, window) = (text_width(cx), &*window);
+            let row = |ix: usize| match rows[ix] {
+                Row::Section { open, n, unfolded } => self.comment_section(open, n, unfolded, cx),
+                Row::Card { at, whole, .. } => match card(&shown[at], whole, hits, width, window) {
+                    Some(card) => self.comment_row(&card, cx),
+                    None => div().into_any_element(),
+                },
             };
-            self.side_list(&layout, row, cx).into_any_element()
+            self.side_list(layout, row, cx).into_any_element()
         };
         let footer = div()
             .flex()
@@ -303,7 +366,6 @@ impl Review {
         };
         let crowded = narrow && tag.is_some();
         let time = t.resolved.as_ref().map_or_else(|| t.messages[t.messages.len() - 1].time, |r| r.time);
-        let replies = t.messages.len() - 1;
         let head = div()
             .flex()
             .items_center()
@@ -327,23 +389,32 @@ impl Review {
                 d.children(t.resolved.as_ref().map(|r| avatar(r.agent.as_deref(), ux(15.), cx)))
                     .child(div().flex_none().text_size(tx(11.)).debug_selector(move || format!("comment-row-time-{id}")).child(short(time)))
             });
-        let text = div().mt(px(PART_GAP)).h(px(card.rows as f32 * ux(H_TEXT))).line_height(px(ux(H_TEXT))).text_size(tx(12.5)).text_ellipsis();
+        let mut toggle = (t.messages.len() > 1).then(|| self.messages_toggle(id, t.messages.len() - 1, card.whole, cx));
+        let text = div().min_w_0().flex_1().line_height(px(ux(H_TEXT))).text_size(tx(12.5)).text_ellipsis().child(styled(&card.text));
         let text = if card.rows > 1 { text.line_clamp(card.rows) } else { text.overflow_hidden().whitespace_nowrap() };
-        let reply = card.reply.as_ref().map(|(agent, said)| {
-            div()
-                .debug_selector(move || format!("comment-row-reply-{id}"))
-                .mt(px(PART_GAP))
-                .h(px(ux(H_REPLY)))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(tx(11.5))
-                .text_color(c(FG_DIM))
-                .whitespace_nowrap()
-                .child(avatar(*agent, ux(16.), cx))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(styled(said)))
-                .when(replies > 1, |d| d.child(div().flex_none().text_size(tx(11.)).child(replies.to_string())))
-        });
+        let text = self
+            .listed_message(card, &t.messages[0], cx)
+            .h(px(card.rows as f32 * ux(H_TEXT)))
+            .child(text)
+            .children(toggle.take_if(|_| !card.more_below));
+        let replies: Vec<AnyElement> = card
+            .replies
+            .iter()
+            .map(|(m, said)| {
+                self.listed_message(card, m, cx)
+                    .h(px(ux(H_REPLY)))
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(tx(11.5))
+                    .text_color(c(FG_DIM))
+                    .whitespace_nowrap()
+                    .child(avatar(m.agent.as_deref(), ux(16.), cx))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(styled(said)))
+                    .children(toggle.take())
+                    .into_any_element()
+            })
+            .collect();
+        let to = card.to;
         let (fill, edge, hover) = match (current, t.is_open()) {
             (true, _) => (SELECTION, ACTIVE_BORDER, SELECTION),
             (_, true) => (LISTED_BG, GLASS_BUTTON_EDGE, LISTED_HOVER),
@@ -367,11 +438,66 @@ impl Review {
                     .hover(|s| s.bg(ca(hover)))
                     .cursor_pointer()
                     .child(head)
-                    .child(text.child(styled(&card.text)))
-                    .children(reply)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go_to_comment(id, cx))),
+                    .child(text)
+                    .children(replies)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.jump_to_message(id, to, cx))),
             )
             .into_any_element()
+    }
+
+    /// A row with a message of a listed comment. Once all of them are listed, a click on one
+    /// goes to it.
+    fn listed_message(&self, card: &Card, m: &Message, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let (id, message) = (card.s.thread.id, m.id);
+        let current = self.comments.current == Some(id) && self.comments.current_message == Some(message);
+        div()
+            .id(eid("comment-row-message", id as usize * 1000 + message as usize))
+            .debug_selector(move || format!("comment-row-message-{id}-{message}"))
+            // Its fill reaches out of the text's column.
+            .mx(px(-ROW_PAD))
+            .px(px(ROW_PAD))
+            .mt(px(PART_GAP))
+            .flex()
+            .rounded(px(6.))
+            .when(card.whole, |d| {
+                d.when(current, |d| d.bg(ca(HOVER_STRONG)))
+                    .hover(|s| s.bg(ca(HOVER_STRONG)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.jump_to_message(id, message, cx)))
+            })
+    }
+
+    /// The button that lists all the messages of a comment, with how many answers it has.
+    fn messages_toggle(&self, id: u32, answers: usize, whole: bool, cx: &Context<Self>) -> AnyElement {
+        div()
+            .id(eid("comment-row-more", id as usize))
+            .debug_selector(move || format!("comment-row-more-{id}"))
+            .flex_none()
+            .h(px(ux(H_REPLY)))
+            .mr(px(-ROW_PAD))
+            .ml(px(6.))
+            .px(px(ROW_PAD))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .rounded(px(6.))
+            .text_size(tx(11.))
+            .text_color(c(FG_DIM))
+            .hover(|s| s.bg(ca(HOVER_STRONG)).text_color(c(FG)))
+            .when(answers > 1, |d| d.child(answers.to_string()))
+            .child(Icon::new(if whole { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(ux(13.))))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.comments.toggle_listed_whole(id);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// Goes to a message from the list.
+    fn jump_to_message(&mut self, id: u32, message: u32, cx: &mut Context<Self>) {
+        cx.emit(crate::review::ReviewEvent::Jump(self.look()));
+        self.go_to_message(id, message, cx);
     }
 
     // ---- search ----------------------------------------------------------------------
@@ -403,20 +529,23 @@ impl Review {
 
     /// Goes to the next comment listed, or the one before; from the last to the first.
     fn step_comment(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.comment_rows(window, cx);
-        let ids: Vec<u32> = rows.iter().filter_map(|r| if let Row::Card(card) = r { Some(card.s.thread.id) } else { None }).collect();
-        let n = ids.len();
+        self.list_comments(window, cx);
+        let Some(listed) = &self.comments.listed else { return };
+        let shown = &self.comments.shown;
+        let found: Vec<(u32, u32)> = listed.rows.iter().filter_map(|r| if let Row::Card { at, to, .. } = *r { Some((shown[at].thread.id, to)) } else { None }).collect();
+        let n = found.len();
         if n == 0 {
             return;
         }
-        let next = match (ids.iter().position(|&id| self.comments.current == Some(id)), forward) {
+        let next = match (found.iter().position(|&(id, _)| self.comments.current == Some(id)), forward) {
             (Some(i), true) => (i + 1) % n,
             (Some(i), false) => (i + n - 1) % n,
             (None, true) => 0,
             (None, false) => n - 1,
         };
         self.comments.show_current = true;
-        self.go_to_comment(ids[next], cx);
+        let (id, message) = found[next];
+        self.jump_to_message(id, message, cx);
     }
 
     /// Whether the comments' search field is there.

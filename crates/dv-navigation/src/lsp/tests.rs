@@ -1,0 +1,336 @@
+use super::{Lsp, executable};
+use crate::servers::Known;
+use crate::testing::{Sandbox, ask, git, places, write};
+use crate::{Action, Provider, Results, Server};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+struct Fake {
+    sandbox: Sandbox,
+    root: PathBuf,
+    lsp: Lsp,
+}
+
+impl Fake {
+    fn new(name: &str, encoding: &str, files: &[(&str, &str)]) -> Fake {
+        let sandbox = Sandbox::new();
+        let root = sandbox.init("repo");
+        for (path, text) in files {
+            write(&root, path, text.as_bytes());
+        }
+        let script = sandbox.join("fake_server.py");
+        std::fs::write(&script, include_str!("fake_server.py")).unwrap();
+        let arg = |p: PathBuf| p.display().to_string();
+        let server = Server {
+            language: "python".into(),
+            extensions: vec!["py".into()],
+            command: executable("python3").expect("python3").display().to_string(),
+            args: vec![arg(script), arg(sandbox.join("table")), arg(sandbox.join("log")), name.into(), encoding.into()],
+            settings: json!({"quiet": true}),
+            project_files: vec!["pyproject.toml".into()],
+        };
+        Fake { lsp: Lsp::new(server, None), sandbox, root }
+    }
+
+    fn uri(&self, path: &str) -> String {
+        url::Url::from_file_path(self.root.join(path)).unwrap().into()
+    }
+
+    fn answers(&self, table: Value) {
+        std::fs::write(self.sandbox.join("table"), table.to_string()).unwrap();
+    }
+
+    fn ask(&mut self, path: &str, line: &str, action: Action) -> anyhow::Result<Results> {
+        let text = std::fs::read_to_string(self.root.join(path)).unwrap();
+        self.lsp.query(&ask(&self.root, None, path, &text, line, action))
+    }
+
+    /// What the server was sent, by method (its questions' answers under "").
+    fn told(&self, method: &str) -> Vec<Value> {
+        let log = std::fs::read_to_string(self.sandbox.join("log")).unwrap();
+        let all = log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+        all.filter(|m| m["method"].as_str().unwrap_or_default() == method).collect()
+    }
+}
+
+fn range(line: u32, start: u32, end: u32) -> Value {
+    json!({"start": {"line": line, "character": start}, "end": {"line": line, "character": end}})
+}
+
+const FILES: &[(&str, &str)] = &[
+    ("app/pyproject.toml", "[project]\n"),
+    ("app/src/é b.py", "x = '🦀'; größe = 1\r\n"),
+    ("app/main.py", "from b import größe\n'🦀é', größe\n"),
+];
+
+#[test]
+fn places_are_translated_both_ways() {
+    for (encoding, at, name) in [("utf-16", 7, (10, 15)), ("utf-8", 10, (12, 19)), ("utf-32", 6, (9, 14))] {
+        let mut f = Fake::new("fake", encoding, FILES);
+        let there = f.uri("app/src/é b.py");
+        f.answers(json!({
+            "textDocument/definition": [{"targetUri": there, "targetRange": range(0, 0, 4), "targetSelectionRange": range(0, name.0, name.1)}],
+            "textDocument/references": [
+                {"uri": there, "range": range(0, name.0, name.1)},
+                {"uri": f.uri("app/main.py"), "range": range(0, 14, if encoding == "utf-8" { 21 } else { 19 })},
+                {"uri": f.uri("app/main.py"), "range": range(0, 14, if encoding == "utf-8" { 21 } else { 19 })},
+                {"uri": "file:///usr/lib/python3/site-packages/numpy/core.py", "range": range(0, 0, 1)},
+                {"uri": "what is this", "range": range(0, 0, 1)},
+                {"nothing": true},
+            ],
+        }));
+        let r = f.ask("app/main.py", "'🦀é', ‸größe", Action::References).unwrap();
+        assert_eq!(places(&r.definitions), ["app/src/é b.py:1 größe"], "{encoding}");
+        // The definition isn't a reference, and each place is there once.
+        assert_eq!(places(&r.references), ["app/main.py:1 größe"], "{encoding}");
+        assert_eq!((r.note, r.more), (None, false));
+
+        assert_eq!(f.told("textDocument/definition")[0]["params"]["position"], json!({"line": 1, "character": at}), "{encoding}");
+        let opened = &f.told("textDocument/didOpen")[0]["params"]["textDocument"];
+        assert_eq!((&opened["languageId"], &opened["text"]), (&json!("python"), &json!(FILES[2].1)));
+        // Started for the project the file is in, not for the repository.
+        assert_eq!(f.told("initialize")[0]["params"]["rootUri"].as_str().unwrap().trim_end_matches('/'), f.uri("app"));
+    }
+}
+
+#[test]
+fn the_server_is_told_what_changed_on_disk() {
+    let mut f = Fake::new("fake", "utf-8", &[("a.py", "a\n"), ("b.py", "b\n"), ("c.py", "c\n"), ("notes.txt", "n\n")]);
+    f.answers(json!({"textDocument/definition": null}));
+    assert_eq!(f.ask("a.py", "‸a", Action::Definition).unwrap().note.as_deref(), Some("No definition found"));
+    assert!(f.told("workspace/didChangeWatchedFiles").is_empty());
+    write(&f.root, "a.py", b"a\na2\n");
+    write(&f.root, "b.py", b"b2\n");
+    write(&f.root, "d.py", b"d\n");
+    write(&f.root, "notes.txt", b"n2\n");
+    std::fs::remove_file(f.root.join("c.py")).unwrap();
+    f.ask("a.py", "‸a2", Action::Definition).unwrap();
+    let mut changes = f.told("workspace/didChangeWatchedFiles")[0]["params"]["changes"].as_array().unwrap().clone();
+    changes.sort_by_key(|c| c["uri"].to_string());
+    let expected: Vec<Value> = [("a.py", 2), ("b.py", 2), ("c.py", 3), ("d.py", 1)].map(|(p, t)| json!({"uri": f.uri(p), "type": t})).into();
+    assert_eq!(changes, expected);
+    let change = &f.told("textDocument/didChange")[0]["params"];
+    assert_eq!(change["contentChanges"], json!([{"text": "a\na2\n", "range": {"start": {"line": 0, "character": 0}, "end": {"line": 1, "character": 0}}}]));
+    assert_eq!(f.told("initialize").len(), 1, "the same server");
+}
+
+#[test]
+fn questions_are_answered_and_nothing_is_written() {
+    let mut f = Fake::new("fake", "utf-8", &[("a.py", "a\n")]);
+    f.answers(json!({"textDocument/definition": null}));
+    f.ask("a.py", "‸a", Action::Definition).unwrap();
+    // Once this one is answered, the answers before it have been read.
+    f.ask("a.py", "‸a", Action::Definition).unwrap();
+    let answers = f.told("");
+    let of = |id: &str| answers.iter().find(|m| m["id"] == id).unwrap()["result"].clone();
+    assert_eq!(of("settings"), json!([{"quiet": true}, {"quiet": true}]));
+    assert_eq!(of("edit"), json!({"applied": false}));
+    assert_eq!(f.told("initialize")[0]["params"]["initializationOptions"], json!({"quiet": true}));
+    assert_eq!(git(&f.root, &["status", "--short"]), "?? a.py");
+}
+
+#[test]
+fn a_project_is_read_before_it_is_asked_about() {
+    let mut f = Fake::new("rust-analyzer", "utf-8", &[("a.py", "a\n")]);
+    f.answers(json!({"textDocument/definition": {"uri": f.uri("a.py"), "range": range(0, 0, 1)}, "modified": 2}));
+    // Asked again when the server noticed a change meanwhile.
+    assert_eq!(places(&f.ask("a.py", "‸a", Action::Definition).unwrap().definitions), ["a.py:1 a"]);
+    assert_eq!(f.told("textDocument/definition").len(), 3);
+    let log = std::fs::read_to_string(f.sandbox.join("log")).unwrap();
+    assert!(log.find("quiescent").unwrap() < log.find("textDocument/didOpen").unwrap());
+}
+
+#[test]
+fn one_that_stops_is_started_again() {
+    let mut f = Fake::new("fake", "utf-8", &[("a.py", "a\n")]);
+    f.answers(json!({"textDocument/definition": null, "crash": true}));
+    assert_eq!(f.ask("a.py", "‸a", Action::Definition).unwrap_err().to_string(), "The language server stopped");
+    f.answers(json!({"textDocument/definition": {"uri": f.uri("a.py"), "range": range(0, 0, 1)}}));
+    assert_eq!(places(&f.ask("a.py", "‸a", Action::Definition).unwrap().definitions), ["a.py:1 a"]);
+    assert_eq!(f.told("initialize").len(), 2);
+}
+
+#[test]
+fn a_program_of_the_repository_is_never_taken_for_the_server() {
+    assert_eq!(executable("./python3"), None);
+    assert_eq!(executable("bin/python3"), None);
+    assert_eq!(executable(".."), None);
+    assert!(executable("sh").is_some());
+    let f = Fake::new("fake", "utf-8", &[("a.py", "a\n")]);
+    let mut server = f.lsp.server.clone();
+    server.command = "no-such-server".into();
+    let text = ask(&f.root, None, "a.py", "a\n", "‸a", Action::Definition);
+    assert_eq!(Lsp::new(server, None).query(&text).unwrap_err().to_string(), "no-such-server isn't installed");
+}
+
+#[test]
+fn a_probe_runs_at_the_root() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+    let path = sandbox.join("ty");
+    std::fs::write(&path, "#!/bin/sh\n[ \"$PWD\" = / ] && echo 'ty 1.0.0'\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(Known::Ty.version(&path).as_deref(), Some("1.0.0"));
+}
+
+#[test]
+fn programs_are_found_where_tools_are_installed_not_in_projects() {
+    use std::os::unix::fs::symlink;
+    let found = ["dv-test-own", "dv-test-linked", "dv-test-managed", "dv-test-inherited"];
+    if std::env::var_os("DV_TEST_PATH").is_some() {
+        assert_eq!(executable("dv-test-project"), None);
+        for name in found {
+            assert!(executable(name).is_some(), "{name}");
+        }
+        return;
+    }
+    let sandbox = Sandbox::new();
+    // Dotfiles kept in Git, and a version manager that is a clone: like Homebrew's own directory.
+    let home = sandbox.init("user");
+    let (project, manager) = (sandbox.init("user/project").join("bin"), sandbox.init("user/.manager").join("bin"));
+    let (own, inherited) = (home.join(".local/bin"), home.join("bin"));
+    for dir in [&project, &manager, &own, &inherited] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    symlink("/bin/sh", project.join("dv-test-project")).unwrap();
+    symlink("/bin/sh", own.join(found[0])).unwrap();
+    symlink(project.join("dv-test-project"), own.join(found[1])).unwrap();
+    symlink("/bin/sh", manager.join(found[2])).unwrap();
+    symlink("/bin/sh", inherited.join(found[3])).unwrap();
+    let path = std::env::join_paths([&project, &manager, &inherited]).unwrap();
+    assert!(std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "lsp::tests::programs_are_found_where_tools_are_installed_not_in_projects"])
+        .env("DV_TEST_PATH", "1").env("HOME", home).env("PATH", path).status().unwrap().success());
+}
+
+#[test]
+fn a_lone_carriage_return_is_not_a_server_line() {
+    let mut f = Fake::new("fake", "utf-8", &[("a.py", "# hi\rother()\nwanted()\n")]);
+    f.answers(json!({"textDocument/definition": null}));
+    assert_eq!(f.ask("a.py", "‸wanted", Action::Definition).unwrap().note.as_deref(), Some("Unusual line ends"));
+    assert!(!f.sandbox.join("log").exists());
+    write(&f.root, "b.py", b"wanted()\n");
+    let there = json!({"uri": f.uri("a.py"), "range": range(2, 0, 6)});
+    f.answers(json!({"textDocument/definition": there, "textDocument/references": [there]}));
+    let found = f.ask("b.py", "‸wanted", Action::References).unwrap();
+    assert!(found.definitions.is_empty() && found.references.is_empty(), "{found:?}");
+    assert_eq!(found.note.as_deref(), Some("Unusual line ends"));
+}
+
+#[test]
+fn stop_ends_the_group_and_queued_lookups() {
+    use std::time::{Duration, Instant};
+    use std::thread;
+    let f = Fake::new("fake", "utf-8", &[("a.py", "a\n"), ("b.py", "b\n")]);
+    f.answers(json!({"textDocument/definition": null, "slow": true}));
+    let start = |file, text: &str, name| {
+        let backend = crate::Backend::Local(f.lsp.server.clone());
+        let req = ask(&f.root, None, file, text, name, Action::Definition);
+        thread::spawn(move || crate::query(backend, req))
+    };
+    let first = start("a.py", "a\n", "‸a");
+    let until = Instant::now() + Duration::from_secs(10);
+    let helper = loop {
+        if let Some(pid) = std::fs::read_to_string(f.sandbox.join("log.pid")).ok().and_then(|s| s.parse::<i32>().ok()) {
+            break pid;
+        }
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(5));
+    };
+    let generation = crate::Generation::current();
+    let backend = crate::Backend::Local(f.lsp.server.clone());
+    let req = ask(&f.root, None, "b.py", "b\n", "‸b", Action::Definition);
+    let second = crate::worker::enqueue(generation, backend.clone(), req.clone()).unwrap();
+    let at = Instant::now();
+    crate::stop();
+    let (a, b) = (first.join().unwrap(), second.recv_timeout(Duration::from_secs(1)).unwrap());
+    assert!(a.is_err() && b.is_err() && at.elapsed() < Duration::from_secs(1));
+    assert!(generation.query(backend, req).is_err(), "scheduled before stop, started after");
+    assert_eq!(f.told("textDocument/definition").len(), 1);
+    while unsafe { libc::kill(helper, 0) } == 0 {
+        assert!(at.elapsed() < Duration::from_secs(1), "server helper still running");
+        thread::sleep(Duration::from_millis(5));
+    }
+    f.answers(json!({"textDocument/definition": null}));
+    assert!(start("a.py", "a\n", "‸a").join().unwrap().is_ok());
+    crate::stop();
+}
+
+/// The real ones, where `DV_SERVERS` has them (as [`Known::install`] puts them):
+/// `DV_SERVERS=… cargo test -p dv-navigation real -- --ignored`.
+fn real(known: Known, files: &[(&str, &str)]) -> Option<(Sandbox, PathBuf, Lsp)> {
+    let dir = PathBuf::from(std::env::var_os("DV_SERVERS").expect("DV_SERVERS"));
+    let command = known.find(&dir)?;
+    let sandbox = Sandbox::new();
+    let root = sandbox.init("repo");
+    for (path, text) in files {
+        write(&root, path, text.as_bytes());
+    }
+    let lsp = Lsp::new(known.server(&command, &sandbox.join("cache")), None);
+    Some((sandbox, root, lsp))
+}
+
+fn look(lsp: &mut Lsp, root: &Path, path: &str, line: &str) -> Results {
+    let text = std::fs::read_to_string(root.join(path)).unwrap();
+    lsp.query(&ask(root, None, path, &text, line, Action::References)).unwrap()
+}
+
+#[test]
+#[ignore = "needs ty"]
+fn real_python() {
+    let (_s, root, mut lsp) = real(Known::Ty, &[
+        ("svc/pyproject.toml", "[project]\nname = 'svc'\nversion = '1'\n"),
+        ("svc/jobs.py", "class Job:\n    def run(self): ...\n\nclass Timer:\n    def run(self): ...\n"),
+        ("svc/main.py", "from jobs import Job, Timer\nimport os\n\njob = Job()\njob.run()\nTimer().run()\nos.getcwd()\n"),
+    ])
+    .unwrap();
+    let r = look(&mut lsp, &root, "svc/main.py", "job.‸run()");
+    assert_eq!((places(&r.definitions), places(&r.references)), (vec!["svc/jobs.py:2 run".into()], vec!["svc/main.py:5 run".to_owned()]));
+    let outside = look(&mut lsp, &root, "svc/main.py", "os.‸getcwd()");
+    assert!(outside.definitions.is_empty(), "{outside:?}");
+    assert!(outside.note.is_some_and(|n| n.starts_with("Defined in")));
+    // Another file, changed behind its back.
+    write(&root, "svc/jobs.py", b"\n\nclass Job:\n    def run(self): ...\n");
+    let r = look(&mut lsp, &root, "svc/main.py", "job.‸run()");
+    assert_eq!(places(&r.definitions), ["svc/jobs.py:4 run"]);
+    assert_eq!(git(&root, &["status", "--short", "-uall"]), "?? svc/jobs.py\n?? svc/main.py\n?? svc/pyproject.toml");
+}
+
+#[test]
+#[ignore = "needs rust-analyzer"]
+fn real_rust() {
+    let (_s, root, mut lsp) = real(Known::RustAnalyzer, &[
+        ("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+        ("tool/Cargo.lock", "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n"),
+        ("tool/src/jobs.rs", "pub struct Job;\nimpl Job { pub fn run(&self) {} }\npub struct Timer;\nimpl Timer { pub fn run(&self) {} }\n"),
+        ("tool/src/main.rs", "mod jobs;\nfn main() {\n    let job = jobs::Job;\n    job.run();\n    jobs::Timer.run();\n    String::new();\n}\n"),
+    ])
+    .unwrap();
+    let r = look(&mut lsp, &root, "tool/src/main.rs", "job.‸run()");
+    assert_eq!((places(&r.definitions), places(&r.references)), (vec!["tool/src/jobs.rs:2 run".into()], vec!["tool/src/main.rs:4 run".to_owned()]));
+    let outside = look(&mut lsp, &root, "tool/src/main.rs", "‸String::new");
+    assert_eq!(outside.note.as_deref(), Some("Defined in alloc"));
+    write(&root, "tool/src/jobs.rs", b"\n\npub struct Job;\nimpl Job { pub fn run(&self) {} }\npub struct Timer;\nimpl Timer { pub fn run(&self) {} }\n");
+    let r = look(&mut lsp, &root, "tool/src/main.rs", "job.‸run()");
+    assert_eq!(places(&r.definitions), ["tool/src/jobs.rs:4 run"]);
+    assert_eq!(git(&root, &["status", "--short", "-uall"]).lines().count(), 4, "nothing was written into the repository");
+}
+
+#[test]
+#[ignore = "needs gopls"]
+fn real_go() {
+    let (_s, root, mut lsp) = real(Known::Gopls, &[
+        ("svc/go.mod", "module example.com/svc\n\ngo 1.19\n"),
+        ("svc/jobs/jobs.go", "package jobs\n\ntype Job struct{}\n\nfunc (Job) Run() {}\n\ntype Timer struct{}\n\nfunc (Timer) Run() {}\n"),
+        ("svc/main.go", "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/svc/jobs\"\n)\n\nfunc main() {\n\tjob := jobs.Job{}\n\tjob.Run()\n\tjobs.Timer{}.Run()\n\tfmt.Println()\n}\n"),
+    ])
+    .unwrap();
+    let r = look(&mut lsp, &root, "svc/main.go", "job.‸Run()");
+    assert_eq!((places(&r.definitions), places(&r.references)), (vec!["svc/jobs/jobs.go:5 Run".into()], vec!["svc/main.go:11 Run".to_owned()]));
+    let outside = look(&mut lsp, &root, "svc/main.go", "fmt.‸Println()");
+    assert!(outside.note.is_some_and(|n| n.starts_with("Defined in")));
+    write(&root, "svc/jobs/jobs.go", b"package jobs\n\n\n\ntype Job struct{}\n\nfunc (Job) Run() {}\n\ntype Timer struct{}\n\nfunc (Timer) Run() {}\n");
+    let r = look(&mut lsp, &root, "svc/main.go", "job.‸Run()");
+    assert_eq!(places(&r.definitions), ["svc/jobs/jobs.go:7 Run"]);
+    assert_eq!(git(&root, &["status", "--short", "-uall"]).lines().count(), 3, "nothing was written into the repository");
+}

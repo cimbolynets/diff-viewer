@@ -32,10 +32,14 @@ fn three() -> Fixture {
     repo
 }
 
+/// How far below the pointer Comment is in the menu of a name: under Copy, Select All and Search
+/// Repository.
+const COMMENT: f32 = 115.;
+
 #[gpui::test]
 fn an_open_menu_never_acts_on_another_file(cx: &mut TestAppContext) {
     // Select All and Comment, by how far below the pointer they are.
-    for (item, others) in [(43., false), (73., true)] {
+    for (item, others) in [(43., false), (COMMENT, true)] {
         let repo = three();
         let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
         let review = active(&ws, cx);
@@ -60,7 +64,7 @@ fn a_menu_acts_on_its_line_wherever_that_is_by_now(cx: &mut TestAppContext) {
     press(cx, at, MouseButton::Right, 1);
     write(&repo, "a.txt", "new\nand\nthree\nmore\n");
     refresh(&review, cx);
-    press(cx, at + point(px(60.), px(73.)), MouseButton::Left, 1);
+    press(cx, at + point(px(60.), px(COMMENT)), MouseButton::Left, 1);
     review.read_with(cx, |r, _| match r.comments.drafts.first().expect("a composer").on() {
         crate::comments::DraftOn::New { at, .. } => assert_eq!(at.path, "b.txt"),
         other => panic!("{other:?}"),

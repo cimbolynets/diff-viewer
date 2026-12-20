@@ -53,6 +53,11 @@ pub struct SearchResult {
 }
 
 impl SearchResult {
+    /// What was found some other way: each file's matches, in display order.
+    pub fn of(per_file: Vec<(u32, Vec<Match>)>) -> SearchResult {
+        result_of(per_file, usize::MAX)
+    }
+
     pub fn for_line(&self, line: u32) -> &[Match] {
         let s = self.by_line.partition_point(|m| m.line < line);
         let e = s + self.by_line[s..].partition_point(|m| m.line == line);

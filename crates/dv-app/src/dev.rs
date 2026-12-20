@@ -58,6 +58,11 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "next-commit" => Box::new(NextCommit),
         "prev-commit" => Box::new(PrevCommit),
         "view-unified" => Box::new(ViewUnified),
+        "definition" => Box::new(GoToDefinition),
+        "references" => Box::new(FindReferences),
+        "search-repository" => Box::new(SearchRepository),
+        "back" => Box::new(GoBack),
+        "forward" => Box::new(GoForward),
         "new-tab" => Box::new(NewTab),
         "close-tab" => Box::new(CloseTab),
         "next-tab" => Box::new(NextTab),
@@ -306,7 +311,12 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                             let next: crate::persist::Settings = serde_json::from_value(j).map_err(|e| e.to_string())?;
                             crate::settings::update(cx, |s| *s = next);
                         }
-                        "settings" => ws.update(cx, |w, cx| w.open_settings(window, cx)),
+                        "settings" => ws.update(cx, |w, cx| {
+                            w.open_settings(window, cx);
+                            if let Some(s) = w.settings().filter(|_| arg == "navigation") {
+                                s.clone().update(cx, |s, cx| s.open(crate::settings::Page::Navigation, window, cx));
+                            }
+                        }),
                         // `resize:1920,972`
                         "resize" => {
                             let (w, h) = arg.split_once(',').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).ok_or("resize needs w,h")?;

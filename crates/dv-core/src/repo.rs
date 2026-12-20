@@ -63,6 +63,8 @@ pub struct RepoInfo {
     pub main_root: PathBuf,
     /// The git directory all worktrees share: the same from each of them.
     pub common_dir: PathBuf,
+    /// Identity of the common Git directory, shared by linked worktrees.
+    pub identity: Option<String>,
     /// Display name: the main worktree's directory name.
     pub name: String,
     /// HEAD of `root`.
@@ -199,7 +201,8 @@ impl RepoInfo {
                 Some(Worktree { path: w.path, head: w.head?, is_main: i == 0 && !no_main, locked: w.locked, prunable: w.prunable })
             })
             .collect();
-        Ok(RepoInfo { root, linked, main_root, common_dir, name, head, remotes, remote, base, branches, worktrees })
+        let identity = directory_identity(&common_dir);
+        Ok(RepoInfo { root, linked, main_root, common_dir, identity, name, head, remotes, remote, base, branches, worktrees })
     }
 
     /// The ref to compare branches with, in full: the local base branch if it exists, else
@@ -376,6 +379,19 @@ fn repo_name(main_root: &Path, bare: bool) -> String {
 /// `refs/heads/x` → `x`, `refs/remotes/origin/x` → `origin/x`.
 fn short_ref(r: &str) -> String {
     r.strip_prefix("refs/heads/").or_else(|| r.strip_prefix("refs/remotes/")).unwrap_or(r).to_owned()
+}
+
+/// What tells a directory from any other there was on its disk: macOS doesn't reuse file numbers.
+pub(crate) fn directory_identity(dir: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(dir).ok()?;
+    let born = meta.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{}-{}.{:09}", meta.ino(), born.as_secs(), born.subsec_nanos()))
+}
+
+/// Check again before starting a server: the worktree may have been replaced.
+pub fn identity(repo: &Repo) -> Option<String> {
+    directory_identity(&repo.git_path(&["--git-common-dir"]).ok()?)
 }
 
 /// Entries of `git status --porcelain=v1 -z --untracked-files=all` for the worktree

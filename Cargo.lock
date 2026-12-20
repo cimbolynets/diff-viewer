@@ -1237,6 +1237,7 @@ dependencies = [
  "dv-bench",
  "dv-cli",
  "dv-core",
+ "dv-navigation",
  "futures",
  "gpui",
  "gpui-component",
@@ -1292,6 +1293,21 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "two-face",
+]
+
+[[package]]
+name = "dv-navigation"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dv-core",
+ "flate2",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "url",
 ]
 
 [[package]]

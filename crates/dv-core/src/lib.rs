@@ -16,6 +16,7 @@ pub mod model;
 pub mod parse;
 pub mod repo;
 pub mod search;
+pub mod snapshot;
 pub mod tree;
 pub mod when;
 pub mod worddiff;

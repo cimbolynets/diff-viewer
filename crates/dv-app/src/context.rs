@@ -274,6 +274,9 @@ impl Review {
         self.pending_reveals = others;
         let Some(text) = text else {
             self.file_texts.insert(file, FileText::Failed);
+            if line.is_some() {
+                self.keep_marks(false);
+            }
             if line.is_some() || !asked.is_empty() {
                 self.changed_since(file, cx);
             }
@@ -287,6 +290,7 @@ impl Review {
         // The filter may hide the file by now.
         if let Some(no) = line.filter(|_| self.doc.as_ref().is_some_and(|d| d.is_shown(file))) {
             self.reveal_line_no(file, no, &text, cx);
+            self.check_landing(cx);
         }
         if let FileText::Read { lines, .. } = known {
             self.check_trailing(file, lines, asked.is_empty() && line.is_none());
@@ -327,7 +331,7 @@ impl Review {
     /// is read; for one it doesn't have, its header.
     pub fn go_to_line(&mut self, file: usize, no: u32, cx: &mut Context<Self>) {
         if self.go_to_shown_line(file, no, cx) {
-            self.flash = Some(crate::flash::Flash::new(file));
+            self.flash = Some(crate::flash::Flash::file(file));
             return;
         }
         let Some(doc) = self.doc.as_ref() else { return };
@@ -347,10 +351,10 @@ impl Review {
     /// Goes to line `no` of `file` if the document has it.
     fn go_to_shown_line(&mut self, file: usize, no: u32, cx: &mut Context<Self>) -> bool {
         let Some(doc) = self.doc.as_mut() else { return false };
-        let Some(line) = doc.lines_of(file).find(|&l| doc.diff.lines[l as usize].new_no == no) else { return false };
+        let Some(line) = doc.line_numbered(file, false, no) else { return false };
         let row = doc.reveal_line(line) as usize;
         self.rows_changed();
-        self.reveal_row(row);
+        self.reveal_landed(line, row);
         cx.notify();
         true
     }

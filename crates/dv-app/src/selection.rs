@@ -83,7 +83,7 @@ fn row_key(doc: &DiffDocument, row: u32) -> RowKey {
 }
 
 /// The line a side of a line row shows (a one-column row shows its line on both).
-fn side_line(doc: &DiffDocument, row: usize, side: SelSide) -> Option<u32> {
+pub(crate) fn side_line(doc: &DiffDocument, row: usize, side: SelSide) -> Option<u32> {
     let r = doc.rows.get(row)?;
     let l = match side {
         SelSide::New if doc.split_file(r.file as usize) => r.right,

@@ -63,7 +63,7 @@ impl Review {
                 let sha = &c.list.get(i)?.sha;
                 if base { named(format!("{sha}^"), &format!("{}^", &sha[..sha.len().min(7)])) } else { named(sha.clone(), sha) }
             }
-            Selection::Wip if base => named("HEAD".to_owned(), "HEAD"),
+            Selection::Wip if base => named(self.wip_side.clone()?, "HEAD"),
             Selection::Wip => working_tree(),
             Selection::All => {
                 let spec = self.loaded_spec.as_ref()?;
@@ -79,7 +79,7 @@ impl Review {
     /// What to read `version` from: the commit it was when it was read, if known.
     pub fn read_rev(&self, version: &Version) -> Option<String> {
         match &self.new_side {
-            Some(side) if self.file.is_some() || (self.shown == Selection::All && !version.base) => side.clone(),
+            Some(side) if self.version(false).is_some_and(|v| v.rev == version.rev) && (self.file.is_some() || self.shown == Selection::All) => side.clone(),
             _ => version.rev.clone(),
         }
     }
@@ -95,7 +95,7 @@ impl Review {
     }
 
     /// Reads the tab's file (again): one that changed replaces it where the reader is.
-    pub fn load_file(&mut self, cx: &mut Context<Self>) {
+    pub fn load_file(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
         let Some(file) = self.file.clone() else { return };
         self.generation += 1;
         self.reading_file = true;
@@ -105,7 +105,7 @@ impl Review {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
-                    let rev = match &file.version.rev {
+                    let rev = match commit.as_ref().or(file.version.rev.as_ref()) {
                         Some(r) => Some(repo::resolve(&repo, r).ok().flatten().ok_or_else(|| format!("No revision {r}"))?),
                         None => None,
                     };
@@ -127,6 +127,7 @@ impl Review {
                 match loaded {
                     Ok((doc, rev)) => {
                         this.new_side = Some(rev);
+                        this.finder.refreshed();
                         if this.doc.as_ref().is_none_or(|d| !d.same_patch(&doc)) {
                             this.replace_doc(doc, &Default::default());
                         }
@@ -135,6 +136,7 @@ impl Review {
                     Err(e) => {
                         this.state = LoadState::Failed(e.into());
                         this.doc = None;
+                        this.nav.landed = None;
                     }
                 }
                 cx.emit(ReviewEvent::DiffLoaded);

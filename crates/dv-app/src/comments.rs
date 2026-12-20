@@ -112,8 +112,9 @@ pub enum Reveal {
     Nearest,
     /// The same for the part of it where this draft is written.
     Writing(u32),
-    /// Its line a third down the view, unless all of it is in view.
-    Go,
+    /// This message of it, and the buttons under the last one: with the commented line a third
+    /// down the view if both fit. Nothing moves if it is in view.
+    Go(u32),
 }
 
 #[derive(Default)]
@@ -133,8 +134,18 @@ pub struct Comments {
     whole: HashSet<u32>,
     /// The message whose delete button was pressed once.
     pub confirm_delete: Option<(u32, u32)>,
+    /// Comments that list all their messages in the panel.
+    listed_whole: HashSet<u32>,
+    /// Bumped when what the panel lists changes, or how.
+    list_serial: u64,
+    /// The panel's list, as last laid out.
+    pub listed: Option<crate::comments_panel::Listed>,
+    #[cfg(feature = "dev-tools")]
+    pub lists_made: usize,
     /// The comment last gone to from the list.
     pub current: Option<u32>,
+    /// The message of it that was gone to.
+    pub current_message: Option<u32>,
     /// Scroll the list to it at the next frame.
     pub show_current: bool,
     /// What the list is searched for.
@@ -254,6 +265,22 @@ impl Comments {
         self.whole.contains(&thread)
     }
 
+    /// Whether the panel lists all the messages of a comment.
+    pub fn is_listed_whole(&self, thread: u32) -> bool {
+        self.listed_whole.contains(&thread)
+    }
+
+    pub fn list_serial(&self) -> u64 {
+        self.list_serial
+    }
+
+    pub fn toggle_listed_whole(&mut self, thread: u32) {
+        self.list_serial += 1;
+        if !self.listed_whole.remove(&thread) {
+            self.listed_whole.insert(thread);
+        }
+    }
+
     /// The first message a comment's card shows: of the [`earlier`] ones, one being changed.
     pub fn first_shown(&self, t: &Thread) -> usize {
         let earlier = if self.is_whole(t.id) { 0 } else { earlier(&t.messages) };
@@ -266,6 +293,7 @@ impl Comments {
     }
 
     pub fn fold_section(&mut self, open: bool, fold: bool) {
+        self.list_serial += 1;
         self.folded_sections[usize::from(!open)] = fold;
     }
 
@@ -645,6 +673,7 @@ impl Review {
         let branch = self.comment_branch().unwrap_or_default();
         let c = &mut self.comments;
         c.shown = found.shown;
+        c.list_serial += 1;
         c.placed = true;
         // What an answer is to can be deleted: the message changed, then it is a reply; the
         // whole comment, then it is one of its own (if anything was written).
@@ -1070,13 +1099,23 @@ impl Review {
         self.change_comments(move |store| store.delete(thread, message).map(|_| None), None, cx);
     }
 
-    /// Shows comment `id`: opened, in the whole comparison if it isn't in the commit shown.
-    pub fn go_to_comment(&mut self, id: u32, cx: &mut Context<Self>) {
+    /// Shows `message` of comment `id`: opened, in the whole comparison if it isn't in the
+    /// commit shown.
+    pub fn go_to_message(&mut self, id: u32, message: u32, cx: &mut Context<Self>) {
         let Some(s) = self.comments.thread(id) else { return };
         let (side, path) = (s.thread.side, s.at.path.clone());
+        if self.selection != self.shown {
+            self.select_generation += 1;
+            self.selection = self.shown;
+            self.pending_match = None;
+        }
+        // Among the earlier ones, which the card hides.
+        if s.thread.messages.iter().take(self.comments.first_shown(&s.thread)).any(|m| m.id == message) {
+            self.comments.whole.insert(id);
+        }
         self.comments.set_expanded(id, true);
-        self.comments.current = Some(id);
-        self.comments.reveal = Some((CardId::Thread(id), Reveal::Go));
+        (self.comments.current, self.comments.current_message) = (Some(id), Some(message));
+        self.comments.reveal = Some((CardId::Thread(id), Reveal::Go(message)));
         if let Some(doc) = &self.doc {
             let file = doc.diff.files.iter().position(|f| if side == Side::Old { f.old_path.as_ref() == Some(&path) } else { f.new_path.as_ref() == Some(&path) });
             if let Some(f) = file {
@@ -1092,7 +1131,7 @@ impl Review {
         if missing && self.shown != Selection::All {
             self.select(Selection::All, cx);
             if self.shown == Selection::All {
-                return self.go_to_comment(id, cx);
+                return self.go_to_message(id, message, cx);
             }
         }
         cx.notify();

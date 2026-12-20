@@ -95,6 +95,10 @@ pub enum ReviewEvent {
     CloseRequested,
     /// Show a whole file in a tab of its own, at a line.
     OpenFile { file: FileRef, line: Option<u32> },
+    /// Show a name, in whichever tab has it; `beside`: the side panel stays beside it.
+    Go { to: crate::navigation::Spot, rev: Option<String>, beside: bool },
+    /// The user goes somewhere else in what this tab shows, from there.
+    Jump(Option<crate::history::Look>),
     /// The repository's review comments were changed here.
     CommentsChanged,
 }
@@ -250,6 +254,8 @@ pub struct Review {
     pub header_text: std::cell::RefCell<Vec<crate::selection::HeaderText>>,
     /// What a context menu acts on: set by the right-click that opens it.
     pub menu_target: Option<MenuTarget>,
+    /// The name it was opened on.
+    pub menu_name: Option<crate::navigation::Name>,
     /// The line of the diff it was opened on (and the side), if it takes comments.
     pub menu_row: Option<(usize, crate::selection::SelSide)>,
     /// Width of the diff's scroll area at the last render, and the width the rows were
@@ -286,6 +292,14 @@ pub struct Review {
     pub file: Option<FileRef>,
     /// The tab a file was opened from: shown again when this one closes.
     pub opener: Option<gpui::WeakEntity<Review>>,
+    /// A file's tab with the side panel beside it (that of the diff it was opened from).
+    pub has_panel: bool,
+    /// A file's tab that the next file gone to takes.
+    pub visits: bool,
+    pub nav: crate::navigation::Navigation,
+    pub finder: crate::found::Finder,
+    /// Where to go back to once it is there.
+    pub pending_look: Option<crate::history::Look>,
     /// The filter was cleared without a window: the input still shows the old text.
     pub(crate) filter_input_stale: bool,
     pub(crate) generation: u64,
@@ -399,7 +413,8 @@ fn load_reason(e: dv_core::doc::LoadError) -> String {
 impl Review {
     /// A review of `spec`; reading starts now when `load`, else on [`Review::ensure_loaded`].
     pub fn new(spec: TabSpec, load: bool, sidebar: AnyView, window: &mut Window, cx: &mut Context<Self>) -> Review {
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search diff").clean_on_escape());
+        let searched = if spec.file.is_some() { "Search repository" } else { "Search diff" };
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(searched).clean_on_escape());
         // A file opened in its own tab is shown, whatever it is.
         let hidden = if spec.file.is_none() { crate::settings::settings(cx).hidden_files } else { Vec::new() };
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("*.ts  !legacy"));
@@ -409,6 +424,8 @@ impl Review {
             cx.subscribe_in(&comments_input, window, Self::on_comment_search),
             cx.subscribe_in(&filter_input, window, Self::on_filter_input),
             cx.observe_global::<crate::persist::Settings>(|this, cx| this.settings_changed(cx)),
+            cx.observe_global_in::<crate::persist::Settings>(window, |this, window, cx| this.servers_changed(window, cx)),
+            cx.observe_global_in::<crate::language_servers::Servers>(window, |this, window, cx| this.servers_changed(window, cx)),
         ];
         let diff_focus = cx.focus_handle();
         let explicit = spec.explicit.clone();
@@ -499,6 +516,7 @@ impl Review {
             sel_pointer: point(px(0.), px(0.)),
             header_text: Default::default(),
             menu_target: None,
+            menu_name: None,
             menu_row: None,
             area_w: 0.,
             wrapped_w: 0.,
@@ -516,6 +534,11 @@ impl Review {
             old_side: None,
             file: spec.file.clone(),
             opener: None,
+            has_panel: false,
+            visits: false,
+            nav: Default::default(),
+            finder: crate::found::Finder::of(spec.file.is_some()),
+            pending_look: None,
             filter_input_stale: false,
             generation: 0,
             repo_reads: 0,
@@ -543,11 +566,16 @@ impl Review {
 
     /// Starts reading the repository if that hasn't happened yet.
     pub fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
+        self.start_at(None, cx);
+    }
+
+    /// A file opened from a lookup first reads what that lookup saw.
+    pub fn start_at(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
         if !self.started {
             self.started = true;
             if self.file.is_some() {
                 self.commits = CommitsState::Failed("".into());
-                self.load_file(cx);
+                self.load_file(commit, cx);
                 return self.load_repo(true, cx);
             }
             // Start on the diff it showed last (or the refs it was given) while the
@@ -625,11 +653,17 @@ impl Review {
             cx.notify();
             return;
         }
+        // The first frame of a file tab tells us how wide to wrap its lines.
+        if self.wrap && self.area_w <= 0. {
+            self.area_w = f32::from(self.diff_scroll.bounds().size.width);
+            self.rows_changed();
+        }
         self.pending_target = None;
         match line {
             Some(n) => self.go_to_line(file, n, cx),
             None => self.go_to_file(file, cx),
         }
+        self.check_landing(cx);
     }
 
     pub fn spec_path(&self) -> &Path {
@@ -755,7 +789,7 @@ impl Review {
                         this.comments.forget_store();
                         if this.file.is_some() {
                             if !first || matches!(this.state, LoadState::Failed(_)) {
-                                this.load_file(cx);
+                                this.load_file(None, cx);
                             }
                             this.apply_pending_target(cx);
                         } else if this.loaded_spec.is_some() && this.loaded_spec == this.spec() {
@@ -863,6 +897,7 @@ impl Review {
                     Err(e) => return this.not_refreshed(&load_reason(e), cx),
                 };
                 this.branch_shown = this.branch_compared();
+                this.finder.refreshed();
                 let moved = if shown == Selection::All {
                     let was = (this.old_side.take(), this.new_side.take());
                     this.sides_read(&read);
@@ -915,6 +950,7 @@ impl Review {
         }
         self.run_find();
         self.rows_changed();
+        self.keep_marks(self.pending_target.is_some());
         if let Some(place) = place
             && let Some(file) = now(place.file)
         {
@@ -926,7 +962,7 @@ impl Review {
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         self.state = LoadState::Loading;
         if self.file.is_some() {
-            self.load_file(cx);
+            self.load_file(None, cx);
         }
         if self.subject.is_none() {
             self.load_repo(true, cx);
@@ -1065,6 +1101,7 @@ impl Review {
         if self.doc.replace(doc).is_none() {
             self.doc_came = Arrival::now();
         }
+        self.mark_preview();
         self.rows_changed();
         self.state = LoadState::Ready;
         self.glide = None;
@@ -1413,7 +1450,7 @@ impl Review {
         f32::from(self.diff_scroll.bounds().size.height).max(1.)
     }
 
-    fn max_scroll(&self) -> f32 {
+    pub fn max_scroll(&self) -> f32 {
         (self.content_height() - self.viewport_height()).max(0.)
     }
 
@@ -1531,7 +1568,7 @@ impl Review {
     /// Goes to `file` and outlines it for a moment; a file the filter hides stays hidden.
     pub fn go_to_file(&mut self, file: usize, cx: &mut Context<Self>) {
         if self.file_to_top(file, cx) {
-            self.flash = Some(crate::flash::Flash::new(file));
+            self.flash = Some(crate::flash::Flash::file(file));
         }
     }
 
@@ -1683,8 +1720,7 @@ impl Review {
                 let q = input.read(cx).value().to_string();
                 if q != self.query {
                     self.query = q;
-                    self.rerun_search();
-                    self.rerun_commit_search(cx);
+                    self.query_changed(cx);
                     cx.notify();
                 }
             }
@@ -1699,8 +1735,7 @@ impl Review {
         self.search_input.update(cx, |s, cx| s.set_value("", window, cx));
         if !self.query.is_empty() {
             self.query.clear();
-            self.rerun_search();
-            self.rerun_commit_search(cx);
+            self.query_changed(cx);
         }
         cx.notify();
     }
@@ -1723,8 +1758,7 @@ impl Review {
         self.search_input.update(cx, |s, cx| s.set_value(text, window, cx));
         if self.query != text {
             self.query = text.to_owned();
-            self.rerun_search();
-            self.rerun_commit_search(cx);
+            self.query_changed(cx);
         }
         cx.notify();
     }
@@ -1786,16 +1820,27 @@ impl Review {
         if self.searching_all_commits() {
             return self.step_hit(forward, cx);
         }
+        if self.lists_found() {
+            return self.step_found(forward, cx);
+        }
         let n = self.search.matches.len();
         if n == 0 {
             return;
         }
+        // Beside a file, its diff comes to the front.
+        cx.emit(ReviewEvent::Jump(self.look()));
         self.select_match(step(self.current_match, forward, n), cx);
     }
 
     /// n/N, ⌘G: the find bar's matches while it has a query, else the side panel's.
     pub fn step_any_match(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.finding() { self.step_find(forward, window, cx) } else { self.step_match(forward, window, cx) }
+        if self.finding() {
+            return self.step_find(forward, window, cx);
+        }
+        match self.panel_owner(cx).filter(|_| self.has_panel) {
+            Some(diff) => diff.update(cx, |r, cx| r.step_match(forward, window, cx)),
+            None => self.step_match(forward, window, cx),
+        }
     }
 
     pub fn select_match(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -1834,12 +1879,17 @@ impl Review {
         if hidden {
             self.rows_changed();
         }
+        self.reveal_match_in_row(row, m);
+    }
+
+    pub fn reveal_match_in_row(&mut self, row: usize, m: Match) {
         // Of a wrapped line, the row the match starts on.
         let part = self.doc.as_ref().and_then(|doc| {
             let cols = self.file_wrap_cols(doc.rows[row].file as usize)?;
-            let (text, map) = diff_pane::expand_tabs(doc.display_text(m.line as usize));
-            let at = map.map_or(m.start, |map| map.get(m.start as usize).or(map.last()).copied().unwrap_or(0));
-            let k = crate::wrap::breaks(&text, cols).iter().filter(|&&b| b <= at as usize).count();
+            let line = doc.display_text(m.line as usize);
+            let (text, map) = diff_pane::expand_tabs(line);
+            let at = diff_pane::expanded_offset(line, map.as_deref(), m.start as usize);
+            let k = crate::wrap::breaks(&text, cols).iter().filter(|&&b| b <= at).count();
             Some((k as f32 * metrics().line_h, metrics().line_h))
         });
         self.reveal_in_row(row, part);
@@ -1848,8 +1898,7 @@ impl Review {
 
     pub fn toggle_search_opt(&mut self, f: impl FnOnce(&mut SearchOptions), cx: &mut Context<Self>) {
         f(&mut self.search_opts);
-        self.rerun_search();
-        self.rerun_commit_search(cx);
+        self.query_changed(cx);
         cx.notify();
     }
 
@@ -1940,7 +1989,10 @@ impl Review {
             window.focus(&this.diff_focus, cx);
             let same_diff = this.doc_serial == serial;
             match ev {
-                PaletteEvent::File(f) if same_diff => this.go_to_file(*f, cx),
+                PaletteEvent::File(f) if same_diff => {
+                    cx.emit(ReviewEvent::Jump(this.look()));
+                    this.go_to_file(*f, cx)
+                }
                 PaletteEvent::OpenInEditor(path) => this.edit(path, None, cx),
                 // Changed, but hidden.
                 PaletteEvent::Other(path) if this.file.is_none() && this.doc.as_ref().is_some_and(|d| d.diff.files.iter().any(|f| f.path() == path)) => {
@@ -1979,7 +2031,8 @@ impl Review {
             .on_action(cx.listener(|this, _: &Fetch, _, cx| this.fetch(cx)))
             // Esc in the diff closes what is open, nearest first; the search last.
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                if this.find.is_some() {
+                if this.dismiss_beside(cx) {
+                } else if this.find.is_some() {
                     this.close_find(window, cx);
                 } else if this.filter_open {
                     this.close_filter(window, cx);
@@ -1987,8 +2040,16 @@ impl Review {
                     this.toggle_compare(cx);
                 } else if this.clear_selection() {
                     cx.notify();
-                } else if !this.query.is_empty() {
-                    this.clear_search(window, cx);
+                } else {
+                    let landed = this.nav.landed.take().is_some();
+                    if landed {
+                        cx.notify();
+                    }
+                    match this.panel_owner(cx) {
+                        Some(diff) if this.has_panel && diff.read(cx).showing_results() => diff.update(cx, |r, cx| r.clear_search(window, cx)),
+                        _ if !this.query.is_empty() => this.clear_search(window, cx),
+                        _ => {}
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
@@ -1996,6 +2057,12 @@ impl Review {
             .on_action(cx.listener(|this, _: &CopyPath, _, cx| this.copy_path(true, cx)))
             .on_action(cx.listener(|this, _: &CopyRelativePath, _, cx| this.copy_path(false, cx)))
             .on_action(cx.listener(|this, _: &FindInFile, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| this.definition_of_meant(window, cx)))
+            .on_action(cx.listener(|this, _: &FindReferences, window, cx| this.references_of_meant(window, cx)))
+            .on_action(cx.listener(|this, _: &SearchRepository, window, cx| {
+                let text = this.text_meant();
+                this.search_repository_for(text, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &FindNext, window, cx| this.step_any_match(true, window, cx)))
             .on_action(cx.listener(|this, _: &FindPrev, window, cx| this.step_any_match(false, window, cx)))
             .on_action(cx.listener(|this, _: &NextMatch, window, cx| this.step_any_match(true, window, cx)))
@@ -2007,7 +2074,7 @@ impl Review {
             .on_action(cx.listener(|this, _: &ScrollToTop, _, cx| this.scroll_by(f32::MIN / 4., cx)))
             .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| this.scroll_by(f32::MAX / 4., cx)));
         if self.file.is_some() {
-            return el;
+            return el.on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search_of_file(window, cx)));
         }
         el.on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
             .on_action(cx.listener(|this, _: &FilterFiles, window, cx| this.open_filter(window, cx)))
@@ -2127,10 +2194,14 @@ impl EventEmitter<ReviewEvent> for Review {}
 impl Render for Review {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_pending_target(cx);
-        if self.pending_target.is_some() && self.doc.is_some() && self.diff_scroll.bounds().size.height <= px(0.) {
+        self.apply_pending_look(cx);
+        if (self.pending_target.is_some() || self.pending_look.is_some()) && self.doc.is_some() && self.diff_scroll.bounds().size.height <= px(0.) {
             // The diff has no size before its first frame: go there right after this one
             // (asking for another frame while drawing one does nothing).
-            cx.defer_in(window, |this, _, cx| this.apply_pending_target(cx));
+            cx.defer_in(window, |this, _, cx| {
+                this.apply_pending_target(cx);
+                this.apply_pending_look(cx);
+            });
         }
         if std::mem::take(&mut self.filter_input_stale) {
             let text = self.filter.text.clone();
@@ -2142,8 +2213,6 @@ impl Render for Review {
         if self.comments.stale {
             self.load_comments(cx);
         }
-        // Trackpad input, in step with frames, before anything reads where things are.
-        crate::smooth::apply(&mut self.side_wheel_input, &self.side_scroll, window);
         if let Some(p) = &mut self.ref_picker {
             crate::smooth::apply(&mut p.wheel_input, &p.scroll, window);
         }
@@ -2161,8 +2230,8 @@ impl Render for Review {
             .flex()
             .flex_1()
             .min_h_0()
-            .child(self.sidebar.clone())
-            .when(side_open && self.file.is_none(), |d| d.child(self.render_side_panel(doc_shows, window, cx)))
+            .child(crate::sidebar::embed(self.sidebar.clone(), cx))
+            .children(side_open.then(|| self.render_side(doc_shows, window, cx)).flatten())
             .child(
                 div()
                     .flex_1()

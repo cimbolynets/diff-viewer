@@ -46,6 +46,10 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     if s == settings(cx) {
         return;
     }
+    if settings(cx).navigation.allows_more_than(&s.navigation) {
+        let stop = dv_navigation::cancel();
+        cx.background_executor().spawn(async move { stop() }).detach();
+    }
     if let Err(e) = s.save(&path()) {
         eprintln!("dv: can't save {}: {e}", path().display());
     }
@@ -137,6 +141,13 @@ impl Opener {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    General,
+    Navigation,
+}
+
 /// The settings were dismissed.
 pub struct Closed;
 
@@ -145,6 +156,9 @@ impl EventEmitter<Closed> for SettingsView {}
 /// The settings, over the window.
 pub struct SettingsView {
     focus: FocusHandle,
+    page: Page,
+    /// The page of code navigation, once it was opened.
+    navigation: Option<Entity<crate::navigation_settings::Pane>>,
     pub scroll: gpui::ScrollHandle,
     wheel_input: crate::smooth::Smooth,
     /// The command that opens files.
@@ -194,6 +208,8 @@ impl SettingsView {
         ];
         let mut view = SettingsView {
             focus: cx.focus_handle(),
+            page: Page::General,
+            navigation: None,
             scroll: gpui::ScrollHandle::new(),
             wheel_input: Default::default(),
             editor,
@@ -211,6 +227,20 @@ impl SettingsView {
         }
         view.load_icons(cx);
         view
+    }
+
+    pub fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if page == self.page {
+            return;
+        }
+        self.page = page;
+        if page == Page::Navigation && self.navigation.is_none() {
+            self.navigation = Some(cx.new(|cx| crate::navigation_settings::Pane::new(window, cx)));
+        }
+        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        // A field of the other page may have had it.
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     fn add_editor(&mut self, e: Option<Editor>) {
@@ -419,6 +449,124 @@ impl SettingsView {
         );
         div().pt(px(6.)).pb(px(8.)).grid().grid_cols(5).gap(px(8.)).children(tiles)
     }
+
+    /// Everything but code navigation.
+    fn render_general(&self, s: &Settings, cx: &mut Context<Self>) -> gpui::Div {
+        let code_steps = sizes(&CODE_FONT_SIZES);
+        let ui_steps = sizes(&UI_FONT_SIZES);
+        let fmt_speed = |v: f32| format!("{}×", (v * 100.).round() / 100.);
+        let reset_on = {
+            let d = Settings { editor: s.editor.clone(), editor_app: s.editor_app.clone(), navigation: s.navigation.clone(), ..Settings::default() };
+            d != *s
+        };
+        div()
+            .px(px(24.))
+            .pb(px(28.))
+            .flex()
+            .flex_col()
+            .child(section("THEME"))
+            .child(render_themes(s))
+            .child(row("Appearance", {
+                use persist::Appearance;
+                let seg = |a: Appearance, label: &'static str| {
+                    crate::compare_bar::segment(SharedString::from(format!("appearance-{label}")).into(), label, s.appearance == a, true)
+                        .on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.appearance = a))
+                };
+                crate::compare_bar::segments()
+                    .child(seg(Appearance::System, "System"))
+                    .child(seg(Appearance::Light, "Light"))
+                    .child(seg(Appearance::Dark, "Dark"))
+            }))
+            .child(
+                div()
+                    .pt(px(14.))
+                    .pb(px(2.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(section("BACKGROUND").pt(px(0.)).pb(px(0.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(tx(11.))
+                            .text_right()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(c(FG_DEL))
+                            .children(self.image_error.clone()),
+                    )
+                    .child({
+                        let seg = |light: bool, id: &'static str, label: &'static str| {
+                            crate::compare_bar::segment(SharedString::from(id).into(), label, self.look == light, true)
+                                .debug_selector(move || id.into())
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.look = light;
+                                    cx.notify();
+                                }))
+                        };
+                        crate::compare_bar::segments()
+                            .child(seg(true, "background-for-light", "Light"))
+                            .child(seg(false, "background-for-dark", "Dark"))
+                    }),
+            )
+            .child(self.render_backgrounds(s, cx))
+            .child(section("DIFF"))
+            .child(row(
+                "Font size",
+                stepper(
+                    "code",
+                    format!("{}", s.code_font_size),
+                    s.code_font_size > *CODE_FONT_SIZES.start(),
+                    s.code_font_size < *CODE_FONT_SIZES.end(),
+                    move |up, cx| update(cx, |s| s.code_font_size = step(s.code_font_size, up, &code_steps)),
+                ),
+            ))
+            .child(row("Word wrap", toggle("word-wrap", s.word_wrap, |cx| update(cx, |s| s.word_wrap = !s.word_wrap))))
+            .child(section("INTERFACE"))
+            .child(row(
+                "Font size",
+                stepper(
+                    "ui",
+                    format!("{}", s.ui_font_size),
+                    s.ui_font_size > *UI_FONT_SIZES.start(),
+                    s.ui_font_size < *UI_FONT_SIZES.end(),
+                    move |up, cx| update(cx, |s| s.ui_font_size = step(s.ui_font_size, up, &ui_steps)),
+                ),
+            ))
+            .child(section("SCROLLING"))
+            .child(row(
+                "Speed",
+                stepper(
+                    "speed",
+                    fmt_speed(s.scroll_speed),
+                    s.scroll_speed > *SCROLL_SPEEDS.start(),
+                    s.scroll_speed < *SCROLL_SPEEDS.end(),
+                    |up, cx| update(cx, |s| s.scroll_speed = step(s.scroll_speed, up, &SPEEDS)),
+                ),
+            ))
+            .child(row("Smooth scrolling", toggle("smooth-scroll", s.smooth_scroll, |cx| update(cx, |s| s.smooth_scroll = !s.smooth_scroll))))
+            .child(section("EDITOR"))
+            .child(self.render_editors(s, cx))
+            .child(row("Command", {
+                let on = Opener::of(s) == Opener::Command;
+                div().w(px(ux(320.))).when(!on, |d| d.opacity(0.6)).child(Input::new(&self.editor))
+            }))
+            .child(
+                div().pt(px(28.)).flex().child(
+                    crate::ui::text_button("settings-reset", "Restore Defaults")
+                        .when(!reset_on, |d| d.opacity(0.4))
+                        .when(reset_on, |d| {
+                            d.on_click(|_: &ClickEvent, _, cx| {
+                                update(cx, |s| {
+                                    *s = Settings { editor: s.editor.clone(), editor_app: s.editor_app.clone(), navigation: s.navigation.clone(), ..Settings::default() }
+                                })
+                            })
+                        }),
+                ),
+            )
+    }
 }
 
 const TILE_ICON: f32 = 36.;
@@ -532,7 +680,7 @@ impl Focusable for SettingsView {
     }
 }
 
-fn section(title: &'static str) -> gpui::Div {
+pub fn section(title: &'static str) -> gpui::Div {
     div()
         .pt(px(22.))
         .pb(px(6.))
@@ -592,9 +740,11 @@ fn stepper(
         )
 }
 
-fn toggle(id: &'static str, on: bool, f: impl Fn(&mut App) + 'static) -> impl IntoElement {
+pub fn toggle(id: impl Into<SharedString>, on: bool, f: impl Fn(&mut App) + 'static) -> impl IntoElement {
+    let id: SharedString = id.into();
     div()
-        .id(id)
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .w(px(34.))
         .h(px(20.))
         .flex_none()
@@ -623,13 +773,6 @@ impl Render for SettingsView {
             backdrop::draw_thumbs(self.backgrounds(), self.look, cx);
         }
         let s = settings(cx);
-        let code_steps = sizes(&CODE_FONT_SIZES);
-        let ui_steps = sizes(&UI_FONT_SIZES);
-        let fmt_speed = |v: f32| format!("{}×", (v * 100.).round() / 100.);
-        let reset_on = {
-            let d = Settings { editor: s.editor.clone(), editor_app: s.editor_app.clone(), ..Settings::default() };
-            d != s
-        };
         let view = window.viewport_size();
         let title = div()
             .h(px(52.))
@@ -641,7 +784,17 @@ impl Render for SettingsView {
             .border_b_1()
             .border_color(ca(HAIRLINE))
             .child(div().flex_1().text_size(tx(16.)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
-            .child(
+            .child({
+                let seg = |page: Page, id: &'static str, label: &'static str| {
+                    crate::compare_bar::segment(SharedString::from(id).into(), label, self.page == page, true)
+                        .debug_selector(move || id.into())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open(page, window, cx)))
+                };
+                crate::compare_bar::segments()
+                    .child(seg(Page::General, "settings-general", "General"))
+                    .child(seg(Page::Navigation, "settings-navigation", "Code Navigation"))
+            })
+            .child(div().flex_1().flex().justify_end().child(
                 div()
                     .id("settings-close")
                     .debug_selector(|| "settings-close".into())
@@ -656,122 +809,18 @@ impl Render for SettingsView {
                     .child(Icon::new(IconName::Close).size(px(14.)))
                     .tip_keys("Close", Some("⌘W"))
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Closed))),
-            );
+            ));
+        let page = match (&self.navigation, self.page) {
+            (Some(pane), Page::Navigation) => div().px(px(24.)).pb(px(28.)).child(pane.clone()),
+            _ => self.render_general(&s, cx),
+        };
         let rows = div()
             .id("settings")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(crate::smooth::content(div(), cx, |v| Some(&mut v.wheel_input)).w_full().child(
-                div()
-                    .px(px(24.))
-                    .pb(px(28.))
-                    .flex()
-                    .flex_col()
-                    .child(section("THEME"))
-                    .child(render_themes(&s))
-                    .child(row("Appearance", {
-                        use persist::Appearance;
-                        let seg = |a: Appearance, label: &'static str| {
-                            crate::compare_bar::segment(SharedString::from(format!("appearance-{label}")).into(), label, s.appearance == a, true)
-                                .on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.appearance = a))
-                        };
-                        crate::compare_bar::segments()
-                            .child(seg(Appearance::System, "System"))
-                            .child(seg(Appearance::Light, "Light"))
-                            .child(seg(Appearance::Dark, "Dark"))
-                    }))
-                    .child(
-                        div()
-                            .pt(px(14.))
-                            .pb(px(2.))
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .child(section("BACKGROUND").pt(px(0.)).pb(px(0.)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(tx(11.))
-                                    .text_right()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .text_color(c(FG_DEL))
-                                    .children(self.image_error.clone()),
-                            )
-                            .child({
-                                let seg = |light: bool, id: &'static str, label: &'static str| {
-                                    crate::compare_bar::segment(SharedString::from(id).into(), label, self.look == light, true)
-                                        .debug_selector(move || id.into())
-                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                            this.look = light;
-                                            cx.notify();
-                                        }))
-                                };
-                                crate::compare_bar::segments()
-                                    .child(seg(true, "background-for-light", "Light"))
-                                    .child(seg(false, "background-for-dark", "Dark"))
-                            }),
-                    )
-                    .child(self.render_backgrounds(&s, cx))
-                    .child(section("DIFF"))
-                    .child(row(
-                        "Font size",
-                        stepper(
-                            "code",
-                            format!("{}", s.code_font_size),
-                            s.code_font_size > *CODE_FONT_SIZES.start(),
-                            s.code_font_size < *CODE_FONT_SIZES.end(),
-                            move |up, cx| update(cx, |s| s.code_font_size = step(s.code_font_size, up, &code_steps)),
-                        ),
-                    ))
-                    .child(row("Word wrap", toggle("word-wrap", s.word_wrap, |cx| update(cx, |s| s.word_wrap = !s.word_wrap))))
-                    .child(section("INTERFACE"))
-                    .child(row(
-                        "Font size",
-                        stepper(
-                            "ui",
-                            format!("{}", s.ui_font_size),
-                            s.ui_font_size > *UI_FONT_SIZES.start(),
-                            s.ui_font_size < *UI_FONT_SIZES.end(),
-                            move |up, cx| update(cx, |s| s.ui_font_size = step(s.ui_font_size, up, &ui_steps)),
-                        ),
-                    ))
-                    .child(section("SCROLLING"))
-                    .child(row(
-                        "Speed",
-                        stepper(
-                            "speed",
-                            fmt_speed(s.scroll_speed),
-                            s.scroll_speed > *SCROLL_SPEEDS.start(),
-                            s.scroll_speed < *SCROLL_SPEEDS.end(),
-                            |up, cx| update(cx, |s| s.scroll_speed = step(s.scroll_speed, up, &SPEEDS)),
-                        ),
-                    ))
-                    .child(row("Smooth scrolling", toggle("smooth-scroll", s.smooth_scroll, |cx| update(cx, |s| s.smooth_scroll = !s.smooth_scroll))))
-                    .child(section("EDITOR"))
-                    .child(self.render_editors(&s, cx))
-                    .child(row("Command", {
-                        let on = Opener::of(&s) == Opener::Command;
-                        div().w(px(ux(320.))).when(!on, |d| d.opacity(0.6)).child(Input::new(&self.editor))
-                    }))
-                    .child(
-                        div().pt(px(28.)).flex().child(
-                            crate::ui::text_button("settings-reset", "Restore Defaults")
-                                .when(!reset_on, |d| d.opacity(0.4))
-                                .when(reset_on, |d| {
-                                    d.on_click(|_: &ClickEvent, _, cx| {
-                                        update(cx, |s| {
-                                            *s = Settings { editor: s.editor.clone(), editor_app: s.editor_app.clone(), ..Settings::default() }
-                                        })
-                                    })
-                                }),
-                        ),
-                    ),
-            ));
+            .child(crate::smooth::content(div(), cx, |v| Some(&mut v.wheel_input)).w_full().child(page));
         let panel = glass::popover(
             div()
                 .id("settings-panel")

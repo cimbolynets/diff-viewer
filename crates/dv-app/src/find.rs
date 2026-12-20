@@ -100,7 +100,10 @@ impl Review {
     pub fn highlights(&self) -> (&SearchResult, Option<Match>) {
         match &self.find {
             Some(f) if !f.query.is_empty() => (&f.result, f.current_match()),
-            _ => (&self.search, self.current()),
+            _ => match self.found_marks() {
+                Some(marks) => (marks, None),
+                None => (&self.search, self.current()),
+            },
         }
     }
 

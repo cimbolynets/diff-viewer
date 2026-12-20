@@ -86,7 +86,7 @@ fn what_is_on_a_comments_card_fits_in_it(cx: &mut TestAppContext) {
     for (font, side) in [(11., 300.), (13., 300.), (14., 300.), (16., 300.), (14., 200.), (14., 420.)] {
         sized(cx, font, 1440., side);
         let panel = cx.debug_bounds("side-panel").unwrap();
-        for (card, reply, time) in [("comment-row-1", "comment-row-reply-1", "comment-row-time-1"), ("comment-row-2", "comment-row-reply-2", "comment-row-time-2")] {
+        for (card, reply, time) in [("comment-row-1", "comment-row-more-1", "comment-row-time-1"), ("comment-row-2", "comment-row-more-2", "comment-row-time-2")] {
             let [card, reply, time] = [card, reply, time].map(|n| cx.debug_bounds(n).unwrap());
             assert!(panel.left() < card.left() && card.right() < panel.right(), "{font} px, {side} wide: {card:?} {panel:?}");
             let field = cx.debug_bounds("comment-search").unwrap();
@@ -96,6 +96,12 @@ fn what_is_on_a_comments_card_fits_in_it(cx: &mut TestAppContext) {
         }
         let [one, two] = ["comment-row-1", "comment-row-2"].map(|n| cx.debug_bounds(n).unwrap().size.height);
         assert!(two > one, "two rows of text are higher than one");
+        // With all its messages listed.
+        click(cx, "comment-row-more-2");
+        let [card, text, reply, more] = ["comment-row-2", "comment-row-message-2-1", "comment-row-message-2-2", "comment-row-more-2"].map(|n| cx.debug_bounds(n).unwrap());
+        assert!(text.bottom() <= reply.top() && reply.bottom() < card.bottom() - px(4.), "{font} px, {side} wide: {text:?} {reply:?} {card:?}");
+        assert!(reply.left() > card.left() && reply.right() < card.right() && more.right() <= reply.right(), "{font} px, {side} wide: {reply:?} {more:?} {card:?}");
+        click(cx, "comment-row-more-2");
     }
 }
 

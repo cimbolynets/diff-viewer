@@ -470,6 +470,28 @@ impl DiffDocument {
         })
     }
 
+    /// Skip to the hunk or revealed gap containing this side's line.
+    pub fn line_numbered(&self, file: usize, base: bool, no: u32) -> Option<u32> {
+        let hunks = &self.diff.files.get(file)?.hunks;
+        let first = if base { old_first } else { new_first };
+        let after = if base { old_after } else { new_after };
+        let gap = hunks.partition_point(|h| after(h) <= i64::from(no));
+        let number = |i: u32| {
+            let l = &self.diff.lines[i as usize];
+            if base { l.old_no } else { l.new_no }
+        };
+        if let Some(h) = hunks.get(gap).filter(|h| first(h) <= i64::from(no)) {
+            // Lines on the other side can only put it further down.
+            let from = h.lines.start + (i64::from(no) - first(h)) as u32;
+            return (from..h.lines.end).find(|&i| number(i) == no);
+        }
+        self.gap_reveals(file, gap).iter().find_map(|&i| {
+            let lines = &self.reveals[i as usize].lines;
+            let offset = no.checked_sub(number(lines.start))?;
+            (offset < lines.end - lines.start).then(|| lines.start + offset)
+        })
+    }
+
     /// Whether context around `file`'s hunks was revealed.
     pub fn has_revealed(&self, file: usize) -> bool {
         !self.file_reveals[file].is_empty()
@@ -1007,6 +1029,25 @@ mod tests {
     use super::*;
 
     const SRC: &[u8] = b"diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@ fn\n const a = 1;\n-let b = 'x';\n+let b = 'y';\ndiff --git a/pnpm-lock.yaml b/pnpm-lock.yaml\n--- a/pnpm-lock.yaml\n+++ b/pnpm-lock.yaml\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n";
+
+    #[test]
+    fn line_numbers_on_both_sides_include_revealed_gaps() {
+        let patch = b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -2,2 +2 @@\n-old\n-away\n+new\n@@ -6 +5,2 @@\n more\n+extra\n";
+        let mut d = DiffDocument::new(parse::parse(patch).unwrap());
+        let text = "first\nnew\nthree\nfour\nmore\nextra\nlast\n";
+        for gap in [0, 1, 1, 2] {
+            d.reveal_context(0, gap, text, Some(1));
+        }
+        for base in [true, false] {
+            for no in 1..=8 {
+                let expected = d.lines_of(0).find(|&i| {
+                    let line = &d.diff.lines[i as usize];
+                    (if base { line.old_no } else { line.new_no }) == no
+                });
+                assert_eq!(d.line_numbered(0, base, no), expected, "{base} {no}");
+            }
+        }
+    }
 
     #[test]
     fn a_modified_file_that_only_loses_lines_starts_open() {

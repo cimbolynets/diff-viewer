@@ -4,6 +4,7 @@
 
 use crate::comments::{CardId, Draft, DraftOn, Reveal, Shown, earlier};
 use crate::diff_pane::{CARD_FOOT, CARD_GAP, CARD_INSET, CARD_RADIUS, H_EXPAND, TOOLS_CLEAR, eid};
+use crate::flash::Flash;
 use crate::glass;
 use crate::review::{Review, app_icon};
 use crate::theme::*;
@@ -268,10 +269,12 @@ impl Review {
             }
             self.comments.measured = Some(key(self));
         }
-        if let Some((card, how)) = self.comments.reveal {
-            let found = self.reveal_card(card, how, window, cx);
-            // Not there yet: being read.
-            if found || self.comments.placed && !self.comments.stale {
+        if let Some((card, how)) = self.comments.reveal
+            && self.viewport_height() > 1.
+        {
+            let there = self.comments.heights.contains_key(&card);
+            // Not there yet: being read. Else it is nowhere, and isn't waited for.
+            if there && self.reveal_card(card, how, window, cx) || !there && self.comments.placed && !self.comments.stale {
                 self.comments.reveal = None;
             }
         }
@@ -359,7 +362,12 @@ impl Review {
     /// Height of the cards after the diff, where they are shown.
     pub fn end_height(&self) -> f32 {
         let last = self.doc.as_ref().and_then(|d| d.order.last()).map(|&f| f as usize);
-        if self.comments.end.is_empty() || self.one_file && last != Some(self.view_file) { 0. } else { self.comments.end_h }
+        if self.comments.end.is_empty() || self.one_file && last.is_some_and(|f| f != self.view_file) { 0. } else { self.hidden_message_h() + self.comments.end_h }
+    }
+
+    /// With every file hidden, the message comes before the cards in the same scroll area.
+    pub fn hidden_message_h(&self) -> f32 {
+        if self.doc.as_ref().is_some_and(|d| d.order.is_empty() && !d.diff.files.is_empty()) { ux(120.) } else { 0. }
     }
 
     /// Where the cards under row `ix` start: over the strip and the foot the row may have.
@@ -378,18 +386,23 @@ impl Review {
         if let Some((s, y)) = c.slots.iter().find_map(|s| Some((s, after(&s.cards)?))) {
             return Some((self.slot_top(s.row as usize, s.h) + y + ux(FOLDED_MARGIN), h(&card) - 2. * ux(FOLDED_MARGIN)));
         }
-        after(&c.end).map(|y| (self.layout.total() + y + CARD_GAP, h(&card) - CARD_GAP))
+        after(&c.end).map(|y| (self.layout.total() + self.hidden_message_h() + y + CARD_GAP, h(&card) - CARD_GAP))
     }
 
-    /// The part of its comment's card where draft `id` is written: the space under it, and its
-    /// height. A new comment's is all of its card.
-    fn written_part(&self, id: u32, window: &Window, cx: &Context<Self>) -> Option<(f32, f32)> {
-        let (thread, message) = match *self.comments.draft(id)?.on() {
-            DraftOn::New { .. } => return None,
-            DraftOn::Reply(thread) => (thread, None),
-            DraftOn::Edit { thread, message } => (thread, Some(message)),
+    /// The part of `card` that `how` is about: the space under it, and its height. None if that
+    /// is all of it.
+    fn part_of(&self, card: CardId, how: Reveal, window: &Window, cx: &Context<Self>) -> Option<(f32, f32)> {
+        let CardId::Thread(thread) = card else { return None };
+        // Of a message gone to that is the last one, the buttons under it too.
+        let (message, with_foot) = match how {
+            Reveal::Nearest => return None,
+            Reveal::Go(message) => (Some(message), true),
+            Reveal::Writing(draft) => match *self.comments.draft(draft)?.on() {
+                DraftOn::Edit { message, .. } => (Some(message), false),
+                _ => (None, false),
+            },
         };
-        let s = self.comments.thread(thread)?;
+        let s = self.comments.thread(thread).filter(|s| self.comments.expanded(s))?;
         let w = self.card_w(s);
         let foot = self.thread_foot_h(thread, w, window, cx);
         let (under, h) = match message {
@@ -398,10 +411,11 @@ impl Review {
                 let messages = &s.thread.messages;
                 let i = messages.iter().position(|m| m.id == message)?;
                 let h = |m: &Message| self.message_h(thread, m, w, window, cx);
-                (foot + messages[i + 1..].iter().map(h).sum::<f32>(), h(&messages[i]))
+                let under = messages[i + 1..].iter().map(h).sum::<f32>();
+                if with_foot && i + 1 == messages.len() { (0., h(&messages[i]) + foot) } else { (foot + under, h(&messages[i])) }
             }
         };
-        let after_diff = self.comments.end.contains(&CardId::Thread(thread));
+        let after_diff = self.comments.end.contains(&card);
         Some((under + 1. + ux(MARGIN) + if after_diff { CARD_FOOT } else { 0. }, h))
     }
 
@@ -420,20 +434,24 @@ impl Review {
             self.rows_changed();
         }
         let Some((mut top, mut h)) = self.card_top(card) else { return false };
-        if let Reveal::Writing(draft) = how
-            && let Some((under, part)) = self.written_part(draft, window, cx)
-        {
+        let card_top = top;
+        if let Some((under, part)) = self.part_of(card, how, window, cx) {
             let end = top + h + if row.is_some() { ux(FOLDED_MARGIN) } else { 0. };
             (top, h) = (end - under - part, part);
         }
         let (y, view) = (self.nav_y(), self.viewport_height());
         let head = self.head_h();
-        // The button that saves what is written isn't to be under the diff's own.
+        // Buttons in it aren't to be under the diff's own.
         let writing = matches!(how, Reveal::Writing(_));
-        let clear = if writing { TOOLS_CLEAR } else { 0. };
-        let fits = top >= y + head && top + h + clear <= y + view;
+        let clear = if how == Reveal::Nearest { 0. } else { TOOLS_CLEAR };
+        let fits = |y: f32| top >= y + head && top + h + clear <= y + view;
+        if let Reveal::Go(message) = how
+            && let CardId::Thread(thread) = card
+        {
+            self.flash = Some(Flash::message(thread, message));
+        }
         match how {
-            _ if fits => {}
+            _ if fits(y) => {}
             Reveal::Nearest | Reveal::Writing(_) => {
                 let foot = clear.max(10.);
                 let down = y + (top + h + foot - (y + view)).max(0.);
@@ -442,10 +460,15 @@ impl Review {
                 let up = if too_tall && writing { top + h + foot - view } else { top - head - 10. };
                 self.glide_to(down.min(up));
             }
-            Reveal::Go => {
+            Reveal::Go(_) => {
+                let third = (view - head) / 3.;
                 // Its line too, above it.
-                let line = row.map_or(top, |r| self.layout.top(r).max(top - view / 3.));
-                self.glide_to(line - head - (view - head) / 3.);
+                let line = row.map_or(card_top, |r| self.layout.top(r).max(card_top - view / 3.));
+                let with_line = (line - head - third).clamp(0., self.max_scroll());
+                // Else the message itself a third down, higher if its end needs the room; of one
+                // too tall for the view, its start.
+                let alone = || (top - head - third).max(top + h + clear - view).min(top - head - 10.);
+                self.glide_to(if fits(with_line) { with_line } else { alone() });
             }
         }
         true
@@ -811,6 +834,7 @@ impl Review {
         div()
             .group(group)
             .debug_selector(move || format!("message-{thread}-{message}"))
+            .relative()
             .flex_none()
             .flex()
             .gap(px(10.))
@@ -818,6 +842,7 @@ impl Review {
             .pt(px(ux(MESSAGE_PAD) - if line { 1. } else { 0. }))
             .pb(px(ux(MESSAGE_PAD)))
             .when(line, |d| d.border_t_1().border_color(ca(HAIRLINE)))
+            .children(self.flash.as_ref().and_then(|f| f.around_message(thread, message)))
             .child(avatar)
             .child(
                 div()

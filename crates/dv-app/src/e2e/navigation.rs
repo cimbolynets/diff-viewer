@@ -1,0 +1,1051 @@
+//! Going to definitions and references, searching the repository, and back.
+
+use super::*;
+use crate::found::Scope;
+use crate::navigation::{Shows, Spot};
+use crate::selection::{SelSide, row_text};
+use dv_navigation::Server;
+use gpui::{Modifiers, Pixels, Point, point};
+use std::time::Duration;
+
+const QUEUE: &str = "export class Queue {\n  ids = new Set<string>()\n\n  /** Drops a client. */\n  drop(id: string): void {\n    this.ids.delete(id)\n  }\n}\n";
+
+fn filler(p: &str, n: usize) -> String {
+    lines(n, |i| format!("// {p} {i}"))
+}
+
+/// On `feature`, `queue.ts` got `drop`, which `main.ts` and the unchanged `worker.ts` and `tail.ts`
+/// call; `legacy.ts` was deleted, and `old.ts` renamed to `new.ts`.
+fn clients() -> Fixture {
+    let main = |calls: &str| format!("{}{calls}", filler("main", 100));
+    let caller = |name: &str| format!("import {{ Queue }} from './queue'\n{}export const {name} = () => new Queue().drop('{name}')\n", filler(name, 120));
+    let moved = |tail: &str| format!("export const moved = 1\n{}{tail}", filler("moved", 20));
+    let repo = Fixture::new(&[
+        ("src/legacy.ts", "export function legacy() {\n  return 1\n}\n".into(), String::new()),
+        (
+            "src/main.ts",
+            main("import { legacy } from './legacy'\nimport { moved } from './old'\nlegacy()\nmoved\n"),
+            main("import { Queue } from './queue'\nimport { moved } from './new'\nconst queue = new Queue() // drop\nqueue.drop('a')\nmoved\n"),
+        ),
+        ("src/old.ts", moved("// old\n"), String::new()),
+        ("src/queue.ts", format!("{}export class Queue {{}}\n", filler("queue", 100)), format!("{}{QUEUE}", filler("queue", 100))),
+        ("src/tail.ts", caller("tail"), caller("tail")),
+        ("src/worker.ts", caller("worker"), caller("worker")),
+    ]);
+    git(&repo.path, &["rm", "-q", "-f", "src/legacy.ts", "src/old.ts"]);
+    std::fs::write(repo.path.join("src/new.ts"), moved("// new\n")).unwrap();
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "--amend", "-m", "change"]);
+    repo
+}
+
+/// Scrolls to `word` in the line of `path` (of the new side, or the `base`) that contains `line`,
+/// and where it is then.
+fn find(review: &Entity<Review>, cx: &mut VisualTestContext, (path, base): (&str, bool), line: &str, word: &str) -> Point<Pixels> {
+    let (row, side) = review.read_with(cx, |r, _| {
+        let doc = r.doc.as_ref().unwrap();
+        let file = r.file_of(path, base).expect("the file");
+        let no = |l: u32| if base { doc.diff.lines[l as usize].old_no } else { doc.diff.lines[l as usize].new_no };
+        let at = doc.lines_of(file).find(|&l| no(l) > 0 && doc.diff.line_text(&doc.diff.lines[l as usize]).contains(line)).expect("the line");
+        let side = if !doc.split_file(file) { SelSide::Unified } else if base { SelSide::Old } else { SelSide::New };
+        (doc.line_row(at).expect("shown") as usize, side)
+    });
+    scroll_to(review, cx, |r| r.layout.top(row) - 300.);
+    review.read_with(cx, |r, _| {
+        let start = row_text(r.doc.as_ref().unwrap(), row, side).unwrap().find(line).unwrap() + line.find(word).unwrap();
+        let at = r.boxes(row, side, &(start..start + word.len()))[0];
+        r.diff_scroll.bounds().origin + point(px(at.x + at.w / 2.), px(at.y - r.scroll_y() + 5.))
+    })
+}
+
+fn cmd_click(cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_click(at, Modifiers::command());
+    cx.run_until_parked();
+}
+
+/// Moves the pointer to `at`, and waits until what is known about a name there shows.
+fn hover(cx: &mut VisualTestContext, at: Point<Pixels>, modifiers: Modifiers) {
+    cx.simulate_mouse_move(at, None, modifiers);
+    cx.run_until_parked();
+    wait(cx, 400);
+}
+
+fn wait(cx: &mut VisualTestContext, ms: u64) {
+    cx.executor().advance_clock(Duration::from_millis(ms));
+    cx.run_until_parked();
+}
+
+/// What is shown: the tab's file (or `diff`), and where the name gone to is.
+fn place(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (String, Option<String>) {
+    active(ws, cx).read_with(cx, |r, _| {
+        let file = r.file.as_ref().map_or("diff".to_owned(), |f| f.path.clone());
+        let landed = r.nav.landed.as_ref().map(|s: &Spot| {
+            let (row, _) = r.row_of_spot(s).expect("in what is shown");
+            assert!(on_screen(r, row), "{s:?} is in view");
+            format!("{}:{}", s.path, s.line)
+        });
+        (file, landed)
+    })
+}
+
+fn at(tab: &str, landed: &str) -> (String, Option<String>) {
+    (tab.into(), Some(landed.into()))
+}
+
+/// The hits listed, as `path:line`.
+fn listed(review: &Entity<Review>, cx: &mut VisualTestContext) -> Vec<String> {
+    review.read_with(cx, |r, _| r.found().expect("a list").hits.iter().map(|h| format!("{}:{}", h.path, h.line)).collect())
+}
+
+fn summary(review: &Entity<Review>, cx: &mut VisualTestContext) -> String {
+    review.read_with(cx, |r, _| r.found_summary().to_string())
+}
+
+fn has(cx: &mut VisualTestContext, name: &'static str) -> bool {
+    cx.debug_bounds(name).is_some()
+}
+
+#[gpui::test]
+fn a_click_with_cmd_goes_to_the_definition_and_back(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
+    let y = diff.read_with(cx, |r, _| r.scroll_y());
+    cmd_click(cx, call);
+    assert_eq!(place(&ws, cx), at("diff", "src/queue.ts:105"));
+    assert!(has(cx, "landed") && !has(cx, "peek"));
+    let there = diff.read_with(cx, |r, _| r.scroll_y());
+    assert!(there != y);
+
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert_eq!(diff.read_with(cx, |r, _| (r.scroll_y(), r.nav.landed.is_none())), (y, true));
+    cx.simulate_keystrokes("cmd-]");
+    cx.run_until_parked();
+    assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), there);
+    assert_eq!(place(&ws, cx), at("diff", "src/queue.ts:105"));
+    // By the buttons too; there is nothing further.
+    click(cx, "go-back");
+    assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), y);
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), y);
+    click(cx, "go-forward");
+    assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), there);
+    // And by those on the side of a mouse.
+    for (way, to) in [(gpui::NavigationDirection::Back, y), (gpui::NavigationDirection::Forward, there)] {
+        cx.simulate_mouse_down(call, gpui::MouseButton::Navigate(way), Modifiers::default());
+        cx.simulate_mouse_up(call, gpui::MouseButton::Navigate(way), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), to, "{way:?}");
+    }
+}
+
+#[gpui::test]
+fn cmd_over_a_name_shows_its_definition(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
+    hover(cx, call, Modifiers::default());
+    assert!(!has(cx, "link"), "without ⌘ names are text");
+    // Holding it down is enough.
+    cx.simulate_modifiers_change(Modifiers::command());
+    cx.run_until_parked();
+    assert!(!has(cx, "link"), "not known yet");
+    wait(cx, 150);
+    assert!(has(cx, "link") && !has(cx, "peek"));
+    wait(cx, 200);
+    assert!(has(cx, "peek"));
+    diff.read_with(cx, |r, _| {
+        let Some(Shows::Answer(a)) = r.nav.beside.as_ref().map(|b| b.shows.clone()) else { panic!("an answer") };
+        let peek = a.peek.expect("its lines");
+        let lines: Vec<_> = peek.lines.map(|l| peek.doc.display_text(l as usize).to_owned()).collect();
+        assert_eq!(lines, ["  /** Drops a client. */", "  drop(id: string): void {", "    this.ids.delete(id)", "  }"]);
+    });
+    cx.simulate_modifiers_change(Modifiers::default());
+    cx.run_until_parked();
+    assert!(!has(cx, "link") && !has(cx, "peek"));
+    // The same while the keys go to the search field.
+    cx.simulate_keystrokes("cmd-shift-f");
+    hover(cx, call, Modifiers::command());
+    assert!(has(cx, "peek"));
+    cx.simulate_modifiers_change(Modifiers::default());
+    cx.run_until_parked();
+    assert!(!has(cx, "peek"));
+    // A keyword, a comment, and beside the text.
+    let keyword = find(&diff, cx, ("src/main.ts", false), "const queue", "const");
+    hover(cx, keyword, Modifiers::command());
+    assert!(!has(cx, "link"));
+    let comment = find(&diff, cx, ("src/main.ts", false), "// drop", "drop");
+    hover(cx, comment, Modifiers::command());
+    assert!(!has(cx, "link"));
+    hover(cx, comment + point(px(300.), px(0.)), Modifiers::command());
+    assert!(!has(cx, "link"));
+}
+
+#[gpui::test]
+fn a_name_on_the_old_side_is_looked_up_there(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    for split in [false, true] {
+        if split {
+            cx.dispatch_action(crate::actions::ViewSplit);
+            cx.run_until_parked();
+        }
+        assert_eq!(diff.read_with(cx, |r, _| r.split), split);
+        let call = find(&diff, cx, ("src/main.ts", true), "legacy()", "legacy");
+        cmd_click(cx, call);
+        assert_eq!(place(&ws, cx), at("diff", "src/legacy.ts:1"), "in the deleted file");
+        let use_of = find(&diff, cx, ("src/main.ts", true), "moved } from './old'", "moved");
+        cmd_click(cx, use_of);
+        let landed = diff.read_with(cx, |r, _| r.nav.landed.clone()).unwrap();
+        assert_eq!((landed.path.as_str(), landed.line, landed.version.base), ("src/old.ts", 1, true), "under its old name");
+    }
+}
+
+#[gpui::test]
+fn references_are_listed_and_open_beside_their_list(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
+    hover(cx, call, Modifiers::default());
+    focus_diff(&diff, cx);
+    cx.simulate_keystrokes("r");
+    cx.run_until_parked();
+    assert_eq!(diff.read_with(cx, |r, _| (r.scope(), r.query.clone())), (Scope::References, "drop".into()));
+    // The definition, those in the diff, and the others. Not the word in a comment.
+    let all = ["src/queue.ts:105", "src/main.ts:104", "src/tail.ts:122", "src/worker.ts:122"];
+    assert_eq!(listed(&diff, cx), all);
+    assert_eq!(summary(&diff, cx), "3 in 3 files");
+    diff.read_with(cx, |r, _| assert_eq!(r.highlights().0.matches.len(), 2, "in the diff only they are marked"));
+
+    // One in a file that isn't in the diff: in a tab of its own, with the list beside it.
+    click(cx, "found-2");
+    assert_eq!(place(&ws, cx), at("src/tail.ts", "src/tail.ts:122"));
+    assert_eq!(summary(&diff, cx), "2 / 3");
+    assert!(has(cx, "found-3"), "the list is still there");
+    // The next file takes its place.
+    cx.simulate_keystrokes("n");
+    cx.run_until_parked();
+    assert_eq!(place(&ws, cx), at("src/worker.ts", "src/worker.ts:122"));
+    assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 2);
+    // And one in the diff shows there.
+    click(cx, "found-1");
+    assert_eq!(place(&ws, cx), at("diff", "src/main.ts:104"));
+    // Back through them, the tab's earlier file too.
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert_eq!(place(&ws, cx), at("src/worker.ts", "src/worker.ts:122"));
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert_eq!(place(&ws, cx), at("src/tail.ts", "src/tail.ts:122"));
+    assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 2);
+    cx.simulate_keystrokes("cmd-] cmd-]");
+    cx.run_until_parked();
+    assert_eq!(place(&ws, cx), at("diff", "src/main.ts:104"));
+}
+
+#[gpui::test]
+fn the_definition_itself_leads_to_its_references(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let own = find(&diff, cx, ("src/queue.ts", false), "drop(id", "drop");
+    cmd_click(cx, own);
+    assert_eq!(diff.read_with(cx, |r, _| r.scope()), Scope::References);
+    assert_eq!(listed(&diff, cx).len(), 4);
+    // Typing looks for another text; that isn't a reference.
+    diff.update_in(cx, |r, window, cx| r.set_query_text("Queue", window, cx));
+    cx.run_until_parked();
+    assert_eq!(diff.read_with(cx, |r, _| r.scope()), Scope::Diff);
+}
+
+#[gpui::test]
+fn a_name_without_a_definition_says_so(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", "export {}\n".into(), "export {}\nmissing()\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let call = find(&diff, cx, ("a.ts", false), "missing()", "missing");
+    hover(cx, call, Modifiers::command());
+    assert!(!has(cx, "link") && !has(cx, "note"), "nothing to go to");
+    cmd_click(cx, call);
+    assert!(has(cx, "note"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!has(cx, "note"));
+    // It can be searched for as text.
+    cmd_click(cx, call);
+    click(cx, "note-search");
+    wait(cx, 200);
+    assert!(!has(cx, "note"));
+    assert_eq!(diff.read_with(cx, |r, _| (r.scope(), r.query.clone())), (Scope::Repository, "missing".into()));
+    assert_eq!(listed(&diff, cx), ["a.ts:2"]);
+}
+
+#[gpui::test]
+fn the_search_covers_the_repository_on_request(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    assert!(!has(cx, "scope-repository"), "nothing is searched");
+    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_input("drop");
+    cx.run_until_parked();
+    assert!(has(cx, "scope-repository") && diff.read_with(cx, |r, _| r.found().is_none()));
+    click(cx, "scope-repository");
+    wait(cx, 200);
+    // Files in the diff first, then the others; the old side isn't what is searched.
+    assert_eq!(listed(&diff, cx), ["src/main.ts:103", "src/main.ts:104", "src/queue.ts:104", "src/queue.ts:105", "src/tail.ts:122", "src/worker.ts:122"]);
+    assert_eq!(summary(&diff, cx), "6 in 4 files");
+    diff.read_with(cx, |r, _| assert_eq!(r.highlights().0.matches.len(), 4, "those in the diff are marked"));
+    // Enter goes through them, and leaves the keys in the field.
+    cx.simulate_keystrokes("enter enter enter enter enter");
+    cx.run_until_parked();
+    assert_eq!((place(&ws, cx), summary(&diff, cx)), (at("src/tail.ts", "src/tail.ts:122"), "5 / 6".into()));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(place(&ws, cx), at("src/worker.ts", "src/worker.ts:122"));
+    // The same options as for the diff.
+    diff.update_in(cx, |r, window, cx| {
+        r.set_query_text("^\\s+DROP\\(", window, cx);
+        r.toggle_search_opt(|o| o.regex = true, cx);
+    });
+    wait(cx, 200);
+    assert_eq!(listed(&diff, cx), ["src/queue.ts:105"]);
+    diff.update(cx, |r, cx| r.toggle_search_opt(|o| o.case_sensitive = true, cx));
+    wait(cx, 200);
+    assert!(listed(&diff, cx).is_empty());
+    diff.update_in(cx, |r, window, cx| r.set_query_text("(", window, cx));
+    wait(cx, 200);
+    assert!(listed(&diff, cx).is_empty(), "not a regex");
+    diff.update_in(cx, |r, window, cx| r.set_query_text("", window, cx));
+    cx.run_until_parked();
+    assert_eq!(diff.read_with(cx, |r, _| r.scope()), Scope::Diff);
+}
+
+#[gpui::test]
+fn the_repository_is_searched_again_when_its_files_changed(cx: &mut TestAppContext) {
+    let repo = worktree_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let diff = active(&ws, cx);
+    diff.update_in(cx, |r, window, cx| r.search_repository_for(Some("needle".into()), window, cx));
+    wait(cx, 200);
+    assert!(listed(&diff, cx).is_empty());
+    come_back(cx, || std::fs::write(repo.path.join("d.ts"), "// needle\n").unwrap());
+    wait(cx, 200);
+    assert_eq!(listed(&diff, cx), ["d.ts:1"], "an untracked file too");
+}
+
+#[gpui::test]
+fn a_file_on_its_own_searches_the_repository(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    diff.update(cx, |r, cx| {
+        let f = file_index(r, "src/main.ts");
+        r.open_file(f, None, cx)
+    });
+    cx.run_until_parked();
+    let file = active(&ws, cx);
+    ws.update_in(cx, |w, window, cx| w.close_tab(0, window, cx));
+    cx.run_until_parked();
+    assert_eq!(active(&ws, cx), file);
+    assert!(!has(cx, "scope-repository"));
+    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_input("Queue().drop");
+    wait(cx, 200);
+    assert_eq!(listed(&file, cx), ["src/tail.ts:122", "src/worker.ts:122"]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(place(&ws, cx), at("src/tail.ts", "src/tail.ts:122"));
+    assert!(has(cx, "found-1"), "beside it");
+}
+
+#[gpui::test]
+fn files_opened_from_each_other_share_one_panel(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let open_from_shown = |cx: &mut VisualTestContext, path: &str| {
+        let file = crate::file_tab::FileRef { path: path.into(), version: active(&ws, cx).read_with(cx, |r, _| r.version(false)).unwrap() };
+        active(&ws, cx).update(cx, |_, cx| cx.emit(crate::review::ReviewEvent::OpenFile { file, line: None }));
+        cx.run_until_parked();
+        active(&ws, cx)
+    };
+    let tail = open_from_shown(cx, "src/tail.ts");
+    let worker = open_from_shown(cx, "src/worker.ts");
+    assert_eq!(open_from_shown(cx, "src/tail.ts"), tail);
+    let diff = ws.read_with(cx, |w, _| w.tabs[0].clone());
+    for file in [tail, worker] {
+        assert_eq!(file.read_with(cx, |r, cx| r.panel_owner(cx)), Some(diff.clone()));
+    }
+}
+
+#[gpui::test]
+fn back_opens_a_file_again_that_was_closed(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    diff.update_in(cx, |r, window, cx| r.search_repository_for(Some("Queue().drop".into()), window, cx));
+    wait(cx, 200);
+    click(cx, "found-0");
+    let tail = at("src/tail.ts", "src/tail.ts:122");
+    assert_eq!(place(&ws, cx), tail);
+    // To the definition, and the file is closed.
+    let file = active(&ws, cx);
+    let call = find(&file, cx, ("src/tail.ts", false), "new Queue().drop", "drop");
+    cmd_click(cx, call);
+    assert_eq!(place(&ws, cx), at("diff", "src/queue.ts:105"));
+    ws.update_in(cx, |w, window, cx| w.close_tab(1, window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert_eq!(place(&ws, cx).0, "src/tail.ts");
+    assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 2);
+}
+
+#[gpui::test]
+fn a_language_turned_off_is_not_looked_up(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    cx.simulate_keystrokes("cmd-,");
+    click(cx, "settings-navigation");
+    click(cx, "language-typescript");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let off = cx.update(|_, _| crate::persist::Settings::load(&crate::persist::dir().join("settings.json")).navigation.off);
+    assert_eq!(off, ["typescript"], "kept");
+    let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
+    hover(cx, call, Modifiers::command());
+    assert!(!has(cx, "link"));
+    cmd_click(cx, call);
+    assert_eq!(place(&ws, cx), ("diff".into(), None));
+}
+
+#[gpui::test]
+fn a_server_of_the_users_is_set_up_in_the_settings(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (_, cx) = open(cx, &repo.path);
+    let servers = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::settings::settings(cx).navigation.servers);
+    cx.simulate_keystrokes("cmd-,");
+    click(cx, "settings-navigation");
+    click(cx, "add-server");
+    cx.simulate_input("Zig");
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_input(".zig, zon");
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_input("/bin/nothing-there");
+    cx.run_until_parked();
+    assert!(servers(cx).is_empty(), "there is no such program");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("/bin/cat");
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_input("--log 'a b'");
+    cx.run_until_parked();
+    let [server] = &servers(cx)[..] else { panic!("one server") };
+    assert_eq!((server.language.as_str(), server.command.as_str()), ("zig", "/bin/cat"));
+    assert_eq!((&server.extensions[..], &server.args[..]), (&["zig".to_owned(), "zon".into()][..], &["--log".to_owned(), "a b".into()][..]));
+    click(cx, "remove-server-0");
+    assert!(servers(cx).is_empty());
+}
+
+/// A repository with Python in its working tree, and a server for it that finds `greet` in
+/// `lib.py`.
+fn python() -> (Fixture, Server) {
+    let repo = Fixture::new(&[
+        ("lib.py", "def greet():\n    return 1\n".into(), "def greet():\n    return 1\n".into()),
+        ("main.py", "import lib\n".into(), "import lib\nlib.greet()\n".into()),
+    ]);
+    let state = repo.path.join(".git/fake");
+    std::fs::create_dir_all(&state).unwrap();
+    let script = state.join("fake_server.py");
+    std::fs::write(&script, include_str!("../../../dv-navigation/src/lsp/fake_server.py")).unwrap();
+    let uri = format!("file://{}", repo.path.join("lib.py").display());
+    let range = serde_json::json!({"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 9}});
+    let table = serde_json::json!({"textDocument/definition": [{"uri": uri, "range": range}], "textDocument/references": []});
+    std::fs::write(state.join("table"), table.to_string()).unwrap();
+    let arg = |p: PathBuf| p.display().to_string();
+    let server = Server {
+        language: "python".into(),
+        extensions: vec!["py".into()],
+        command: dv_navigation::executable("python3").expect("python3").display().to_string(),
+        args: vec![arg(script), arg(state.join("table")), arg(state.join("log")), "fake".into(), "utf-8".into()],
+        settings: serde_json::Value::Null,
+        project_files: Vec::new(),
+    };
+    (repo, server)
+}
+
+fn permission(repo: &Fixture) -> crate::persist::Allowed {
+    crate::persist::Allowed { path: repo.path.clone(), identity: dv_core::repo::identity(&dv_core::Repo::new(&repo.path)).unwrap() }
+}
+
+#[gpui::test]
+fn a_language_server_runs_once_it_is_allowed_in_the_repository(cx: &mut TestAppContext) {
+    let (repo, server) = python();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
+    let log = repo.path.join(".git/fake/log");
+    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    hover(cx, call, Modifiers::command());
+    assert!(has(cx, "link") && !has(cx, "peek"), "it may be one");
+    cmd_click(cx, call);
+    assert!(has(cx, "need") && !log.exists(), "asks first");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!has(cx, "need"));
+    cmd_click(cx, call);
+    click(cx, "need-allow");
+    assert!(log.exists());
+    // lib.py isn't in the diff.
+    assert_eq!(place(&ws, cx), at("lib.py", "lib.py:1"));
+    let allowed = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::settings::settings(cx).navigation.allowed);
+    assert_eq!(allowed(cx), [permission(&repo)]);
+    // The settings list it, and take it back.
+    cx.simulate_keystrokes("cmd-,");
+    click(cx, "settings-navigation");
+    click(cx, "disallow-0");
+    assert!(allowed(cx).is_empty());
+}
+
+#[gpui::test]
+fn a_language_server_isnt_asked_about_another_version(cx: &mut TestAppContext) {
+    let (repo, server) = python();
+    git(&repo.path, &["checkout", "-q", "main"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let main = permission(&repo);
+    cx.update(|_, cx| {
+        crate::settings::update(cx, |s| {
+            s.navigation.servers.push(server);
+            s.navigation.allow(&main);
+        })
+    });
+    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    cmd_click(cx, call);
+    assert!(has(cx, "note") && !repo.path.join(".git/fake/log").exists());
+    // Once it is checked out, the server reads the same files.
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    cx.simulate_keystrokes("escape");
+    cmd_click(cx, call);
+    assert_eq!(place(&ws, cx), at("lib.py", "lib.py:1"));
+}
+
+#[gpui::test]
+fn a_lookup_waits_for_a_server_to_be_installed(cx: &mut TestAppContext) {
+    use crate::language_servers::{Found, State, set};
+    use dv_navigation::servers::Known;
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, server) = python();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    let state = |cx: &mut VisualTestContext, state: State| {
+        cx.update(|_, cx| set(Known::Ty, state, cx));
+        cx.run_until_parked();
+    };
+    state(cx, State::Missing);
+    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    cmd_click(cx, call);
+    assert!(has(cx, "need-allow"));
+    let main = permission(&repo);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.allow(&main)));
+    state(cx, State::Installing);
+    assert!(has(cx, "need") && !has(cx, "need-allow"), "nothing to press meanwhile");
+    state(cx, State::Failed("No connection".into()));
+    assert!(has(cx, "need-allow"), "it can be tried again");
+    // The one installed is a program of its own.
+    let program = repo.path.join(".git/fake/ty");
+    let quoted: Vec<String> = [&server.command].into_iter().chain(&server.args).map(|a| format!("'{a}'")).collect();
+    std::fs::write(&program, format!("#!/bin/sh\nexec {}\n", quoted.join(" "))).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    state(cx, State::Ready(Found { program, version: "1".into(), ours: Some(1) }));
+    assert_eq!(place(&ws, cx), at("lib.py", "lib.py:1"), "and the lookup goes on");
+}
+
+#[gpui::test]
+fn the_outline_goes_when_its_line_is_edited(cx: &mut TestAppContext) {
+    let repo = worktree_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let diff = active(&ws, cx);
+    diff.update_in(cx, |r, window, cx| r.search_repository_for(Some("b7 = 7".into()), window, cx));
+    wait(cx, 200);
+    click(cx, "found-0");
+    assert_eq!(place(&ws, cx), at("diff", "b.ts:27"));
+    let write = |f: &dyn Fn(String) -> String| {
+        let path = repo.path.join("b.ts");
+        std::fs::write(&path, f(std::fs::read_to_string(&path).unwrap())).unwrap();
+    };
+    come_back(cx, || write(&|s| s.replace("b9 = 9", "b9 = 99")));
+    assert!(diff.read_with(cx, |r, _| r.nav.landed.is_some()), "another line changed");
+    come_back(cx, || write(&|s| format!("// first\n{s}")));
+    assert!(diff.read_with(cx, |r, _| r.nav.landed.is_none()), "another line is there now");
+}
+
+#[gpui::test]
+fn a_name_gone_to_is_in_view_sideways_too(cx: &mut TestAppContext) {
+    let far = |name: &str| format!("{}/* {} */ export const {name} = 1\n{}", filler("above", 60), "x".repeat(400), filler("below", 60));
+    let uses = "import { other } from './other'\nimport { hidden } from './hidden'\nother\nhidden\n";
+    let repo = Fixture::new(&[
+        ("hidden.ts", far("hidden"), far("hidden") + "// changed\n"),
+        ("main.ts", String::new(), uses.into()),
+        ("other.ts", far("other"), far("other")),
+    ]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    for (name, tab) in [("hidden", "diff"), ("other", "other.ts")] {
+        let call = find(&diff, cx, ("main.ts", false), &format!("import {{ {name}"), name);
+        cmd_click(cx, call);
+        let path = format!("{name}.ts");
+        assert_eq!(place(&ws, cx), at(tab, &format!("{path}:61")));
+        active(&ws, cx).read_with(cx, |r, _| {
+            let spot = r.nav.landed.clone().unwrap();
+            let (row, side) = r.row_of_spot(&spot).unwrap();
+            let shown = r.boxes(row, side, &spot.range)[0];
+            let width = r.code_width(r.file_of(&path, false).unwrap());
+            assert!(shown.w > 10. && shown.x + shown.w <= r.code_x0(side) + width, "{name}: {shown:?} of {width}");
+        });
+    }
+}
+
+fn search(review: &Entity<Review>, cx: &mut VisualTestContext, query: &str) {
+    review.update_in(cx, |r, window, cx| r.search_repository_for(Some(query.into()), window, cx));
+    wait(cx, 200);
+}
+
+fn references(review: &Entity<Review>, cx: &mut VisualTestContext, file: &str, line: &str, word: &str) {
+    let at = find(review, cx, (file, false), line, word);
+    review.update_in(cx, |r, w, cx| r.find_references(r.name_at(at).unwrap(), w, cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn permission_stays_with_the_repository(cx: &mut TestAppContext) {
+    let (repo, server) = python();
+    let (other, _) = python();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
+    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    cmd_click(cx, call);
+    click(cx, "need-allow");
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    let here = repo.path.join(".git");
+    std::fs::rename(&here, other.path.join("aside.git")).unwrap();
+    std::fs::rename(other.path.join(".git"), &here).unwrap();
+    cmd_click(cx, call);
+    assert!(!here.join("fake/log").exists(), "even before a refresh");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    refresh(&diff, cx);
+    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    cmd_click(cx, call);
+    assert!(has(cx, "need") && !here.join("fake/log").exists());
+    click(cx, "need-allow");
+    assert_eq!(cx.update(|_, cx| crate::settings::settings(cx).navigation.allowed.len()), 1);
+}
+
+#[gpui::test]
+fn converted_lines_dont_take_raw_offsets(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[
+        (".gitattributes", "*.b diff=body\n".into(), "*.b diff=body\n".into()),
+        ("a.b", "title\nbefore\n".into(), "title\nabcde needle\n// 😀 body\n".into()),
+        ("b.b", "title\nabcde needle\n// 😀 body\n".into(), "title\nabcde needle\n// 😀 body\n".into()),
+    ]);
+    git(&repo.path, &["config", "diff.body.textconv", "sed 1d"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    search(&diff, cx, "needle");
+    for id in ["found-0", "found-1"] {
+        click(cx, id);
+        active(&ws, cx).read_with(cx, |r, _| {
+            assert!(r.nav.landed.is_none());
+            assert_eq!(r.notice.as_deref(), Some("This line has changed"));
+        });
+    }
+}
+
+#[gpui::test]
+fn a_preview_doesnt_show_a_different_line(cx: &mut TestAppContext) {
+    let attrs = "*.ts diff=body\n";
+    let lib = "// title\nexport function used() {}\nexport const other = 1;\n";
+    let repo = Fixture::new(&[
+        (".gitattributes", attrs.into(), attrs.into()),
+        ("lib.ts", lib.into(), lib.into()),
+        ("main.ts", String::new(), "import { used } from './lib';\nused();\n".into()),
+    ]);
+    git(&repo.path, &["config", "diff.body.textconv", "sed '/^\\/\\/ title/d'"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let call = find(&diff, cx, ("main.ts", false), "used();", "used");
+    hover(cx, call, Modifiers::command());
+    diff.read_with(cx, |r, _| {
+        let Shows::Answer(a) = &r.nav.beside.as_ref().unwrap().shows else { panic!("no answer") };
+        assert_eq!(a.results.definitions[0].line, 2);
+        assert!(a.peek.is_none());
+    });
+}
+
+#[gpui::test]
+fn offsets_in_a_character_are_safe(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", String::new(), "\t😀 name\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    active(&ws, cx).update(cx, |r, _| {
+        let line = r.line_numbered(0, false, 1).unwrap();
+        let row = r.doc.as_ref().unwrap().line_row(line).unwrap() as usize;
+        r.reveal_x(line, 2, u32::MAX);
+        assert_eq!(r.boxes(row, SelSide::Unified, &(2..usize::MAX)), r.boxes(row, SelSide::Unified, &(1..10)));
+    });
+}
+
+#[gpui::test]
+fn the_destination_line_may_be_gone(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[
+        (".gitattributes", "*.b diff=body\n".into(), "*.b diff=body\n".into()),
+        ("a.b", "title\nbefore\n".into(), "title\nneedle\n".into()),
+    ]);
+    git(&repo.path, &["config", "diff.body.textconv", "sed 1d"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    search(&diff, cx, "needle");
+    click(cx, "found-0");
+    diff.read_with(cx, |r, _| {
+        assert!(r.nav.landed.is_none());
+        assert_eq!(r.notice.as_deref(), Some("This line has changed"));
+    });
+}
+
+#[gpui::test]
+fn a_failed_context_read_drops_the_outline(cx: &mut TestAppContext) {
+    let attrs = "*.ts diff=body\n";
+    let text = filler("line", 50);
+    let repo = Fixture::new(&[
+        (".gitattributes", attrs.into(), attrs.into()),
+        ("a.ts", text.clone(), text + "last\n"),
+    ]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    search(&diff, cx, "line 20");
+    git(&repo.path, &["config", "diff.body.textconv", "sed 1d"]);
+    click(cx, "found-0");
+    diff.read_with(cx, |r, _| {
+        assert_eq!(r.notice.as_deref(), Some("a.ts changed since the diff was read"));
+        assert!(r.nav.landed.is_none());
+    });
+}
+
+fn uses() -> Fixture {
+    Fixture::new(&[("a.ts", String::new(), "const used = 1;\nused;\n".into())])
+}
+
+#[gpui::test]
+fn removed_references_go_away(cx: &mut TestAppContext) {
+    let repo = uses();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    references(&diff, cx, "a.ts", "const used", "used");
+    assert_eq!(listed(&diff, cx).len(), 2);
+    come_back(cx, || std::fs::write(repo.path.join("a.ts"), "// 😀 changed\n// no call\n").unwrap());
+    assert!(listed(&diff, cx).is_empty());
+    assert_eq!(diff.read_with(cx, |r, _| r.found_note()), Some("This line has changed".into()));
+}
+
+#[gpui::test]
+fn back_drops_an_outline_on_a_changed_line(cx: &mut TestAppContext) {
+    let repo = uses();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    search(&diff, cx, "used");
+    click(cx, "found-0");
+    click(cx, "found-1");
+    come_back(cx, || std::fs::write(repo.path.join("a.ts"), "// 😀 changed\nused;\n").unwrap());
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert_eq!(place(&ws, cx), ("diff".into(), None));
+}
+
+#[gpui::test]
+fn the_file_opens_at_the_commit_asked_about(cx: &mut TestAppContext) {
+    let lib = "export function used() {}\n";
+    let repo = Fixture::new(&[
+        ("lib.ts", lib.into(), lib.into()),
+        ("a.ts", String::new(), "import { used } from './lib';\nused();\n".into()),
+    ]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let call = find(&diff, cx, ("a.ts", false), "used();", "used");
+    let held = hold("lookup");
+    cmd_click(cx, call);
+    std::fs::write(repo.path.join("lib.ts"), format!("// moved\n{lib}")).unwrap();
+    git(&repo.path, &["commit", "-qam", "move"]);
+    release(held, cx);
+    let file = active(&ws, cx);
+    file.read_with(cx, |r, _| {
+        assert_eq!(r.file.as_ref().unwrap().version.rev.as_deref(), Some("feature"));
+        assert!(!contents(r).contains("moved"));
+    });
+    assert_eq!(place(&ws, cx), at("lib.ts", "lib.ts:1"));
+    refresh(&file, cx);
+    assert!(file.read_with(cx, |r, _| contents(r).contains("moved") && r.nav.landed.is_none()));
+}
+
+#[gpui::test]
+fn an_open_file_can_be_ahead_of_its_list(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    search(&diff, cx, "Queue().drop");
+    click(cx, "found-0");
+    let file = active(&ws, cx);
+    come_back(cx, || {
+        let path = repo.path.join("src/tail.ts");
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(path, format!("// newer\n{text}")).unwrap();
+        git(&repo.path, &["commit", "-qam", "move"]);
+    });
+    assert!(file.read_with(cx, |r, _| contents(r).contains("newer")));
+    assert_eq!(listed(&diff, cx)[0], "src/tail.ts:122");
+    click(cx, "found-0");
+    assert_eq!(active(&ws, cx), file);
+    assert_eq!(place(&ws, cx), at("src/tail.ts", "src/tail.ts:122"));
+}
+
+#[gpui::test]
+fn the_base_of_uncommitted_changes_stays_put(cx: &mut TestAppContext) {
+    let repo = uses();
+    std::fs::write(repo.path.join("a.ts"), "const used = 1;\n").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    diff.update(cx, |r, cx| r.select(crate::commits_view::Selection::Wip, cx));
+    cx.run_until_parked();
+    git(&repo.path, &["commit", "-qam", "remove"]);
+    diff.read_with(cx, |r, _| {
+        let base = r.version(true).unwrap();
+        assert_eq!(base.label, "HEAD");
+        assert_eq!(base.rev, r.wip_side);
+    });
+}
+
+#[gpui::test]
+fn a_servers_destination_must_also_match_the_commit(cx: &mut TestAppContext) {
+    let (repo, server) = python();
+    std::fs::write(repo.path.join("func.inc"), "def greet():\n").unwrap();
+    git(&repo.path, &["add", "func.inc"]);
+    git(&repo.path, &["commit", "-qm", "include"]);
+    std::fs::write(repo.path.join("func.inc"), "\ndef greet():\n").unwrap();
+    let range = serde_json::json!({"start":{"line":1,"character":4},"end":{"line":1,"character":9}});
+    let table = serde_json::json!({"textDocument/definition":{"uri":format!("file://{}/func.inc", repo.path.display()),"range":range}});
+    std::fs::write(repo.path.join(".git/fake/table"), table.to_string()).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
+    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    cmd_click(cx, call);
+    click(cx, "need-allow");
+    assert!(repo.path.join(".git/fake/log").exists());
+    diff.read_with(cx, |r, _| assert!(matches!(r.nav.beside.as_ref().map(|b| &b.shows),
+        Some(Shows::Note(note, _)) if note.as_ref() == "Only in the working tree")));
+    cx.simulate_keystrokes("escape");
+    git(&repo.path, &["update-index", "--assume-unchanged", "func.inc"]);
+    cmd_click(cx, call);
+    assert_eq!(place(&ws, cx), ("diff".into(), None));
+    diff.read_with(cx, |r, _| assert!(matches!(r.nav.beside.as_ref().map(|b| &b.shows),
+        Some(Shows::Note(note, _)) if note.as_ref() == "Only in the working tree")));
+}
+
+#[gpui::test]
+fn references_follow_a_moving_branch(cx: &mut TestAppContext) {
+    let repo = uses();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    references(&diff, cx, "a.ts", "const used", "used");
+    let held = hold("lookup");
+    come_back(cx, || {
+        std::fs::write(repo.path.join("a.ts"), "const used = 1;\nused;\nused;\n").unwrap();
+        git(&repo.path, &["commit", "-qam", "use again"]);
+    });
+    assert_eq!(listed(&diff, cx).len(), 2);
+    release(held, cx);
+    assert_eq!(listed(&diff, cx), ["a.ts:1", "a.ts:2", "a.ts:3"]);
+}
+
+#[gpui::test]
+fn references_from_context_keep_the_old_side(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", "function foo() {}\nfoo();\nfoo();\n".into(), "function foo() {}\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let call = find(&diff, cx, ("a.ts", true), "foo();", "foo");
+    cmd_click(cx, call);
+    assert_eq!(place(&ws, cx), at("diff", "a.ts:1"));
+    diff.update_in(cx, |r, w, cx| r.references_of_meant(w, cx));
+    cx.run_until_parked();
+    assert_eq!(listed(&diff, cx), ["a.ts:1", "a.ts:2", "a.ts:3"]);
+}
+
+#[gpui::test]
+fn the_selected_hit_decides_which_references(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", String::new(), "function a() { const same = 1;\nsame; }\nfunction b() { const same = 2;\nsame; }\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    references(&diff, cx, "a.ts", "const same = 1", "same");
+    assert_eq!(listed(&diff, cx), ["a.ts:1", "a.ts:2"]);
+    search(&diff, cx, "same");
+    click(cx, "found-3");
+    diff.update_in(cx, |r, w, cx| r.pick_scope(Scope::References, w, cx));
+    cx.run_until_parked();
+    assert_eq!(listed(&diff, cx), ["a.ts:3", "a.ts:4"]);
+}
+
+#[gpui::test]
+fn stepping_waits_for_the_new_query(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    search(&diff, cx, "drop");
+    let held = hold("repository");
+    diff.update_in(cx, |r, w, cx| {
+        r.set_query_text("queue.drop", w, cx);
+        r.step_found(true, cx);
+    });
+    wait(cx, 200);
+    assert_eq!(place(&ws, cx), ("diff".into(), None));
+    release(held, cx);
+    assert_eq!(place(&ws, cx), at("diff", "src/main.ts:104"));
+    diff.update_in(cx, |r, w, cx| {
+        r.set_query_text("ids", w, cx);
+        r.step_found(true, cx);
+        r.set_query_text("moved", w, cx);
+    });
+    wait(cx, 200);
+    assert_eq!(place(&ws, cx), at("diff", "src/main.ts:104"));
+}
+
+#[gpui::test]
+fn leaving_the_tab_cancels_the_jump(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
+    let held = hold("lookup");
+    cmd_click(cx, call);
+    diff.update(cx, |r, cx| r.open_file(file_index(r, "src/main.ts"), None, cx));
+    cx.run_until_parked();
+    let file = active(&ws, cx);
+    assert_ne!(file, diff);
+    assert!(ws.read_with(cx, |w, _| w.history.can(false)), "opening the file is a jump");
+    release(held, cx);
+    assert_eq!(active(&ws, cx), file);
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert_eq!(active(&ws, cx), diff);
+    assert_eq!(place(&ws, cx), ("diff".into(), None));
+    assert!(!ws.read_with(cx, |w, _| w.history.can(false)));
+}
+
+#[gpui::test]
+fn a_step_doesnt_bring_back_a_panel_left_behind(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let held = hold("repository");
+    diff.update_in(cx, |r, window, cx| {
+        r.search_repository_for(Some("queue.drop".into()), window, cx);
+        r.step_found(true, cx);
+    });
+    wait(cx, 200);
+    let spec = TabSpec { path: repo.path.clone(), explicit: Some(DiffSpec::merge_base("main", "feature")), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.open(spec, None, true, false, window, cx));
+    cx.run_until_parked();
+    let other = active(&ws, cx);
+    assert_ne!(other, diff);
+    release(held, cx);
+    assert_eq!(active(&ws, cx), other);
+    assert!(!ws.read_with(cx, |w, _| w.history.can(false)));
+    assert_eq!(summary(&diff, cx), "1 in 1 file", "the hidden list didn't advance");
+}
+
+#[gpui::test]
+fn a_reused_file_takes_the_new_panel(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let first = active(&ws, cx);
+    search(&first, cx, "Queue().drop");
+    click(cx, "found-0");
+    let file = active(&ws, cx);
+    let spec = TabSpec { path: repo.path.clone(), explicit: Some(DiffSpec::merge_base("main", "feature")), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.open(spec, None, true, false, window, cx));
+    cx.run_until_parked();
+    let second = active(&ws, cx);
+    assert_ne!(first, second);
+    search(&second, cx, "const tail");
+    click(cx, "found-0");
+    assert_eq!(active(&ws, cx), file);
+    assert_eq!(file.read_with(cx, |r, cx| r.panel_owner(cx)), Some(second));
+}
+
+#[gpui::test]
+fn a_wrapped_hit_is_in_view_even_in_context_and_file_tabs(cx: &mut TestAppContext) {
+    let text = lines(100, |i| if i == 50 { format!("{} needle", "\t".repeat(900)) } else { format!("ln {i}") });
+    let repo = Fixture::new(&[
+        ("a.ts", String::new(), text.clone()), ("b.ts", text.clone(), text.clone() + "last\n"), ("c.ts", text.clone(), text),
+    ]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    cx.simulate_resize(size(px(960.), px(600.)));
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.word_wrap = true));
+    ws.update(cx, |w, cx| w.set_split(true, cx));
+    search(&diff, cx, "needle");
+    for id in ["found-0", "found-1", "found-2"] {
+        click(cx, id);
+        active(&ws, cx).read_with(cx, |r, _| {
+            let spot = r.nav.landed.as_ref().unwrap();
+            let (row, side) = r.row_of_spot(spot).unwrap();
+            let y = r.boxes(row, side, &spot.range)[0].y - r.nav_y();
+            assert!(y >= r.head_h() && y + crate::theme::metrics().line_h <= r.viewport_height(), "{id}: {y} of {}", r.viewport_height());
+        });
+    }
+}
+
+#[gpui::test]
+fn a_preview_only_needs_its_own_lines(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
+    hover(cx, call, Modifiers::command());
+    diff.read_with(cx, |r, _| {
+        let b = r.nav.beside.as_ref().unwrap();
+        let Shows::Answer(a) = &b.shows else { panic!("no answer") };
+        assert_eq!(a.peek.as_ref().unwrap().added, [104, 105, 106, 107]);
+    });
+}
+
+#[gpui::test]
+fn a_file_search_refreshes_when_another_file_changes(cx: &mut TestAppContext) {
+    let repo = worktree_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    active(&ws, cx).update(cx, |r, cx| r.open_file(file_index(r, "a.ts"), None, cx));
+    cx.run_until_parked();
+    let file = active(&ws, cx);
+    ws.update_in(cx, |w, window, cx| w.close_tab(0, window, cx));
+    cx.run_until_parked();
+    search(&file, cx, "zzneedle");
+    assert!(listed(&file, cx).is_empty());
+    come_back(cx, || std::fs::write(repo.path.join("d.ts"), "// zzneedle\n").unwrap());
+    wait(cx, 200);
+    assert_eq!(listed(&file, cx), ["d.ts:1"]);
+}
+
+#[gpui::test]
+fn no_matches_says_when_files_were_left_out(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("large.txt", String::new(), "needle".repeat(710_000))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    search(&diff, cx, "needle");
+    assert_eq!(diff.read_with(cx, |r, _| r.found_note()), Some("No matches, some files unread".into()));
+}

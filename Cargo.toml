@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/dv-core", "crates/dv-bench", "crates/dv-cli", "crates/dv-app"]
+members = ["crates/dv-core", "crates/dv-bench", "crates/dv-cli", "crates/dv-app", "crates/dv-navigation"]
 
 [workspace.package]
 edition = "2024"

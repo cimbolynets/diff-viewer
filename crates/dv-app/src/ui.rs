@@ -85,7 +85,16 @@ pub fn error_panel(title: impl Into<SharedString>, detail: impl Into<SharedStrin
 }
 
 /// A small text button for panels and toasts.
-pub fn text_button(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stateful<gpui::Div> {
+pub fn text_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+    plain_button(id, label).hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
+}
+
+/// The one that does what is asked about.
+pub fn main_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+    plain_button(id, label).bg(c(ACCENT)).border_color(c(ICON_ACTIVE)).text_color(c(ON_ACCENT)).hover(|s| s.opacity(0.9))
+}
+
+fn plain_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id.into())
         .h(px(26.))
@@ -96,8 +105,7 @@ pub fn text_button(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui:
         .text_size(tx(12.))
         .text_color(c(FG))
         .cursor_pointer()
-        .hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)))
-        .child(label)
+        .child(label.into())
 }
 
 /// A transient message above the status bar, with a close button.

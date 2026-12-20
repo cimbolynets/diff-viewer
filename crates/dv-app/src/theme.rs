@@ -300,6 +300,8 @@ pub const FUZZY_HIT: Tone = role(|r| if r.light { r.accent } else { 0xffffff });
 pub const MATCH_EDGE: Tone = t(0xff9f0a, 0xc06300);
 pub const HUNK_HOVER: Tone = role(|r| tint(r, 0.34, 0.22));
 
+/// In the outline of the name gone to.
+pub const LANDED_BG: Tone = t(0xffb3401f, 0xffbc0028);
 pub const MATCH_BG: Tone = t(0xff9f0a6b, 0xffbc005c);
 pub const MATCH_CURRENT_BG: Tone = t(0xff9f0aff, 0xffae32ff);
 pub const MATCH_CURRENT_FG: Tone = t(0x1a1a1a, 0x332000);

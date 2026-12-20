@@ -122,15 +122,12 @@ fn scroll_for(height: f32, content: f32, viewport: f32, top: f32) -> f32 {
 impl Review {
     pub fn render_ruler(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let height = self.viewport_height();
+        let mut ruler = std::mem::take(&mut self.ruler);
         if let Some(doc) = &self.doc {
-            let shown = match &self.find {
-                Some(f) if !f.query.is_empty() => &f.result,
-                _ => &self.search,
-            };
-            let results = (self.results_serial << 1) | u64::from(!std::ptr::eq(shown, &self.search));
-            let end = self.end_height();
-            self.ruler.update(doc, &self.layout, end, height, shown, results, &self.comments);
+            let results = (self.results_serial << 1) | u64::from(self.finding());
+            ruler.update(doc, &self.layout, self.end_height(), height, self.highlights().0, results, &self.comments);
         }
+        self.ruler = ruler;
         let buckets = self.ruler.buckets.clone();
         let bounds_cell = self.ruler.bounds.clone();
         let (content, y) = (self.content_height(), self.scroll_y());

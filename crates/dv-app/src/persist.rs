@@ -25,20 +25,31 @@ pub fn set_dir(dir: PathBuf) {
     let _ = DIR.set(dir);
 }
 
-/// The app's state directory.
-pub fn dir() -> PathBuf {
+/// A state directory other than the app's own.
+fn set_apart() -> Option<PathBuf> {
     if let Some(d) = DIR.get() {
-        return d.clone();
+        return Some(d.clone());
     }
     #[cfg(test)]
     if let Some(d) = TEST_DIR.with_borrow(|d| d.clone()) {
-        return d;
+        return Some(d);
     }
-    if let Some(d) = std::env::var_os(dv_cli::ipc::STATE_DIR_ENV).filter(|d| !d.is_empty()) {
-        return PathBuf::from(d);
-    }
+    std::env::var_os(dv_cli::ipc::STATE_DIR_ENV).filter(|d| !d.is_empty()).map(PathBuf::from)
+}
+
+fn library() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join("Library/Application Support/Diff Viewer")
+    home.join("Library")
+}
+
+/// The app's state directory.
+pub fn dir() -> PathBuf {
+    set_apart().unwrap_or_else(|| library().join("Application Support/Diff Viewer"))
+}
+
+/// Where what can be made again is kept.
+pub fn caches() -> PathBuf {
+    set_apart().map_or_else(|| library().join("Caches/Diff Viewer"), |d| d.join("caches"))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -236,6 +247,66 @@ pub struct Settings {
     /// What is behind the glass, in the light look and in the dark one.
     pub background_light: Background,
     pub background_dark: Background,
+    pub navigation: Navigation,
+}
+
+/// Where code navigation gets its answers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Navigation {
+    /// Languages that aren't looked up.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
+    /// The user's language servers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<dv_navigation::Server>,
+    /// Repositories (their main worktrees) that language servers may run in.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "permissions")]
+    pub allowed: Vec<Allowed>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Allowed {
+    pub path: PathBuf,
+    pub identity: String,
+}
+
+/// Discard path-only permissions without losing the language settings.
+fn permissions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Allowed>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let serde_json::Value::Array(entries) = value else { return Ok(Vec::new()) };
+    Ok(entries.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
+impl Navigation {
+    /// TypeScript and JavaScript, in `off`.
+    pub const TYPESCRIPT: &str = "typescript";
+
+    pub fn is_on(&self, language: &str) -> bool {
+        !self.off.iter().any(|l| l == language)
+    }
+
+    pub fn turn(&mut self, language: &str, on: bool) {
+        self.off.retain(|l| l != language);
+        if !on {
+            self.off.push(language.to_owned());
+        }
+    }
+
+    /// Whether something that could run with these can't with `next`.
+    pub fn allows_more_than(&self, next: &Navigation) -> bool {
+        next.off.iter().any(|l| self.is_on(l))
+            || self.allowed.iter().any(|r| !next.allowed.contains(r))
+            || self.servers.iter().any(|s| !next.servers.contains(s))
+    }
+
+    pub fn allow(&mut self, repository: &Allowed) {
+        if let Some(old) = self.allowed.iter_mut().find(|r| r.path == repository.path) {
+            old.clone_from(repository);
+        } else {
+            self.allowed.push(repository.clone());
+        }
+    }
 }
 
 /// Light or dark: the system's, or set.
@@ -269,6 +340,7 @@ impl Default for Settings {
             theme: ColorTheme::GitHub,
             background_light: Background::default_for(true),
             background_dark: Background::default_for(false),
+            navigation: Navigation::default(),
         }
     }
 }
@@ -351,6 +423,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn path_only_permissions_are_forgotten_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"word_wrap":true,"navigation":{"off":["go"],"allowed":["/r"]}}"#).unwrap();
+        let s = Settings::load(&path);
+        assert!(s.word_wrap && !s.navigation.is_on("go") && s.navigation.allowed.is_empty());
+        std::fs::write(&path, r#"{"navigation":{"allowed":["/r",{"path":"/other","identity":"123"}]}}"#).unwrap();
+        assert_eq!(Settings::load(&path).navigation.allowed, [Allowed { path: "/other".into(), identity: "123".into() }]);
+    }
+
+    #[test]
     fn a_bad_setting_keeps_the_others() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
@@ -361,6 +444,29 @@ mod tests {
         assert_eq!(s.scroll_speed, 2.5);
         assert_eq!(s.background_dark, Background::default_for(false), "a retired pattern falls back to the default");
         assert_eq!(s.code_font_size, Settings::default().code_font_size, "the bad one takes its default");
+    }
+
+    #[test]
+    fn the_settings_of_code_navigation_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut s = Settings::default();
+        s.navigation.turn("go", false);
+        s.navigation.turn("go", false);
+        let repo = Allowed { path: "/r".into(), identity: "123".into() };
+        s.navigation.allow(&repo);
+        s.navigation.allow(&repo);
+        let known = dv_navigation::servers::Known::Ty.server(Path::new("/bin/ty"), Path::new("/c"));
+        s.navigation.servers.push(dv_navigation::Server { settings: serde_json::Value::Null, ..known });
+        assert_eq!((s.navigation.off.len(), s.navigation.allowed.len(), s.navigation.is_on("go")), (1, 1, false));
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), s);
+        let before = s.navigation.clone();
+        s.navigation.turn("go", true);
+        assert!(s.navigation.is_on("go"));
+        assert!(!before.allows_more_than(&s.navigation) && s.navigation.allows_more_than(&before));
+        s.navigation.allowed.clear();
+        assert!(before.allows_more_than(&s.navigation), "a server running there has to end");
     }
 
     #[test]

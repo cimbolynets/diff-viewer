@@ -40,7 +40,7 @@ changed keeps your place: the same line on screen, the same files folded.
 ## Search and filter
 
 ⌘F finds in the current file: the one in the middle of the view, marked in the tree. ⇧⌘F
-searches every file from the side panel. Both start with the selected text, if it is within a line.
+searches every file from the side panel, or the whole repository (see Code navigation). Both start with the selected text, if it is within a line.
 
 The funnel next to the file count leaves files out of the diff, the tree and search, in a
 commit too. Untick a kind (tests, lock files, …) to hide it in every tab from now on. Tests are told by name (`.test.`, `.spec.`, `_test.go`, `test_*`, …) or folder (`tests/`,
@@ -93,7 +93,8 @@ dv resolve 7 'Uses a set now.'     # resolves, saying why
 The open window shows answers as they come. A comment shows what you and the agent said last; the
 line over it opens the earlier messages, and the arrow in its corner folds it to a line. Resolved
 comments are folded; a reply of yours opens one again. The Comments tab of the side
-panel lists all of the branch's. Search them there (⌃3 again): by what they and their answers
+panel lists all of the branch's: a click goes to what was said last, and the arrow on a card lists
+its messages, to go to any of them. Search them there (⌃3 again): by what they and their answers
 say, by file or by number; ↩ and ⇧↩ go through what is found.
 
 A comment belongs to its branch (under its new name too, if you rename it) and to the commit it
@@ -122,6 +123,36 @@ If you disagree or need an answer, run `dv reply N '…'` instead and leave it o
 
 They are kept in `~/Library/Application Support/Diff Viewer/comments` (the agents in `agents`
 next to it), never in the repository.
+
+## Code navigation
+
+Hold ⌘ over a name to see where it is defined, and click to go there. The keys are about the name
+under the pointer, else the selected one, else the one gone to last:
+
+| | |
+|---|---|
+| D, F12, ⌘ click | its definition (on the definition itself: its references) |
+| R, ⇧F12 | its references, in the side panel: those in the diff first, then the others |
+| ⇧R | its text in the whole repository |
+| ⌘[ and ⌘], or a mouse's side buttons | back and forward |
+
+Names are looked up in the version they are read in: one on a removed line in the base, under the
+file's old name, also in deleted files. What isn't in the diff opens in a tab beside the list, and
+the next such file takes that tab. While there is a query, Diff, Repository and References under
+the search field say what is listed; Aa and `.*` apply to the repository too.
+
+Answers are exact or missing, never guessed from text. TypeScript and JavaScript (TSX and JSX too)
+are built in and work in any commit. Other languages are asked of a language server, which reads
+the files on disk: it answers for the working tree, and for a commit that is checked out without
+changes. The app uses the rust-analyzer, ty (Python) and gopls it finds, or installs them when you
+first ask, into `~/Library/Application Support/Diff Viewer/servers`. What they build goes to
+`~/Library/Caches/Diff Viewer`, not into the repository.
+
+A language server can run a project's build scripts and macros, so each repository (with its
+worktrees) has to be allowed once. Settings › Code Navigation lists those, turns languages off and
+adds other servers: a language, its file extensions, and the program with its arguments. They are
+under `navigation` in `settings.json`, where a server can also have `settings` (what it is told when
+it asks for its own) and `project_files` (the files that mark a project's folder).
 
 ## Whole files
 
@@ -161,6 +192,7 @@ glass is solid.
 ```sh
 cargo test -p dv-core                      # git, parsing, the document model, search, comments
 cargo test -p dv-cli                       # the command line and the socket
+cargo test -p dv-navigation                # definitions and references
 cargo test -p dv-app --features dev-tools  # the app, end to end included
 ```
 
@@ -168,10 +200,19 @@ The end-to-end tests (`crates/dv-app/src/e2e.rs` and `e2e/`) run the real worksp
 GPUI's test platform, over throwaway repositories: keystrokes go through the app's key
 bindings, and no window opens.
 
+What a frame costs with a lot to show (hundreds of branches, a thousand comments), to compare
+before and after a change to what is drawn:
+
+```sh
+cargo test --release -p dv-app --features dev-tools e2e::frames::frames -- --ignored --nocapture
+```
+
 ## Layout
 
 - `crates/dv-core`: git access, diff parsing, the document model, search, review comments.
 - `crates/dv-app`: the GPUI app (`dv`).
+- `crates/dv-navigation`: definitions and references: the TypeScript compiler (in JavaScriptCore, in
+  a process of its own) and language servers.
 - `crates/dv-cli`: `dv`'s command line and the socket the app listens on.
 - `crates/dv-bench`: the performance harness (`bench-run`, over the vite clone in
   `bench/repos/`).

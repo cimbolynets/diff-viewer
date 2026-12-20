@@ -4,6 +4,7 @@ mod actions;
 mod agents;
 mod assets;
 mod backdrop;
+mod beside;
 #[cfg(feature = "bench")]
 mod bench_hook;
 mod comment_cards;
@@ -25,8 +26,13 @@ mod file_mark;
 mod file_tab;
 mod find;
 mod flash;
+mod found;
 mod glass;
+mod history;
+mod language_servers;
 mod menus;
+mod navigation;
+mod navigation_settings;
 mod palette;
 mod patterns;
 mod persist;
@@ -60,6 +66,13 @@ use review::TabSpec;
 use workspace::Workspace;
 
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|s| s == dv_navigation::WORKER_ARG) {
+        if let Err(e) = dv_navigation::run_worker() {
+            eprintln!("dv: navigation worker: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(feature = "dev-tools")]
     std::sync::LazyLock::force(&dev::STARTED);
     #[cfg(feature = "bench")]
@@ -212,10 +225,11 @@ fn main() {
         let state = state.clone();
         let open = open.clone();
         let server = std::cell::RefCell::new(server);
-        cx.on_app_quit(move |_| {
+        cx.on_app_quit(move |cx| {
             // Removes the socket file.
             server.borrow_mut().take();
-            async {}
+            let stop = dv_navigation::cancel();
+            cx.background_executor().spawn(async move { stop() })
         })
         .detach();
         cx.open_window(options, move |window, cx| {

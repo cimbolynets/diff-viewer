@@ -148,6 +148,34 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                         .item(item("Copy", Some(Box::new(CopySelection)), Box::new(|this, cx| this.copy_selection(cx))).disabled(!has_sel))
                         .item(item("Select All", Some(Box::new(SelectAllInFile)), on_file(&path, |this, file, _, cx| this.select_file_at(file, cx))))
                         .separator();
+                    let name = r.menu_name.clone();
+                    let text = r.selected_in_line().map(|s| s.text).or_else(|| name.as_ref().map(|n| n.symbol().to_owned()));
+                    // An item that asks about the name, where its language is known.
+                    let ask = |label: &'static str, action: Box<dyn Action>, f: fn(&mut Review, crate::navigation::Name, &mut Window, &mut Context<Review>)| {
+                        let name = name.clone().filter(|n| r.knows(&n.spot.path, cx))?;
+                        let review = review.clone();
+                        Some(PopupMenuItem::new(label).action(action).on_click(move |_, window, cx| {
+                            review.update(cx, |this, cx| f(this, name.clone(), window, cx)).ok();
+                        }))
+                    };
+                    let mut items = vec![
+                        ask("Go to Definition", Box::new(GoToDefinition), Review::go_to_definition),
+                        ask("Find References", Box::new(FindReferences), Review::find_references),
+                    ];
+                    items.push(text.map(|text| {
+                        let review = review.clone();
+                        PopupMenuItem::new("Search Repository").action(Box::new(SearchRepository)).on_click(move |_, window, cx| {
+                            review.update(cx, |this, cx| this.search_repository_for(Some(text.clone()), window, cx)).ok();
+                        })
+                    }));
+                    let mut any = false;
+                    for item in items.into_iter().flatten() {
+                        menu = menu.item(item);
+                        any = true;
+                    }
+                    if any {
+                        menu = menu.separator();
+                    }
                     let lines = r.menu_row.and_then(|(row, side)| r.plus_lines(row, side));
                     if let Some(lines) = lines.and_then(|(file, side, start, end)| r.lines_at(file, side, start, end)) {
                         let review = review.clone();

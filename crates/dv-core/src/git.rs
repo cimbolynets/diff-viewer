@@ -3,11 +3,12 @@
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io::Write;
+use std::io::{BufReader, Read, Write};
+use std::ops::ControlFlow;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 /// Why a git operation failed.
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +25,9 @@ pub enum GitError {
     /// Fetching from this remote would only write local branches and tags.
     #[error("{0} is set up to fetch into local branches, not refs/remotes")]
     NoTracking(String),
+    /// A snapshot's literal search pattern could not be compiled.
+    #[error("could not search snapshot: {0}")]
+    Search(#[from] regex::Error),
 }
 
 /// Flags of every command that produces patches for `parse::parse` (`git diff`, `git log -p`):
@@ -179,7 +183,7 @@ impl Repo {
         Ok(found.into_iter().map(|(k, _)| format!("{k}=false")).collect())
     }
 
-    fn exec(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output, GitError> {
+    fn command(&self, args: &[&str]) -> Result<Command, GitError> {
         let converts = matches!(args.first(), Some(&("diff" | "log" | "show"))) || args.contains(&"--textconv");
         let mut cmd = Command::new("git");
         cmd.arg("-C")
@@ -213,6 +217,11 @@ impl Repo {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        Ok(cmd)
+    }
+
+    fn exec(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output, GitError> {
+        let mut cmd = self.command(args)?;
         let Some(input) = input else {
             return Ok(cmd.output()?);
         };
@@ -229,6 +238,48 @@ impl Repo {
             out
         })?;
         Ok(out)
+    }
+
+    /// A command that goes on while it is written to and read from.
+    pub(crate) fn piped(&self, args: &[&str]) -> Result<Child, GitError> {
+        Ok(self.command(args)?.stdin(Stdio::piped()).stderr(Stdio::null()).spawn()?)
+    }
+
+    /// Consume stdout incrementally. `Break` ends the command early; `Continue` checks its status.
+    pub(crate) fn stream<T>(
+        &self,
+        args: &[&str],
+        pipe_input: bool,
+        read: impl FnOnce(Option<ChildStdin>, BufReader<ChildStdout>) -> Result<ControlFlow<T, T>, GitError>,
+    ) -> Result<ControlFlow<T, T>, GitError> {
+        let mut cmd = self.command(args)?;
+        if pipe_input {
+            cmd.stdin(Stdio::piped());
+        }
+        let mut child = cmd.spawn()?;
+        let stdin = child.stdin.take();
+        let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+        let mut stderr = child.stderr.take().expect("piped stderr");
+        std::thread::scope(|s| {
+            let errors = s.spawn(move || {
+                let mut bytes = Vec::new();
+                (&mut stderr).take(16 * 1024).read_to_end(&mut bytes)?;
+                std::io::copy(&mut stderr, &mut std::io::sink())?;
+                Ok::<_, std::io::Error>(bytes)
+            });
+            let result = read(stdin, stdout);
+            if !matches!(&result, Ok(ControlFlow::Continue(_))) {
+                let _ = child.kill();
+            }
+            let status = child.wait();
+            let stderr = errors.join().expect("git stderr thread panicked");
+            let result = result?;
+            let status = status?;
+            if result.is_continue() && !status.success() {
+                return Err(failed(args, &Output { status, stderr: stderr?, stdout: Vec::new() }));
+            }
+            Ok(result)
+        })
     }
 
     /// Raw patch for `spec`, in the format `parse::parse` expects.
