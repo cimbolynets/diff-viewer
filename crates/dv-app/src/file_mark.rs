@@ -70,6 +70,9 @@ fn is_test(path: &str) -> bool {
     camel
         || name.contains(".test.")
         || name.contains(".spec.")
+        // `context.int-spec.ts`, `app.e2e-spec.ts`, `a.unit-test.js`.
+        || name.contains("-spec.")
+        || name.contains("-test.")
         || name.starts_with("test_")
         || stem.ends_with("_test")
         || stem.ends_with("_spec")
@@ -216,6 +219,9 @@ mod tests {
         let tests = [
             "src/cart.test.ts",
             "src/order.spec.ts",
+            "src/context.int-spec.ts",
+            "test-app/app.e2e-spec.ts",
+            "src/a.unit-test.js",
             "pkg/server_test.go",
             "tool/test_parse.py",
             "spec/models/cart_spec.rb",
