@@ -13,7 +13,7 @@ use crate::ui::TipExt;
 use crate::vlist::Layout;
 use dv_core::compare::{Comparison, Loc, Preset, Subject};
 use dv_core::repo::{self, RepoInfo};
-use dv_core::search::{SearchOptions, SearchResult, search};
+use dv_core::search::{SearchOptions, SearchResult, literal, search};
 use dv_core::tree::{FileTree, TreeRow};
 use dv_core::doc::{Layout as DocLayout, NO_ROW};
 use dv_core::highlight::Work;
@@ -265,6 +265,8 @@ pub struct Review {
     /// header was then: the current file while the view stays there (a short file at the
     /// end can't scroll its header to the top).
     nav_file: Option<(usize, f32, f32)>,
+    /// The file just gone to, while it is outlined.
+    pub(crate) flash: Option<crate::flash::Flash>,
     /// Changes whenever the search's or the find bar's matches do.
     pub results_serial: u64,
     /// The app was in the background since this tab was last read: read it again when shown.
@@ -498,6 +500,7 @@ impl Review {
             diff_focus,
             palette: None,
             nav_file: None,
+            flash: None,
             results_serial: 0,
             stale: false,
             refresh_all: false,
@@ -1039,6 +1042,7 @@ impl Review {
         self.tree = Some(tree);
         self.view_file = doc.order.first().map_or(0, |&f| f as usize);
         self.nav_file = None;
+        self.flash = None;
         self.doc_serial += 1;
         self.comments.placed = false;
         self.comments.stale = true;
@@ -1290,10 +1294,11 @@ impl Review {
             match anchor.filter(|&(line, _)| self.doc.as_ref().is_some_and(|d| d.file_of_line(line) == f)) {
                 Some(anchor) => {
                     self.keep_line(anchor);
-                    let header = self.doc.as_ref().map_or(0., |d| self.layout.top(d.file_rows[f] as usize));
-                    self.nav_file = Some((f, self.nav_y(), header));
+                    self.went_to(f);
                 }
-                None => self.go_to_file(f, cx),
+                None => {
+                    self.file_to_top(f, cx);
+                }
             }
         }
         cx.emit(ReviewEvent::LayoutChanged);
@@ -1475,9 +1480,21 @@ impl Review {
         }
     }
 
-    /// The file at the top of the view, whose header is pinned there (or the file last
-    /// gone to, while the view is where that left it).
+    /// The file being read: the one in the middle of the view, or the file last gone to,
+    /// while the view is where that left it.
     pub fn current_file(&self) -> Option<usize> {
+        let (max, half) = (self.max_scroll(), self.viewport_height() / 2.);
+        // The middle doesn't get to the files at the diff's ends: near them it moves on to the
+        // edge of the view.
+        let near = (half / 2.).min(max / 2.);
+        let y = self.nav_y();
+        let off = |from_end: f32| if from_end < near { half * (1. - from_end / near) } else { 0. };
+        let middle = if max <= 0. { 0. } else { half - off(y) + off(max - y) };
+        self.file_at(middle)
+    }
+
+    /// The file `down` the view, or the one last gone to, while the view is where that left it.
+    fn file_at(&self, down: f32) -> Option<usize> {
         let doc = self.doc.as_ref()?;
         if doc.rows.is_empty() {
             return None;
@@ -1492,31 +1509,7 @@ impl Review {
         {
             return Some(file);
         }
-        Some(doc.file_at_row(self.layout.row_at(self.nav_y())))
-    }
-
-    /// The file being read: the one with the most of the view (the topmost of equals); in
-    /// one-file mode, the file shown.
-    pub fn file_in_view(&self) -> Option<usize> {
-        let doc = self.doc.as_ref()?;
-        if doc.rows.is_empty() {
-            return None;
-        }
-        if self.one_file {
-            return Some(self.view_file);
-        }
-        let (top, bottom) = (self.nav_y() + self.head_h(), self.nav_y() + self.viewport_height());
-        let mut shares: Vec<(usize, f32)> = Vec::new();
-        for row in self.layout.visible(top, (bottom - top).max(1.), 0) {
-            let seen = (self.layout.top(row) + self.layout.height(row)).min(bottom) - self.layout.top(row).max(top);
-            let file = doc.rows[row].file as usize;
-            match shares.last_mut() {
-                Some((f, h)) if *f == file => *h += seen.max(0.),
-                _ => shares.push((file, seen.max(0.))),
-            }
-        }
-        // `max_by` keeps the last of equals: look from the bottom up.
-        shares.iter().rev().max_by(|a, b| a.1.total_cmp(&b.1)).map(|&(f, _)| f).or_else(|| self.current_file())
+        Some(doc.file_at_row(self.layout.row_at(self.nav_y() + down)))
     }
 
     /// Whether `row` is on screen, below the sticky header.
@@ -1527,19 +1520,34 @@ impl Review {
         h > 0. && self.layout.top(row) < bottom && self.layout.top(row) + h > top
     }
 
-    /// Scrolls `file`'s header to the top (as far as it goes); a file the filter hides
-    /// stays hidden.
+    /// Goes to `file` and outlines it for a moment; a file the filter hides stays hidden.
     pub fn go_to_file(&mut self, file: usize, cx: &mut Context<Self>) {
-        let Some(doc) = self.doc.as_ref().filter(|d| d.is_shown(file)) else { return };
+        if self.file_to_top(file, cx) {
+            self.flash = Some(crate::flash::Flash::new(file));
+        }
+    }
+
+    /// Scrolls `file`'s header to the top (as far as it goes), if the file is shown.
+    fn file_to_top(&mut self, file: usize, cx: &mut Context<Self>) -> bool {
+        let Some(doc) = self.doc.as_ref().filter(|d| d.is_shown(file)) else { return false };
         let row = doc.file_rows[file] as usize;
         self.pending_line = None;
         self.scroll_to_row(row);
-        self.nav_file = Some((file, self.nav_y(), self.layout.top(row)));
+        self.went_to(file);
         cx.notify();
+        true
+    }
+
+    /// `file` is the current one until the view moves.
+    fn went_to(&mut self, file: usize) {
+        if let Some(doc) = &self.doc {
+            self.nav_file = Some((file, self.nav_y(), self.layout.top(doc.file_rows[file] as usize)));
+        }
     }
 
     fn step_file(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let (Some(doc), Some(file)) = (&self.doc, self.current_file()) else { return };
+        // From the one at the top, not the current one: no file is passed over.
+        let (Some(doc), Some(file)) = (&self.doc, self.file_at(0.)) else { return };
         let pos = doc.position[file] as i64;
         // Going back from inside a file first returns to its own header.
         let own_header = doc.file_rows[file] as usize;
@@ -1572,8 +1580,9 @@ impl Review {
             (0..cur).rev().find(|&r| is_hunk(r))
         };
         let before = (self.nav_y(), self.view_file);
-        if let Some(r) = found {
+        if let Some((r, file)) = found.map(|r| (r, doc.rows[r].file as usize)) {
             self.scroll_to_row(r);
+            self.went_to(file);
         }
         // Nowhere left to scroll (end of a file or of the diff): the next file instead.
         if (self.nav_y(), self.view_file) == before && self.one_file {
@@ -1688,8 +1697,20 @@ impl Review {
         cx.notify();
     }
 
+    /// Searches for the selected text, if there is some; its match is the current one.
+    pub(crate) fn search_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(selected) = self.selected_in_line() else { return };
+        self.set_query_text(&literal(&selected.text, self.search_opts), window, cx);
+        // A search of all commits has matches of its own.
+        if !self.searching_all_commits()
+            && let Some(ix) = selected.among(&self.search)
+        {
+            self.current_match = Some(ix);
+            self.reveal_result(ix);
+        }
+    }
+
     /// Sets the search field's text and searches.
-    #[cfg(any(feature = "dev-tools", feature = "bench"))]
     pub fn set_query_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.search_input.update(cx, |s, cx| s.set_value(text, window, cx));
         if self.query != text {
@@ -1855,7 +1876,7 @@ impl Review {
         doc.set_all_folded(folded);
         self.rows_changed();
         if let Some(f) = file {
-            self.go_to_file(f, cx);
+            self.file_to_top(f, cx);
         }
         cx.notify();
     }

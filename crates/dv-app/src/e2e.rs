@@ -442,6 +442,204 @@ fn search_finds_and_opens_a_match_in_a_collapsed_file(cx: &mut TestAppContext) {
     });
 }
 
+/// Selects `word` in the line of `path` that contains `line`.
+fn select_word(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str, line: &str, word: &str) {
+    use crate::selection::{SelSide, TextPos, TextSelection, row_text};
+    review.update(cx, |r, cx| {
+        let doc = r.doc.as_ref().unwrap();
+        let (row, text) = crate::diff_pane::file_span(doc, file_index(r, path))
+            .find_map(|row| Some((row, row_text(doc, row, SelSide::Unified).filter(|t| t.contains(line))?)))
+            .expect("a line with it");
+        let at = text.find(word).unwrap();
+        let pos = |offset: usize| TextPos { row: row as u32, offset: offset as u32 };
+        r.text_sel = Some(TextSelection::new(doc, pos(at), pos(at + word.len()), SelSide::Unified));
+        cx.notify();
+    });
+    focus_diff(review, cx);
+}
+
+#[gpui::test]
+fn find_starts_with_the_selected_text_at_its_match(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    // The end of b.ts over more of c.ts: the selection's file is searched, not the larger one.
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/b.ts", 101)));
+    select_word(&review, cx, "src/b.ts", "b95 =", "submission");
+    let before = review.read_with(cx, |r, _| {
+        assert_eq!(r.current_file(), Some(file_index(r, "src/c.ts")));
+        r.scroll_y()
+    });
+    cx.simulate_keystrokes("cmd-f");
+    review.read_with(cx, |r, cx| {
+        let f = r.find.as_ref().unwrap();
+        assert_eq!((f.input.read(cx).value().as_ref(), f.query.as_str()), ("submission", "submission"));
+        assert_eq!((f.file, f.result.matches.len()), (file_index(r, "src/b.ts"), 1));
+        assert!(current_text(r).unwrap().contains("b95 ="), "{:?}", current_text(r));
+        assert_eq!(r.scroll_y(), before, "the diff stays");
+    });
+
+    // Enter goes on from the selected one.
+    cx.simulate_keystrokes("escape");
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/c.ts", 50)));
+    select_word(&review, cx, "src/c.ts", "c60 =", "submission");
+    cx.simulate_keystrokes("cmd-f");
+    review.read_with(cx, |r, _| assert_eq!(r.find.as_ref().unwrap().current, Some(1)));
+    cx.simulate_keystrokes("enter");
+    review.read_with(cx, |r, _| assert!(current_text(r).unwrap().contains("c30 ="), "{:?}", current_text(r)));
+
+    // The text is selected whole: typing replaces it, and ⌘F again keeps what was typed.
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("c1");
+    cx.simulate_keystrokes("cmd-f");
+    review.read_with(cx, |r, _| assert_eq!(r.find.as_ref().unwrap().query, "c1"));
+}
+
+#[gpui::test]
+fn the_search_starts_with_the_selected_text_at_its_match(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_input("submission");
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/b.ts", 45)));
+    select_word(&review, cx, "src/b.ts", "b50 =", "assistant");
+    let before = review.read_with(cx, |r, _| r.scroll_y());
+    cx.simulate_keystrokes("cmd-shift-f");
+    review.read_with(cx, |r, cx| {
+        assert_eq!((r.search_input.read(cx).value().as_ref(), r.query.as_str()), ("assistant", "assistant"));
+        assert_eq!((r.search.matches.len(), r.current_match), (4, Some(2)));
+        assert_eq!(r.scroll_y(), before, "the diff stays");
+    });
+    cx.simulate_keystrokes("enter");
+    review.read_with(cx, |r, _| assert!(current_text(r).unwrap().contains("c10 ="), "{:?}", current_text(r)));
+    // From the find bar it takes the selection along too.
+    cx.simulate_input("c1");
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("cmd-f cmd-shift-f");
+    review.read_with(cx, |r, _| assert!(r.find.is_none() && r.query == "assistant"));
+    // Typed there since, it stays.
+    cx.simulate_input("c1");
+    cx.simulate_keystrokes("cmd-shift-f");
+    review.read_with(cx, |r, _| assert_eq!(r.query, "c1"));
+}
+
+#[gpui::test]
+fn only_text_of_one_line_is_searched_and_a_regex_finds_it_as_it_is(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", "x\n".into(), "x\ncall(a.b);\ncall(a_b);\n  \ncall(a.b);\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.toggle_search_opt(|o| o.regex = true, cx));
+    select_word(&review, cx, "a.ts", "call(a.b)", "call(a.b)");
+    cx.simulate_keystrokes("cmd-shift-f");
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.query, r"call\(a\.b\)");
+        assert_eq!((r.search.matches.len(), r.search_error), (2, false));
+    });
+    // Several lines, or only spaces: the fields stay as they are.
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("cmd-a cmd-shift-f");
+    review.read_with(cx, |r, _| assert_eq!(r.query, r"call\(a\.b\)"));
+    cx.simulate_keystrokes("cmd-f");
+    review.read_with(cx, |r, _| assert_eq!(r.find.as_ref().unwrap().query, ""));
+    cx.simulate_keystrokes("escape");
+    select_word(&review, cx, "a.ts", "  ", "  ");
+    cx.simulate_keystrokes("cmd-f");
+    review.read_with(cx, |r, _| assert_eq!(r.find.as_ref().unwrap().query, ""));
+}
+
+#[gpui::test]
+fn the_current_file_is_the_one_in_the_middle_of_the_view(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    // c.ts's header this far down the view, b.ts above it.
+    for (down, current) in [(0.7, "src/b.ts"), (0.55, "src/b.ts"), (0.45, "src/c.ts"), (0.25, "src/c.ts")] {
+        scroll_to(&review, cx, |r| {
+            let c = r.doc.as_ref().unwrap().file_rows[file_index(r, "src/c.ts")] as usize;
+            r.layout.top(c) - down * r.viewport_height()
+        });
+        review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, current)), "{down}"));
+    }
+    // The next file is still the one that isn't at the top yet, and then the current one.
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("shift-j");
+    review.read_with(cx, |r, _| {
+        let c = file_index(r, "src/c.ts");
+        assert_eq!((r.current_file(), r.nav_y()), (Some(c), r.layout.top(r.doc.as_ref().unwrap().file_rows[c] as usize)));
+    });
+}
+
+#[gpui::test]
+fn scrolling_passes_every_file_in_order_also_the_short_ones_at_the_ends(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..24).map(|i| format!("f{i:02}.txt")).collect();
+    let files: Vec<_> = names.iter().map(|n| (n.as_str(), "old\n".to_owned(), lines(6, |i| format!("{n} {i}")))).collect();
+    let repo = Fixture::new(&files);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let mut seen = Vec::new();
+    let end = review.read_with(cx, |r, _| r.content_height() - r.viewport_height());
+    let mut y = 0.;
+    while y <= end + 20. {
+        scroll_to(&review, cx, |_| y);
+        let file = review.read_with(cx, |r, _| r.current_file().unwrap());
+        if seen.last() != Some(&file) {
+            seen.push(file);
+        }
+        y += 20.;
+    }
+    assert_eq!(seen, (0..24).collect::<Vec<_>>());
+    // One gone to by name is current, also where it can't be scrolled to the top.
+    for file in [23, 21, 3] {
+        review.update(cx, |r, cx| r.go_to_file(file, cx));
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file)));
+        // And ⌘F finds in it.
+        focus_diff(&review, cx);
+        cx.simulate_keystrokes("cmd-f");
+        review.read_with(cx, |r, _| assert_eq!(r.find.as_ref().unwrap().file, file));
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
+fn a_diff_that_fits_the_view_starts_at_its_first_file(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.txt", "old\n".into(), "a\n".into()), ("b.txt", "old\n".into(), "b\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    active(&ws, cx).read_with(cx, |r, _| assert_eq!(r.current_file(), Some(0)));
+}
+
+#[gpui::test]
+fn a_file_gone_to_is_outlined_for_a_moment(cx: &mut TestAppContext) {
+    let repo = nav_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let outlined = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.flash.as_ref().map(|f| f.file));
+    let path = |cx: &mut VisualTestContext, p: &str| review.read_with(cx, |r, _| file_index(r, p));
+    assert_eq!(outlined(cx), None, "not when the diff opens");
+    focus_diff(&review, cx);
+    let (b, c) = (path(cx, "src/b.ts"), path(cx, "src/c.ts"));
+    cx.simulate_keystrokes("shift-j");
+    assert_eq!(outlined(cx), Some(b));
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("c.ts");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(outlined(cx), Some(c));
+    review.update(cx, |r, cx| r.show_file("src/b.ts".into(), Some(60), cx));
+    cx.run_until_parked();
+    assert_eq!(outlined(cx), Some(b));
+    // It goes by itself.
+    std::thread::sleep(crate::flash::LASTS);
+    review.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(outlined(cx), None);
+    // Staying on a file while the layout changes isn't going to one.
+    cx.simulate_keystrokes("alt-cmd-[ alt-cmd-]");
+    ws.update(cx, |w, cx| w.set_one_file(true, cx));
+    cx.run_until_parked();
+    assert_eq!(outlined(cx), None);
+}
+
 // ---- crashes on empty or filtered diffs ------------------------------------------------
 
 /// No changes: `main` against itself.

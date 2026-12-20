@@ -164,11 +164,16 @@ impl Review {
         cx.notify();
     }
 
-    /// ⇧⌘F: searching every file (the ⌘F bar closes).
+    /// ⇧⌘F: searching every file (the ⌘F bar closes), for the selected text if there is some.
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Pressed again while typing, what is typed stays.
+        let typing = self.search_input.focus_handle(cx).is_focused(window);
         self.close_overlays(cx);
         self.close_find(window, cx);
         self.show_files_panel(cx);
+        if !typing {
+            self.search_selected(window, cx);
+        }
         focus_whole(&self.search_input.clone(), window, cx);
     }
 

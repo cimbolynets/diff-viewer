@@ -24,6 +24,7 @@ mod file_filter;
 mod file_mark;
 mod file_tab;
 mod find;
+mod flash;
 mod glass;
 mod menus;
 mod palette;

@@ -82,6 +82,11 @@ pub fn matcher(query: &str, opts: SearchOptions) -> Result<Option<regex::Regex>,
     regex::RegexBuilder::new(&pattern).case_insensitive(!opts.case_sensitive).build().map(Some)
 }
 
+/// The query that finds `text` as it is.
+pub fn literal(text: &str, opts: SearchOptions) -> String {
+    if opts.regex { regex::escape(text) } else { text.to_owned() }
+}
+
 /// [`search`] on a parsed diff without building a document: `order` is the files' display
 /// order (`FileTree::file_order`), as in [`DiffDocument::order`].
 pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOptions) -> SearchResult {

@@ -217,6 +217,8 @@ impl Review {
             .pl(px(3.))
             .pr(px(4.))
             .glass_field(focused)
+            // As in the find bar.
+            .on_action(|_: &gpui_component::input::Enter, _, _| {})
             .child(
                 div().size(px(24.)).flex_none().flex().items_center().justify_center().text_color(c(FG_DIM)).child(Icon::new(IconName::Search).size(px(14.))),
             )

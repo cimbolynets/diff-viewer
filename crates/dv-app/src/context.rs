@@ -327,6 +327,7 @@ impl Review {
     /// is read; for one it doesn't have, its header.
     pub fn go_to_line(&mut self, file: usize, no: u32, cx: &mut Context<Self>) {
         if self.go_to_shown_line(file, no, cx) {
+            self.flash = Some(crate::flash::Flash::new(file));
             return;
         }
         let Some(doc) = self.doc.as_ref() else { return };

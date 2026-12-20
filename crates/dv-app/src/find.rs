@@ -1,14 +1,15 @@
-//! ⌘F: find in a file, in a bar over the diff: the file that fills the view. While it has a
-//! query, the diff highlights its matches and Enter, n/N (⌘G/⇧⌘G) step through them from
-//! the first; the search in the side panel (⇧⌘F) covers every file.
+//! ⌘F: find in a file, in a bar over the diff: the current one. While it has a query,
+//! the diff highlights its matches and Enter, n/N (⌘G/⇧⌘G) step through them from the first (or
+//! from the selected text it was opened with); the search in the side panel (⇧⌘F) covers every
+//! file.
 
 use crate::review::Review;
 use crate::glass;
 use crate::theme::*;
 use crate::ui::TipExt;
-use dv_core::search::{Match, SearchOptions, SearchResult, matcher, search_file};
+use dv_core::search::{Match, SearchOptions, SearchResult, literal, matcher, search_file};
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, AppContext, ClickEvent, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -34,9 +35,18 @@ impl Find {
 }
 
 impl Review {
-    /// Opens the bar on the current file (or focuses it again) with its text selected.
+    /// The file to find in: the one with the selected text while that is on screen, or the
+    /// current one.
+    fn find_file(&self) -> Option<usize> {
+        let selected = self.selected_in_line().filter(|s| self.row_on_screen(s.row));
+        selected.and_then(|s| Some(self.doc.as_ref()?.rows[s.row].file as usize)).or_else(|| self.current_file())
+    }
+
+    /// Opens the bar (or focuses it again) with its text selected: what is selected in the
+    /// diff, if something is, with its match the current one.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.file_in_view() else { return };
+        let Some(file) = self.find_file() else { return };
+        let selected = self.selected_in_line();
         self.close_overlays(cx);
         if self.find.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx));
@@ -53,6 +63,18 @@ impl Review {
             });
         }
         self.retarget_find(file, window, cx);
+        if let Some(f) = self.find.as_mut()
+            // Pressed again while typing, what is typed stays.
+            && !f.input.focus_handle(cx).is_focused(window)
+            && let Some(selected) = selected
+        {
+            f.query = literal(&selected.text, f.opts);
+            f.input.update(cx, |s, cx| s.set_value(f.query.clone(), window, cx));
+            self.run_find();
+            if let Some(f) = self.find.as_mut() {
+                f.current = selected.among(&f.result);
+            }
+        }
         if let Some(f) = &self.find {
             f.input.update(cx, |s, cx| {
                 s.focus(window, cx);
@@ -101,7 +123,7 @@ impl Review {
                 let q = input.read(cx).value().to_string();
                 if self.find.as_ref().is_some_and(|f| f.query != q) {
                     // Typing searches the file being read now.
-                    if let Some(file) = self.file_in_view() {
+                    if let Some(file) = self.find_file() {
                         self.retarget_find(file, window, cx);
                     }
                     self.find.as_mut().unwrap().query = q;
@@ -147,7 +169,7 @@ impl Review {
     pub fn step_find(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &self.find else { return };
         let on_screen = f.current_match().and_then(|m| self.doc.as_ref()?.line_row(m.line)).is_some_and(|row| self.row_on_screen(row as usize));
-        if !on_screen && let Some(file) = self.file_in_view().filter(|&file| file != f.file) {
+        if !on_screen && let Some(file) = self.find_file().filter(|&file| file != f.file) {
             self.retarget_find(file, window, cx);
         }
         let Some(f) = self.find.as_mut() else { return };
@@ -247,6 +269,8 @@ impl Review {
                 .p(px(4.))
                 .pl(px(6.))
                 .on_action(cx.listener(|this, _: &gpui_component::input::Escape, window, cx| this.close_find(window, cx)))
+                // It steps through the matches: passed on, it could be typed over the selected text.
+                .on_action(|_: &gpui_component::input::Enter, _, _| {})
                 .child(div().w(px(ux(230.))).child(Input::new(&f.input).appearance(false)))
                 .child(
                     div()

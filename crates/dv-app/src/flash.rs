@@ -1,0 +1,110 @@
+//! A file that is gone to is outlined for a moment, so that the eye finds it: the outline, always
+//! right on the card's edge, shrinks from thick to thin while the view glides there, then fades.
+
+use crate::diff_pane::{CARD_GAP, CARD_INSET, CARD_RADIUS, file_span};
+use crate::review::Review;
+use crate::smooth::GLIDE;
+use crate::theme::*;
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
+use std::time::{Duration, Instant};
+
+const FADE: Duration = Duration::from_millis(300);
+pub const LASTS: Duration = GLIDE.saturating_add(FADE);
+/// How thick the outline is at first, and once it has shrunk.
+const THICK: f32 = 4.;
+const THIN: f32 = 2.;
+/// It also covers the card's own border: nothing shows between them.
+const OVER: f32 = 1.;
+
+pub struct Flash {
+    pub file: usize,
+    /// When it was first drawn.
+    began: Option<Instant>,
+}
+
+impl Flash {
+    pub fn new(file: usize) -> Flash {
+        Flash { file, began: None }
+    }
+}
+
+/// How thick the outline is, and how much of it shows, `t` after it began; `None` once it is
+/// over.
+fn at(t: Duration) -> Option<(f32, f32)> {
+    let part = |t: Duration, of: Duration| (t.as_secs_f32() / of.as_secs_f32()).min(1.);
+    let left = (1. - part(t, GLIDE)).powi(3);
+    let fade = part(t.saturating_sub(GLIDE), FADE);
+    (t < LASTS).then_some((THIN + (THICK - THIN) * left, 1. - fade * fade))
+}
+
+impl Review {
+    /// The outline as of this frame (asks for the next one until it is over).
+    pub fn render_flash(&mut self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let flash = self.flash.as_mut()?;
+        let file = flash.file;
+        let shown = self.doc.as_ref().is_some_and(|d| d.is_shown(file)) && (!self.one_file || file == self.view_file);
+        if !shown || self.file.is_some() {
+            self.flash = None;
+            return None;
+        }
+        // Nobody sees the window yet: it begins with it.
+        if crate::entrance::opening(cx) {
+            return None;
+        }
+        let Some((thick, opacity)) = at(flash.began.get_or_insert_with(Instant::now).elapsed()) else {
+            self.flash = None;
+            return None;
+        };
+        window.request_animation_frame();
+        let thick = if cx.reduce_motion() { THIN } else { thick };
+        let (y, h) = (self.scroll_y(), self.viewport_height());
+        let (pinned, push) = self.sticky_header();
+        let doc = self.doc.as_ref()?;
+        let mut top = self.layout.top(doc.file_rows[file] as usize) + CARD_GAP - y;
+        if pinned == file {
+            top = top.max(push + CARD_GAP);
+        }
+        let bottom = self.layout.top(file_span(doc, file).end) - y;
+        if bottom < 0. || top > h {
+            return None;
+        }
+        // Out of view the edges needn't be where they are.
+        let (top, bottom) = (top.max(-50.) - thick, bottom.min(h + 50.) + thick);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .opacity(opacity)
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(top))
+                        .h(px(bottom - top))
+                        .left(px(CARD_INSET - thick))
+                        .right(px(CARD_INSET - thick))
+                        .rounded(px(CARD_RADIUS + thick))
+                        .border(px(thick + OVER))
+                        .border_color(c(ACCENT)),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shrinks_then_fades_and_is_soon_over() {
+        assert_eq!(at(Duration::ZERO), Some((THICK, 1.)));
+        let (thick, opacity) = at(GLIDE / 2).unwrap();
+        assert!(thick > THIN && thick < THICK && opacity == 1., "{thick} {opacity}");
+        assert_eq!(at(GLIDE), Some((THIN, 1.)));
+        let (thick, opacity) = at(GLIDE + FADE / 2).unwrap();
+        assert!(thick == THIN && opacity > 0. && opacity < 1., "{thick} {opacity}");
+        assert_eq!(at(LASTS), None);
+        assert!(LASTS < Duration::from_millis(500));
+    }
+}

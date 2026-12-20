@@ -457,8 +457,8 @@ pub struct Run {
     pub bg: Option<u32>,
 }
 
-/// Splits `text` into runs: syntax color, word emphasis, search matches (the current one
-/// stronger). Every boundary is a char boundary.
+/// Splits `text` into runs: syntax color, word emphasis, search matches, the selection, and the
+/// current match over them all. Every boundary is a char boundary.
 pub fn runs(
     text: &str,
     spans: &[dv_core::highlight::Span],
@@ -502,16 +502,17 @@ pub fn runs(
             _ => FG_CODE.get() << 8 | 0xff,
         };
         let hit = matches.iter().find(|m| m.start <= s && m.end >= e);
+        let is_selected = selected.as_ref().is_some_and(|r| r.start <= s && e <= r.end);
         let bg = match hit {
             Some(m) if current == Some(*m) => {
                 fg = MATCH_CURRENT_FG.get() << 8 | 0xff;
                 Some(MATCH_CURRENT_BG.get())
             }
+            _ if is_selected => Some(SELECT_BG.get()),
             Some(_) => Some(MATCH_BG.get()),
             None if emph && emphasis[0] <= s && emphasis[1] >= e => Some(emphasis_color),
             None => None,
         };
-        let bg = if selected.as_ref().is_some_and(|r| r.start <= s && e <= r.end) { Some(SELECT_BG.get()) } else { bg };
         match out.last_mut() {
             Some(r) if r.fg == fg && r.bg == bg && r.end == s => r.end = e,
             _ => out.push(Run { start: s, end: e, fg, bg }),
@@ -796,6 +797,10 @@ mod tests {
         );
         let rs = runs(text, &[], [0, 0], 0, &[m1], None, None);
         assert_eq!(rs[1].bg, Some(MATCH_BG.get()));
+        // Selected, as what a search starts from is, the current one still looks like it.
+        let rs = runs(text, &[], [0, 0], 0, &[m1], Some(m1), Some(4..12));
+        assert_eq!((rs[1].fg >> 8, rs[1].bg), (MATCH_CURRENT_FG.get(), Some(MATCH_CURRENT_BG.get())));
+        assert_eq!((rs[2].start, rs[2].end, rs[2].bg), (9, 12, Some(SELECT_BG.get())));
     }
 
     #[test]

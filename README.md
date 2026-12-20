@@ -39,7 +39,8 @@ changed keeps your place: the same line on screen, the same files folded.
 
 ## Search and filter
 
-⌘F finds in the current file. ⇧⌘F searches every file from the side panel.
+⌘F finds in the current file: the one in the middle of the view, marked in the tree. ⇧⌘F
+searches every file from the side panel. Both start with the selected text, if it is within a line.
 
 The funnel next to the file count leaves files out of the diff, the tree, search and the
 commits' file lists. Untick a kind (tests, lock files, …) to hide it in every tab from now

@@ -709,6 +709,7 @@ impl Review {
         // Every row drawn is of a file on screen.
         let view_of = |f: usize| views.iter().find(|(g, _)| *g == f).map_or(LineView { x: 0., cols: None }, |(_, v)| *v);
         let hbars = self.render_hbars(&on_screen, cx);
+        let flash = self.render_flash(window, cx);
         let Some(doc) = &self.doc else { return pane };
         let mono = font(MONO_FONT);
         let current = self.highlights().1;
@@ -1009,6 +1010,7 @@ impl Review {
             .children(hbars)
             // Pushed up, it goes under the area's edge, not over the bar above.
             .children(sticky.map(|s| div().absolute().top_0().left_0().right_0().h(px(head_h() + 24.)).overflow_hidden().child(s)))
+            .children(flash)
             .children(toolbar)
             .children(self.render_find_bar(cx))
             .children(follow)

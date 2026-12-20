@@ -5,7 +5,8 @@
 use crate::review::Review;
 use crate::theme::*;
 use dv_core::doc::{Layout as DocLayout, NO_ROW};
-use dv_core::{DiffDocument, RowKind};
+use dv_core::search::SearchResult;
+use dv_core::{DiffDocument, Match, RowKind};
 use gpui::{Context, MouseDownEvent, Pixels, Point, TextLayout};
 use std::cell::Cell;
 use std::ops::Range;
@@ -125,6 +126,22 @@ pub fn selected_text(doc: &DiffDocument, sel: &TextSelection) -> String {
         out.push_str(&full[r.start..end]);
     }
     out
+}
+
+/// Selected text that is part of one row, for searching for it.
+pub struct Selected {
+    pub text: String,
+    pub row: usize,
+    /// The line it is in, unless it is in a file's path.
+    at: Option<Match>,
+}
+
+impl Selected {
+    /// Which of the matches of `result` it is.
+    pub fn among(&self, result: &SearchResult) -> Option<usize> {
+        let at = self.at?;
+        result.matches.iter().position(|m| m.line == at.line && m.start < at.end && at.start < m.end)
+    }
 }
 
 /// The char boundary of `text` nearest to column `col` (tabs take
@@ -399,6 +416,16 @@ impl Review {
     pub fn selection_text(&self) -> Option<String> {
         let sel = self.text_sel.filter(|s| !s.is_empty())?;
         Some(selected_text(self.doc.as_ref()?, &sel))
+    }
+
+    /// The selection, if it is more than spaces and within one row.
+    pub fn selected_in_line(&self) -> Option<Selected> {
+        let (doc, sel) = (self.doc.as_ref()?, self.text_sel?);
+        let ((s, e), row) = (sel.ordered(), sel.head.row as usize);
+        let (start, end) = (s.offset, e.offset);
+        let text = row_text(doc, row, sel.side).filter(|_| s.row == e.row)?.get(start as usize..end as usize)?;
+        let at = side_line(doc, row, sel.side).map(|line| Match { line, start, end });
+        (!text.trim().is_empty()).then(|| Selected { text: text.to_owned(), row, at })
     }
 
     pub fn copy_selection(&self, cx: &mut Context<Self>) {
