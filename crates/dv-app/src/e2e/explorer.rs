@@ -193,6 +193,41 @@ pub(super) fn pick(cx: &mut VisualTestContext, name: &str, n: usize) {
 }
 
 #[gpui::test]
+fn going_from_file_to_file_shows_no_empty_tab(cx: &mut TestAppContext) {
+    let repo = project();
+    let (ws, cx) = open(cx, &repo.path);
+    open_file(&ws, cx, "src/app/other.ts", version(Some("feature")));
+    // The next one is slow to read.
+    let held = hold("file");
+    super::click(cx, "explorer:src/app/main.ts");
+    // Meanwhile the one before is shown as it was, not a tab that is loading.
+    assert!(bounds(cx, "loading").is_none());
+    assert_eq!(drawn(&ws, cx), "src/app/other.ts");
+    // Which is laid out at the width it will have.
+    assert!(active(&ws, cx).read_with(cx, |r, _| r.area_w) > 0.);
+    // Keys are for the one that comes.
+    keys(cx, "cmd-p");
+    assert!(active(&ws, cx).read_with(cx, |r, _| r.palette.is_some()));
+    keys(cx, "escape");
+    // A click on what is shown meanwhile doesn't keep them.
+    let before = ws.read_with(cx, |w, cx| w.drawn_tab(cx)).unwrap();
+    super::click(cx, "file-card");
+    assert!(cx.update(|window, cx| before.read(cx).diff_focus.is_focused(window)));
+    release(held, cx);
+    assert_eq!(drawn(&ws, cx), "src/app/main.ts");
+    let tab = active(&ws, cx);
+    assert!(cx.update(|window, cx| tab.read(cx).diff_focus.is_focused(window)));
+    // It comes in one piece: neither it nor the panel beside it fades in.
+    assert!(!active(&ws, cx).read_with(cx, |r, _| r.doc_came.fading() || r.repo_came.fading()));
+}
+
+/// The file of the tab drawn.
+fn drawn(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+    let tab = ws.read_with(cx, |w, cx| w.drawn_tab(cx)).expect("a tab drawn");
+    tab.read_with(cx, |r, _| r.file.as_ref().map(|f| f.path.clone()).unwrap_or_default())
+}
+
+#[gpui::test]
 fn the_files_of_what_is_shown_are_browsed_with_none_open(cx: &mut TestAppContext) {
     let repo = project();
     let (ws, cx) = open(cx, &repo.path);
@@ -261,6 +296,30 @@ fn a_commits_files_are_browsed_as_it_has_them(cx: &mut TestAppContext) {
     pick(cx, "commit-row-2", 1);
     let sha = diff.read_with(cx, |r, _| r.commit_text(1).unwrap().0);
     assert_eq!(shown(&ws, cx), ("".to_owned(), sha[..7].to_owned()));
+}
+
+#[gpui::test]
+fn a_versions_files_are_browsed_from_its_row_or_its_head(cx: &mut TestAppContext) {
+    let repo = project();
+    git(&repo.path, &["rm", "-q", "src/lib/deep/util.ts"]);
+    git(&repo.path, &["commit", "-q", "-m", "no util"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let sha = |i: usize, cx: &mut VisualTestContext| diff.read_with(cx, |r, _| r.commit_text(i).unwrap().0[..7].to_owned());
+    keys(cx, "ctrl-2");
+    // All changes, the one shown: the target's files.
+    click(cx, "browse-row-0");
+    assert_eq!(shown(&ws, cx), ("".to_owned(), "feature".to_owned()));
+    // Another one's own, which isn't shown for that.
+    click(cx, "tab-0");
+    click(cx, "browse-row-2");
+    assert_eq!(shown(&ws, cx), ("".to_owned(), sha(1, cx)));
+    assert!(diff.read_with(cx, |r, _| r.selection == crate::commits_view::Selection::All));
+    // An open commit's, from its head.
+    click(cx, "tab-0");
+    click(cx, "commit-row-1");
+    click(cx, "browse-commit");
+    assert_eq!(shown(&ws, cx), ("".to_owned(), sha(0, cx)));
 }
 
 #[gpui::test]

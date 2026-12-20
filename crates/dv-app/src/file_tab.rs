@@ -85,9 +85,14 @@ impl Review {
         if let Some(f) = &self.file {
             return Some(f.version.clone());
         }
+        self.version_of(self.shown, base)
+    }
+
+    /// The version of what `sel` shows of the diff: of all changes, a commit, or the uncommitted ones.
+    pub fn version_of(&self, sel: Selection, base: bool) -> Option<Version> {
         let named = |rev: String, label: &str| Version::of(rev, label, base);
         let working_tree = || Version::working_tree(base);
-        Some(match self.shown {
+        Some(match sel {
             Selection::Commit(i) => {
                 let CommitsState::Ready(c) = &self.commits else { return None };
                 let sha = &c.list.get(i)?.sha;
@@ -191,6 +196,7 @@ impl Review {
                     Ok((Some(doc), rev))
                 })
                 .await;
+            crate::pause("file").await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;

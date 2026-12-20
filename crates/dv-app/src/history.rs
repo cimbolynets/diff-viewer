@@ -236,7 +236,7 @@ impl Workspace {
         let tab = self.make_review(spec, false, window, cx);
         tab.update(cx, |r, cx| {
             (r.info, r.opener, r.has_panel, r.lists) = (info, opener, list.is_some(), lists);
-            r.follow_revisions_of(from, cx);
+            r.start_from(from, cx);
             r.start_at(rev, cx);
         });
         tab

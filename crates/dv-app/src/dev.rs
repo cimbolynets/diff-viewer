@@ -19,6 +19,7 @@
 //! `DV_FILM=<dir>` as well: how the window comes up. Prints when each of its parts arrives
 //! (ms since the app started) and saves every picture that differs from the one before to
 //! `<dir>`, named by its time; an empty `<dir>` only prints, which disturbs the times less.
+//! A `film:<ms>` step films again, for that long from the step after it.
 
 use crate::actions::*;
 use crate::review::{LoadState, Review};
@@ -102,16 +103,38 @@ pub fn hide_window(window: &Window) {
 /// When the app started, as [`film`] counts.
 pub static STARTED: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
 
+/// Until when [`film`] films after a `film:<ms>` step; before one, the window's first seconds.
+static FILM_UNTIL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
 /// See `DV_FILM` above.
 pub fn film(dir: std::ffi::OsString, ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             let dir = std::path::PathBuf::from(dir);
             let (mut was, mut picture) = (String::new(), None);
-            while STARTED.elapsed() < Duration::from_secs(4) {
+            loop {
+                let until = FILM_UNTIL.lock().unwrap().unwrap_or(*STARTED + Duration::from_secs(4));
+                if std::time::Instant::now() >= until {
+                    // Between scenes: the next one starts from its first picture.
+                    (was, picture) = (String::new(), None);
+                    cx.background_executor().timer(Duration::from_millis(5)).await;
+                    if cx.update(|_, _| ()).is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 let ms = STARTED.elapsed().as_millis();
                 let Ok((now, taken)) = cx.update(|window, cx| {
-                    let taken = (!dir.as_os_str().is_empty()).then(|| window.render_to_image().ok()).flatten();
+                    let taken = (!dir.as_os_str().is_empty())
+                        .then(|| {
+                            // Once it is up a hidden window gets no frames of its own: each is drawn here.
+                            if !crate::entrance::opening(cx) {
+                                window.refresh();
+                                window.draw(cx).clear(cx);
+                            }
+                            window.render_to_image().ok()
+                        })
+                        .flatten();
                     (parts(&ws, cx), taken)
                 }) else {
                     return;
@@ -174,6 +197,12 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                     // Time since the previous `log` step (the steps between, and their loads).
                     eprintln!("dv script: {arg} {} ms", last.elapsed().as_millis());
                     last = std::time::Instant::now();
+                    continue;
+                }
+                if cmd == "film" {
+                    *FILM_UNTIL.lock().unwrap() = Some(std::time::Instant::now() + Duration::from_millis(arg.parse().unwrap_or(1000)));
+                    // What there is before the next step is its first picture.
+                    timer(60, cx).await;
                     continue;
                 }
                 if cmd == "fling" {

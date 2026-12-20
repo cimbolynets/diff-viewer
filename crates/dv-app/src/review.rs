@@ -284,6 +284,8 @@ pub struct Review {
     pub side_scroll: ScrollHandle,
     pub diff_focus: FocusHandle,
     pub palette: Option<Entity<Palette>>,
+    /// The tab whose place this one took, which it looks like until it has come.
+    pub in_place_of: Option<Entity<Review>>,
     /// The file last gone to, the scroll position that left the view at, and where its
     /// header was then: the current file while the view stays there (a short file at the
     /// end can't scroll its header to the top).
@@ -549,6 +551,7 @@ impl Review {
             side_scroll: ScrollHandle::new(),
             diff_focus,
             palette: None,
+            in_place_of: None,
             nav_file: None,
             flash: None,
             results_serial: 0,
@@ -611,6 +614,51 @@ impl Review {
             }
             self.load_repo(true, cx);
         }
+    }
+
+    /// Whether what it shows is there (or can't be): then it takes the place of the tab shown before
+    /// it in one piece. Not its comments, which can be read again.
+    pub fn has_come(&mut self, cx: &mut Context<Self>) -> bool {
+        let files = self.explorer.as_ref().map(|b| b.files.clone()).filter(|_| crate::ui::panels(cx).side_open);
+        self.subject.is_some()
+            && !matches!(self.state, LoadState::Loading)
+            && !matches!(self.commits, CommitsState::Loading)
+            && files.is_none_or(|f| f.update(cx, |f, cx| f.ready(cx)))
+    }
+
+    /// Looks like `before` until it has come, for [`HOLD`](crate::entrance::HOLD) at most, with its
+    /// own keys all along.
+    pub fn take_place_of(&mut self, before: Entity<Review>, cx: &mut Context<Self>) {
+        // Shown where that one is, its lines wrap at that width from its first frame on.
+        if self.area_w <= 0. {
+            self.area_w = before.read(cx).area_w;
+        }
+        self.in_place_of = Some(before.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::entrance::HOLD).await;
+            this.update(cx, |this, cx| {
+                if this.in_place_of.as_ref() == Some(&before) {
+                    this.in_place_of = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A tab made from `from`: what that one read of the repository is there from the start (and
+    /// read again all the same), and it goes through the same revisions.
+    pub fn start_from(&mut self, from: &Entity<Review>, cx: &mut Context<Self>) {
+        let r = from.read(cx);
+        if r.repo.path() == self.repo.path() && r.branch_override == self.branch_override && self.subject.is_none() {
+            (self.project, self.branch, self.dirty) = (r.project.clone(), r.branch.clone(), r.dirty);
+            (self.info, self.subject) = (r.info.clone(), r.subject.clone());
+            if let FetchState::Idle(t) = r.fetch {
+                self.fetch = FetchState::Idle(t);
+            }
+        }
+        self.follow_revisions_of(from, cx);
     }
 
     /// Whether the diff, its commits and its comments are there, or can't be.
@@ -2275,6 +2323,20 @@ impl EventEmitter<ReviewEvent> for Review {}
 
 impl Render for Review {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(before) = self.in_place_of.clone() {
+            if !self.has_come(cx) {
+                // Its keys, the other's look.
+                let root = div().size_full().key_context(REVIEW);
+                return self.register_actions(root, cx).child(div().size_full().key_context(DIFF).track_focus(&self.diff_focus).child(before)).into_any_element();
+            }
+            // In one piece: nothing of it fades in.
+            self.in_place_of = None;
+            (self.doc_came, self.repo_came) = (Arrival::default(), Arrival::default());
+            // The keys stay with it, also if the other was clicked meanwhile.
+            if before.read(cx).diff_focus.is_focused(window) {
+                cx.defer_in(window, |this, window, cx| window.focus(&this.diff_focus, cx));
+            }
+        }
         self.apply_pending_target(cx);
         self.apply_pending_look(cx);
         if (self.pending_target.is_some() || self.pending_look.is_some()) && self.doc.is_some() && self.diff_scroll.bounds().size.height <= px(0.) {
@@ -2375,6 +2437,7 @@ impl Render for Review {
             .children(self.render_filter_menu(cx))
             .children(self.render_revisions(window, cx))
             .when_some(self.palette.clone(), |el, p| el.child(p))
+            .into_any_element()
     }
 }
 

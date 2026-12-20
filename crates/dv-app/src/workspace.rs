@@ -229,6 +229,8 @@ pub struct Workspace {
     pub history: crate::history::History,
     /// The tab kept last, which shows it for a moment.
     pub kept: Option<gpui::EntityId>,
+    /// The tab drawn last.
+    shown: Option<Entity<Review>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -292,6 +294,7 @@ impl Workspace {
             closed: Vec::new(),
             keys: None,
             kept: None,
+            shown: None,
             _subscriptions: vec![activation, bounds, quit, layout],
         };
         for t in &state.tabs {
@@ -338,6 +341,33 @@ impl Workspace {
 
     pub fn active_review(&self) -> Option<&Entity<Review>> {
         self.tabs.get(self.active)
+    }
+
+    /// The tab the window shows: the active one, or the one that keeps its place until it has come.
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub fn drawn_tab(&self, cx: &gpui::App) -> Option<Entity<Review>> {
+        let active = self.active_review()?;
+        let mut tab = active.clone();
+        for _ in 0..8 {
+            let Some(b) = tab.read(cx).in_place_of.clone() else { break };
+            tab = b;
+        }
+        Some(tab)
+    }
+
+    /// The active tab, until it has come, looks like the tab shown until now: a file gone to takes
+    /// the place of the one before in one piece, not as an empty tab that fills in.
+    fn hold_shown(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = self.active_review().cloned() else { return };
+        let Some(mut before) = self.shown.clone() else { return };
+        // That one may look like another still, which may look like another.
+        for _ in 0..8 {
+            let Some(b) = before.read(cx).in_place_of.clone() else { break };
+            before = b;
+        }
+        if before != active && !active.update(cx, |r, cx| r.has_come(cx)) {
+            active.update(cx, |r, cx| r.take_place_of(before, cx));
+        }
     }
 
     #[cfg(all(test, feature = "dev-tools"))]
@@ -470,6 +500,7 @@ impl Workspace {
         if self.settings.is_none() {
             window.focus(&r.diff_focus.clone(), cx);
         }
+        self.hold_shown(cx);
         self.save(cx);
         cx.notify();
     }
@@ -481,6 +512,18 @@ impl Workspace {
         self.remember_closed(ix, cx);
         let closed = self.tabs.remove(ix);
         self.hand_over(&closed, cx);
+        // Not shown any more, nor in another's place.
+        if self.shown.as_ref() == Some(&closed) {
+            self.shown = None;
+        }
+        for tab in &self.tabs {
+            tab.update(cx, |r, cx| {
+                if r.in_place_of.as_ref() == Some(&closed) {
+                    r.in_place_of = None;
+                    cx.notify();
+                }
+            });
+        }
         // A file closes onto the tab it was opened from.
         let opener = closed.read(cx).opener.as_ref().and_then(|o| o.upgrade()).filter(|_| ix == self.active);
         if self.tabs.is_empty() {
@@ -508,7 +551,7 @@ impl Workspace {
         let tab = own.clone().unwrap_or_else(|| {
             let spec = TabSpec { file: Some(file.clone()), temporary: !keep, last: None, ..TabSpec::from_state(&from.read(cx).tab_state()) };
             let tab = self.make_review(spec, true, window, cx);
-            tab.update(cx, |r, cx| r.follow_revisions_of(from, cx));
+            tab.update(cx, |r, cx| r.start_from(from, cx));
             tab
         });
         // Two files opened from each other: the first stays the first.
@@ -624,7 +667,9 @@ impl Workspace {
         match ev {
             ReviewEvent::OpenFile { file, line, keep } => {
                 self.leave(cx);
-                return self.open_file(review, file, *line, *keep, window, cx);
+                // From a tab that is shown where the active one comes: from that one.
+                let from = self.active_review().filter(|a| a.read(cx).in_place_of.as_ref() == Some(review)).cloned();
+                return self.open_file(from.as_ref().unwrap_or(review), file, *line, *keep, window, cx);
             }
             ReviewEvent::Locations { name, list } => return self.open_locations(review, name, list, window, cx),
             ReviewEvent::Go { to, rev, beside } => return self.go_to(review, to, rev.clone(), *beside, window, cx),
@@ -1281,6 +1326,7 @@ impl Render for Workspace {
             self.tabs_scrolled = None;
             self.tab_scroll.scroll_to_item(self.active);
         }
+        self.shown = self.active_review().cloned();
         let body = match self.active_review() {
             Some(r) => div().flex_1().min_h_0().flex().child(r.clone()),
             None => div()

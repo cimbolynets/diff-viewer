@@ -198,8 +198,9 @@ oldest first (● where the file changed) and the target, and finds any branch, 
 name or hash. The file stays where you were reading it, the tree as it was. With the side panel
 closed the version is over the file.
 
-⇧⌘E shows all the files of what is shown in a tab of their own, none of them open yet; a
-right-click on a commit, or on a branch in the sidebar, does it for that one. There ⌥↑ and ⌥↓ go
+⇧⌘E shows all the files of what is shown in a tab of their own, none of them open yet. The
+tree button on a row in Commits, or in the head of an open commit, does it for that one, as does a
+right-click on a commit or on a branch in the sidebar. There ⌥↑ and ⌥↓ go
 from commit to commit.
 
 ## Settings

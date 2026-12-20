@@ -661,7 +661,7 @@ impl Review {
                 }
                 LoadState::Ready if !chosen => no_file().into_any_element(),
                 LoadState::Ready if let Some(f) = &self.file => no_lines(format!("Not in {}", f.version.label)).into_any_element(),
-                _ => message("Loading…".into()).into_any_element(),
+                _ => message("Loading…".into()).debug_selector(|| "loading".into()).into_any_element(),
             });
         };
         if doc.diff.files.is_empty() {

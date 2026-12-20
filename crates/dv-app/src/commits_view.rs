@@ -3,7 +3,7 @@
 //! comparison's, under a header that tells which it is and goes back.
 
 use crate::diff_pane::eid;
-use crate::review::{Review, Stash, kbd};
+use crate::review::{Review, Stash, app_icon, kbd};
 use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::ui::{
@@ -14,7 +14,7 @@ use crate::vlist::Layout;
 use dv_core::commits::{self, Commit};
 use dv_core::{DiffDocument, DiffSpec, Target, repo};
 use gpui::{
-    AnyElement, ClickEvent, Context, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, ClickEvent, Context, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, IconName};
@@ -675,6 +675,23 @@ impl Review {
                                 .when_some(add_del, |d, (a, del)| d.child(crate::diff_pane::counts(a, del))),
                         ),
                 )
+                // Its files, as GitHub has on each commit: there on the one shown, on the others when
+                // pointed at. Each row keeps room for it, so that nothing moves.
+                .group("commit-row")
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .when(!on, |d| d.opacity(0.).group_hover("commit-row", |s| s.opacity(1.)))
+                        .child(browse_button(eid("browse-row", id), on).debug_selector(move || format!("browse-row-{id}")).on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                if let Some(version) = this.version_of(sel, false) {
+                                    this.browse(version, cx);
+                                }
+                            },
+                        ))),
+                )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_commits(sel, cx)))
                 .into_any_element()
         };
@@ -792,7 +809,12 @@ impl Review {
             .when(!hash.is_empty(), |d| d.child(div().flex_none().font_family(MONO_FONT).text_size(tx(SMALL)).child(hash)).child("·"))
             .child(div().min_w_0().overflow_hidden().text_ellipsis().child(meta))
             .child(div().flex_1())
-            .when(unpushed, |d| d.child(unpushed_badge()));
+            .when(unpushed, |d| d.child(unpushed_badge()))
+            .child(browse_button("browse-commit", true).debug_selector(|| "browse-commit".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if let Some(version) = this.version_of(sel, false) {
+                    this.browse(version, cx);
+                }
+            })));
         let h = UNDER_PANEL_HEAD + CONTROL_H + PANEL_GAP + 2. * ux(H_SUBJECT) + 2. + ux(H_ABOUT) + PANEL_GAP;
         let bar = div()
             .debug_selector(|| "commit-bar".into())
@@ -892,4 +914,12 @@ impl Review {
                 )).into_any_element(),
         )
     }
+}
+
+/// Opens the files of a version in a tab of their own; `shown`: of the one shown, which ⇧⌘E opens.
+fn browse_button(id: impl Into<gpui::ElementId>, shown: bool) -> gpui::Stateful<gpui::Div> {
+    icon_button(id, app_icon("folder-tree"))
+        .tip_keys("Browse files", shown.then_some("⇧⌘E"))
+        // Not the row's click as well.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }

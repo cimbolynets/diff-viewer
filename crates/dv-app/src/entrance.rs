@@ -14,6 +14,9 @@ const PATIENCE: Duration = Duration::from_millis(500);
 /// And for its background, which is quick to draw: nothing may keep the window away.
 const LAST: Duration = Duration::from_millis(1500);
 const FADE: Duration = Duration::from_millis(160);
+/// How long a tab keeps the look of the one whose place it took while it comes: after that it is
+/// shown as it comes.
+pub const HOLD: Duration = Duration::from_millis(300);
 /// What one frame measures is laid out in the next: text wraps to the width it has, comments
 /// get their height, and a line asked for is gone to.
 const FRAMES: usize = 4;

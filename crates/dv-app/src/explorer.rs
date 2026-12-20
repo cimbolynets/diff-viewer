@@ -106,6 +106,12 @@ impl Explorer {
         .detach();
     }
 
+    /// Reads its files if they are to be, and says whether they are there (or can't be).
+    pub fn ready(&mut self, cx: &mut Context<Self>) -> bool {
+        self.read_files(cx);
+        self.files.is_some() || self.failed.is_some()
+    }
+
     fn list_rows(&mut self, cx: &mut Context<Self>) {
         self.rows = self.files.as_ref().map(|f| f.rows(&self.open)).unwrap_or_default();
         self.laid_out_for = None;
