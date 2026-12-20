@@ -73,6 +73,8 @@ const VISIBLE_ROWS: usize = 10;
 
 pub struct RefPicker {
     pub side: PickSide,
+    /// Whether the working tree is one of the targets: the branch's own, if it is checked out.
+    on_disk: bool,
     pub input: Entity<InputState>,
     /// `None` while the refs are read.
     pub refs: Option<Vec<RefEntry>>,
@@ -101,6 +103,7 @@ impl Review {
         input.update(cx, |s, cx| s.focus(window, cx));
         self.ref_picker = Some(RefPicker {
             side,
+            on_disk: self.subject.as_ref().is_some_and(|s| s.checked_out),
             input,
             refs: None,
             items: Vec::new(),
@@ -176,7 +179,7 @@ impl Review {
         cx.notify();
     }
 
-    fn confirm_picker(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn confirm_picker(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.ref_picker.as_ref() else { return };
         let Some(item) = p.items.get(ix.unwrap_or(p.selected)).cloned() else { return };
         let side = p.side;
@@ -188,11 +191,14 @@ impl Review {
             }
             Item::Rev(rev) => {
                 // Only a revision git knows: check before loading anything.
-                let repo = self.repo.clone();
+                let (repo, input) = (self.repo.clone(), p.input.clone());
                 cx.spawn_in(window, async move |this, cx| {
                     let check = rev.clone();
                     let found = cx.background_executor().spawn(async move { repo::resolve(&repo, &check) }).await;
+                    crate::pause("revision").await;
                     this.update_in(cx, |this, window, cx| match found {
+                        // Closed meanwhile, or opened for something else.
+                        _ if this.ref_picker.as_ref().is_none_or(|p| p.input != input) => {}
                         Ok(Some(_)) => this.pick_side(side, Some(rev), window, cx),
                         _ => {
                             if let Some(p) = this.ref_picker.as_mut() {
@@ -211,7 +217,9 @@ impl Review {
     /// Compares against `rev` on `side` (the working tree when `None`), keeping the other
     /// side and the mode.
     fn pick_side(&mut self, side: PickSide, rev: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(cur) = self.spec() else { return };
+        // A branch there is nothing to compare with yet: against itself, until a base is picked.
+        let itself = || self.subject.as_ref().map(|s| DiffSpec::merge_base(&s.revs.branch, &s.revs.branch));
+        let Some(cur) = self.spec().or_else(itself) else { return };
         let spec = match (side, rev) {
             (PickSide::Base, Some(r)) => DiffSpec { base: r, ..cur },
             (PickSide::Base, None) => return,
@@ -376,7 +384,7 @@ impl Review {
 impl RefPicker {
     fn refilter(&mut self, query: &str) {
         let refs = self.refs.as_deref().unwrap_or_default();
-        self.items = items(refs, query, self.side == PickSide::Target);
+        self.items = items(refs, query, self.side == PickSide::Target && self.on_disk);
         self.selected = 0;
         self.scroll.set_offset(point(px(0.), px(0.)));
     }

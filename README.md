@@ -1,8 +1,8 @@
 # Diff Viewer
 
 A native, read-only git diff viewer for macOS, with a command line for agents. It never
-writes to a repository, except `git fetch` when you press Fetch (and, in a partial clone,
-the file contents git downloads to show a diff, as `git diff` does).
+writes to a repository, except `git fetch` when you press Fetch. (In a partial clone git also
+downloads the files a diff needs that aren't there yet, when you open that diff.)
 
 ## Install
 
@@ -23,6 +23,7 @@ dv diff --file src/     # the patch
 dv search 'TODO' --regex
 dv log                  # the comparison's commits
 dv info                 # branches, worktrees, presets
+dv comments             # the review comments you left on this branch
 ```
 
 `dv help` lists every option.
@@ -49,7 +50,7 @@ src/*/x.ts   a glob with "/" matches the whole path
 !test        drop what matches
 ```
 
-Panels: ⌘0 the workspace sidebar, ⌘B the Files/Commits panel; drag their edges to resize
+Panels: ⌘0 the workspace sidebar, ⌘B the Files/Commits/Comments panel; drag their edges to resize
 (double-click resets). In the tree, the folders of the rows at the top stay pinned; click
 one to scroll back to it.
 
@@ -69,6 +70,47 @@ for a line; file paths in headers select too. ⌘C copies, ⌘A selects the curr
 Esc clears. ⌥⌘C copies the current file's path, ⌥⇧⌘C its path in the repository.
 Right-click the diff, a file or folder in the tree, or a commit for the same and more
 (Open in New Tab, Copy Hash, Copy Subject, Open in Editor).
+
+## Review comments
+
+Point at a line and press its plus, or select lines and press C. ⌘↩ saves; esc closes and
+keeps the text for the same lines. A comment is readable by your agent as soon as it is saved:
+
+```sh
+dv comments                        # the open ones on this branch, with their code (--all, --json)
+dv reply 7 'Why not a set here?'   # answers, without resolving it
+dv resolve 7 'Uses a set now.'     # resolves, saying why
+```
+
+The open window shows answers as they come. Resolved comments fold to a line; a reply of yours
+opens one again. The Comments tab of the side panel lists all of the branch's.
+
+A comment belongs to its branch (under its new name too, if you rename it) and to the commit it
+was written on, and is found again by its text: it moves with its lines, through renames, rebases
+and amended commits. Where they changed it says so and shows them as they were; comments on files
+that are gone are after the diff.
+
+Agents answer under their name: Claude Code as Claude, others with `--as NAME`. Register them to
+give them a picture (PNG, JPEG, SVG, HEIC…; run it again to change it):
+
+```sh
+dv agents add Claude --avatar ~/Pictures/claude.svg
+dv agents                          # who is registered
+dv agents remove Claude            # its messages stay
+```
+
+For "address my comments" to be enough, add this to your `CLAUDE.md` or `AGENTS.md`:
+
+```md
+## Review comments
+
+I leave review comments in Diff Viewer. When I ask you to address them, run `dv comments` for
+the open ones on this branch. Do what each one asks, then run `dv resolve N 'what you did'`.
+If you disagree or need an answer, run `dv reply N '…'` instead and leave it open.
+```
+
+They are kept in `~/Library/Application Support/Diff Viewer/comments` (the agents in `agents`
+next to it), never in the repository.
 
 ## Whole files
 
@@ -106,7 +148,8 @@ glass is solid.
 ## Tests
 
 ```sh
-cargo test -p dv-core                      # git, parsing, the document model, search
+cargo test -p dv-core                      # git, parsing, the document model, search, comments
+cargo test -p dv-cli                       # the command line and the socket
 cargo test -p dv-app --features dev-tools  # the app, end to end included
 ```
 
@@ -116,10 +159,10 @@ bindings, and no window opens.
 
 ## Layout
 
-- `crates/dv-core`: git access, diff parsing, the document model, search.
+- `crates/dv-core`: git access, diff parsing, the document model, search, review comments.
 - `crates/dv-app`: the GPUI app (`dv`).
 - `crates/dv-cli`: `dv`'s command line and the socket the app listens on.
 - `crates/dv-bench`: the performance harness (`bench-run`, over the vite clone in
   `bench/repos/`).
 - `scripts/bundle.sh`: builds `Diff Viewer.app`.
-- `docs/`: the UI framework evaluation and the v1 plan.
+- `docs/`: the UI framework evaluation, the v1 plan, and what may come later (`later.md`).

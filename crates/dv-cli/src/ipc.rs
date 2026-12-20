@@ -1,9 +1,11 @@
-//! Handing an [`OpenRequest`] to the running app over a Unix socket.
+//! Talking to the running app over a Unix socket: handing it an [`OpenRequest`], or telling
+//! it that a repository's review comments or the agents changed.
 //!
 //! Protocol: the client connects, writes one JSON line `{"version": 1, "open":
-//! OpenRequest}` and reads one JSON line back: `{"ok": true}` or `{"ok": false, "error":
-//! "..."}`. One request per connection. A request with another `version` gets an error
-//! reply naming both versions.
+//! OpenRequest}`, `{"version": 1, "comments": REPOSITORY}` or `{"version": 1, "agents": {}}`
+//! and reads one JSON line back:
+//! `{"ok": true}` or `{"ok": false, "error": "..."}`. One request per connection. A request
+//! with another `version` gets an error reply naming both versions.
 
 use crate::request::OpenRequest;
 use serde::{Deserialize, Serialize};
@@ -38,8 +40,22 @@ const SERVER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// The app's state directory when not the usual one (the app keeps its socket there too).
 pub const STATE_DIR_ENV: &str = "DV_STATE_DIR";
 
-/// `$DV_SOCKET`, else `dv.sock` in the app's state directory: `$DV_STATE_DIR`, or
-/// `~/Library/Application Support/Diff Viewer`. The app listens where this says.
+/// The app's state directory: `$DV_STATE_DIR`, or `~/Library/Application Support/Diff Viewer`.
+pub fn state_dir() -> PathBuf {
+    let var = std::env::var_os(STATE_DIR_ENV).map(PathBuf::from);
+    state_dir_from(var, std::env::home_dir())
+}
+
+/// [`state_dir`] for the given `$DV_STATE_DIR` and home directory (empty values count as
+/// unset).
+fn state_dir_from(state_dir: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    let set = |p: &PathBuf| !p.as_os_str().is_empty();
+    state_dir.filter(set).unwrap_or_else(|| {
+        home.filter(set).unwrap_or_else(|| PathBuf::from("/tmp")).join("Library/Application Support/Diff Viewer")
+    })
+}
+
+/// `$DV_SOCKET`, else `dv.sock` in the app's [`state_dir`]. The app listens where this says.
 pub fn socket_path() -> PathBuf {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
     socket_path_from(var(SOCKET_ENV), var(STATE_DIR_ENV), std::env::home_dir())
@@ -48,22 +64,28 @@ pub fn socket_path() -> PathBuf {
 /// [`socket_path`] for the given `$DV_SOCKET`, `$DV_STATE_DIR` and home directory (empty
 /// values count as unset).
 pub fn socket_path_from(dv_socket: Option<PathBuf>, state_dir: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
-    let set = |p: &PathBuf| !p.as_os_str().is_empty();
-    if let Some(p) = dv_socket.filter(set) {
-        return p;
+    match dv_socket.filter(|p| !p.as_os_str().is_empty()) {
+        Some(p) => p,
+        None => state_dir_from(state_dir, home).join("dv.sock"),
     }
-    if let Some(d) = state_dir.filter(set) {
-        return d.join("dv.sock");
-    }
-    home.filter(set)
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("Library/Application Support/Diff Viewer/dv.sock")
+}
+
+/// What the app is asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Request {
+    Open(OpenRequest),
+    /// The review comments of this repository (its common git directory) changed.
+    Comments(PathBuf),
+    /// The registered agents changed.
+    Agents {},
 }
 
 #[derive(Serialize)]
 struct RequestLine<'a> {
     version: u32,
-    open: &'a OpenRequest,
+    #[serde(flatten)]
+    request: &'a Request,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -91,11 +113,11 @@ fn check_length(path: &Path) -> io::Result<()> {
 /// listening (including a stale socket file). Short timeouts; never hangs. An app that
 /// rejects the request (e.g. another protocol version) is an error with its message.
 pub fn send(path: &Path, req: &OpenRequest) -> io::Result<bool> {
-    send_timeout(path, req, SEND_TIMEOUT)
+    send_timeout(path, &Request::Open(req.clone()), SEND_TIMEOUT)
 }
 
-/// [`send`], waiting at most `timeout` for the reply.
-pub fn send_timeout(path: &Path, req: &OpenRequest, timeout: Duration) -> io::Result<bool> {
+/// Sends `req` to a running app as [`send`] does, waiting at most `timeout` for the reply.
+pub fn send_timeout(path: &Path, req: &Request, timeout: Duration) -> io::Result<bool> {
     check_length(path)?;
     let mut stream = match UnixStream::connect(path) {
         Ok(s) => s,
@@ -106,7 +128,7 @@ pub fn send_timeout(path: &Path, req: &OpenRequest, timeout: Duration) -> io::Re
     // A zero timeout is "no timeout" to the socket options.
     let timeout = timeout.max(Duration::from_millis(1));
     let deadline = Instant::now() + timeout;
-    let mut line = serde_json::to_vec(&RequestLine { version: PROTOCOL_VERSION, open: req })?;
+    let mut line = serde_json::to_vec(&RequestLine { version: PROTOCOL_VERSION, request: req })?;
     line.push(b'\n');
     stream.set_write_timeout(Some(timeout))?;
     stream.write_all(&line).map_err(|e| timed_out(e, timeout))?;
@@ -161,7 +183,7 @@ fn read_line_until(stream: &mut UnixStream, deadline: Instant) -> io::Result<Vec
     }
 }
 
-type Handler = dyn Fn(OpenRequest) -> Result<(), String> + Send + Sync;
+type Handler = dyn Fn(Request) -> Result<(), String> + Send + Sync;
 
 /// A listening socket; see [`serve`].
 pub struct Server {
@@ -201,7 +223,7 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 /// socket file.
 pub fn serve(
     path: &Path,
-    on_request: impl Fn(OpenRequest) -> Result<(), String> + Send + Sync + 'static,
+    on_request: impl Fn(Request) -> Result<(), String> + Send + Sync + 'static,
 ) -> io::Result<Server> {
     check_length(path)?;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -330,10 +352,18 @@ fn answer(line: &[u8], handler: &Handler) -> Reply {
         }
         _ => return fail("malformed request: no protocol version".into()),
     }
-    let req: OpenRequest = match value.get("open").map(OpenRequest::deserialize) {
-        Some(Ok(r)) => r,
-        Some(Err(e)) => return fail(format!("malformed request: {e}")),
-        None => return fail("malformed request: nothing to open".into()),
+    let req = if let Some(open) = value.get("open") {
+        OpenRequest::deserialize(open).map(Request::Open)
+    } else if let Some(repo) = value.get("comments") {
+        PathBuf::deserialize(repo).map(Request::Comments)
+    } else if value.get("agents").is_some() {
+        Ok(Request::Agents {})
+    } else {
+        return fail("malformed request: nothing to open".into());
+    };
+    let req = match req {
+        Ok(r) => r,
+        Err(e) => return fail(format!("malformed request: {e}")),
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(req))) {
         Ok(Ok(())) => Reply { ok: true, error: None },

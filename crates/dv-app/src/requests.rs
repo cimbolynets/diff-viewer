@@ -11,8 +11,7 @@ use std::path::{Path, PathBuf};
 
 /// The worktree `path` is in, so `dv` from a subdirectory finds the worktree's tab.
 pub fn toplevel(path: &Path) -> Result<PathBuf, String> {
-    let out = Repo::new(path).run(&["rev-parse", "--show-toplevel"]).map_err(|e| dv_cli::request::git_message(&e))?;
-    Ok(PathBuf::from(String::from_utf8_lossy(&out).trim_end_matches('\n')))
+    Repo::new(path).toplevel().map_err(|e| dv_cli::request::git_message(&e))
 }
 
 /// The tab a request asks for (the command line has already checked it can be shown).
@@ -43,7 +42,10 @@ impl Workspace {
     /// worktree (or branch) unless a new one is asked for, then the file and line.
     pub fn handle_request(&mut self, req: OpenRequest, window: &mut Window, cx: &mut Context<Self>) {
         if !crate::BACKGROUND.load(std::sync::atomic::Ordering::Relaxed) {
-            window.activate_window();
+            // The one the app starts with comes before the window is ready to be seen.
+            if !crate::entrance::opening(cx) {
+                window.activate_window();
+            }
             cx.activate(true);
         }
         let Some(path) = req.path.clone() else { return };
@@ -59,7 +61,11 @@ impl Workspace {
         if let Some(file) = req.file
             && let Some(review) = self.active_review().cloned()
         {
-            review.update(cx, |r, cx| r.show_file(file, req.line, cx));
+            review.update(cx, |r, cx| {
+                // In the whole comparison, whichever of its commits was looked at.
+                r.select(crate::commits_view::Selection::All, cx);
+                r.show_file(file, req.line, cx)
+            });
         }
     }
 }

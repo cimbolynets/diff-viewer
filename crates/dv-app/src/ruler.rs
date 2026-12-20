@@ -2,6 +2,7 @@
 //! matches and the viewport (the thumb), for the whole diff (or the one file shown).
 //! Drag the thumb to scroll; click elsewhere to jump there.
 
+use crate::comments::{CardId, Comments};
 use crate::review::Review;
 use crate::glass;
 use crate::theme::*;
@@ -17,7 +18,11 @@ use gpui::{
 use std::cell::Cell;
 use std::rc::Rc;
 
-pub const RULER_W: f32 = 14.;
+pub const RULER_W: f32 = 20.;
+/// On both sides of the marks, where the thumb shows whatever they are.
+const MARKS_INSET: f32 = 5.;
+/// The thumb is never shorter, so it can be seen and grabbed.
+const THUMB_MIN: f32 = 36.;
 /// Between the ruler and the window's edge.
 const RULER_INSET: f32 = 4.;
 /// Pixels per bucket.
@@ -25,11 +30,13 @@ const BUCKET: f32 = 2.;
 const ADD: u8 = 1;
 const DEL: u8 = 2;
 const HIT: u8 = 4;
+/// An open comment.
+const NOTE: u8 = 8;
 
 /// Change and match marks per bucket, rebuilt when what they summarize changes.
 #[derive(Default)]
 pub struct Ruler {
-    key: (usize, u32, u32, u64),
+    key: (usize, u32, u32, u64, u64),
     buckets: Rc<Vec<u8>>,
     pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// While dragging: where in the thumb it was grabbed (pixels from its top).
@@ -41,20 +48,25 @@ pub struct Ruler {
 pub struct RulerDrag;
 
 impl Ruler {
-    /// Marks for `doc` laid out as `layout`, and `search`'s matches; `results` names those
-    /// matches (it changes whenever they do).
-    pub fn update(&mut self, doc: &DiffDocument, layout: &Layout, height: f32, search: &SearchResult, results: u64) {
-        let key = (doc.rows.len(), layout.total().to_bits(), height.to_bits(), results);
+    /// Marks for `doc` laid out as `layout` (and `end` more pixels after it), `search`'s
+    /// matches and the open comments; `results` names those matches (it changes whenever they
+    /// do).
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(&mut self, doc: &DiffDocument, layout: &Layout, end: f32, height: f32, search: &SearchResult, results: u64, notes: &Comments) {
+        let key = (doc.rows.len(), (layout.total() + end).to_bits(), height.to_bits(), results, notes.serial);
         if key == self.key && !self.buckets.is_empty() {
             return;
         }
         self.key = key;
         let n = (height / BUCKET).ceil().max(1.) as usize;
         let mut buckets = vec![0u8; n];
-        let total = layout.total().max(1.);
+        let total = (layout.total() + end).max(1.);
         let at = |y: f32| ((y / total * n as f32) as usize).min(n - 1);
         // Every bucket a row covers, so a short diff fills its ruler.
-        let span = |ix: usize| at(layout.top(ix))..=at(layout.top(ix) + layout.height(ix) - 0.01);
+        let span = |ix: usize| {
+            let h = layout.height(ix) - notes.slot(ix).map_or(0., |s| s.h);
+            at(layout.top(ix))..=at(layout.top(ix) + h.max(0.02) - 0.01)
+        };
         for (ix, row) in doc.rows.iter().enumerate() {
             if row.kind != RowKind::Line || layout.height(ix) == 0. {
                 continue;
@@ -80,15 +92,21 @@ impl Ruler {
                 buckets[at(layout.top(r as usize))] |= HIT;
             }
         }
+        for s in &notes.slots {
+            let open = s.cards.iter().any(|&c| matches!(c, CardId::Thread(id) if notes.thread(id).is_some_and(|s| s.thread.is_open())));
+            if open && layout.height(s.row as usize) > 0. {
+                buckets[at(layout.top(s.row as usize))] |= NOTE;
+            }
+        }
         self.buckets = Rc::new(buckets);
     }
 }
 
 /// The thumb's top and height in a ruler `height` tall, for content `content` tall of
-/// which `viewport` is in view from `y`: as tall as the share in view, but at least 20 px
-/// (so it can be grabbed), and at the bottom when the view is at the end.
+/// which `viewport` is in view from `y`: as tall as the share in view, but at least
+/// [`THUMB_MIN`], and at the bottom when the view is at the end.
 fn thumb(height: f32, content: f32, viewport: f32, y: f32) -> (f32, f32) {
-    let h = (height * (viewport / content.max(1.)).min(1.)).max(20.).min(height);
+    let h = (height * (viewport / content.max(1.)).min(1.)).max(THUMB_MIN).min(height);
     let end = (content - viewport).max(0.);
     let top = if end > 0. { (height - h) * (y / end).clamp(0., 1.) } else { 0. };
     (top, h)
@@ -110,7 +128,8 @@ impl Review {
                 _ => &self.search,
             };
             let results = (self.results_serial << 1) | u64::from(!std::ptr::eq(shown, &self.search));
-            self.ruler.update(doc, &self.layout, height, shown, results);
+            let end = self.end_height();
+            self.ruler.update(doc, &self.layout, end, height, shown, results, &self.comments);
         }
         let buckets = self.ruler.buckets.clone();
         let bounds_cell = self.ruler.bounds.clone();
@@ -147,8 +166,8 @@ impl Review {
                     move |bounds, _, window, _| {
                         let n = buckets.len().max(1) as f32;
                         let bh = f32::from(bounds.size.height) / n;
-                        let x = bounds.origin.x + px(3.);
-                        let w = bounds.size.width - px(6.);
+                        let x = bounds.origin.x + px(MARKS_INSET);
+                        let w = bounds.size.width - px(2. * MARKS_INSET);
                         for (i, &b) in buckets.iter().enumerate() {
                             if b == 0 {
                                 continue;
@@ -165,6 +184,10 @@ impl Review {
                                 (false, true) => window.paint_quad(fill(Bounds::new(point(x, y), size(w, h)), ca(RULER_DEL))),
                                 _ => {}
                             }
+                            if b & NOTE != 0 {
+                                let mark = Bounds::new(point(bounds.origin.x + px(1.), y - px(1.)), size(bounds.size.width - px(2.), px(5.)));
+                                window.paint_quad(fill(mark, c(RULER_NOTE)).corner_radii(px(2.5)));
+                            }
                             if b & HIT != 0 {
                                 window.paint_quad(fill(Bounds::new(point(bounds.origin.x + px(1.), y), size(bounds.size.width - px(2.), px(3.))), c(MATCH_EDGE)));
                             }
@@ -173,10 +196,10 @@ impl Review {
                         let (top, vh) = thumb(f32::from(bounds.size.height), content, height, y);
                         let band = Bounds::new(point(bounds.origin.x + px(1.), bounds.origin.y + px(top)), size(bounds.size.width - px(2.), px(vh)));
                         window.paint_quad(
-                            fill(band, ca(if strong { t(0xffffff38, 0x1a304530) } else { t(0xffffff1f, 0x1a30451a) }))
-                                .corner_radii(px(3.))
+                            fill(band, ca(if strong { t(0xffffff73, 0x1a304573) } else { t(0xffffff4d, 0x1a30454d) }))
+                                .corner_radii(px(5.))
                                 .border_widths(px(1.))
-                                .border_color(ca(if strong { t(0xffffff73, 0x1a3045c0) } else { t(0xffffff47, 0x1a304599) })),
+                                .border_color(ca(if strong { t(0xfffffff2, 0x1a3045f2) } else { t(0xffffffb3, 0x1a3045b3) })),
                         );
                     },
                 )
@@ -222,7 +245,7 @@ mod tests {
         assert_eq!(thumb(1000., 10_000., 1_000., 4_500.), (450., 100.));
         assert_eq!(thumb(1000., 10_000., 1_000., 9_000.), (900., 100.), "at the end, at the bottom");
         let (top, h) = thumb(1000., 1_000_000., 1_000., 999_000.);
-        assert_eq!((top, h), (980., 20.), "never thinner than 20 px, and still at the bottom");
+        assert_eq!((top, h), (964., 36.), "never shorter than it can be, and still at the bottom");
         assert_eq!(thumb(1000., 500., 1_000., 0.), (0., 1000.), "all of it in view");
     }
 

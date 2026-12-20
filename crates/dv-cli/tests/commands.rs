@@ -221,14 +221,39 @@ fn search_json() {
             "query": "three", "regex": false, "case_sensitive": false,
             "matches": [
                 {"path": "new name.txt", "old_path": "old name.txt", "kind": "removed", "old_line": 3, "new_line": null,
-                 "column": 1, "start": 0, "end": 5, "text": "three"},
+                 "column": 1, "start": 0, "end": 5, "text": "three", "cut": false},
                 {"path": "new name.txt", "old_path": "old name.txt", "kind": "added", "old_line": null, "new_line": 3,
-                 "column": 1, "start": 0, "end": 5, "text": "THREE"},
+                 "column": 1, "start": 0, "end": 5, "text": "THREE", "cut": false},
             ]
         })
     );
     let v = json(&env(&r), &["search", "é|world", "--regex"]);
     assert_eq!(v["matches"][0]["column"], 7);
+}
+
+/// Each match of a minified file's one line comes with the part of it around the match.
+#[test]
+fn search_in_a_long_line() {
+    let sb = Sandbox::new();
+    let r = sb.init("long");
+    write(&r, "a.txt", b"a\n");
+    commit_all(&r, "one", 1_700_000_000);
+    let line: String = (0..2000).map(|i| format!("é{i:04}e;")).collect();
+    write(&r, "a.txt", format!("{line}\n").as_bytes());
+    let v = json(&env(&r), &["search", "e;"]);
+    let matches = v["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 2000);
+    for (i, m) in matches.iter().enumerate() {
+        let (text, start, end) = (m["text"].as_str().unwrap(), m["start"].as_u64().unwrap() as usize, m["end"].as_u64().unwrap() as usize);
+        assert_eq!(&text[start..end], "e;", "match {i}");
+        assert!(line.contains(text) && text.len() <= 402, "match {i}: {} bytes", text.len());
+        assert_eq!(m["column"], i * 8 + 7, "its place in the line itself");
+        assert_eq!(m["cut"], true);
+    }
+    let text = ok(&env(&r), &["search", "0000e;"]);
+    assert!(text.starts_with("a.txt:1:3: +é0000e;é0001e;") && text.ends_with("…\n") && text.len() < 300, "{text}");
+    let text = ok(&env(&r), &["search", "1999e;"]);
+    assert!(text.starts_with("a.txt:1:15995: +…") && text.ends_with("é1999e;\n") && text.len() < 300, "{text}");
 }
 
 #[test]
@@ -397,4 +422,38 @@ fn log_without_commits_or_remotes() {
     assert_eq!(v["commits"][0]["subject"], "topic work");
     assert_eq!(v["commits"][0]["unpushed"], Value::Null);
     assert!(fails(&env(&r), &["log", "--regex"], 2).contains("unknown option --regex"));
+}
+
+#[test]
+fn an_accented_path_is_found_however_it_is_spelled() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    let (composed, decomposed) = ("caf\u{e9}/na\u{ef}ve.txt", "cafe\u{301}/nai\u{308}ve.txt");
+    write(&r, composed, b"a\n");
+    write(&r, "other.txt", b"a\n");
+    commit_all(&r, "init", 1_700_000_000);
+    write(&r, composed, b"b\n");
+    write(&r, "other.txt", b"b\n");
+    let want = ok(&env(&r), &["diff", "--file", composed]);
+    assert!(want.contains("+b") && !want.contains("other.txt"), "{want}");
+    assert_eq!(ok(&env(&r), &["diff", "--file", decomposed]), want);
+    assert_eq!(ok(&env(&r), &["diff", "--file", "cafe\u{301}/"]), want, "the folder");
+    assert_eq!(ok(&env(&r), &["diff", "--file", r.join(decomposed).to_str().unwrap()]), want);
+}
+
+/// Two lines that read the same: one says how it ends.
+#[test]
+fn diff_json_says_where_only_the_line_ending_changed() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    write(&r, "a", b"x\nsame\n");
+    write(&r, "dos", b"x\r\nsame\r\n");
+    commit_all(&r, "init", 1_700_000_000);
+    write(&r, "a", b"x\r\nsame\n");
+    write(&r, "dos", b"y\r\nsame\r\n");
+    let v = json(&env(&r), &["diff"]);
+    let lines = |f: usize| v["files"][f]["hunks"][0]["lines"].as_array().unwrap().clone();
+    let cr: Vec<(&str, bool)> = lines(0).iter().map(|l| (if l["kind"] == "added" { "+" } else { "-" }, l["cr"] == true)).take(2).collect();
+    assert_eq!(cr, [("-", false), ("+", true)]);
+    assert!(lines(1).iter().all(|l| l.get("cr").is_none()), "all of that file's lines end so");
 }

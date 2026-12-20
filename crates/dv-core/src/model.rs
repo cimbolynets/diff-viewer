@@ -44,6 +44,8 @@ pub struct Line {
     pub new_no: u32,
     /// Byte range into `Diff::text`, without the leading marker or line ending.
     pub text: Range<u32>,
+    /// The line ends with a carriage return too (CRLF).
+    pub cr: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +97,17 @@ pub struct Diff {
 }
 
 impl Diff {
+    /// Whether some of `file`'s changed lines end with CRLF and others don't: then a line
+    /// ending may be all that changed, and is worth telling.
+    pub fn mixed_endings(&self, file: usize) -> bool {
+        let changed = self.files[file].line_range().map(|l| &self.lines[l as usize]).filter(|l| matches!(l.kind, LineKind::Added | LineKind::Removed));
+        let (mut with, mut without) = (false, false);
+        for l in changed {
+            *(if l.cr { &mut with } else { &mut without }) = true;
+        }
+        with && without
+    }
+
     pub fn line_text(&self, line: &Line) -> &str {
         &self.text[line.text.start as usize..line.text.end as usize]
     }

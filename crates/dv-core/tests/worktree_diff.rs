@@ -325,3 +325,85 @@ fn viewing_never_writes_the_textconv_cache() {
     dv_core::DiffDocument::load_commit(&repo, &sha, 3).unwrap();
     assert_eq!(git(&r, &["for-each-ref", "refs/notes"]), "");
 }
+
+#[test]
+fn the_users_diff_settings_do_not_change_hunks_or_order() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    let text = |a: &str, b: &str| (1..=30).map(|i| format!("{}\n", match i { 5 => a.into(), 20 => b.into(), _ => i.to_string() })).collect::<String>();
+    write(&r, "a.txt", text("x", "y").as_bytes());
+    write(&r, "z.txt", b"z\n");
+    commit_all(&r, "init", 100);
+    write(&r, "a.txt", text("X", "Y").as_bytes());
+    write(&r, "z.txt", b"Z\n");
+    let shown = || {
+        let d = parse::parse(&Repo::new(&r).diff(&DiffSpec::working_tree("HEAD", false)).unwrap()).unwrap();
+        d.files.iter().map(|f| (f.path().to_owned(), f.hunks.len())).collect::<Vec<_>>()
+    };
+    let want = vec![("a.txt".to_owned(), 2), ("z.txt".to_owned(), 1)];
+    assert_eq!(shown(), want);
+    write(&sb.path, "order", b"z.txt\n");
+    git(&r, &["config", "diff.orderFile", sb.join("order").to_str().unwrap()]);
+    git(&r, &["config", "diff.interHunkContext", "20"]);
+    assert_eq!(shown(), want);
+}
+
+#[test]
+fn a_text_conversion_set_up_later_is_not_cached_either() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    write(&r, "a.up", b"a\n");
+    commit_all(&r, "one", 100);
+    write(&r, "a.up", b"b\n");
+    commit_all(&r, "two", 200);
+    let repo = Repo::new(&r);
+    let spec = DiffSpec::direct("HEAD~1", "HEAD");
+    repo.diff(&spec).unwrap();
+    write(&r, ".git/info/attributes", b"*.up diff=upper\n");
+    git(&r, &["config", "diff.upper.textconv", "tr a-z A-Z <"]);
+    git(&r, &["config", "diff.upper.cachetextconv", "true"]);
+    assert!(String::from_utf8(repo.diff(&spec).unwrap()).unwrap().contains("+B"));
+    assert_eq!(git(&r, &["for-each-ref", "refs/notes"]), "");
+}
+
+/// Files that git converts, or tells apart from text its own way, look as they will once added.
+#[test]
+fn untracked_files_are_converted_like_tracked_ones() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    git(&r, &["config", "diff.body.textconv", "sed 1d"]);
+    git(&r, &["config", "diff.txt.binary", "false"]);
+    git(&r, &["config", "filter.up.clean", "tr a-z A-Z"]);
+    git(&r, &["config", "core.bigFileThreshold", "2k"]);
+    write(&r, ".gitattributes", b"*.b diff=body\n*.u working-tree-encoding=UTF-16LE\n*.f filter=up\n*.t diff=txt\n*.rs diff=rust\n*.i ident\n");
+    commit_all(&r, "init", 100);
+    write(&r, "a.b", b"name\nfirst\n");
+    write(&r, "b.u", &"one\ntwo\n".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+    write(&r, "c.f", b"abc\n");
+    write(&r, "d.t", b"a\0b\n");
+    write(&r, "e.rs", b"fn a() {}\n");
+    write(&r, "f.txt", "long\n".repeat(600).as_bytes());
+    write(&r, "g.i", b"$Id: whatever $\n");
+    let ours = Repo::new(&r).diff(&DiffSpec::working_tree("HEAD", false)).unwrap();
+    let plain = |patch: &[u8]| String::from_utf8_lossy(patch).lines().filter(|l| !l.starts_with("index ")).map(|l| format!("{l}\n")).collect::<String>();
+    let ours = plain(&ours);
+    assert_eq!(ours, plain(&git_no_index_patches(&r)));
+    for part in ["+first", "+two", "+ABC", "+a\0b", "+fn a", "b/f.txt differ", "+$Id$"] {
+        assert!(ours.contains(part), "{part}: {ours}");
+    }
+}
+
+/// Filters of big files (Git LFS) take a while: an image that isn't added yet needs none.
+#[test]
+fn filters_dont_run_on_untracked_binaries() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    let ran = sb.join("ran");
+    git(&r, &["config", "filter.slow.clean", &format!("tee '{}'", ran.display())]);
+    write(&r, ".gitattributes", b"*.png filter=slow\n");
+    commit_all(&r, "init", 100);
+    write(&r, "a.png", b"\x89PNG\0\0");
+    let files = summary(&Repo::new(&r).diff(&DiffSpec::working_tree("HEAD", false)).unwrap());
+    assert!(files.iter().any(|f| f.0 == "a.png" && f.4));
+    assert!(!ran.exists());
+}

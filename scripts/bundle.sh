@@ -3,8 +3,65 @@
 #   scripts/bundle.sh            build the bundle
 #   scripts/bundle.sh --install  also copy it to /Applications and link `dv` into
 #                                the first writable of /opt/homebrew/bin, /usr/local/bin
+#                                (another program called dv there is left alone)
 set -eu
 cd "$(dirname "$0")/.."
+
+# link_dv PROGRAM DIR...: links PROGRAM as dv into the first writable DIR, and says where.
+link_dv() {
+  program=$1
+  shift
+  for d in "$@"; do
+    if [ ! -d "$d" ] || [ ! -w "$d" ]; then
+      continue
+    fi
+    if [ -e "$d/dv" ] || [ -L "$d/dv" ]; then
+      case "$(readlink "$d/dv" || true)" in
+        *"/Diff Viewer.app/Contents/MacOS/dv") ;;
+        *)
+          echo "not linked: $d/dv is another program"
+          return
+          ;;
+      esac
+    fi
+    ln -sf "$program" "$d/dv"
+    echo "linked $d/dv"
+    return
+  done
+  echo "no writable bin directory for the dv link"
+}
+
+# install_app APP DIR: puts APP into DIR in place of the version there, which stays until the
+# new one is complete. Another app of that name is left alone.
+install_app() {
+  to="$2/$(basename "$1")"
+  new="$2/.$(basename "$1").new"
+  old="$2/.$(basename "$1").old"
+  if [ -e "$to" ] || [ -L "$to" ]; then
+    id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$to/Contents/Info.plist" 2>/dev/null || true)
+    if [ "$id" != "app.diff-viewer" ]; then
+      echo "not installed: $to is another app" >&2
+      return 1
+    fi
+  fi
+  rm -rf "${new:?}" "${old:?}"
+  if ! cp -R "$1" "$new" || ! codesign --verify "$new"; then
+    rm -rf "${new:?}"
+    echo "not installed: $1 could not be copied to $2" >&2
+    return 1
+  fi
+  if [ -e "$to" ]; then
+    mv "$to" "$old"
+  fi
+  if ! mv "$new" "$to"; then
+    if [ -e "$old" ]; then
+      mv "$old" "$to"
+    fi
+    echo "not installed: $to could not be replaced" >&2
+    return 1
+  fi
+  rm -rf "${old:?}"
+}
 
 name="Diff Viewer"
 out="target/bundle/$name.app"
@@ -57,23 +114,11 @@ codesign --force --sign - "$out" >/dev/null 2>&1
 echo "built $out"
 
 if [ "${1:-}" = "--install" ]; then
-  rm -rf "/Applications/$name.app"
-  cp -R "$out" /Applications/
+  install_app "$out" /Applications
   # Tell Launch Services now, so the Dock and Finder pick up the new icon.
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/$name.app" || true
-  linked=""
-  for d in /opt/homebrew/bin /usr/local/bin; do
-    if [ -d "$d" ] && [ -w "$d" ]; then
-      ln -sf "/Applications/$name.app/Contents/MacOS/dv" "$d/dv"
-      linked="$d/dv"
-      break
-    fi
-  done
-  if [ -n "$linked" ]; then
-    echo "installed /Applications/$name.app, linked $linked"
-  else
-    echo "installed /Applications/$name.app (no writable bin directory for the dv link)"
-  fi
+  echo "installed /Applications/$name.app"
+  link_dv "/Applications/$name.app/Contents/MacOS/dv" /opt/homebrew/bin /usr/local/bin
   # A running app keeps the old build (and `dv` opens tabs in it) until it is restarted.
   if pgrep -x dv >/dev/null 2>&1; then
     echo "$name is still running the previous build: quit it (⌘Q) and open it again"

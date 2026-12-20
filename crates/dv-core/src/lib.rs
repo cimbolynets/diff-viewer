@@ -1,10 +1,15 @@
 //! Core of the diff viewer: reads diffs through the git CLI (read-only) and prepares
-//! them for display. UI-independent so it can back every front end and the `dv` CLI.
+//! them for display. Review comments are kept in the app's own folder ([`comments`]), never in
+//! the repository. UI-independent so it can back every front end and the `dv` CLI.
 
+pub mod agents;
+pub mod comments;
 pub mod commits;
 pub mod compare;
 pub mod doc;
+pub mod files;
 pub mod filter;
+pub mod follow;
 pub mod git;
 pub mod highlight;
 pub mod model;
@@ -12,6 +17,7 @@ pub mod parse;
 pub mod repo;
 pub mod search;
 pub mod tree;
+pub mod when;
 pub mod worddiff;
 
 pub use commits::{Commit, CommitFile};

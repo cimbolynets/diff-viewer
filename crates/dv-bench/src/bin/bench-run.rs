@@ -34,6 +34,7 @@ fn main() {
     std::fs::create_dir_all(&raw).expect("create output dir");
 
     let mut reports: BTreeMap<(String, String), Vec<Report>> = BTreeMap::new();
+    let mut failed = 0;
     for run in 0..runs {
         for tier in &tiers {
             for (name, bin) in &builds {
@@ -70,14 +71,18 @@ fn main() {
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 };
-                match std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Report>(&s).ok()) {
+                let report = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Report>(&s).ok());
+                // One that crashed or hung after writing its report didn't finish either.
+                match report.filter(|_| status.is_some_and(|s| s.success())) {
                     Some(r) => {
-                        eprintln!("ok ({:.1}s, exit {:?})", start.elapsed().as_secs_f64(), status.and_then(|s| s.code()));
+                        eprintln!("ok ({:.1}s)", start.elapsed().as_secs_f64());
                         reports.entry((tier.clone(), name.clone())).or_default().push(r);
                     }
                     None => {
+                        failed += 1;
                         let err = std::fs::read_to_string(&log_path).unwrap_or_default();
-                        eprintln!("NO REPORT (status {status:?})\n{}", err.lines().rev().take(15).collect::<Vec<_>>().join("\n"));
+                        let how = status.map_or("stopped after 2 minutes".to_owned(), |s| s.to_string());
+                        eprintln!("FAILED ({how})\n{}", err.lines().rev().take(15).collect::<Vec<_>>().join("\n"));
                     }
                 }
                 std::thread::sleep(Duration::from_secs(2));
@@ -90,6 +95,10 @@ fn main() {
     let md = summary(&reports, &tiers);
     std::fs::write(out.join("summary.md"), &md).unwrap();
     println!("{md}");
+    if failed > 0 {
+        eprintln!("{failed} runs failed: they are not in the summary");
+        std::process::exit(1);
+    }
 }
 
 fn summary(reports: &BTreeMap<(String, String), Vec<Report>>, tiers: &[String]) -> String {

@@ -9,11 +9,16 @@
 //! Steps: `wait:<ms>`, `query:<text>`, `palette:<text>` (type into the open palette),
 //! `action:<name>`, `scroll:<px>`, `wip` (toggle the working tree), `loc:base|target`
 //! (toggle local/remote), `mode:mb|direct`, `switch:<text>` (type into the ⌘K switcher),
-//! `log:<label>` (print the ms since the previous `log`), `layout:file|scroll`, `come-back` (as
+//! `log:<label>` (print the ms since the previous `log`), `mem:<label>` (print the memory used),
+//! `sweep:<px>` (scroll through the whole diff), `layout:file|scroll`, `come-back` (as
 //! when the app is activated again), `panel:files|commits`, `commit:all|wip|<n>` (1-based, oldest
 //! first), `file:<path>[:<line>]`, `expand:<gap>|end[:all]` (more context in the current
 //! file), `shot:<path.png>`, `quit`. Steps act on the active tab. The script starts once it
 //! has loaded; steps that change the comparison or the commit wait for the new diff.
+//!
+//! `DV_FILM=<dir>` as well: how the window comes up. Prints when each of its parts arrives
+//! (ms since the app started) and saves every picture that differs from the one before to
+//! `<dir>`, named by its time; an empty `<dir>` only prints, which disturbs the times less.
 
 use crate::actions::*;
 use crate::review::{LoadState, Review};
@@ -80,18 +85,70 @@ fn loading(ws: &Entity<Workspace>, cx: &App) -> bool {
 /// every other window and out of window cycling. It still renders (screenshots come from
 /// `render_to_image`, not the screen).
 pub fn hide_window(window: &Window) {
-    use objc2_app_kit::{NSView, NSWindowCollectionBehavior};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
-    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
-    // SAFETY: GPUI's AppKit handle points at the window's live NSView, used on the main thread.
-    let view: &NSView = unsafe { h.ns_view.cast::<NSView>().as_ref() };
-    let Some(w) = view.window() else { return };
+    use objc2_app_kit::NSWindowCollectionBehavior;
+    let Some(w) = crate::entrance::view(window).and_then(|v| v.window()) else { return };
     w.setAlphaValue(0.);
     w.setHasShadow(false);
     w.setIgnoresMouseEvents(true);
     w.setCollectionBehavior(NSWindowCollectionBehavior::Transient | NSWindowCollectionBehavior::IgnoresCycle);
     w.orderBack(None);
+}
+
+/// When the app started, as [`film`] counts.
+pub static STARTED: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+
+/// See `DV_FILM` above.
+pub fn film(dir: std::ffi::OsString, ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    window
+        .spawn(cx, async move |cx| {
+            let dir = std::path::PathBuf::from(dir);
+            let (mut was, mut picture) = (String::new(), None);
+            while STARTED.elapsed() < Duration::from_secs(4) {
+                let ms = STARTED.elapsed().as_millis();
+                let Ok((now, taken)) = cx.update(|window, cx| {
+                    let taken = (!dir.as_os_str().is_empty()).then(|| window.render_to_image().ok()).flatten();
+                    (parts(&ws, cx), taken)
+                }) else {
+                    return;
+                };
+                if now != was {
+                    eprintln!("dv film: {ms:>5} ms  {now}");
+                    was = now;
+                }
+                if taken.is_some() && taken != picture {
+                    picture = taken;
+                    if let Some(p) = &picture {
+                        let small = image::imageops::thumbnail(p, p.width() / 2, p.height() / 2);
+                        let _ = small.save(dir.join(format!("{ms:05}.png")));
+                    }
+                }
+                cx.background_executor().timer(Duration::from_millis(2)).await;
+            }
+        })
+        .detach();
+}
+
+/// Which parts of the window are there.
+fn parts(ws: &Entity<Workspace>, cx: &App) -> String {
+    let w = ws.read(cx);
+    let repos = w.repos.iter().filter(|r| r.info.is_some() || r.error.is_some()).count();
+    let tab = w.active_review().map(|r| {
+        let r = r.read(cx);
+        let state = match r.state {
+            LoadState::Loading => "loading",
+            LoadState::Ready => "ready",
+            LoadState::Failed(_) => "failed",
+        };
+        format!(
+            "repository={} diff={state} commits={} comments={} highlighting={}",
+            r.info.is_some(),
+            !matches!(r.commits, crate::commits_view::CommitsState::Loading),
+            r.comments.slots.len(),
+            r.doc.as_ref().is_some_and(|d| d.highlight_pending()),
+        )
+    });
+    let shown = if crate::entrance::opening(cx) { "" } else { "SHOWN " };
+    format!("{shown}background={} repositories={repos}/{} {}", !crate::backdrop::drawing(cx), w.repos.len(), tab.unwrap_or_default())
 }
 
 pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
@@ -116,6 +173,36 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                 }
                 if cmd == "fling" {
                     fling(arg, cx).await;
+                    continue;
+                }
+                if cmd == "mem" {
+                    // What the system counts as this process's own memory.
+                    let pid = std::process::id().to_string();
+                    let out = std::process::Command::new("/usr/bin/footprint").args(["-p", &pid]).output().map(|o| o.stdout).unwrap_or_default();
+                    let out = String::from_utf8_lossy(&out).into_owned();
+                    let used = out.lines().find_map(|l| l.trim().strip_prefix("phys_footprint:")).unwrap_or("?").trim().to_owned();
+                    eprintln!("dv script: {arg} {used}");
+                    continue;
+                }
+                // `sweep:<px>`: the whole diff, that far at a time.
+                if cmd == "sweep" {
+                    let step: f32 = arg.parse().unwrap_or(900.);
+                    let mut y = 0.;
+                    loop {
+                        let done = cx.update(|_, cx| {
+                            let review = ws.read(cx).active_review().cloned()?;
+                            review.update(cx, |r, cx| {
+                                r.set_scroll_y(y);
+                                cx.notify();
+                                Some(y > r.layout.total())
+                            })
+                        });
+                        if done.ok().flatten().unwrap_or(true) {
+                            break;
+                        }
+                        y += step;
+                        timer(16, cx).await;
+                    }
                     continue;
                 }
                 let arg = arg.to_owned();
@@ -172,7 +259,15 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                             r.expand(f, gap, parts.next() == Some("all"), cx)
                         }),
                         "panel" => review()?.update(cx, |r, cx| {
-                            r.set_panel(if arg == "commits" { crate::commits_view::Panel::Commits } else { crate::commits_view::Panel::Files }, cx)
+                            use crate::commits_view::Panel;
+                            r.set_panel(
+                                match arg.as_str() {
+                                    "commits" => Panel::Commits,
+                                    "comments" => Panel::Comments,
+                                    _ => Panel::Files,
+                                },
+                                cx,
+                            )
                         }),
                         // commit:all | commit:wip | commit:<n> (1-based, oldest first)
                         "commit" => review()?.update(cx, |r, cx| {
@@ -317,7 +412,12 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                 }
                 if cmd == "shot" {
                     let path = step[5..].to_owned();
-                    let saved = cx.update(|window, _| window.render_to_image().map_err(|e| e.to_string()).and_then(|img| img.save(&path).map_err(|e| e.to_string())));
+                    let saved = cx.update(|window, cx| {
+                        // A hidden window may not have had a frame since the last step.
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        window.render_to_image().map_err(|e| e.to_string()).and_then(|img| img.save(&path).map_err(|e| e.to_string()))
+                    });
                     match saved {
                         Ok(Ok(())) => eprintln!("dv script: saved {path}"),
                         Ok(Err(e)) => eprintln!("dv script: screenshot failed: {e}"),

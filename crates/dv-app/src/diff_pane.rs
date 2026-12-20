@@ -1,6 +1,7 @@
 //! The diff: every file in one virtualized scroll, with a sticky file header.
 
 use crate::actions::DIFF;
+use crate::comments::{Slot, takes_comments};
 use crate::review::{LoadState, Review, app_icon};
 use crate::glass;
 use crate::theme::*;
@@ -59,10 +60,11 @@ pub fn row_height(kind: RowKind) -> f32 {
 
 /// Row positions; with `only`, rows of every other file take no space (one file at a time).
 /// Rows in `trailing` (sorted) also hold the strip that shows lines after the last hunk.
-/// With `wrap`, a long line's row is as tall as its wrapped text. `whole`: a file in its own
-/// tab, which is only its lines.
-pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], wrap: Option<Wrap<'_>>, whole: bool) -> Layout {
+/// With `wrap`, a long line's row is as tall as its wrapped text. `notes`: the comments under
+/// rows (sorted). `whole`: a file in its own tab, which is only its lines.
+pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], notes: &[Slot], wrap: Option<Wrap<'_>>, whole: bool) -> Layout {
     let mut next = trailing.iter().peekable();
+    let mut note = notes.iter().peekable();
     let line_h = metrics().line_h;
     Layout::new(doc.rows.iter().enumerate().map(move |(ix, r)| {
         let mut extra = if next.peek().is_some_and(|&&t| t as usize == ix) {
@@ -71,6 +73,9 @@ pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], wrap: O
         } else {
             0.
         };
+        if let Some(s) = note.next_if(|s| s.row as usize == ix) {
+            extra += s.h;
+        }
         if whole {
             match r.kind {
                 RowKind::FileHeader => return 0.,
@@ -107,11 +112,23 @@ pub fn line_rows(doc: &DiffDocument, r: &dv_core::doc::Row, w: Wrap<'_>) -> usiz
         .filter(|&l| l != NO_ROW)
         .map(|l| match w.line_cols.get(l as usize) {
             Some(&n) if n as usize <= cols => 1,
-            Some(_) => crate::wrap::long_rows(doc.display_text(l as usize), cols),
-            None => crate::wrap::rows(doc.display_text(l as usize), cols),
+            Some(_) => crate::wrap::long_rows(&shown_text(doc, l as usize), cols),
+            None => crate::wrap::rows(&shown_text(doc, l as usize), cols),
         })
         .max()
         .unwrap_or(1)
+}
+
+/// Line `line`'s text as it is drawn, with what there is to say about its end.
+pub fn shown_text(doc: &DiffDocument, line: usize) -> std::borrow::Cow<'_, str> {
+    let text = doc.display_text(line);
+    end_note(doc, line).map_or(text.into(), |note| (text.to_owned() + &note).into())
+}
+
+/// What stands for the rest of a line that is cut, or for a line ending that others don't have.
+fn end_note(doc: &DiffDocument, line: usize) -> Option<String> {
+    let Some((more, changed)) = doc.left_out(line) else { return doc.tells_cr(line).then(|| "␍".to_owned()) };
+    Some(format!(" ⋯ {} more{}", dv_core::doc::fmt_thousands(more as u64), if changed { ", changed" } else { "" }))
 }
 
 /// Every line's width in columns (tabs expanded), extended to lines added since `known`.
@@ -121,7 +138,7 @@ pub fn line_columns(doc: &DiffDocument, known: &mut Vec<u32>) {
         known.clear();
     }
     let from = known.len();
-    known.extend((from..n).map(|l| crate::wrap::columns(doc.display_text(l)) as u32));
+    known.extend((from..n).map(|l| crate::wrap::columns(&shown_text(doc, l)) as u32));
 }
 
 /// How line cells draw their text: scrolled sideways by `x`, or wrapped at `cols`.
@@ -139,6 +156,8 @@ const HBAR_H: f32 = 12.;
 /// (`x0` in window coordinates).
 #[derive(Clone, Copy)]
 pub struct HScrollDrag {
+    /// The document `file` is in.
+    serial: u64,
     file: usize,
     x0: f32,
     track: f32,
@@ -176,7 +195,7 @@ impl Review {
     fn code_w(&self, split: bool) -> f32 {
         let m = metrics();
         let (side, numbers) = if split { ((self.row_w() - 1.) / 2., m.gutter_w) } else { (self.row_w(), self.numbers_w()) };
-        (side - numbers - m.sign_w - CODE_PAD).max(m.char_w * 8.)
+        (side - numbers - m.sign_w - CODE_PAD).max(m.char_w)
     }
 
     /// Whether `file`'s line rows are split in two sides.
@@ -192,7 +211,7 @@ impl Review {
     /// Columns the lines of split rows (or one-column rows) wrap at, when wrapping and the
     /// area's width is known.
     pub fn wrap_cols(&self, split: bool) -> Option<usize> {
-        (self.wrap && self.area_w > 0.).then(|| (self.code_w(split) / metrics().char_w).floor().max(8.) as usize)
+        (self.wrap && self.area_w > 0.).then(|| (self.code_w(split) / metrics().char_w).floor().max(2.) as usize)
     }
 
     /// Columns `file`'s lines wrap at.
@@ -268,7 +287,10 @@ impl Review {
             .order
             .get(doc.position[file] as usize + 1)
             .filter(|_| !self.one_file)
-            .map(|&f| self.layout.top(doc.file_rows[f as usize] as usize) - y - self.head_h())
+            .map(|&f| self.layout.top(doc.file_rows[f as usize] as usize))
+            // After the last file, the comments on files that aren't in the diff.
+            .or_else(|| (self.end_height() > 0.).then(|| self.layout.total()))
+            .map(|next| next - y - self.head_h())
             .filter(|&d| d < 0.)
             .unwrap_or(0.);
         (file, push)
@@ -348,7 +370,7 @@ impl Review {
                 let track = if split { (self.row_w() - 1.) / 2. - m.gutter_w - m.sign_w } else { self.area_w - self.row_x0() - x0 } - 6.;
                 let (left, thumb) = crate::ui::thumb(track, view, content, x);
                 let group: SharedString = format!("hbar-{file}-{k}").into();
-                let drag = HScrollDrag { file, x0: origin_x + x0, track, view, content, thumb };
+                let drag = HScrollDrag { serial: self.doc_serial, file, x0: origin_x + x0, track, view, content, thumb };
                 out.push(
                     div()
                         .id(eid("hbar", file * 2 + k))
@@ -389,15 +411,17 @@ impl Review {
     }
 
     /// What a right-click at window point `p` acts on: the file there, and the line (in the
-    /// new file) when on one.
+    /// new file, or the deleted one) when on one.
     pub fn target_at(&self, p: gpui::Point<gpui::Pixels>) -> Option<crate::review::MenuTarget> {
         let file = self.file_under(p)?;
         let doc = self.doc.as_ref()?;
         let ly = f32::from(p.y - self.diff_scroll.bounds().origin.y);
         let row = self.layout.row_at(ly + self.scroll_y());
-        let line = doc.rows.get(row).filter(|r| r.kind == RowKind::Line && r.file as usize == file).and_then(|r| {
+        let on_header = ly < self.sticky_header().1 + self.head_h();
+        let line = doc.rows.get(row).filter(|_| !on_header).filter(|r| r.kind == RowKind::Line && r.file as usize == file).and_then(|r| {
             let l = if r.right != NO_ROW { r.right } else { r.index };
-            let n = doc.diff.lines.get(l as usize)?.new_no;
+            let l = doc.diff.lines.get(l as usize)?;
+            let n = if doc.diff.files[file].new_path.is_none() { l.old_no } else { l.new_no };
             (n > 0).then_some(n)
         });
         Some(crate::review::MenuTarget::File { path: doc.diff.files[file].path().to_owned(), file, line })
@@ -494,9 +518,8 @@ use gpui::Hsla;
 pub const TAB_WIDTH: usize = 4;
 
 /// What is drawn for a character that draws nothing or reorders the text around it: code
-/// must not read differently from what it is. Always one character for one, as wrapping
-/// counts them.
-const fn shown_as(ch: char) -> Option<char> {
+/// must not read differently from what it is. Always one character, one column wide, for one.
+pub const fn shown_as(ch: char) -> Option<char> {
     match ch {
         '\t'..='\r' => None,
         '\0'..='\x1f' => char::from_u32(0x2400 + ch as u32),
@@ -534,13 +557,17 @@ impl Review {
         if std::mem::take(&mut self.hl_after_frame) {
             // The document's first frame: highlight the rest once it is drawn, so that the
             // work doesn't slow it down.
-            let serial = self.doc_serial;
-            cx.on_next_frame(window, move |this, _, cx| {
-                if this.doc_serial == serial {
-                    this.highlight(cx);
-                }
+            let (serial, this) = (self.doc_serial, cx.weak_entity());
+            window.on_next_frame(move |_, cx| {
+                this.update(cx, |this, cx| {
+                    if this.doc_serial == serial {
+                        this.highlight(cx);
+                    }
+                })
+                .ok();
             });
         }
+        self.text_system = Some(window.text_system().clone());
         #[cfg(feature = "bench")]
         if self.doc.is_some()
             && let Some(s) = crate::bench_hook::frame()
@@ -581,6 +608,7 @@ impl Review {
         if self.wrap && self.area_w > 0. && (self.area_w - self.wrapped_w).abs() >= 0.5 {
             self.relayout(|_| {});
         }
+        self.measure_comments(window, cx);
         // Dragging a selection past the top or bottom edge scrolls toward the pointer.
         if self.drag_autoscroll() {
             window.request_animation_frame();
@@ -621,7 +649,16 @@ impl Review {
             });
         };
         if doc.diff.files.is_empty() {
-            return pane.child(message("No changes".into()));
+            // What was said about changes that are gone is still there.
+            let cards = self.render_end_cards(cx);
+            if self.comments.end.is_empty() {
+                return pane.child(message("No changes".into()));
+            }
+            return pane.child(
+                div().id("end-cards").size_full().overflow_y_scroll().track_scroll(&self.diff_scroll).children(cards).child(
+                    div().h(px(BOTTOM_PAD)).flex().items_center().justify_center().text_color(c(FG_FAINT)).child(glass::label("No changes")),
+                ),
+            );
         }
         if doc.order.is_empty() {
             return pane.child(
@@ -679,7 +716,7 @@ impl Review {
             .filter(|&ix| !self.one_file || doc.rows[ix].file as usize == self.view_file)
             .filter(|&ix| self.trailing.binary_search(&(ix as u32)).is_ok())
             .map(|ix| doc.rows[ix].file as usize)
-            .filter(|f| !self.file_texts.contains_key(f))
+            .filter(|f| !self.file_texts.contains_key(f) && !self.texts_reading.contains(f))
             .collect();
         // A row is a slice of its file's card: the card's sides, and under its last row the
         // card's rounded bottom.
@@ -741,9 +778,22 @@ impl Review {
                 let trailing = self.trailing.binary_search(&(ix as u32)).is_ok();
                 let idle = self.trailing_idle.contains(&file);
                 let foot = ends_card(doc, ix);
-                let content_h = h - if trailing { H_EXPAND } else { 0. } - if foot { CARD_FOOT } else { 0. };
+                let slot = self.comments.slot(ix);
+                let notes_h = slot.map_or(0., |s| s.h);
+                let content_h = h - notes_h - if trailing { H_EXPAND } else { 0. } - if foot { CARD_FOOT } else { 0. };
                 let gap = doc.diff.files[file].hunks.len();
                 row.child(card_side(div()).h(px(content_h)).child(self.render_row(doc, ix, &mono, current, view, cx)))
+                    .when_some(slot, |d, s| {
+                        let split = doc.split_file(file);
+                        d.child(
+                            card_side(div())
+                                .relative()
+                                .h(px(notes_h))
+                                .overflow_hidden()
+                                .when(split, |d| d.child(div().absolute().top_0().bottom_0().left(px((self.row_w() - 1.) / 2.)).w(px(1.)).bg(ca(HAIRLINE))))
+                                .children(self.render_slot(&s.cards, file, cx)),
+                        )
+                    })
                     // A strip that turned out to hide nothing is plain card space until it goes.
                     .when(trailing, |d| {
                         d.child(card_side(div()).h(px(H_EXPAND)).when(!idle, |d| {
@@ -777,6 +827,17 @@ impl Review {
             })
             .collect();
 
+        // Comments on files that aren't in the diff.
+        let end = (self.end_height() > 0.).then(|| {
+            div()
+                .absolute()
+                .top(px(self.layout.total() - clip))
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_col()
+                .children(self.render_end_cards(cx))
+        });
         // The header of the file at the top stays pinned; the next file's card pushes it up.
         let sticky = (!whole).then(|| div()
             .absolute()
@@ -906,7 +967,11 @@ impl Review {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.select_release(cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| this.menu_target = this.target_at(ev.position)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
+                this.menu_target = this.target_at(ev.position);
+                let side = this.side_at(f32::from(ev.position.x));
+                this.menu_row = this.pos_at(ev.position, side, true).map(|p| (p.row as usize, side)).filter(|&(row, side)| this.file.is_none() && this.plus_lines(row, side).is_some());
+            }))
             .child(
                 div()
                     .id("diff-scroll")
@@ -917,7 +982,7 @@ impl Review {
                         div()
                             .relative()
                             .w_full()
-                            .h(px(self.layout.total() + BOTTOM_PAD))
+                            .h(px(self.content_height()))
                             .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.wheel(ev, cx);
@@ -931,20 +996,22 @@ impl Review {
                                     .h(px((y + h - clip).max(0.)))
                                     .overflow_hidden()
                                     .children(shadows)
-                                    .children(rows),
+                                    .children(rows)
+                                    .children(end),
                             ),
                     ),
             )
             .child(resized)
             .children(hbars)
-            .children(sticky)
+            // Pushed up, it goes under the area's edge, not over the bar above.
+            .children(sticky.map(|s| div().absolute().top_0().left_0().right_0().h(px(head_h() + 24.)).overflow_hidden().child(s)))
             .children(toolbar)
             .children(self.render_find_bar(cx))
             .children(follow)
             .context_menu(crate::menus::diff_menu(cx.entity().downgrade()));
         let ruler = self.render_ruler(cx);
         for f in to_read {
-            self.ensure_text(f, cx);
+            self.look_below(f, cx);
         }
         pane.flex()
             .on_drag_move(cx.listener(|this, ev: &gpui::DragMoveEvent<crate::ruler::RulerDrag>, _, cx| {
@@ -952,6 +1019,10 @@ impl Review {
             }))
             .on_drag_move(cx.listener(|this, ev: &gpui::DragMoveEvent<HScrollDrag>, _, cx| {
                 let d = *ev.drag(cx);
+                // Another diff by now: the bar is gone.
+                if d.serial != this.doc_serial {
+                    return;
+                }
                 let at = f32::from(ev.event.position.x) - d.x0;
                 let x = crate::ui::thumb_scroll(d.track, d.view, d.content, d.thumb, at - this.hgrab);
                 this.set_file_x(d.file, x);
@@ -1053,12 +1124,12 @@ impl Review {
                             .h_full()
                             .border_r_1()
                             .border_color(ca(HAIRLINE))
-                            .child(self.line_cell(doc, ix, cell(row.index), Side::Old, mono, current, view)),
+                            .child(self.line_cell(doc, ix, cell(row.index), Side::Old, mono, current, view, cx)),
                     )
-                    .child(div().flex_1().min_w_0().h_full().child(self.line_cell(doc, ix, cell(row.right), Side::New, mono, current, view)))
+                    .child(div().flex_1().min_w_0().h_full().child(self.line_cell(doc, ix, cell(row.right), Side::New, mono, current, view, cx)))
                     .into_any_element()
             }
-            RowKind::Line => self.line_cell(doc, ix, Some(row.index), Side::Both, mono, current, view),
+            RowKind::Line => self.line_cell(doc, ix, Some(row.index), Side::Both, mono, current, view, cx),
         }
     }
 
@@ -1074,6 +1145,7 @@ impl Review {
         mono: &gpui::Font,
         current: Option<dv_core::Match>,
         view: LineView,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(l) = line else {
             return div().size_full().bg(ca(SPLIT_EMPTY_BG)).into_any_element();
@@ -1120,11 +1192,22 @@ impl Review {
                 .when_some(colors.gutter_bg, |d, bg| d.bg(ca(bg)))
                 .child(first_line().when(n > 0, |d| d.child(n.to_string())))
         };
+        let mut shown = shown.into_owned();
+        if let Some(note) = end_note(doc, li) {
+            shown.push_str(&note);
+            text_runs.push(TextRun {
+                len: note.len(),
+                font: mono.clone(),
+                color: c(FG_DIM),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
         let cuts = match view.cols {
             Some(cols) if line.kind != LineKind::NoNewline => crate::wrap::breaks(&shown, cols),
             _ => Vec::new(),
         };
-        let mut shown = shown.into_owned();
         // A selection that goes on to the next line covers this one's end.
         if sel.as_ref().is_some_and(|(_, more)| *more) {
             shown.push(' ');
@@ -1162,7 +1245,19 @@ impl Review {
                 }))
                 .into_any_element()
         };
+        // Over the sign: the plus that comments on the line.
+        let group = SharedString::from(format!("line-{row}-{}", side as u8));
+        let plus = (self.file.is_none() && takes_comments(line.kind)).then(|| {
+            let numbers = if side == Side::Both { self.numbers_w() } else { m.gutter_w };
+            self.plus_button(row, sel_side, numbers, group.clone(), cx)
+        });
+        let covered = match side {
+            Side::Both => self.comments.is_covered(row, dv_core::comments::Side::New) || self.comments.is_covered(row, dv_core::comments::Side::Old),
+            Side::Old => self.comments.is_covered(row, dv_core::comments::Side::Old),
+            Side::New => self.comments.is_covered(row, dv_core::comments::Side::New),
+        };
         div()
+            .group(group)
             .relative()
             .size_full()
             .flex()
@@ -1176,6 +1271,8 @@ impl Review {
             .when(side != Side::Old, |d| d.child(number(line.new_no)))
             .child(first_line().w(px(m.sign_w)).flex_none().justify_center().text_color(c(colors.sign_color)).child(colors.sign))
             .child(div().flex_1().min_w_0().h_full().overflow_hidden().pr(px(CODE_PAD)).cursor_text().child(code))
+            .children(plus)
+            .when(covered, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(c(ACCENT))))
             .when(is_current, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(c(MATCH_EDGE))))
             .into_any_element()
     }

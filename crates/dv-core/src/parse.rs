@@ -27,7 +27,7 @@ pub fn parse(input: &[u8]) -> Result<Diff, ParseError> {
         if raw.is_empty() && lines.peek().is_none() {
             break;
         }
-        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+        let (raw, cr) = raw.strip_suffix(b"\r").map_or((raw, false), |r| (r, true));
 
         if old_left > 0 || new_left > 0 {
             let Some(f) = file.as_mut() else {
@@ -71,7 +71,7 @@ pub fn parse(input: &[u8]) -> Result<Diff, ParseError> {
                 }
                 LineKind::NoNewline => (0, 0),
             };
-            push_line(&mut diff, f, kind, o, n, body);
+            push_line(&mut diff, f, kind, o, n, body, cr);
             // A "\ No newline" marker may follow the hunk's last line.
             if old_left == 0
                 && new_left == 0
@@ -80,7 +80,7 @@ pub fn parse(input: &[u8]) -> Result<Diff, ParseError> {
             {
                 let (_, next) = lines.next().unwrap();
                 let next = next.strip_suffix(b"\r").unwrap_or(next);
-                push_line(&mut diff, f, LineKind::NoNewline, 0, 0, &next[1..]);
+                push_line(&mut diff, f, LineKind::NoNewline, 0, 0, &next[1..], false);
             }
             continue;
         }
@@ -186,14 +186,14 @@ fn handle_header_line(
     Ok(())
 }
 
-fn push_line(diff: &mut Diff, f: &mut FileDiff, kind: LineKind, old_no: u32, new_no: u32, body: &[u8]) {
+fn push_line(diff: &mut Diff, f: &mut FileDiff, kind: LineKind, old_no: u32, new_no: u32, body: &[u8], cr: bool) {
     let s = diff.text.len() as u32;
     match std::str::from_utf8(body) {
         Ok(t) => diff.text.push_str(t),
         Err(_) => diff.text.push_str(&String::from_utf8_lossy(body)),
     }
     let e = diff.text.len() as u32;
-    diff.lines.push(Line { kind, old_no, new_no, text: s..e });
+    diff.lines.push(Line { kind, old_no, new_no, text: s..e, cr });
     if let Some(h) = f.hunks.last_mut() {
         h.lines.end = diff.lines.len() as u32;
     }
@@ -407,6 +407,7 @@ mod tests {
     #[test]
     fn no_newline_markers_and_crlf() {
         let src = b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\r\n\\ No newline at end of file\n+y\r\n\\ No newline at end of file\n";
+        assert!(!parse(src).unwrap().mixed_endings(0), "both sides have them");
         let d = parse(src).unwrap();
         assert_eq!(
             texts(&d).iter().map(|t| (t.0, t.3.as_str())).collect::<Vec<_>>(),
@@ -459,5 +460,18 @@ mod tests {
         fn eq(&self, o: &Self) -> bool {
             self.files == o.files && self.lines == o.lines && self.text == o.text
         }
+    }
+
+    /// A changed line ending is the only change there may be.
+    #[test]
+    fn line_endings_that_differ_are_known() {
+        let file = |old: &str, new: &str| format!("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n same\r\n-{old}\n+{new}\n");
+        let of = |old, new| parse(file(old, new).as_bytes()).unwrap();
+        let d = of("foo", "foo\r");
+        assert_eq!(d.lines.iter().map(|l| (d.line_text(l), l.cr)).collect::<Vec<_>>(), [("same", true), ("foo", false), ("foo", true)]);
+        assert!(d.mixed_endings(0));
+        assert!(of("foo\r", "foo").mixed_endings(0));
+        assert!(!of("foo\r", "bar\r").mixed_endings(0));
+        assert!(!of("foo", "bar").mixed_endings(0));
     }
 }

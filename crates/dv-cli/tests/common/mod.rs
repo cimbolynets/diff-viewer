@@ -154,6 +154,8 @@ pub fn env(cwd: &Path) -> Env {
         parent_is_launchd: false,
         cwd: cwd.to_owned(),
         socket: cwd.join("no-app-here.sock"),
+        state_dir: cwd.join(".git/dv-state"),
+        agent: None,
     }
 }
 

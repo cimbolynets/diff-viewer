@@ -53,7 +53,7 @@ fn excerpt_text(text: &str, hits: &[dv_core::Match], at: &dv_core::Match) -> (St
     let at_start = (at.start as usize).clamp(lead, text.len());
     let start = text[lead..at_start].char_indices().rev().nth(EXCERPT_BEFORE - 1).map_or(lead, |(i, _)| lead + i);
     let prefix = if start > lead { "…" } else { "" };
-    let mut end = (start + EXCERPT_BYTES).max(at.end as usize).min(text.len());
+    let mut end = (start + EXCERPT_BYTES).min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -176,17 +176,20 @@ fn nav_button(id: &'static str, icon: IconName) -> gpui::Stateful<gpui::Div> {
 }
 
 impl Review {
-    pub fn render_side_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `shows`: how far what the diff brought has faded in.
+    pub fn render_side_panel(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // While filtering, the tree shows what the filter keeps (search results wait).
         let has_query = self.showing_results();
         let commits = self.panel == Panel::Commits;
+        let comments = self.panel == Panel::Comments;
         let list = match (has_query, commits) {
+            _ if comments => self.render_comments(cx),
             (true, true) if self.searching_all_commits() => self.render_all_hits(cx),
             (true, _) => self.render_results(window, cx),
             (false, true) => self.render_commits(cx),
             (false, false) => self.render_tree(window, cx),
         };
-        let totals = self.doc.as_ref().filter(|_| !has_query && !commits).map(|doc| {
+        let totals = self.doc.as_ref().filter(|_| !has_query && !commits && !comments).map(|doc| {
             let (shown, all) = (doc.order.len(), doc.diff.files.len());
             let (adds, dels) = if shown == all {
                 (doc.diff.additions(), doc.diff.deletions())
@@ -225,9 +228,8 @@ impl Review {
             .flex()
             .flex_col()
             .child(self.render_panel_tabs(cx))
-            .child(self.render_search_block(window, cx))
-            .children(totals)
-            .child(list)
+            .children((!comments).then(|| self.render_search_block(window, cx)))
+            .child(div().flex_1().min_h_0().flex().flex_col().opacity(shows).children(totals).child(list))
             .child(crate::ui::resize_handle(crate::ui::Edge::SidePanel)))
     }
 
@@ -350,20 +352,8 @@ impl Review {
             s
         } else if all_commits && !self.search_error {
             "…".into()
-        } else if self.search_error {
-            "Invalid regex".into()
-        } else if self.search.matches.is_empty() {
-            "0 matches".into()
         } else {
-            let total = dv_core::doc::fmt_thousands(self.search.matches.len() as u64);
-            match self.current_match {
-                Some(i) => format!("{} / {total}", dv_core::doc::fmt_thousands(i as u64 + 1)),
-                None => {
-                    let n = self.search.files.len();
-                    format!("{total} in {} {}", dv_core::doc::fmt_thousands(n as u64), if n == 1 { "file" } else { "files" })
-                }
-            }
-            .into()
+            self.results_summary()
         };
         let scope = |id: &'static str, label: &'static str, on: bool| {
             div()
@@ -553,6 +543,7 @@ impl Review {
                         .child(crate::file_mark::glyph(f.path()))
                         .child(crate::file_mark::name(r.label.clone(), f.status).flex_1().min_w_0().overflow_hidden().text_ellipsis())
                         .when(generated, |d| d.child(tag("generated", FG_FAINT, c(TAG_BORDER))))
+                        .children(self.comments.open_in.get(&file).map(|&n| crate::comments_panel::comment_count(n)))
                         .child(counts(r.additions, r.deletions, 10.5))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go_to_file(file, cx)))
                         .into_any_element()
@@ -704,6 +695,11 @@ mod tests {
         let (shown, runs) = excerpt_text(&text, &[hit(80, 89)], &hit(80, 89));
         assert_eq!(shown, format!("…{}assistant", "é".repeat(EXCERPT_BEFORE)));
         assert_eq!(hits_of(&shown, &runs), ["assistant"]);
+        // A match that is most of a long line is cut too.
+        let long = "x".repeat(200_000);
+        let all = dv_core::Match { line: 0, start: 0, end: 200_000 };
+        let (shown, parts) = excerpt_text(&long, &[all], &all);
+        assert_eq!((shown.len(), parts), (EXCERPT_BYTES, vec![(EXCERPT_BYTES, true)]));
     }
     use dv_core::tree::TreeRow;
 

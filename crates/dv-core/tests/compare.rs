@@ -43,7 +43,7 @@ fn presets_on_a_feature_branch() {
     assert_eq!(subject.branch, "feat");
     assert_eq!(subject.upstream.as_deref(), Some("origin/feat"));
     assert_eq!(subject.available, Preset::ALL.to_vec());
-    assert_eq!(subject.default_preset(), Preset::RemoteBase);
+    assert_eq!(subject.default_preset(), Some(Preset::RemoteBase));
 
     let p = |p| Comparison::new(p);
     assert_eq!(files(&c, p(Preset::Uncommitted), &subject), ["wip.txt"]);
@@ -67,7 +67,7 @@ fn branch_that_is_not_checked_out() {
     assert!(!subject.checked_out);
     assert_eq!(subject.upstream.as_deref(), Some("origin/feat"));
     assert_eq!(subject.available, vec![Preset::LocalBase, Preset::RemoteBase, Preset::Upstream, Preset::RemotePr]);
-    assert_eq!(subject.default_preset(), Preset::RemoteBase);
+    assert_eq!(subject.default_preset(), Some(Preset::RemoteBase));
     assert!(!Comparison::new(Preset::RemoteBase).can_include_wip(&subject.ref_context()));
     assert_eq!(files(&c, Comparison::new(Preset::RemoteBase), &subject), ["feat.txt", "local.txt"]);
     // The checked-out branch through the same constructor keeps its working tree.
@@ -84,10 +84,53 @@ fn base_branch_and_no_remote() {
     commit_all(&r, "init", 1_700_000_000);
     let subject = Subject::detect(&RepoInfo::load(&r).unwrap()).unwrap();
     assert_eq!(subject.available, vec![Preset::Uncommitted, Preset::LocalBase]);
-    assert_eq!(subject.default_preset(), Preset::Uncommitted);
+    assert_eq!(subject.default_preset(), Some(Preset::Uncommitted));
     assert!(!subject.is_available(Preset::RemoteBase));
 
     let empty = sb.init("empty");
     let subject = Subject::detect(&RepoInfo::load(&empty).unwrap()).unwrap();
     assert!(subject.available.is_empty());
+}
+
+#[test]
+fn a_tag_or_branch_of_the_same_name_is_not_mistaken_for_a_side() {
+    let sb = Sandbox::new();
+    let c = feature_clone(&sb);
+    let shown = |subject: &Subject| Preset::ALL[1..].iter().map(|&p| files(&c, Comparison::new(p), subject)).collect::<Vec<_>>();
+    let subject = || Subject::detect(&RepoInfo::load(&c).unwrap()).unwrap();
+    let before = shown(&subject());
+    git(&c, &["tag", "feat", "main"]);
+    git(&c, &["tag", "main", "feat@{0}"]);
+    git(&c, &["branch", "origin/main", "refs/heads/feat"]);
+    git(&c, &["branch", "origin/feat", "refs/heads/main"]);
+    let subject = subject();
+    assert_eq!(subject.branch, "feat");
+    assert_eq!(subject.available, Preset::ALL.to_vec());
+    assert_eq!(shown(&subject), before);
+    let info = RepoInfo::load(&c).unwrap();
+    let repo = dv_core::Repo::new(&c);
+    let at = |rev: &str| dv_core::repo::resolve(&repo, rev).unwrap().unwrap();
+    assert_eq!(at(&info.base_ref().unwrap()), git(&c, &["rev-parse", "refs/heads/main"]));
+    // Picked from the list, each name is that ref.
+    let refs = dv_core::repo::list_refs(&repo).unwrap();
+    let names: std::collections::HashSet<&str> = refs.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names.len(), refs.len(), "{names:?}");
+    let tag = refs.iter().find(|r| r.kind == dv_core::repo::RefKind::Tag && r.name.ends_with("feat")).unwrap();
+    assert_eq!(at(&tag.name), git(&c, &["rev-parse", "refs/heads/main"]));
+}
+
+/// Its remote is the one it is pushed to, from whichever worktree it is looked at.
+#[test]
+fn a_branchs_remote_is_its_own() {
+    let sb = Sandbox::new();
+    let c = feature_clone(&sb);
+    git(&c, &["remote", "add", "fork", "../origin.git"]);
+    git(&c, &["fetch", "-q", "fork"]);
+    git(&c, &["branch", "-q", "--set-upstream-to", "fork/feat", "feat"]);
+    let here = Subject::detect(&RepoInfo::load(&c).unwrap()).unwrap();
+    git(&c, &["checkout", "-q", "main"]);
+    let elsewhere = Subject::for_branch(&RepoInfo::load(&c).unwrap(), "feat").unwrap();
+    for s in [here, elsewhere] {
+        assert_eq!((s.remote.as_str(), s.revs.remote_base.as_str(), s.revs.remote_branch.as_str()), ("fork", "fork/main", "fork/feat"));
+    }
 }

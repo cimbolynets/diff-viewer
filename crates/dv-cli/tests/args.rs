@@ -47,13 +47,12 @@ fn bare_dv_from_finder_becomes_the_app() {
 }
 
 #[test]
-fn psn_arguments_are_ignored_anywhere() {
+fn a_process_number_is_ignored_only_where_finder_puts_it() {
     assert_eq!(parse(&["-psn_0_99", "repo"]), Command::Open(open(Some("repo"))));
-    assert_eq!(parse(&["info", "-psn_0_99", "--json"]), Command::Info(InfoArgs { json: true, ..Default::default() }));
-    // Only the real shape; anything else is an argument like any other.
+    usage(&["info", "-psn_0_99"], "-psn_0_99");
     assert_eq!(
-        parse(&["search", "--", "-psn_x"]),
-        Command::Search(SearchArgs { query: "-psn_x".into(), ..Default::default() })
+        parse(&["search", "--", "-psn_0_99"]),
+        Command::Search(SearchArgs { query: "-psn_0_99".into(), ..Default::default() })
     );
 }
 
@@ -242,6 +241,7 @@ fn subject(branch: &str, available: &[Preset]) -> Subject {
         base: "main".into(),
         remote: "origin".into(),
         upstream: None,
+        revs: dv_core::compare::Revs::short(branch, "main", "origin"),
         available: available.to_vec(),
     }
 }

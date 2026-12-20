@@ -1,16 +1,21 @@
-//! Command line of the diff viewer: queries for agents (`dv info/files/diff/search`) and
-//! opening the app (`dv [PATH]`, `dv open`), which hands an [`OpenRequest`] to the running
-//! app over a Unix socket ([`ipc`]) or starts it. Nothing here writes to a repository.
+//! Command line of the diff viewer: queries for agents (`dv info/files/diff/search`),
+//! answering the user's review comments (`dv comments/reply/resolve/agents`) and opening the app
+//! (`dv [PATH]`, `dv open`), which hands an [`OpenRequest`] to the running app over a Unix
+//! socket ([`ipc`]) or starts it. Nothing here writes to a repository: comments are in the
+//! app's own folder.
 //!
 //! In the app's `main`: call [`dispatch`] first; on [`Invocation::Gui`], [`ipc::serve`] on
 //! [`ipc::socket_path`] (on `AddrInUse` another app is up: [`ipc::send`] it the request and
 //! exit), then show the request: its subject is [`request::subject`], its diff
 //! [`Compare::resolve`]. `--json` shapes are in [`json`].
 
+mod agents;
 pub mod args;
 mod commands;
+mod comments;
 pub mod ipc;
 pub mod json;
+pub mod picture;
 pub mod request;
 
 pub use request::{Compare, OpenRequest};
@@ -46,6 +51,10 @@ pub struct Env {
     pub cwd: PathBuf,
     /// Where the running app listens.
     pub socket: PathBuf,
+    /// The app's folder, where comments are.
+    pub state_dir: PathBuf,
+    /// The agent this runs in, if it says so.
+    pub agent: Option<String>,
 }
 
 impl Env {
@@ -57,6 +66,8 @@ impl Env {
             parent_is_launchd: std::os::unix::process::parent_id() == 1,
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             socket: ipc::socket_path(),
+            state_dir: ipc::state_dir(),
+            agent: std::env::var_os("CLAUDECODE").filter(|v| !v.is_empty()).map(|_| "Claude".to_owned()),
         }
     }
 }
@@ -126,6 +137,10 @@ pub fn run(args: Vec<OsString>, env: &Env, out: &mut dyn Write, err: &mut dyn Wr
         Command::Diff(a) => commands::diff(&a, env, out),
         Command::Search(a) => commands::search(&a, env, out),
         Command::Log(a) => commands::log(&a, env, out),
+        Command::Comments(a) => comments::list(&a, env, out),
+        Command::Reply(a) => comments::reply(&a, env, out),
+        Command::Resolve(a) => comments::resolve(&a, env, out),
+        Command::Agents(a) => agents::run(&a, env, out),
     };
     match done.and_then(|()| out.flush().map_err(Failure::Io)) {
         Ok(()) => Outcome::Exit(0),

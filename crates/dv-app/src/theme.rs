@@ -247,6 +247,21 @@ pub const LOCAL_BG: Tone = role(|r| wash(r, 0.22, 0.11));
 pub const LOCAL_FG: Tone = role(strong);
 pub const REMOTE_BG: Tone = role(|r| alpha(r.violet, if r.light { 0.11 } else { 0.2 }));
 pub const REMOTE_FG: Tone = role(|r| mix(r.violet, r.fg, if r.light { 0.2 } else { 0.6 }));
+
+// Review comments.
+pub const NOTE_BG: Tone = role(|r| r.raised);
+pub const NOTE_BORDER: Tone = role(|r| r.edge);
+/// The agent, and what it or the user resolved.
+pub const AGENT: Tone = role(|r| if r.light { r.violet } else { mix(r.violet, 0x000000, 0.18) });
+pub const RESOLVED: Tone = role(|r| r.violet);
+/// A comment whose lines changed, and the lines it was written on.
+pub const OUTDATED_FG: Tone = role(|r| r.amber);
+pub const OUTDATED_BG: Tone = role(|r| alpha(r.amber, if r.light { 0.13 } else { 0.18 }));
+pub const COMMENTED_BG: Tone = role(|r| alpha(r.amber, if r.light { 0.12 } else { 0.14 }));
+pub const NOTE_COUNT: Tone = role(|r| r.accent);
+pub const RULER_NOTE: Tone = role(|r| r.accent);
+pub const CODE_SPAN_BG: Tone = role(|r| alpha(r.fg, if r.light { 0.08 } else { 0.12 }));
+
 /// Behind dialogs: the switcher, the command palette, the comparison options.
 pub const SCRIM: Tone = t(0x00000066, 0x11182740);
 pub const SCRIM_SOFT: Tone = t(0x00000033, 0x11182726);
@@ -618,6 +633,9 @@ mod tests {
                 for &t in &texts {
                     assert!(contrast(t, g) >= least, "{theme:?} light={light}: {t:06x} on {g:06x}: {:.2}", contrast(t, g));
                 }
+            }
+            for g in [base, added, removed] {
+                assert!(contrast(FG_DIM.get(), g) >= 4., "{theme:?} light={light}: a cut line's note {:.2}", contrast(FG_DIM.get(), g));
             }
             for (l, ground) in [(&add, base), (&del, base)] {
                 let g = over(l.gutter_bg.unwrap(), ground);

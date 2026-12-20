@@ -3,6 +3,7 @@
 
 use crate::actions::*;
 use crate::review::{MenuTarget, Review};
+use dv_core::comments::Side;
 use gpui::{
     Action, AnyElement, App, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
@@ -66,6 +67,47 @@ pub fn diff_menu(review: WeakEntity<Review>) -> impl Fn(PopupMenu, &mut Window, 
     menu(review, true)
 }
 
+/// The lines a menu was opened on, and what they said.
+struct Lines {
+    side: Side,
+    path: String,
+    start: u32,
+    end: u32,
+    text: Vec<(u32, String)>,
+}
+
+impl Review {
+    /// Where `path` is in the diff: a menu can be open while that is read again.
+    fn file_now(&mut self, path: &str, cx: &mut Context<Self>) -> Option<usize> {
+        let at = self.doc.as_ref()?.diff.files.iter().position(|f| f.path() == path);
+        if at.is_none() {
+            self.say(format!("Not in this diff any more: {path}").into(), cx);
+        }
+        at
+    }
+
+    /// Lines `start..=end` of `file` as the diff shows them.
+    fn lines_at(&self, file: usize, side: Side, start: u32, end: u32) -> Option<Lines> {
+        let doc = self.doc.as_ref()?;
+        let f = doc.diff.files.get(file)?;
+        let path = if side == Side::Old { f.old_path.clone() } else { f.new_path.clone() }?;
+        let lines = doc.lines_of(file).map(|l| &doc.diff.lines[l as usize]);
+        let numbered = lines.map(|l| (if side == Side::Old { l.old_no } else { l.new_no }, l));
+        let text = numbered.filter(|(no, _)| (start..=end).contains(no)).map(|(no, l)| (no, doc.diff.line_text(l).to_owned())).collect();
+        Some(Lines { side, path, start, end, text })
+    }
+
+    /// Comments on `lines`, if they are still that.
+    fn comment_on_lines(&mut self, l: &Lines, window: &mut Window, cx: &mut Context<Self>) {
+        let files = self.doc.as_ref().map(|d| &d.diff.files[..]).unwrap_or_default();
+        let file = files.iter().position(|f| if l.side == Side::Old { f.old_path.as_ref() } else { f.new_path.as_ref() } == Some(&l.path));
+        match file.filter(|&f| self.lines_at(f, l.side, l.start, l.end).is_some_and(|now| now.text == l.text)) {
+            Some(f) => self.comment_on(f, l.side, l.start, l.end, window, cx),
+            None => self.say(format!("Changed meanwhile: {}:{}", l.path, l.start).into(), cx),
+        }
+    }
+}
+
 /// What a menu item does to the review.
 type ItemFn = Box<dyn Fn(&mut Review, &mut Context<Review>)>;
 
@@ -91,21 +133,39 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
         match target {
             MenuTarget::File { path, file, line } => {
                 let mut menu = menu;
+                // Files are found again by their path when an item is picked.
+                let on_file = |path: &str, f: fn(&mut Review, usize, Option<u32>, &mut Context<Review>)| -> ItemFn {
+                    let path = path.to_owned();
+                    Box::new(move |this, cx| {
+                        if let Some(file) = this.file_now(&path, cx) {
+                            f(this, file, line, cx);
+                        }
+                    })
+                };
                 if in_diff {
                     let has_sel = r.text_sel.is_some_and(|s| !s.is_empty());
                     menu = menu
                         .item(item("Copy", Some(Box::new(CopySelection)), Box::new(|this, cx| this.copy_selection(cx))).disabled(!has_sel))
-                        .item(item("Select All", Some(Box::new(SelectAllInFile)), Box::new(move |this, cx| this.select_file_at(file, cx))))
+                        .item(item("Select All", Some(Box::new(SelectAllInFile)), on_file(&path, |this, file, _, cx| this.select_file_at(file, cx))))
                         .separator();
+                    let lines = r.menu_row.and_then(|(row, side)| r.plus_lines(row, side));
+                    if let Some(lines) = lines.and_then(|(file, side, start, end)| r.lines_at(file, side, start, end)) {
+                        let review = review.clone();
+                        menu = menu
+                            .item(PopupMenuItem::new("Comment").action(Box::new(CommentOnLines)).on_click(move |_, window, cx| {
+                                review.update(cx, |this, cx| this.comment_on_lines(&lines, window, cx)).ok();
+                            }))
+                            .separator();
+                    }
                 }
                 if r.file.is_none() && r.doc.as_ref().is_some_and(|d| !d.diff.files[file].binary) {
-                    menu = menu.item(item("Open in New Tab", None, Box::new(move |this, cx| this.open_file(file, line, cx)))).separator();
+                    menu = menu.item(item("Open in New Tab", None, on_file(&path, |this, file, line, cx| this.open_file(file, line, cx)))).separator();
                 }
-                menu = path_items(menu, path);
+                menu = path_items(menu, path.clone());
                 if r.editor_path(file).is_some() {
                     menu = menu
                         .separator()
-                        .item(item("Open in Editor", Some(Box::new(OpenInEditor)), Box::new(move |this, cx| this.open_in_editor(file, line, cx))));
+                        .item(item("Open in Editor", Some(Box::new(OpenInEditor)), on_file(&path, |this, file, line, cx| this.open_in_editor(file, line, cx))));
                 }
                 menu
             }

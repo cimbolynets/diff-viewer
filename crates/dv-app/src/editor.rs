@@ -156,7 +156,19 @@ fn file_path(url: &NSURL) -> Option<PathBuf> {
 pub fn args(template: &str, file: &Path, line: u32) -> Vec<String> {
     let file = file.to_string_lossy();
     let line = line.max(1).to_string();
-    template.split_whitespace().map(|w| w.replace("{file}", &file).replace("{line}", &line)).collect()
+    // In one go: a file's name can have what looks like a placeholder.
+    let fill = |word: &str| {
+        let (mut out, mut rest) = (String::new(), word);
+        while let Some(at) = rest.find('{') {
+            out.push_str(&rest[..at]);
+            rest = &rest[at..];
+            let (value, name) = [("{file}", &*file), ("{line}", &line)].into_iter().find(|(n, _)| rest.starts_with(n)).map_or(("{", "{"), |(n, v)| (v, n));
+            out.push_str(value);
+            rest = &rest[name.len()..];
+        }
+        out + rest
+    };
+    template.split_whitespace().map(fill).collect()
 }
 
 /// Opens `file` at `line` as the settings say.
@@ -176,21 +188,46 @@ fn run(args: &[String]) -> std::io::Result<()> {
     if args.is_empty() {
         return Err(std::io::Error::other("empty editor command"));
     }
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_owned());
-    Command::new(shell)
-        .arg("-lc")
-        .arg(r#"exec "$0" "$@""#)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
+    let mut shell = Command::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_owned()));
+    shell.arg("-lc").arg(r#"exec "$0" "$@""#).args(args);
+    start(shell)
+}
+
+fn start(mut command: Command) -> std::io::Result<()> {
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    // Until someone asks how it ended, the system keeps it listed.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Processes of ours that ended and are still listed.
+    fn left_over() -> usize {
+        let out = Command::new("/bin/ps").args(["-axo", "ppid=,stat="]).output().unwrap();
+        let me = std::process::id().to_string();
+        String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.split_whitespace().next() == Some(&me) && l.contains('Z')).count()
+    }
+
+    #[test]
+    fn a_command_that_ended_leaves_nothing_behind() {
+        for _ in 0..3 {
+            start(Command::new("/usr/bin/true")).unwrap();
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while left_over() > 0 {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_files_name_is_not_a_placeholder() {
+        assert_eq!(args("zed {file}:{line}", Path::new("/a/{line}.txt"), 24), ["zed", "/a/{line}.txt:24"]);
+        assert_eq!(args("x {line}{file}{other}", Path::new("/{file}"), 2), ["x", "2/{file}{other}"]);
+    }
 
     #[test]
     fn placeholders_and_spaces() {

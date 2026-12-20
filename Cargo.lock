@@ -1253,6 +1253,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "unicode-width",
 ]
 
 [[package]]
@@ -1270,6 +1271,7 @@ name = "dv-cli"
 version = "0.1.0"
 dependencies = [
  "dv-core",
+ "image",
  "libc",
  "serde",
  "serde_json",
@@ -1283,6 +1285,9 @@ dependencies = [
  "rayon",
  "regex",
  "serde",
+ "serde_json",
+ "sha1_smol",
+ "similar",
  "syntect",
  "tempfile",
  "thiserror 2.0.21",

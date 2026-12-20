@@ -89,7 +89,7 @@ impl Review {
     pub fn open_file(&mut self, file: usize, line: Option<u32>, cx: &mut Context<Self>) {
         let Some(f) = self.doc.as_ref().and_then(|d| d.diff.files.get(file)) else { return };
         let (path, deleted) = (f.path().to_owned(), f.new_path.is_none());
-        let line = line.or_else(|| self.current_line(file)).filter(|&n| n > 0 && !deleted);
+        let line = line.or_else(|| self.current_line(file)).filter(|&n| n > 0);
         let Some(version) = self.version(deleted) else { return };
         cx.emit(ReviewEvent::OpenFile { file: FileRef { path, version }, line });
     }
@@ -98,6 +98,7 @@ impl Review {
     pub fn load_file(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.file.clone() else { return };
         self.generation += 1;
+        self.reading_file = true;
         let generation = self.generation;
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
@@ -122,11 +123,12 @@ impl Review {
                 if this.generation != generation {
                     return;
                 }
+                this.reading_file = false;
                 match loaded {
                     Ok((doc, rev)) => {
                         this.new_side = Some(rev);
                         if this.doc.as_ref().is_none_or(|d| !d.same_patch(&doc)) {
-                            this.replace_doc(doc);
+                            this.replace_doc(doc, &Default::default());
                         }
                         this.apply_pending_target(cx);
                     }

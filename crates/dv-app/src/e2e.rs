@@ -5,13 +5,20 @@ use crate::persist::State;
 use crate::review::{Review, TabSpec};
 use crate::workspace::Workspace;
 use dv_core::git::DiffSpec;
+use futures::channel::oneshot;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod comments;
+mod entrance;
 mod files;
 mod fits;
+mod refresh;
 mod settings;
+mod view;
 
 /// Runs git in `dir` with a neutral config; panics on failure.
 fn git(dir: &Path, args: &[&str]) {
@@ -99,6 +106,14 @@ fn open<'a>(cx: &'a mut TestAppContext, repo: &Path) -> (Entity<Workspace>, &'a 
 
 /// The app on `spec`, in a 1440×900 window, the diff loaded.
 fn open_spec<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let (ws, vcx) = start(cx, repo, spec);
+    let review = active(&ws, vcx);
+    assert!(review.read_with(vcx, |r, _| r.doc.is_some()), "the diff loaded");
+    (ws, vcx)
+}
+
+/// [`open_spec`], whatever has loaded by then.
+fn start<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     // Settings and the workspace are kept in the repository's `.git`.
     crate::persist::TEST_DIR.set(Some(repo.join(".git/dv-state")));
     cx.update(|cx| {
@@ -110,9 +125,29 @@ fn open_spec<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (En
     let (ws, vcx) = cx.add_window_view(|window, cx| Workspace::new(State::default(), Some(spec), window, cx));
     vcx.simulate_resize(size(px(1440.), px(900.)));
     vcx.run_until_parked();
-    let review = active(&ws, vcx);
-    assert!(review.read_with(vcx, |r, _| r.doc.is_some()), "the diff loaded");
     (ws, vcx)
+}
+
+thread_local! {
+    static HELD: RefCell<HashMap<&'static str, oneshot::Receiver<()>>> = RefCell::default();
+}
+
+/// Holds up the next read that ends at `at` ([`pause`]) until told (or dropped).
+fn hold(at: &'static str) -> oneshot::Sender<()> {
+    let (release, held) = oneshot::channel();
+    assert!(HELD.with_borrow_mut(|h| h.insert(at, held)).is_none());
+    release
+}
+
+pub(crate) async fn pause(at: &'static str) {
+    if let Some(held) = HELD.with_borrow_mut(|h| h.remove(at)) {
+        held.await.ok();
+    }
+}
+
+fn release(held: oneshot::Sender<()>, cx: &mut VisualTestContext) {
+    held.send(()).unwrap();
+    cx.run_until_parked();
 }
 
 fn active(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Review> {
@@ -149,6 +184,18 @@ fn current_text(r: &Review) -> Option<String> {
 fn on_screen(r: &Review, row: usize) -> bool {
     let (y, h) = (r.scroll_y() + r.head_h(), r.viewport_height() - r.head_h());
     r.layout.top(row) >= y - 0.5 && r.layout.top(row) + r.layout.height(row) <= y + h + 0.5
+}
+
+/// Reads the repository and the diff again, as coming back to the app does.
+fn refresh(review: &Entity<Review>, cx: &mut VisualTestContext) {
+    review.update(cx, |r, cx| r.refresh(cx));
+    cx.run_until_parked();
+}
+
+/// Every line of the diff shown.
+fn contents(r: &Review) -> String {
+    let d = &r.doc.as_ref().unwrap().diff;
+    d.lines.iter().map(|l| d.line_text(l).to_owned() + "\n").collect()
 }
 
 fn scroll_to(review: &Entity<Review>, cx: &mut VisualTestContext, y: impl FnOnce(&Review) -> f32) {
@@ -1003,4 +1050,43 @@ fn the_window_is_see_through_in_every_theme(cx: &mut TestAppContext) {
             assert_eq!(root, gpui::transparent_black().into(), "{theme:?} {appearance:?}: Kit paints nothing under the glass");
         }
     }
+}
+
+#[gpui::test]
+fn find_covers_the_lines_shown_around_the_hunks(cx: &mut TestAppContext) {
+    let repo = context_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.go_to_file(file_index(r, "b.ts"), cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("// line");
+    let found = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.find.as_ref().unwrap().result.matches.len());
+    let hunks = found(cx);
+    cx.simulate_keystrokes("enter");
+    let current = review.read_with(cx, |r, _| current_text(r));
+    review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 1, true, cx));
+    cx.run_until_parked();
+    assert_eq!(found(cx), hunks + 23, "lines 9 to 31 too");
+    review.read_with(cx, |r, _| assert_eq!(current_text(r), current, "the same match"));
+    // In the order they are read in.
+    let mut seen = Vec::new();
+    for _ in 0..hunks + 23 {
+        seen.push(review.read_with(cx, |r, _| r.find.as_ref().unwrap().current_match().map(|m| r.doc.as_ref().unwrap().line_row(m.line).unwrap())));
+        cx.simulate_keystrokes("enter");
+    }
+    assert!(seen.is_sorted(), "{seen:?}");
+}
+
+#[gpui::test]
+fn selecting_all_of_a_folded_file_selects_nothing(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.txt", "before\n".into(), "after\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("cmd-a");
+    review.read_with(cx, |r, _| assert_eq!(r.selection_text().as_deref(), Some("before\nafter")));
+    review.update(cx, |r, cx| r.set_all_folded(true, cx));
+    cx.simulate_keystrokes("cmd-a");
+    review.read_with(cx, |r, _| assert_eq!(r.selection_text(), None));
 }

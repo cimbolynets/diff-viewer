@@ -24,11 +24,12 @@ fn fresh_repo_with_one_commit() {
     assert!(info.remotes.is_empty());
     assert_eq!(info.remote, None);
     assert_eq!(info.base.as_deref(), Some("main"));
-    assert_eq!(info.base_ref().as_deref(), Some("main"));
+    assert_eq!(info.base_ref().as_deref(), Some("refs/heads/main"));
     assert_eq!(
         info.branches,
         vec![Branch {
             name: "main".into(),
+            rev: "main".into(),
             sha,
             time: 1_700_000_000,
             upstream: None,
@@ -101,7 +102,7 @@ fn base_prefers_origin_head_and_remote_choice() {
     assert_eq!(info.remote.as_deref(), Some("origin"));
     assert_eq!(info.head, Head::Branch("trunk".into()));
     assert_eq!(info.base.as_deref(), Some("trunk"));
-    assert_eq!(info.base_ref().as_deref(), Some("trunk"));
+    assert_eq!(info.base_ref().as_deref(), Some("refs/heads/trunk"));
     let trunk = branch(&info, "trunk");
     assert_eq!(trunk.upstream.as_deref(), Some("origin/trunk"));
     assert_eq!((trunk.ahead_upstream, trunk.behind_upstream, trunk.upstream_gone), (0, 0, false));
@@ -111,7 +112,7 @@ fn base_prefers_origin_head_and_remote_choice() {
     git(&c, &["branch", "-q", "-D", "trunk"]);
     let info = RepoInfo::load(&c).unwrap();
     assert_eq!(info.base.as_deref(), Some("trunk"));
-    assert_eq!(info.base_ref().as_deref(), Some("origin/trunk"));
+    assert_eq!(info.base_ref().as_deref(), Some("refs/remotes/origin/trunk"));
     let main = branch(&info, "main");
     assert_eq!((main.ahead_base, main.behind_base), (0, 1));
     assert_eq!(main.upstream.as_deref(), Some("origin/main"));
@@ -129,7 +130,7 @@ fn base_prefers_origin_head_and_remote_choice() {
     let info = RepoInfo::load(&c).unwrap();
     assert_eq!(info.remote.as_deref(), Some("alpha"));
     assert_eq!(info.base.as_deref(), Some("main"));
-    assert_eq!(info.base_ref().as_deref(), Some("main"));
+    assert_eq!(info.base_ref().as_deref(), Some("refs/heads/main"));
     assert_eq!(branch(&info, "main").upstream.as_deref(), Some("alpha/main"));
 
     // No upstream and no origin: the first remote.
@@ -152,7 +153,7 @@ fn base_candidates_without_remote_head() {
     let info = RepoInfo::load(&r).unwrap();
     // `master` comes before `develop` in the candidate order.
     assert_eq!(info.base.as_deref(), Some("master"));
-    assert_eq!(info.base_ref().as_deref(), Some("master"));
+    assert_eq!(info.base_ref().as_deref(), Some("refs/heads/master"));
     let names: Vec<_> = info.branches.iter().map(|b| b.name.as_str()).collect();
     assert_eq!(names, vec!["feature", "develop", "master"]);
     let f = branch(&info, "feature");
@@ -192,7 +193,7 @@ fn ahead_behind_fetch_and_gone_upstream() {
     let info = RepoInfo::load(&c).unwrap();
     assert_eq!(info.head, Head::Branch("feat".into()));
     assert_eq!(info.base.as_deref(), Some("main"));
-    assert_eq!(info.base_ref().as_deref(), Some("main"));
+    assert_eq!(info.base_ref().as_deref(), Some("refs/heads/main"));
     let names: Vec<_> = info.branches.iter().map(|b| b.name.as_str()).collect();
     assert_eq!(names, vec!["feat", "main", "topic2"]);
 
@@ -433,4 +434,156 @@ fn a_fetch_from_a_linked_worktree_counts_as_fetched() {
     assert!(repo::fetched_at(&Repo::new(&wt)).is_none());
     repo::fetch(&Repo::new(&wt), "origin").unwrap();
     assert!(repo::fetched_at(&Repo::new(&wt)).is_some());
+}
+
+#[test]
+fn fetch_never_touches_local_branches_and_tags() {
+    let sb = Sandbox::new();
+    let local = clone_with_local_tag(&sb);
+    git(&local, &["branch", "mine-too"]);
+    git(&local, &["checkout", "-q", "-b", "work"]);
+    let main = git(&local, &["rev-parse", "main"]);
+    git(&sb.join("remote"), &["branch", "gone"]);
+    git(&local, &["fetch", "-q", "origin", "+refs/heads/gone:refs/remotes/origin/gone"]);
+    git(&sb.join("remote"), &["branch", "-D", "gone"]);
+    git(&local, &["config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"]);
+    git(&local, &["config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*"]);
+    write(&sb.join("remote"), "b.txt", b"b\n");
+    let tip = commit_all(&sb.join("remote"), "two", 200);
+
+    repo::fetch(&Repo::new(&local), "origin").unwrap();
+    assert_eq!(git(&local, &["tag", "-l"]), "mine");
+    assert_eq!(git(&local, &["branch", "--format=%(refname:short)"]), "main\nmine-too\nwork");
+    assert_eq!(git(&local, &["rev-parse", "main"]), main);
+    assert_eq!(git(&local, &["rev-parse", "origin/main"]), tip);
+    assert!(repo::resolve(&Repo::new(&local), "origin/gone").unwrap().is_none(), "what the remote deleted is pruned");
+}
+
+#[test]
+fn a_remote_that_only_writes_local_branches_is_not_fetched() {
+    let sb = Sandbox::new();
+    let local = clone_with_local_tag(&sb);
+    git(&local, &["config", "remote.origin.fetch", "+refs/*:refs/*"]);
+    let refs = git(&local, &["for-each-ref"]);
+    assert!(repo::fetch(&Repo::new(&local), "origin").unwrap_err().to_string().contains("origin"));
+    assert_eq!(git(&local, &["for-each-ref"]), refs);
+}
+
+#[test]
+fn a_path_with_a_line_break() {
+    let sb = Sandbox::new();
+    let r = sb.init("two\nlines\n");
+    write(&r, "a.txt", b"a\n");
+    commit_all(&r, "init", 100);
+    let info = RepoInfo::load(&r).unwrap();
+    assert_eq!((info.root.as_path(), info.main_root.as_path()), (r.as_path(), r.as_path()));
+    assert_eq!(Repo::new(&r).read_file(None, "a.txt").unwrap().as_deref(), Some(&b"a\n"[..]));
+    assert!(repo::fetched_at(&Repo::new(&r)).is_none());
+    write(&r, ".git/FETCH_HEAD", b"");
+    assert!(repo::fetched_at(&Repo::new(&r)).is_some());
+}
+
+#[test]
+fn a_base_branch_with_a_parenthesis_has_counts() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    write(&r, "a.txt", b"a\n");
+    commit_all(&r, "one", 100);
+    git(&r, &["branch", "base(1)"]);
+    git(&r, &["update-ref", "refs/remotes/origin/base(1)", "HEAD"]);
+    git(&r, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/base(1)"]);
+    git(&r, &["remote", "add", "origin", "nowhere"]);
+    git(&r, &["checkout", "-q", "-b", "feat"]);
+    write(&r, "a.txt", b"b\n");
+    commit_all(&r, "two", 200);
+    let count = || {
+        let info = RepoInfo::load(&r).unwrap();
+        assert_eq!(info.base.as_deref(), Some("base(1)"));
+        branch(&info, "feat").ahead_base
+    };
+    assert_eq!(count(), 1);
+    git(&r, &["branch", "-D", "base(1)"]);
+    assert_eq!(count(), 1, "against the remote's");
+}
+
+/// Not a test of its own: what the next one runs inside another repository's hook.
+#[test]
+fn reads_a_repository_for_the_next_test() {
+    let Ok(path) = std::env::var("DV_TEST_REPO") else { return };
+    let info = RepoInfo::load(std::path::Path::new(&path)).unwrap();
+    assert_eq!(info.root.to_str(), Some(path.as_str()));
+    assert_eq!(Repo::new(&path).read_file(None, "a.txt").unwrap().as_deref(), Some(&b"right\n"[..]));
+    assert_eq!(Repo::new(&path).read_file(Some("HEAD"), "a.txt").unwrap().as_deref(), Some(&b"right\n"[..]));
+}
+
+#[test]
+fn another_repositorys_environment_is_not_used() {
+    let sb = Sandbox::new();
+    let (r, other) = (sb.init("r"), sb.init("other"));
+    for (repo, text) in [(&r, "right\n"), (&other, "wrong\n")] {
+        write(repo, "a.txt", text.as_bytes());
+        commit_all(repo, "init", 100);
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "reads_a_repository_for_the_next_test"])
+        .env("DV_TEST_REPO", &r)
+        .env("GIT_DIR", other.join(".git"))
+        .env("GIT_WORK_TREE", &other)
+        .env("GIT_INDEX_FILE", other.join(".git/index"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
+/// git lists the git directory as the main worktree of these, wherever that really is.
+#[test]
+fn the_main_worktree_seen_from_a_linked_one() {
+    let sb = Sandbox::new();
+    let lib = sb.init("lib");
+    commit(&lib, "lib", 100);
+    let sup = sb.init("super");
+    git(&sup, &["submodule", "add", "-q", "../lib", "deps/lib"]);
+    commit(&sup, "add lib", 200);
+    let sub = sup.join("deps/lib");
+    git(&sub, &["worktree", "add", "-q", "-b", "feat", sb.join("sub-feat").to_str().unwrap()]);
+    let (from_main, linked) = (RepoInfo::load(&sub).unwrap(), RepoInfo::load(&sb.join("sub-feat")).unwrap());
+    assert_eq!((linked.main_root.clone(), linked.name.as_str()), (sub.clone(), "lib"));
+    assert_eq!(linked.worktrees, from_main.worktrees);
+    assert_eq!(branch(&linked, "main").worktree, Some(sub));
+    assert_eq!(linked.common_dir, from_main.common_dir);
+
+    // Of a separate git directory, git doesn't record where its worktree is: none is named.
+    let sep = sb.join("sep");
+    git(&sb.path, &["init", "-q", "--separate-git-dir", "sep.git", "sep"]);
+    commit(&sep, "x", 100);
+    git(&sep, &["worktree", "add", "-q", "-b", "feat", "../sep-feat"]);
+    let (from_main, linked) = (RepoInfo::load(&sep).unwrap(), RepoInfo::load(&sb.join("sep-feat")).unwrap());
+    assert_eq!(from_main.main_root, sep);
+    assert_eq!(from_main.worktrees.len(), 2);
+    assert_eq!(linked.worktrees.iter().map(|w| (w.path.clone(), w.is_main)).collect::<Vec<_>>(), [(sb.join("sep-feat"), false)]);
+    assert_eq!(branch(&linked, "main").worktree, None);
+    assert_eq!(linked.common_dir, from_main.common_dir, "still the same repository");
+}
+
+/// In a clone without all its files, git downloads those it needs: only to show a diff.
+#[test]
+fn counting_changes_downloads_nothing() {
+    let sb = Sandbox::new();
+    let origin = sb.init("origin");
+    git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+    let text = |from: u32| (from..from + 60).map(|i| format!("{i}\n")).collect::<String>();
+    write(&origin, "f", text(100).as_bytes());
+    commit_all(&origin, "one", 100);
+    write(&origin, "f", text(110).as_bytes());
+    commit_all(&origin, "two", 200);
+    git(&sb.path, &["clone", "-q", "--filter=blob:none", &format!("file://{}", origin.display()), "part"]);
+    let part = sb.join("part");
+    let missing = || git(&part, &["rev-list", "--objects", "--all", "--missing=print"]).lines().filter(|l| l.starts_with('?')).count();
+    // Whether `g` is the old `f` renamed, only the old content tells, which isn't there.
+    git(&part, &["reset", "-q", "--soft", "HEAD~1"]);
+    git(&part, &["mv", "f", "g"]);
+    assert_eq!(missing(), 1);
+    assert!(!repo::status(&part).unwrap().is_empty());
+    RepoInfo::load(&part).unwrap();
+    assert_eq!(missing(), 1);
 }

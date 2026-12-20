@@ -124,3 +124,66 @@ fn lists_the_files_of_a_revision_and_of_the_working_tree() {
     }
     assert!(Repo::new(&r).list_files(Some("nope")).is_err());
 }
+
+#[test]
+fn a_folder_that_is_a_link_now_leads_nowhere() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    write(&r, "dir/a.txt", b"in the repository\n");
+    commit_all(&r, "init", 100);
+    let outside = sb.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("a.txt"), "a secret\n").unwrap();
+    std::fs::remove_dir_all(r.join("dir")).unwrap();
+    std::os::unix::fs::symlink(&outside, r.join("dir")).unwrap();
+    let repo = Repo::new(&r);
+    assert_eq!(repo.read_file(None, "dir/a.txt").unwrap(), None);
+    assert_eq!(repo.read_file(None, "dir").unwrap().as_deref(), Some(outside.to_str().unwrap().as_bytes()));
+    assert_eq!(repo.list_files(None).unwrap(), ["dir"]);
+}
+
+/// A repository whose files git converts: `x.b` is shown without its first line, `y.u` is UTF-16
+/// on disk, `z.f` is stored in capitals. `a.rs` has a driver that converts nothing.
+fn converting(sb: &Sandbox) -> std::path::PathBuf {
+    let r = sb.init("r");
+    git(&r, &["config", "diff.body.textconv", "sed 1d"]);
+    git(&r, &["config", "diff.body.cachetextconv", "true"]);
+    git(&r, &["config", "filter.up.clean", "tr a-z A-Z"]);
+    git(&r, &["config", "filter.up.smudge", "tr A-Z a-z"]);
+    write(&r, ".gitattributes", b"*.b diff=body\n*.u working-tree-encoding=UTF-16LE\n*.f filter=up\n*.rs diff=rust\n");
+    write(&r, "in/x.b", b"name\nfirst\n");
+    write(&r, "y.u", &utf16("one\ntwo\n"));
+    write(&r, "z.f", b"abc\n");
+    write(&r, "a.rs", b"fn a() {}\n");
+    commit_all(&r, "c1", 1_000);
+    r
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// Comments and the lines around hunks are counted in what git makes of a file, as its diffs are.
+#[test]
+fn converted_files_read_as_diffs_show_them() {
+    let sb = Sandbox::new();
+    let r = converting(&sb);
+    write(&r, "in/x.b", b"name\nsecond\n");
+    write(&r, "y.u", &utf16("one\nthree\n"));
+    write(&r, "z.f", b"def");
+    write(&r, "new.b", b"title\nbody\n");
+    write(&r, "empty.b", b"");
+    for repo in [Repo::new(&r), Repo::new(r.join("in"))] {
+        let read = |rev: Option<&str>, path: &str| repo.read_file(rev, path).unwrap().map(|b| String::from_utf8(b).unwrap());
+        for (path, committed, on_disk) in
+            [("in/x.b", "first\n", "second\n"), ("y.u", "one\ntwo\n", "one\nthree\n"), ("z.f", "ABC\n", "DEF"), ("a.rs", "fn a() {}\n", "fn a() {}\n")]
+        {
+            assert_eq!(read(Some("HEAD"), path).as_deref(), Some(committed), "{path}");
+            assert_eq!(read(None, path).as_deref(), Some(on_disk), "{path} on disk");
+        }
+        assert_eq!(read(None, "new.b").as_deref(), Some("body\n"), "not in git yet");
+        assert_eq!(read(None, "empty.b").as_deref(), Some(""));
+        assert_eq!(read(None, "gone.b"), None);
+    }
+    assert_eq!(git(&r, &["for-each-ref", "refs/notes"]), "", "nothing is cached in the repository");
+}

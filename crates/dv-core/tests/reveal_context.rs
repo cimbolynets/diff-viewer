@@ -95,13 +95,16 @@ fn reveals_every_gap_in_place_with_both_line_numbers() {
     assert_eq!(d.hidden_lines(0, 1, None), Some(7..=9));
     let l = &d.diff.lines[13];
     assert_eq!((l.kind, l.old_no, l.new_no, d.diff.line_text(l)), (LineKind::Context, 11, 10, "const v11 = 11;"));
-    assert_eq!(d.line_row(13), Some(7));
-    assert_eq!(d.line_row(14), Some(8));
-    assert_eq!((d.rows[9].kind, d.rows[9].index), (RowKind::HunkHeader, 1));
-    assert!(d.is_revealed(13) && !d.is_revealed(12));
+    // The header is where lines are still hidden, and covers the ones shown below it.
+    assert_eq!(kinds(&d)[6..10], [(RowKind::Line, 4), (RowKind::HunkHeader, 1), (RowKind::Line, 13), (RowKind::Line, 14)]);
+    assert_eq!(d.hunk_label(&d.rows[7]), "@@ -11,7 +10,9 @@");
+    assert_eq!(d.row_text(&d.rows[7]), "", "the function it was for is the hunk's");
+    assert_eq!(d.line_row(13), Some(8));
+    assert_eq!(d.line_row(14), Some(9));
     assert_eq!(d.file_of_line(14), 0);
 
-    // The rest of that gap goes above the first batch; the hunk header stays.
+    // The rest of that gap goes above the first batch; nothing is hidden, so the header is
+    // the hunk's own again.
     assert_eq!(d.reveal_context(0, 1, &text, None), 3);
     assert_eq!(d.hidden_lines(0, 1, None), None);
     assert_eq!(d.reveal_context(0, 1, &text, None), 0);
@@ -162,7 +165,7 @@ fn reveals_in_split_and_keeps_them_across_layouts() {
     assert_eq!(d.reveal_context(0, 1, &text, Some(1)), 1);
     let row = d.line_row(13).unwrap() as usize;
     assert_eq!((d.rows[row].index, d.rows[row].right), (13, 13));
-    assert_eq!((d.rows[row + 1].kind, d.rows[row + 1].index), (RowKind::HunkHeader, 1));
+    assert_eq!((d.rows[row - 1].kind, d.rows[row - 1].index), (RowKind::HunkHeader, 1));
     d.set_layout(Layout::Unified);
     let row = d.line_row(13).unwrap() as usize;
     assert_eq!((d.rows[row].index, d.rows[row].right), (13, NO_ROW));
@@ -282,5 +285,5 @@ fn a_whole_file_is_one_run_of_unchanged_lines() {
     d.set_layout(Layout::Split);
     assert!(!d.split_file(0), "one column in split view too");
     let d = DiffDocument::of_file("empty.rs", "");
-    assert_eq!((d.diff.lines.len(), d.line_count()), (0, 0));
+    assert!(d.diff.lines.is_empty() && d.rows.iter().all(|r| r.kind != RowKind::Line));
 }

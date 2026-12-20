@@ -28,7 +28,7 @@ const REPO_COLORS: [u32; 8] = [0x5aa9ff, 0xffb340, 0xc49bff, 0x5fd17a, 0xff8a80,
 /// What a tab reviews, independent of how: a worktree, or a branch without one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FeatureKey {
-    /// The repository's main root.
+    /// The repository (`RepoInfo::common_dir`).
     pub repo: PathBuf,
     pub worktree: Option<PathBuf>,
     pub branch: String,
@@ -87,15 +87,27 @@ impl Feature {
     }
 }
 
+/// The main worktree of `info`, if there is one and git knows where.
+fn main_worktree(info: &RepoInfo) -> Option<PathBuf> {
+    info.worktrees.iter().find(|w| w.is_main && !w.prunable).map(|w| w.path.clone())
+}
+
 impl RepoEntry {
-    fn main_root(&self) -> &Path {
-        self.info.as_ref().map(|i| i.main_root.as_path()).unwrap_or(&self.path)
+    /// Whether it is the repository of `info`, whichever worktree either was read in.
+    fn is(&self, info: &RepoInfo) -> bool {
+        self.info.as_ref().is_some_and(|i| i.common_dir == info.common_dir)
+    }
+
+    /// Whether `info` says as much as what is known: git can't always tell from a linked
+    /// worktree where the main one is.
+    fn is_news(&self, info: &RepoInfo) -> bool {
+        main_worktree(info).is_some() || self.info.as_ref().is_none_or(|i| main_worktree(i).is_none())
     }
 
     /// Worktrees first, then branches without one, newest first; the base branch last.
     pub fn features(&self, repo: usize) -> Vec<Feature> {
         let Some(info) = &self.info else { return Vec::new() };
-        let main_root = info.main_root.clone();
+        let id = info.common_dir.clone();
         let base = info.base.as_deref();
         let branch = |name: &str| info.branches.iter().find(|b| b.name == name);
         let mut out: Vec<(i64, bool, Feature)> = Vec::new();
@@ -120,7 +132,7 @@ impl RepoEntry {
                     dirty: self.dirty.get(&w.path).copied().unwrap_or(0),
                     ahead: b.map_or(0, |b| b.ahead_base),
                     behind: b.map_or(0, |b| b.behind_base),
-                    key: FeatureKey { repo: main_root.clone(), worktree: Some(w.path.clone()), branch: name },
+                    key: FeatureKey { repo: id.clone(), worktree: Some(w.path.clone()), branch: name },
                 },
             ));
         }
@@ -137,7 +149,7 @@ impl RepoEntry {
                     dirty: 0,
                     ahead: b.ahead_base,
                     behind: b.behind_base,
-                    key: FeatureKey { repo: main_root.clone(), worktree: None, branch: b.name.clone() },
+                    key: FeatureKey { repo: id.clone(), worktree: None, branch: b.name.clone() },
                 },
             ));
         }
@@ -198,11 +210,15 @@ pub struct Workspace {
     window: Option<WindowState>,
     /// Repositories are read after the first diff loads.
     refresh_pending: bool,
+    /// They were read, so the sidebar has what it lists.
+    repos_read: bool,
     sidebar: Entity<Sidebar>,
     switcher: Option<Entity<Switcher>>,
     /// The settings, while they are open over the window.
     settings: Option<Entity<crate::settings::SettingsView>>,
     state_path: PathBuf,
+    /// Bumped with each read of the repositories: an older one that ends later is dropped.
+    repo_reads: u64,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -212,7 +228,7 @@ impl Workspace {
         let weak = cx.weak_entity();
         let sidebar = cx.new(|_| Sidebar::new(weak));
         let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() {
+            if window.is_window_active() && !crate::entrance::just_opened(cx) {
                 this.refresh_repos(cx);
                 this.refresh_tabs(cx);
             }
@@ -222,6 +238,7 @@ impl Workspace {
             this.save(cx);
             async {}
         });
+        crate::agents::load(cx);
         cx.set_global(crate::ui::Panels { sidebar_open: state.sidebar, sidebar_w: state.sidebar_w, side_w: state.side_panel_w, side_open: state.side_panel });
         let mut ws = Workspace {
             repos: state
@@ -244,11 +261,13 @@ impl Workspace {
             recents: state.recents.clone(),
             window: Some(window_state(window)),
             refresh_pending: false,
+            repos_read: false,
             active_key: None,
             sidebar,
             switcher: None,
             settings: None,
             state_path: persist::dir().join("workspace.json"),
+            repo_reads: 0,
             focus: cx.focus_handle(),
             _subscriptions: vec![activation, bounds, quit],
         };
@@ -284,9 +303,14 @@ impl Workspace {
             }
             r
         });
-        let sub = cx.subscribe_in(&review, window, Self::on_review_event);
-        self._subscriptions.push(sub);
+        cx.subscribe_in(&review, window, Self::on_review_event).detach();
         review
+    }
+
+    /// Whether what is shown has all come, or can't.
+    pub fn settle(&self, cx: &mut Context<Self>) -> bool {
+        let review = self.active_review().is_none_or(|r| r.clone().update(cx, |r, cx| r.settle(cx)));
+        review && (self.repos_read || !crate::ui::panels(cx).sidebar_open)
     }
 
     pub fn active_review(&self) -> Option<&Entity<Review>> {
@@ -306,7 +330,7 @@ impl Workspace {
     // ---- tabs --------------------------------------------------------------------------
 
     /// Shows `spec`: in a tab that already reviews `key` (unless `new_tab`), else in the
-    /// active tab, else in a new one.
+    /// active tab, else (or if that one is to be kept) in a new one.
     pub fn open(
         &mut self,
         spec: TabSpec,
@@ -332,9 +356,19 @@ impl Workspace {
             }
         }
         let review = self.make_review(spec, true, window, cx);
-        // A file isn't replaced by a comparison.
-        let on_file = self.active_review().is_some_and(|r| is_file_tab(r, cx));
-        if new_tab || self.tabs.is_empty() || on_file {
+        // A file isn't replaced by a comparison, nor a comment that is being written. Text
+        // closed with Esc goes on to the next tab of its repository.
+        let mut keep = false;
+        if let Some(old) = self.active_review().filter(|_| !new_tab).cloned() {
+            let same = key.as_ref().is_some_and(|k| old.read(cx).info.as_ref().is_some_and(|i| i.common_dir == k.repo));
+            let r = old.read(cx);
+            keep = is_file_tab(&old, cx) || r.comments.writing(cx) || (r.comments.has_kept() && !same);
+            if !keep {
+                let kept = old.update(cx, |r, _| r.comments.take_kept());
+                review.update(cx, |r, _| r.comments.keep(kept));
+            }
+        }
+        if new_tab || self.tabs.is_empty() || keep {
             self.tabs.push(review);
             self.activate(self.tabs.len() - 1, window, cx);
         } else {
@@ -356,6 +390,18 @@ impl Workspace {
     pub fn refresh_tabs(&mut self, cx: &mut Context<Self>) {
         for (ix, tab) in self.tabs.iter().enumerate() {
             tab.update(cx, |r, cx| if ix == self.active { r.refresh(cx) } else { r.stale = true });
+        }
+    }
+
+    /// An agent answered comments on `repository` (its common git directory), likely after
+    /// changing the code too: both are read again.
+    pub fn comments_changed(&mut self, repository: &Path, cx: &mut Context<Self>) {
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            tab.update(cx, |r, cx| match r.comments.may_be_of(repository) {
+                true if ix == self.active => r.refresh(cx),
+                true => r.stale = true,
+                false => {}
+            });
         }
     }
 
@@ -427,6 +473,11 @@ impl Workspace {
         self.tabs[ix].clone().update(cx, |r, cx| {
             if r.file.is_some() && ix != at {
                 r.opener = Some(from.downgrade());
+                // It may have been read before the diff was.
+                r.stale = r.started();
+            }
+            if r.stale {
+                r.refresh(cx);
             }
             if line.is_some() {
                 r.show_file(file.path.clone(), line, cx);
@@ -449,8 +500,7 @@ impl Workspace {
         self.close_overlays(cx);
         if self.settings.is_none() {
             let view = cx.new(|cx| crate::settings::SettingsView::new(window, cx));
-            let sub = cx.subscribe_in(&view, window, |this, _, _: &crate::settings::Closed, window, cx| this.close_settings(window, cx));
-            self._subscriptions.push(sub);
+            cx.subscribe_in(&view, window, |this, _, _: &crate::settings::Closed, window, cx| this.close_settings(window, cx)).detach();
             window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx), cx);
             self.settings = Some(view);
         }
@@ -529,7 +579,7 @@ impl Workspace {
                 if let Some(info) = info {
                     if *first {
                         self.adopt_repo(info, cx);
-                    } else if let Some(r) = self.repos.iter_mut().find(|r| r.main_root() == info.main_root) {
+                    } else if let Some(r) = self.repos.iter_mut().find(|r| r.is(&info) && r.is_news(&info)) {
                         r.info = Some(info);
                     }
                 }
@@ -543,6 +593,15 @@ impl Workspace {
                 if std::mem::take(&mut self.refresh_pending) {
                     self.refresh_repos(cx);
                 }
+            }
+            ReviewEvent::CommentsChanged => {
+                for tab in self.tabs.iter().filter(|t| *t != review) {
+                    tab.update(cx, |r, cx| {
+                        r.comments.stale = true;
+                        cx.notify();
+                    });
+                }
+                return;
             }
             ReviewEvent::CloseRequested | ReviewEvent::OpenFile { .. } => {}
         }
@@ -580,9 +639,14 @@ impl Workspace {
     /// Adds the repository of `info` to the sidebar if it isn't there, and takes the
     /// fresh info either way.
     fn adopt_repo(&mut self, info: RepoInfo, cx: &mut Context<Self>) {
-        if let Some(r) = self.repos.iter_mut().find(|r| r.main_root() == info.main_root || r.path == info.root) {
-            r.name = info.name.clone().into();
-            if r.info.is_none() {
+        if let Some(r) = self.repos.iter_mut().find(|r| r.is(&info) || r.path == info.root || r.path == info.main_root) {
+            let main = main_worktree(&info);
+            let found_main = main.is_some() && r.info.as_ref().is_some_and(|i| main_worktree(i).is_none());
+            if r.is_news(&info) {
+                r.name = info.name.clone().into();
+            }
+            if r.info.is_none() || found_main {
+                r.path = main.filter(|_| found_main).unwrap_or_else(|| r.path.clone());
                 r.info = Some(info);
                 self.refresh_repos(cx);
             }
@@ -595,7 +659,7 @@ impl Workspace {
             .unwrap_or(REPO_COLORS[self.repos.len() % REPO_COLORS.len()]);
         // Read through the main worktree: linked ones come and go. (A bare repository has
         // none; then the one it was opened in.)
-        let path = info.worktrees.iter().find(|w| w.is_main && !w.prunable).map_or_else(|| info.root.clone(), |w| w.path.clone());
+        let path = main_worktree(&info).unwrap_or_else(|| info.root.clone());
         self.repos.push(RepoEntry {
             path,
             name: info.name.clone().into(),
@@ -609,12 +673,15 @@ impl Workspace {
     }
 
     pub fn repo_color(&self, main_root: &Path) -> u32 {
-        self.repos.iter().find(|r| r.main_root() == main_root).map_or(0x5aa9ff, |r| r.color)
+        let at = |r: &&RepoEntry| r.info.as_ref().map_or(&r.path, |i| &i.main_root) == main_root;
+        self.repos.iter().find(at).map_or(0x5aa9ff, |r| r.color)
     }
 
     /// Re-reads every repository (branches, worktrees, uncommitted counts) off the UI thread.
     pub fn refresh_repos(&mut self, cx: &mut Context<Self>) {
         let paths: Vec<PathBuf> = self.repos.iter().map(|r| r.path.clone()).collect();
+        self.repo_reads += 1;
+        let read = self.repo_reads;
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -638,6 +705,9 @@ impl Workspace {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                if this.repo_reads != read {
+                    return;
+                }
                 for (path, info, dirty) in loaded {
                     let Some(r) = this.repos.iter_mut().find(|r| r.path == path) else { continue };
                     match info {
@@ -650,9 +720,10 @@ impl Workspace {
                         Err(e) => r.error = Some(e.to_string().into()),
                     }
                 }
+                this.repos_read = true;
                 // The same repository added through two of its worktrees shows once.
                 let mut seen = std::collections::HashSet::new();
-                this.repos.retain(|r| seen.insert(r.main_root().to_owned()));
+                this.repos.retain(|r| seen.insert(r.info.as_ref().map_or_else(|| r.path.clone(), |i| i.common_dir.clone())));
                 cx.notify();
             })
             .ok();
@@ -769,7 +840,7 @@ impl Workspace {
             entries.push(SwitchEntry::Recent { color: self.repo_color(&rc.repo), recent: rc.clone() });
         }
         let switcher = cx.new(|cx| Switcher::new(entries, new_tab, window, cx));
-        let sub = cx.subscribe_in(&switcher, window, |this, _, ev: &SwitcherEvent, window, cx| {
+        cx.subscribe_in(&switcher, window, |this, _, ev: &SwitcherEvent, window, cx| {
             this.switcher = None;
             match ev {
                 SwitcherEvent::Feature(f, new_tab) => this.open_feature(f, *new_tab, window, cx),
@@ -777,8 +848,8 @@ impl Workspace {
                 SwitcherEvent::Dismissed => this.focus_active(window, cx),
             }
             cx.notify();
-        });
-        self._subscriptions.push(sub);
+        })
+        .detach();
         let input = switcher.read(cx).input.clone();
         input.update(cx, |s, cx| s.focus(window, cx));
         self.switcher = Some(switcher);
@@ -830,7 +901,7 @@ impl Workspace {
             let r = t.read(cx);
             let on = i == self.active;
             let color = match (&r.info, &r.title_repo) {
-                (Some(info), _) => self.repo_color(&info.main_root),
+                (Some(info), _) => self.repos.iter().find(|r| r.is(info)).map_or_else(|| self.repo_color(&info.main_root), |r| r.color),
                 (None, Some(repo)) => self.repo_color(repo),
                 _ => FG_LINE_NO.get(),
             };

@@ -9,6 +9,11 @@ publish.workspace = true
 regex = "1"
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Names the saved copies of commented files by their content.
+sha1_smol = "1"
+# Line diffs of a commented file's saved copy and its current text.
+similar = { version = "2.7", default-features = false }
 thiserror = "2"
 # Syntax highlighting: Sublime syntaxes (bat's set), pure-Rust regexes, as GPUI Kit uses them.
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-onig"] }

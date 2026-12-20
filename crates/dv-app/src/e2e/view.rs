@@ -1,0 +1,315 @@
+//! What is drawn and what acts on it agree: menus and drags over a diff that changes, lines that
+//! are cut or wrapped, characters of other widths, and places out of view.
+
+use super::*;
+use crate::selection::{SelSide, TextPos, TextSelection};
+use crate::theme::metrics;
+use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, point};
+
+fn write(repo: &Fixture, name: &str, text: &str) {
+    std::fs::write(repo.path.join(name), text).unwrap();
+}
+
+/// Window point over column `col` of `path`'s line `no`.
+fn over(r: &Review, path: &str, no: u32, col: f32) -> Point<Pixels> {
+    let (x, y) = (r.code_x0(SelSide::Unified) + col * metrics().char_w, r.layout.top(row_of(r, path, no)) - r.scroll_y() + 5.);
+    r.diff_scroll.bounds().origin + point(px(x), px(y))
+}
+
+fn press(cx: &mut VisualTestContext, at: Point<Pixels>, button: MouseButton, click_count: usize) {
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.simulate_event(MouseDownEvent { position: at, click_count, button, ..Default::default() });
+    cx.simulate_event(MouseUpEvent { position: at, click_count, button, ..Default::default() });
+    cx.run_until_parked();
+}
+
+/// `main` with b.txt changed on disk, and what else a test changes there.
+fn three() -> Fixture {
+    let file = |t: &str| (t.to_owned(), t.to_owned());
+    let (b, c) = (file("b\n"), file("c\n"));
+    let repo = Fixture::new(&[("a.txt", "start\n".into(), "new\n".into()), ("b.txt", b.0, b.1), ("c.txt", c.0, c.1)]);
+    write(&repo, "b.txt", "after\n");
+    repo
+}
+
+#[gpui::test]
+fn an_open_menu_never_acts_on_another_file(cx: &mut TestAppContext) {
+    // Select All and Comment, by how far below the pointer they are.
+    for (item, others) in [(43., false), (73., true)] {
+        let repo = three();
+        let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+        let review = active(&ws, cx);
+        let at = review.read_with(cx, |r, _| over(r, "b.txt", 1, 1.));
+        press(cx, at, MouseButton::Right, 1);
+        write(&repo, "b.txt", "b\n");
+        if others {
+            write(&repo, "c.txt", "totally different\n");
+        }
+        refresh(&review, cx);
+        press(cx, at + point(px(60.), px(item)), MouseButton::Left, 1);
+        review.read_with(cx, |r, _| assert!(r.comments.drafts.is_empty() && r.selection_text().is_none()));
+    }
+}
+
+#[gpui::test]
+fn a_menu_acts_on_its_line_wherever_that_is_by_now(cx: &mut TestAppContext) {
+    let repo = three();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    let at = review.read_with(cx, |r, _| over(r, "b.txt", 1, 1.));
+    press(cx, at, MouseButton::Right, 1);
+    write(&repo, "a.txt", "new\nand\nthree\nmore\n");
+    refresh(&review, cx);
+    press(cx, at + point(px(60.), px(73.)), MouseButton::Left, 1);
+    review.read_with(cx, |r, _| match r.comments.drafts.first().expect("a composer").on() {
+        crate::comments::DraftOn::New { at, .. } => assert_eq!(at.path, "b.txt"),
+        other => panic!("{other:?}"),
+    });
+}
+
+#[gpui::test]
+fn a_scrollbar_dragged_while_its_file_goes_away(cx: &mut TestAppContext) {
+    let repo = three();
+    write(&repo, "b.txt", &format!("{}\n", "b".repeat(900)));
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    let at = review.read_with(cx, |r, _| {
+        let (x, y) = (r.code_x0(SelSide::Unified) + 10., r.layout.total() - r.scroll_y() - 5.);
+        r.diff_scroll.bounds().origin + point(px(x), px(y))
+    });
+    let to = |cx: &mut VisualTestContext, dx: f32| cx.simulate_mouse_move(at + point(px(dx), px(0.)), Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.simulate_event(MouseDownEvent { position: at, click_count: 1, button: MouseButton::Left, ..Default::default() });
+    to(cx, 12.);
+    to(cx, 35.);
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(r.file_x(file_index(r, "b.txt")) > 0.));
+    write(&repo, "b.txt", "b\n");
+    refresh(&review, cx);
+    to(cx, 41.);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_keys_comment_on_nothing_under_the_pinned_header(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/a.ts", 60)));
+    let at = review.read_with(cx, |r, _| r.diff_scroll.bounds().origin + point(px(400.), px(r.head_h() / 2.)));
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("c");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert!(r.comments.drafts.is_empty());
+        let crate::review::MenuTarget::File { path, line, .. } = r.target_at(at).unwrap() else { panic!() };
+        assert_eq!((path.as_str(), line), ("src/a.ts", None));
+    });
+}
+
+#[gpui::test]
+fn find_goes_on_in_the_file_shown(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.txt", "old\n".into(), "a only word\n".into()), ("b.txt", "old\n".into(), "b only word\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    ws.update(cx, |w, cx| w.set_one_file(true, cx));
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("shift-j cmd-f");
+    cx.simulate_input("word");
+    cx.simulate_keystrokes("enter");
+    review.read_with(cx, |r, _| assert_eq!(current_text(r).as_deref(), Some("b only word")));
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("shift-k cmd-g");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!((current_text(r).as_deref(), r.current_file()), (Some("a only word"), Some(0))));
+    // Nothing is found in what is filtered out, and it is once that is back.
+    set_filter(&review, cx, "nothing-like-this");
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("cmd-g");
+    review.read_with(cx, |r, _| assert_eq!(current_text(r), None));
+    set_filter(&review, cx, "");
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("cmd-g");
+    review.read_with(cx, |r, _| assert!(current_text(r).is_some()));
+}
+
+#[gpui::test]
+fn a_match_far_down_a_wrapped_line_is_in_view(cx: &mut TestAppContext) {
+    let long = |i| if i == 50 { format!("{}NEEDLE", "x".repeat(900)) } else { format!("ln {i}") };
+    let repo = Fixture::new(&[("a.txt", String::new(), lines(100, long))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.word_wrap = true));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("NEEDLE");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let m = r.highlights().1.unwrap();
+        let doc = r.doc.as_ref().unwrap();
+        let cuts = crate::wrap::breaks(doc.display_text(m.line as usize), r.file_wrap_cols(0).unwrap());
+        let k = cuts.iter().filter(|&&b| b <= m.start as usize).count();
+        assert!(k > 3, "far down");
+        let y = r.layout.top(doc.line_row(m.line).unwrap() as usize) + k as f32 * metrics().line_h - r.nav_y();
+        assert!(y >= r.head_h() && y + metrics().line_h <= r.viewport_height(), "{y} of {}", r.viewport_height());
+    });
+}
+
+#[gpui::test]
+fn lines_shown_around_the_hunks_stay_when_another_file_changes(cx: &mut TestAppContext) {
+    let base = lines(500, |i| format!("// content {i}"));
+    let changed = base.replace("content 10\n", "first\n").replace("content 490\n", "last\n");
+    let repo = Fixture::new(&[("a.ts", base, changed), ("b.ts", "base\n".into(), "new\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.expand(0, 1, true, cx));
+    cx.run_until_parked();
+    scroll_to(&review, cx, |r| r.layout.top(200) - r.head_h());
+    let reading = |r: &Review| {
+        let doc = r.doc.as_ref().unwrap();
+        (doc.row_text(&doc.rows[r.top_row()]).to_owned(), r.scroll_y())
+    };
+    let before = review.read_with(cx, |r, _| reading(r));
+    write(&repo, "b.ts", "more\n");
+    git(&repo.path, &["commit", "-q", "-am", "other"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        assert!(contents(r).contains("more\n"));
+        assert_eq!(reading(r), before);
+    });
+}
+
+#[gpui::test]
+fn a_file_open_already_goes_to_the_line_as_it_is_now(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.open_file(file_index(r, "src/b.ts"), Some(1), cx));
+    cx.run_until_parked();
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    let b = std::fs::read_to_string(repo.path.join("src/b.ts")).unwrap();
+    write(&repo, "src/b.ts", &(lines(90, |i| format!("// above {i}")) + &b));
+    git(&repo.path, &["commit", "-q", "-am", "above"]);
+    refresh(&review, cx);
+    review.update(cx, |r, cx| r.open_file(file_index(r, "src/b.ts"), Some(90), cx));
+    cx.run_until_parked();
+    active(&ws, cx).read_with(cx, |r, _| assert!(on_screen(r, row_of(r, "src/b.ts", 90))));
+}
+
+#[gpui::test]
+fn what_a_cut_line_leaves_out_is_said_and_not_copied_unseen(cx: &mut TestAppContext) {
+    let start = format!(" {} token", "x".repeat(993));
+    let repo = Fixture::new(&[("a.txt", format!("{start}; old\n"), format!("{start}; UNSEEN\n"))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, _| {
+        let row = row_of(r, "a.txt", 1);
+        let doc = r.doc.as_ref().unwrap();
+        let line = doc.rows[row].index as usize;
+        assert_eq!(crate::diff_pane::shown_text(doc, line), format!("{start} ⋯ 8 more, changed"));
+        let copied = |from: usize, to: usize| {
+            let at = |offset: usize| TextPos { row: row as u32, offset: offset as u32 };
+            crate::selection::selected_text(doc, &TextSelection::new(doc, at(from), at(to), SelSide::Unified))
+        };
+        assert_eq!(copied(995, 1000), "token");
+        assert_eq!(copied(0, 1000), format!("{start}; UNSEEN"), "the whole line is");
+        // Its end can be scrolled to.
+        let end = (start.len() + " ⋯ 8 more, changed".chars().count()) as f32 * metrics().char_w;
+        assert!(r.max_x(0) + r.code_width(0) >= end - 0.5);
+    });
+}
+
+#[gpui::test]
+fn narrow_panes_show_the_ends_of_their_lines(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.txt", "old text on the left\n".into(), "new text on right\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    ws.update(cx, |w, cx| w.set_split(true, cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+    let room = |r: &Review| {
+        let m = metrics();
+        (r.row_w() - 1.) / 2. - m.gutter_w - m.sign_w
+    };
+    review.update(cx, |r, _| {
+        let (room, longest) = (room(r), 20. * metrics().char_w);
+        assert!(room < 8. * metrics().char_w && room > metrics().char_w, "{room}");
+        assert!(r.max_x(0) + room >= longest, "{} + {room} of {longest}", r.max_x(0));
+    });
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.word_wrap = true));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(r.file_wrap_cols(0).unwrap() as f32 * metrics().char_w <= room(r)));
+}
+
+#[gpui::test]
+fn a_changed_line_ending_is_shown(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[
+        ("a.txt", "foo\nsame\n".into(), "foo\r\nsame\n".into()),
+        ("dos.txt", "foo\r\nsame\r\n".into(), "bar\r\nsame\r\n".into()),
+    ]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| {
+        let doc = r.doc.as_ref().unwrap();
+        let shown = |path: &str| doc.diff.files[file_index(r, path)].line_range().map(|l| crate::diff_pane::shown_text(doc, l as usize).into_owned()).collect::<Vec<_>>();
+        assert_eq!(shown("a.txt"), ["foo", "foo␍", "same"]);
+        assert_eq!(shown("dos.txt"), ["foo", "bar", "same"], "nothing to tell apart");
+    });
+    // Undone, the same text is another diff.
+    write(&repo, "a.txt", "foo\nsame\n");
+    git(&repo.path, &["commit", "-q", "-am", "undone"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().diff.files.iter().all(|f| f.path() != "a.txt")));
+}
+
+/// One character can be everywhere: what is kept of a search has a limit.
+#[gpui::test]
+fn a_search_that_matches_everything_stays_small(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.txt", String::new(), lines(2_000, |_| "x".repeat(60))), ("b.txt", String::new(), "x\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update_in(cx, |r, window, cx| r.set_query_text("x", window, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert_eq!((r.search.matches.len(), r.search.more), (crate::review::MAX_MATCHES, true));
+        assert_eq!(r.results_summary().as_ref(), "100,000+ in 1 file");
+    });
+    review.update_in(cx, |r, window, cx| r.step_match(true, window, cx));
+    review.read_with(cx, |r, _| assert_eq!(r.results_summary().as_ref(), "1 / 100,000+"));
+    // Across commits too.
+    search_commits(&review, cx, "");
+    cx.run_until_parked();
+    review.update(cx, |r, cx| r.rerun_commit_search(cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.all_hits.as_ref().unwrap().total, crate::review::MAX_MATCHES);
+        assert_eq!(r.all_hits_summary().unwrap().as_ref(), "100,000+ in 1 commit");
+    });
+}
+
+#[gpui::test]
+fn patches_read_for_a_search_go_once_it_is_over(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    search_commits(&review, cx, "first");
+    cx.run_until_parked();
+    let over = |cx: &mut VisualTestContext, secs: u64| {
+        cx.executor().advance_clock(std::time::Duration::from_secs(secs));
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| r.patches.is_none() && r.patches_loading.is_none())
+    };
+    assert!(!over(cx, 600), "still searching");
+    review.update_in(cx, |r, window, cx| r.set_query_text("", window, cx));
+    assert!(!over(cx, 5), "typing again needs them");
+    review.update_in(cx, |r, window, cx| r.set_query_text("second", window, cx));
+    assert!(!over(cx, 600));
+    review.update_in(cx, |r, window, cx| r.set_query_text("", window, cx));
+    assert!(over(cx, 120));
+    review.update_in(cx, |r, window, cx| r.set_query_text("second", window, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(r.all_hits.as_ref().unwrap().total > 0));
+}

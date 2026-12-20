@@ -16,6 +16,7 @@ dv-cli = { path = "../dv-cli" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures = "0.3"
+unicode-width = "0.2"
 anyhow = "1"
 # Pinned: the app is built against these exact releases (see docs/ui-framework-evaluation.md).
 gpui = "=0.3.0"
@@ -24,16 +25,16 @@ gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 gpui-component = "=1.0.0"
 gpui-kit-assets = "=1.0.0"
 gpui_platform_macos = { version = "=0.3.0", optional = true }
-# Backgrounds of the user's (the version GPUI draws with).
+# Backgrounds and avatars (the version GPUI draws with).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
 dv-bench = { path = "../dv-bench", optional = true }
 # AppKit directly: wheel events (when they happened, their clicks), the Dock icon, the
 # installed editors, and hiding scripted windows.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSEvent", "NSResponder", "NSView", "NSWindow", "NSGraphics", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "NSWorkspace", "objc2-uniform-type-identifiers", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSAnimation", "NSAnimationContext", "NSApplication", "NSEvent", "NSResponder", "NSView", "NSWindow", "NSGraphics", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "NSWorkspace", "objc2-uniform-type-identifiers", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventTypes", "CGImage"] }
 objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType"] }
-raw-window-handle = { version = "0.6", optional = true }
+raw-window-handle = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSBundle", "NSString", "NSArray", "NSData", "NSDictionary", "NSGeometry", "NSURL"] }
 
 [dev-dependencies]
@@ -43,4 +44,4 @@ tempfile = "3"
 # Scripted performance run driven by `bench-run` (DV_BENCH_OUT); see crates/dv-bench.
 bench = ["dep:dv-bench"]
 # Development only: `DV_SCRIPT` drives the app and saves screenshots (see src/dev.rs).
-dev-tools = ["gpui/test-support", "dep:gpui_platform_macos", "gpui_platform_macos/test-support", "dep:raw-window-handle"]
+dev-tools = ["gpui/test-support", "dep:gpui_platform_macos", "gpui_platform_macos/test-support"]

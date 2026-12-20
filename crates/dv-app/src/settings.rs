@@ -32,6 +32,7 @@ fn path() -> std::path::PathBuf {
 
 /// Reads `settings.json` and applies it.
 pub fn init(cx: &mut App) {
+    cx.set_reduce_motion(objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion());
     let s = Settings::load(&path());
     apply(&s, cx);
     cx.set_global(s);

@@ -197,7 +197,7 @@ struct Reveal {
 /// A diff prepared for display. Files appear in `order` (the file tree's order); each file
 /// is folded, shown as a card or shown line by line, and `rows` holds the visible rows.
 ///
-/// `diff.lines[..patch_line_count()]` are the patch's lines. Context revealed with
+/// `diff.lines` starts with the patch's lines. Context revealed with
 /// [`DiffDocument::reveal_context`] is appended after them (no file's `line_range()` covers
 /// it); `emphasis`, `highlights` and the rows cover both.
 pub struct DiffDocument {
@@ -230,6 +230,8 @@ pub struct DiffDocument {
     /// Row of each line, `NO_ROW` when hidden.
     line_rows: Vec<u32>,
     layout: Layout,
+    /// Files some of whose changed lines end with CRLF, and others not.
+    mixed_endings: Vec<bool>,
     /// Lines that come from the patch: `diff.lines[..patch_lines]`.
     patch_lines: u32,
     /// `(first line, file)` of every file with lines, by line.
@@ -292,8 +294,9 @@ impl DiffDocument {
         let n = count_lines(text);
         for (no, line) in (1..=n).zip(text.split('\n')) {
             let start = diff.text.len() as u32;
+            let cr = line.ends_with('\r');
             diff.text.push_str(line.strip_suffix('\r').unwrap_or(line));
-            diff.lines.push(Line { kind: LineKind::Context, old_no: no, new_no: no, text: start..diff.text.len() as u32 });
+            diff.lines.push(Line { kind: LineKind::Context, old_no: no, new_no: no, text: start..diff.text.len() as u32, cr });
         }
         let hunk = Hunk { old_start: 1, old_count: n, new_start: 1, new_count: n, section: 0..0, lines: 0..n };
         diff.files.push(FileDiff {
@@ -335,6 +338,7 @@ impl DiffDocument {
         file_starts.sort_unstable();
         let line_rows = vec![NO_ROW; diff.lines.len()];
         let patch_lines = diff.lines.len() as u32;
+        let mixed_endings = (0..n).map(|f| diff.mixed_endings(f)).collect();
         let mut doc = DiffDocument {
             diff,
             cards,
@@ -351,6 +355,7 @@ impl DiffDocument {
             file_rows: vec![0; n],
             line_rows,
             layout: Layout::Unified,
+            mixed_endings,
             patch_lines,
             file_starts,
             reveals: Vec::new(),
@@ -402,10 +407,14 @@ impl DiffDocument {
                     && f.old_mode == g.old_mode
                     && f.new_mode == g.new_mode
                     && f.hunks.len() == g.hunks.len()
+                    && f.hunks.iter().zip(&g.hunks).all(|(h, i)| {
+                        (h.old_start, h.old_count, h.new_start, h.new_count) == (i.old_start, i.old_count, i.new_start, i.new_count)
+                            && a.str_at(&h.section) == b.str_at(&i.section)
+                    })
                     && f.line_range().len() == g.line_range().len()
                     && f.line_range().zip(g.line_range()).all(|(x, y)| {
                         let (l, m) = (&a.lines[x as usize], &b.lines[y as usize]);
-                        l.kind == m.kind && l.old_no == m.old_no && l.new_no == m.new_no && a.line_text(l) == b.line_text(m)
+                        l.kind == m.kind && l.cr == m.cr && l.old_no == m.old_no && l.new_no == m.new_no && a.line_text(l) == b.line_text(m)
                     })
             })
     }
@@ -435,6 +444,49 @@ impl DiffDocument {
             *f = folded || folds_by_default(file);
         }
         self.rebuild_rows();
+    }
+
+    /// Folds files and opens cards as `state` has them (folded, card open); `None` leaves one
+    /// as it is. All at once: each change by itself rebuilds every row.
+    pub fn set_displays(&mut self, state: impl Fn(usize) -> Option<(bool, bool)>) {
+        for f in 0..self.diff.files.len() {
+            if let Some((folded, open)) = state(f) {
+                self.folded[f] = folded;
+                self.card_open[f] = open && self.cards[f].is_some_and(Card::has_lines);
+            }
+        }
+        self.rebuild_rows();
+    }
+
+    /// Lines of `file` in the order they are read in: its hunks', and the context revealed
+    /// around them. None for a file the diff doesn't have.
+    pub fn lines_of(&self, file: usize) -> impl Iterator<Item = u32> + '_ {
+        let hunks = self.diff.files.get(file).map(|f| &f.hunks[..]);
+        let gaps = hunks.map_or(0..0, |h| 0..h.len() + 1);
+        let hunks = hunks.unwrap_or_default();
+        gaps.flat_map(move |gap| {
+            let revealed = self.gap_reveals(file, gap).iter().map(|&i| self.reveals[i as usize].lines.clone());
+            revealed.chain(hunks.get(gap).map(|h| h.lines.clone())).flatten()
+        })
+    }
+
+    /// Whether context around `file`'s hunks was revealed.
+    pub fn has_revealed(&self, file: usize) -> bool {
+        !self.file_reveals[file].is_empty()
+    }
+
+    /// The gaps of `file` that have lines revealed, and how many.
+    pub fn revealed(&self, file: usize) -> Vec<(usize, u32)> {
+        let mut out: Vec<(usize, u32)> = Vec::new();
+        for &i in &self.file_reveals[file] {
+            let r = &self.reveals[i as usize];
+            let (gap, n) = (r.gap as usize, r.lines.end - r.lines.start);
+            match out.last_mut() {
+                Some(last) if last.0 == gap => last.1 += n,
+                _ => out.push((gap, n)),
+            }
+        }
+        out
     }
 
     /// Whether `file`'s line rows show the two sides apart: split layout, and the file both
@@ -499,16 +551,7 @@ impl DiffDocument {
         i.checked_sub(1).map_or(0, |i| self.file_starts[i].1 as usize)
     }
 
-    /// Number of lines from the patch: `diff.lines[..n]`. Later lines are revealed context.
-    pub fn patch_line_count(&self) -> u32 {
-        self.patch_lines
-    }
-
-    /// Whether `line` is revealed context rather than a line of the patch.
-    pub fn is_revealed(&self, line: u32) -> bool {
-        self.reveal_of(line).is_some()
-    }
-
+    /// The reveal `line` came with, if it is revealed context rather than a line of the patch.
     fn reveal_of(&self, line: u32) -> Option<&Reveal> {
         if line < self.patch_lines {
             return None;
@@ -566,9 +609,9 @@ impl DiffDocument {
     /// first; after the last hunk, the lines nearest it first. Returns how many lines were
     /// revealed.
     ///
-    /// They become context lines appended to `diff.lines`, shown in both layouts after the
-    /// previous hunk's lines and before hunk `gap`'s header (or after the last hunk). `text`
-    /// may use CRLF and lack a final newline; when it is shorter than the hunks claim, only
+    /// They become context lines appended to `diff.lines`, shown in both layouts right above
+    /// hunk `gap`'s lines (or after the last hunk). Its header goes above them while lines of
+    /// the gap are still hidden there, else between them and the hunk. `text` may use CRLF and lack a final newline; when it is shorter than the hunks claim, only
     /// lines that exist and touch the hunk are revealed. Costs a scan of `text` and a rebuild
     /// of the rows.
     pub fn reveal_context(&mut self, file: usize, gap: usize, text: &str, count: Option<u32>) -> u32 {
@@ -594,12 +637,12 @@ impl DiffDocument {
         };
         let start = self.diff.lines.len() as u32;
         for (new_no, t) in (first..=last).zip(text.split('\n').skip(first as usize - 1)) {
-            let t = t.strip_suffix('\r').unwrap_or(t);
+            let (t, cr) = t.strip_suffix('\r').map_or((t, false), |t| (t, true));
             let s = self.diff.text.len() as u32;
             self.diff.text.push_str(t);
             let old_no = u32::try_from(new_no as i64 - shift).unwrap_or(0);
             let range = s..self.diff.text.len() as u32;
-            self.diff.lines.push(Line { kind: LineKind::Context, old_no, new_no, text: range });
+            self.diff.lines.push(Line { kind: LineKind::Context, old_no, new_no, text: range, cr });
             self.emphasis.push(worddiff::NONE);
             self.line_rows.push(NO_ROW);
         }
@@ -726,6 +769,7 @@ impl DiffDocument {
             let split = self.split_file(fi);
             let f = &self.diff.files[fi];
             self.file_rows[fi] = self.rows.len() as u32;
+            let partly: Vec<usize> = self.file_reveals[fi].iter().map(|&i| self.reveals[i as usize].gap as usize).filter(|&g| self.partly_revealed(fi, g).is_some()).collect();
             let mut out = RowSink { rows: &mut self.rows, line_rows: &mut self.line_rows, file: fi as u32 };
             out.push(RowKind::FileHeader, 0);
             let display = if self.folded[fi] {
@@ -745,10 +789,16 @@ impl DiffDocument {
                     }
                     let mut reveals = self.file_reveals[fi].iter().map(|&i| &self.reveals[i as usize]).peekable();
                     for (hi, h) in f.hunks.iter().enumerate() {
+                        let header_first = partly.contains(&hi);
+                        if header_first {
+                            out.push(RowKind::HunkHeader, hi as u32);
+                        }
                         while let Some(r) = reveals.next_if(|r| r.gap as usize == hi) {
                             out.lines(&self.diff.lines, r.lines.clone(), split);
                         }
-                        out.push(RowKind::HunkHeader, hi as u32);
+                        if !header_first {
+                            out.push(RowKind::HunkHeader, hi as u32);
+                        }
                         out.lines(&self.diff.lines, h.lines.clone(), split);
                     }
                     for r in reveals {
@@ -764,16 +814,20 @@ impl DiffDocument {
         self.rows.get(row).map(|r| r.file as usize).unwrap_or(0)
     }
 
-    /// Number of `Line` rows (a split row can show two lines).
-    pub fn line_count(&self) -> usize {
-        self.rows.iter().filter(|r| r.kind == RowKind::Line).count()
+    /// The first line shown above hunk `hunk` of `file`, if some above that are still hidden:
+    /// the hunk's header is above it then.
+    fn partly_revealed(&self, file: usize, hunk: usize) -> Option<&Line> {
+        let &first = self.gap_reveals(file, hunk).first()?;
+        (hunk < self.diff.files[file].hunks.len() && self.hidden_lines(file, hunk, None).is_some())
+            .then(|| &self.diff.lines[self.reveals[first as usize].lines.start as usize])
     }
 
-    /// Text of a `Line` row's line ([`Row::line`]) or of a hunk header's section; "" otherwise.
+    /// Text of a `Line` row's line ([`Row::line`]) or of a hunk header's section (which is for
+    /// the hunk's own first line); "" otherwise.
     pub fn row_text(&self, row: &Row) -> &str {
         match row.kind {
             RowKind::Line => row.line().map_or("", |l| self.diff.line_text(&self.diff.lines[l as usize])),
-            RowKind::HunkHeader => {
+            RowKind::HunkHeader if self.partly_revealed(row.file as usize, row.index as usize).is_none() => {
                 let f = &self.diff.files[row.file as usize];
                 self.diff.str_at(&f.hunks[row.index as usize].section)
             }
@@ -794,9 +848,28 @@ impl DiffDocument {
         &t[..end]
     }
 
-    /// `@@ -a,b +c,d @@` for a hunk header row.
+    /// Characters that [`DiffDocument::display_text`] leaves out, and whether what changed in
+    /// the line is among them; none for a line shown whole.
+    pub fn left_out(&self, line_index: usize) -> Option<(usize, bool)> {
+        let text = self.diff.line_text(&self.diff.lines[line_index]);
+        let shown = self.display_text(line_index).len();
+        let changed = self.emphasis[line_index];
+        (shown < text.len()).then(|| (text[shown..].chars().count(), changed != worddiff::NONE && changed[0] as usize >= shown))
+    }
+
+    /// Whether the line is a changed one that ends with CRLF where others don't.
+    pub fn tells_cr(&self, line_index: usize) -> bool {
+        let l = &self.diff.lines[line_index];
+        l.cr && matches!(l.kind, LineKind::Added | LineKind::Removed) && self.mixed_endings[self.file_of_line(line_index as u32)]
+    }
+
+    /// `@@ -a,b +c,d @@` for a hunk header row: the hunk, and the lines shown between.
     pub fn hunk_label(&self, row: &Row) -> String {
         let h = &self.diff.files[row.file as usize].hunks[row.index as usize];
+        if let Some(first) = self.partly_revealed(row.file as usize, row.index as usize) {
+            let more = (new_first(h) - first.new_no as i64) as u32;
+            return format!("@@ -{},{} +{},{} @@", first.old_no, h.old_count + more, first.new_no, h.new_count + more);
+        }
         format!("@@ -{},{} +{},{} @@", h.old_start, h.old_count, h.new_start, h.new_count)
     }
 
@@ -951,6 +1024,8 @@ mod tests {
         assert!(a.same_patch(&b) && b.same_patch(&a), "revealed lines aren't the patch");
         let other = String::from_utf8_lossy(SRC).replace("'y'", "'z'");
         assert!(!a.same_patch(&DiffDocument::new(parse::parse(other.as_bytes()).unwrap())));
+        let moved = String::from_utf8_lossy(SRC).replace("@@ fn\n", "@@ renamed_fn\n");
+        assert!(!a.same_patch(&DiffDocument::new(parse::parse(moved.as_bytes()).unwrap())), "the function above a hunk");
         let fewer = String::from_utf8_lossy(SRC).replace("diff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n", "");
         assert!(!a.same_patch(&DiffDocument::new(parse::parse(fewer.as_bytes()).unwrap())));
     }
@@ -987,7 +1062,7 @@ mod tests {
         assert_eq!(d.card_label(1), "Lockfile · 2 lines");
         assert_eq!(d.hunk_label(&d.rows[1]), "@@ -1,2 +1,2 @@");
         assert_eq!(d.row_text(&d.rows[1]), "fn");
-        assert_eq!(d.line_count(), 3);
+        assert_eq!(d.rows.iter().filter(|r| r.kind == RowKind::Line).count(), 3);
     }
 
     const MIXED: &[u8] = b"diff --git a/z.ts b/z.ts\n--- a/z.ts\n+++ b/z.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/src/gone.ts b/src/gone.ts\ndeleted file mode 100644\n--- a/src/gone.ts\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\ndiff --git a/src/api/generated/schema.ts b/src/api/generated/schema.ts\n--- a/src/api/generated/schema.ts\n+++ b/src/api/generated/schema.ts\n@@ -1 +1 @@\n-p\n+q\n";

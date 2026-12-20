@@ -2,7 +2,7 @@
 //! uncommitted changes, plus the header above the diff while one of them is shown.
 
 use crate::diff_pane::eid;
-use crate::review::{Review, kbd};
+use crate::review::{Review, Stash, kbd};
 use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::ui::TipExt;
@@ -29,6 +29,7 @@ pub enum Panel {
     #[default]
     Files,
     Commits,
+    Comments,
 }
 
 /// What the diff shows: the whole comparison, one commit, or the uncommitted changes.
@@ -68,7 +69,7 @@ pub struct Commits {
 
 impl Commits {
     pub fn is_unpushed(&self, i: usize) -> bool {
-        self.unpushed.as_ref().is_some_and(|u| u.contains(&self.list[i].sha))
+        self.unpushed.as_ref().zip(self.list.get(i)).is_some_and(|(u, c)| u.contains(&c.sha))
     }
 
     /// The entries the ⌥↑ / ⌥↓ keys step through, in order.
@@ -99,30 +100,7 @@ fn stats(c: &Commit) -> (u64, u64) {
     c.files.iter().fold((0, 0), |(a, d), f| (a + f.additions as u64, d + f.deletions as u64))
 }
 
-/// "3 h ago" for a unix time, or its date ("2023-11-16") once it is a month old.
-pub fn when(unix: i64) -> String {
-    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(unix.max(0) as u64);
-    match t.elapsed() {
-        Ok(d) if d.as_secs() >= 30 * 86_400 => {
-            let (y, m, day) = civil(unix.div_euclid(86_400));
-            format!("{y}-{m:02}-{day:02}")
-        }
-        _ => crate::compare_bar::ago(t),
-    }
-}
-
-/// (year, month, day) of a day count since 1970-01-01 (UTC; H. Hinnant's algorithm).
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
+pub use dv_core::when::when;
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", dv_core::doc::fmt_thousands(n as u64), if n == 1 { one } else { many })
@@ -131,10 +109,11 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 impl Review {
     // ---- loading ---------------------------------------------------------------------
 
-    /// Lists the comparison's commits on a background thread.
-    pub fn load_commits(&mut self, spec: &DiffSpec, cx: &mut Context<Self>) {
-        self.commits = CommitsState::Loading;
-        let generation = self.generation;
+    /// Lists the comparison's commits on a background thread: between the commits `ends`, if
+    /// its refs were read already. The ones listed stay until then.
+    pub fn load_commits(&mut self, spec: &DiffSpec, ends: Option<(String, String)>, cx: &mut Context<Self>) {
+        self.commit_reads += 1;
+        let (generation, read) = (self.generation, self.commit_reads);
         let repo = self.repo.clone();
         let base = spec.base.clone();
         let (target, target_label) = match &spec.target {
@@ -153,18 +132,22 @@ impl Review {
                             Err(e) => Err(e.to_string()),
                         }
                     };
-                    let (b, t) = (resolve(&base)?, resolve(&target)?);
+                    let (b, t) = match ends {
+                        Some(ends) => ends,
+                        None => (resolve(&base)?, resolve(&target)?),
+                    };
                     let mut list = commits::list(&repo, &b, &t).map_err(|e| e.to_string())?;
                     list.reverse();
                     let unpushed = commits::unpushed(&repo, &b, &t).ok().flatten();
                     Ok::<_, String>((list, unpushed, b, t))
                 })
                 .await;
+            crate::pause("commits").await;
             this.update(cx, |this, cx| {
-                if this.generation != generation {
+                if this.generation != generation || this.commit_reads != read {
                     return;
                 }
-                this.commits = match loaded {
+                let commits = match loaded {
                     Ok((list, unpushed, base_sha, target_sha)) => CommitsState::Ready(Commits {
                         base_sha,
                         target_sha,
@@ -177,13 +160,67 @@ impl Review {
                     }),
                     Err(e) => CommitsState::Failed(e.into()),
                 };
-                this.commit_rows_changed();
-                this.rerun_commit_search(cx);
+                this.commits_read(commits, cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Takes the list as it is now. Commits are known by their place in it: what is shown and
+    /// on its way is found again in another list, and what was found in the old one goes.
+    fn commits_read(&mut self, new: CommitsState, cx: &mut Context<Self>) {
+        if let (CommitsState::Ready(a), CommitsState::Ready(b)) = (&self.commits, &new)
+            && (&a.list, &a.unpushed, &a.base_sha, &a.target_sha) == (&b.list, &b.unpushed, &b.base_sha, &b.target_sha)
+        {
+            if matches!(self.shown, Selection::Commit(_)) {
+                // Its branch can still be another one now.
+                self.branch_shown = self.branch_compared();
+            }
+            return self.commit_rows_changed();
+        }
+        let sha = |s: Selection| match (s, &self.commits) {
+            (Selection::Commit(i), CommitsState::Ready(c)) => c.list.get(i).map(|c| c.sha.clone()),
+            _ => None,
+        };
+        let (shown, picked) = (sha(self.shown), sha(self.selection));
+        let on_its_way = self.selection != self.shown;
+        self.commits = new;
+        self.all_hits = None;
+        let found = |sha: &Option<String>| match &self.commits {
+            CommitsState::Ready(c) => c.list.iter().position(|c| Some(&c.sha) == sha.as_ref()).map(Selection::Commit),
+            _ => None,
+        };
+        let (shown, picked) = (shown.map(|s| found(&Some(s))), picked.map(|s| found(&Some(s))));
+        match shown {
+            Some(Some(at)) => {
+                self.shown = at;
+                self.branch_shown = self.branch_compared();
+                if !on_its_way {
+                    self.selection = at;
+                }
+            }
+            // The commit shown isn't one of them any more.
+            Some(None) => {
+                let next = self.selection;
+                self.select(Selection::All, cx);
+                // Uncommitted changes picked meanwhile are still that.
+                if on_its_way && picked.is_none() {
+                    self.select(next, cx);
+                }
+            }
+            None => {}
+        }
+        if on_its_way && let Some(at) = picked {
+            // Read again under its new place, or given up.
+            self.select_generation += 1;
+            self.selection = self.shown;
+            self.select(at.unwrap_or(self.shown), cx);
+        }
+        self.commit_rows_changed();
+        self.comments.stale = true;
+        self.rerun_commit_search(cx);
     }
 
     /// Rebuilds the commits list rows: the shown entry expands into its files.
@@ -219,7 +256,7 @@ impl Review {
     /// Lines added and removed by the whole comparison: its diff's (a line one commit adds
     /// and the next removes is no change), once loaded.
     pub fn all_changes_counts(&self) -> Option<(u64, u64)> {
-        let doc = if self.shown == Selection::All { self.doc.as_ref() } else { self.stash.as_ref().map(|(d, _)| d) }?;
+        let doc = if self.shown == Selection::All { self.doc.as_ref() } else { self.stash.as_ref().map(|s| &s.doc) }?;
         Some(doc.diff.files.iter().fold((0, 0), |(a, d), f| (a + f.additions as u64, d + f.deletions as u64)))
     }
 
@@ -239,12 +276,19 @@ impl Review {
         self.select_generation += 1;
         let token = self.select_generation;
         let repo = self.repo.clone();
-        let load: Box<dyn FnOnce() -> Result<DiffDocument, String> + Send> = match sel {
+        // With it, the commit it is to.
+        type Loaded = Result<(DiffDocument, Option<String>), String>;
+        let load: Box<dyn FnOnce() -> Loaded + Send> = match sel {
             Selection::All => {
-                if let Some((doc, y)) = self.stash.take() {
+                if let Some(stash) = self.stash.take() {
                     self.shown = Selection::All;
-                    self.set_doc(doc);
-                    self.set_scroll_y(y);
+                    self.set_doc(stash.doc);
+                    if let Some(f) = stash.view_file.filter(|&f| self.doc.as_ref().is_some_and(|d| d.is_shown(f))) {
+                        self.view_file = f;
+                        self.rows_changed();
+                    }
+                    self.put_texts_back(stash.texts);
+                    self.set_scroll_y(stash.scroll);
                     self.commit_rows_changed();
                     if std::mem::take(&mut self.refresh_all) {
                         self.refresh_diff(cx);
@@ -255,11 +299,12 @@ impl Review {
             }
             Selection::Commit(i) => {
                 let CommitsState::Ready(c) = &self.commits else { return };
-                let sha = c.list[i].sha.clone();
-                Box::new(move || DiffDocument::load_commit(&repo, &sha, CONTEXT).map(|(d, _)| d).map_err(|e| e.to_string()))
+                let Some(sha) = c.list.get(i).map(|c| c.sha.clone()) else { return };
+                Box::new(move || DiffDocument::load_commit(&repo, &sha, CONTEXT).map(|(d, _)| (d, None)).map_err(|e| e.to_string()))
             }
             Selection::Wip => Box::new(move || {
-                DiffDocument::load(&repo, &DiffSpec::working_tree("HEAD", false)).map(|(d, _)| d).map_err(|e| e.to_string())
+                let read = crate::review::read_diff(&repo, &DiffSpec::working_tree("HEAD", false)).map_err(|e| e.to_string())?;
+                Ok((read.doc, Some(read.old_side)))
             }),
         };
         cx.notify();
@@ -267,31 +312,34 @@ impl Review {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
-                    load().map(|mut doc| {
+                    load().map(|(mut doc, side)| {
                         doc.highlight_head(crate::review::FIRST_SCREEN_LINES);
-                        doc
+                        (doc, side)
                     })
                 })
                 .await;
+            crate::pause("select").await;
             this.update(cx, |this, cx| {
                 if this.select_generation != token {
                     return;
                 }
                 match loaded {
-                    Ok(doc) => {
+                    Ok((doc, side)) => {
                         if this.shown == Selection::All {
-                            let y = this.nav_y();
-                            this.stash = this.doc.take().map(|d| (d, y));
+                            let (scroll, view_file) = (this.nav_y(), Some(this.view_file));
+                            let texts = std::mem::take(&mut this.file_texts);
+                            this.stash = this.doc.take().map(|doc| Stash { doc, scroll, view_file, texts });
                         }
                         this.shown = sel;
+                        if side.is_some() {
+                            this.wip_side = side;
+                        }
                         this.set_doc(doc);
                         this.commit_rows_changed();
                         // The previous commit's files folded away: rows above may have moved.
                         this.reveal_commit_row(sel);
-                        if let Some(m) = this.pending_match.take()
-                            && let Some(ix) = this.search.matches.iter().position(|x| *x == m)
-                        {
-                            this.select_match(ix, cx);
+                        if let Some(m) = this.pending_match.take() {
+                            this.go_to_match(m, cx);
                         }
                     }
                     Err(e) => {
@@ -349,27 +397,43 @@ impl Review {
 
     // ---- rendering -------------------------------------------------------------------
 
-    /// Files | Commits tabs at the top of the side panel.
+    /// Files | Commits | Comments tabs at the top of the side panel.
     pub fn render_panel_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = match &self.commits {
             CommitsState::Ready(c) => dv_core::doc::fmt_thousands(c.list.len() as u64),
             _ => String::new(),
         };
-        let tab = |id: &'static str, label: &'static str, count: String, on: bool| {
+        let open = match self.comments.open_count() {
+            0 => String::new(),
+            n => dv_core::doc::fmt_thousands(n as u64),
+        };
+        // As wide as their words need, whatever the counts are; a narrow panel has room for the
+        // words only.
+        let narrow = crate::ui::panels(cx).side_w < ux(270.);
+        let tab = |id: &'static str, label: &'static str, share: f32, count: String, on: bool| {
             div()
                 .id(id)
-                .flex_1()
+                .debug_selector(move || id.to_owned())
+                .map(|mut d| {
+                    d.style().flex_grow = Some(share);
+                    d
+                })
+                .flex_shrink(1.)
+                .flex_basis(px(0.))
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
                 .h(px(26.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .gap(px(6.))
                 .glass_segment(on)
-                .text_size(tx(12.5))
+                .text_size(tx(if narrow { 11. } else { 12.5 }))
                 .text_color(c(if on { FG_ON } else { FG_MUTED }))
                 .cursor_pointer()
                 .child(label)
-                .when(!count.is_empty(), |d| d.child(div().text_size(tx(11.)).text_color(c(FG_FAINT)).child(count)))
+                .when(!count.is_empty() && !narrow, |d| d.child(div().text_size(tx(11.)).text_color(c(FG_FAINT)).child(count)))
         };
         div().px(px(10.)).pt(px(10.)).pb(px(2.)).child(
             div()
@@ -378,12 +442,16 @@ impl Review {
                 .p(px(2.))
                 .glass_track()
                 .child(
-                    tab("panel-files", "Files", String::new(), self.panel == Panel::Files)
+                    tab("panel-files", "Files", 0.8, String::new(), self.panel == Panel::Files)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Files, cx))),
                 )
                 .child(
-                    tab("panel-commits", "Commits", count, self.panel == Panel::Commits)
+                    tab("panel-commits", "Commits", 1.1, count, self.panel == Panel::Commits)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Commits, cx))),
+                )
+                .child(
+                    tab("panel-comments", "Comments", 1.2, open, self.panel == Panel::Comments)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Comments, cx))),
                 ),
         )
     }
@@ -671,7 +739,7 @@ impl Review {
         let (subject, hash, meta, pos) = match self.selection {
             Selection::All => return None,
             Selection::Commit(i) => {
-                let cm = &cs.list[i];
+                let cm = cs.list.get(i)?;
                 let (a, d) = stats(cm);
                 let mut meta = format!(
                     "{} · {} · {} · +{} −{}",
@@ -753,18 +821,5 @@ impl Review {
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select(Selection::All, cx))),
                 )).into_any_element(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::civil;
-
-    #[test]
-    fn dates_from_day_counts() {
-        assert_eq!(civil(0), (1970, 1, 1));
-        assert_eq!(civil(19_677), (2023, 11, 16));
-        assert_eq!(civil(11_016), (2000, 2, 29));
-        assert_eq!(civil(-1), (1969, 12, 31));
     }
 }

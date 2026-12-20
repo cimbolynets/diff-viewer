@@ -1,13 +1,13 @@
 //! Read-only access to a repository through the `git` CLI.
 
 use rayon::prelude::*;
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{Arc, OnceLock};
 
 /// Why a git operation failed.
 #[derive(Debug, thiserror::Error)]
@@ -21,12 +21,44 @@ pub enum GitError {
     /// A working-tree file could not be read.
     #[error("failed to read {}: {source}", path.display())]
     Read { path: PathBuf, source: std::io::Error },
+    /// Fetching from this remote would only write local branches and tags.
+    #[error("{0} is set up to fetch into local branches, not refs/remotes")]
+    NoTracking(String),
 }
 
 /// Flags of every command that produces patches for `parse::parse` (`git diff`, `git log -p`):
-/// one format and the same rename detection regardless of the user's config.
-pub(crate) const PATCH_ARGS: [&str; 6] =
-    ["--no-color", "--no-ext-diff", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short"];
+/// one format, the same rename detection, hunks and file order regardless of the user's config.
+pub(crate) const PATCH_ARGS: [&str; 8] = [
+    "--no-color",
+    "--no-ext-diff",
+    "--find-renames",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--submodule=short",
+    "--inter-hunk-context=0",
+    "-O/dev/null",
+];
+
+/// Variables that point git at a repository (a hook has them), or change what paths mean:
+/// git is told the repository with `-C` alone.
+const REPO_ENV: [&str; 16] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_GRAFT_FILE",
+    "GIT_SHALLOW_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_NAMESPACE",
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+];
 
 /// The new side of a diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,14 +112,21 @@ impl DiffSpec {
 #[derive(Clone, Debug)]
 pub struct Repo {
     path: PathBuf,
-    /// `diff.<driver>.cachetextconv=false` for each driver set to cache (read once).
-    no_textconv_cache: Arc<OnceLock<Vec<String>>>,
+    /// Git downloads nothing.
+    offline: bool,
 }
 
 impl Repo {
     /// The repository containing `path`.
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Repo { path: path.into(), no_textconv_cache: Arc::default() }
+        Repo { path: path.into(), offline: false }
+    }
+
+    /// The same one, without git downloading what a partial clone left out: for what isn't
+    /// worth it. Commands that need that fail.
+    pub fn offline(mut self) -> Self {
+        self.offline = true;
+        self
     }
 
     /// The path git runs in.
@@ -117,15 +156,10 @@ impl Repo {
     }
 
     /// `name = value` of the config entries whose names match `pattern` (as `git config
-    /// --get-regexp` reads it); `bool` gives the values as `true` or `false`.
-    fn config_matching(&self, pattern: &str, bool: bool) -> Result<Vec<(String, String)>, GitError> {
-        let mut args = vec!["config", "-z"];
-        if bool {
-            args.push("--type=bool");
-        }
-        args.extend(["--get-regexp", pattern]);
+    /// --get-regexp` reads it).
+    fn config_matching(&self, pattern: &str) -> Result<Vec<(String, String)>, GitError> {
         // Exit 1: nothing matches.
-        let out = self.run_allowing(&args, 1)?.unwrap_or_default();
+        let out = self.run_allowing(&["config", "-z", "--get-regexp", pattern], 1)?.unwrap_or_default();
         Ok(out
             .split(|&b| b == 0)
             .filter(|e| !e.is_empty())
@@ -138,16 +172,15 @@ impl Repo {
     }
 
     /// Overrides for drivers set to cache their text conversion: showing a diff would
-    /// otherwise write the cache (`refs/notes/textconv/*`) into the repository.
-    fn textconv_cache_off(&self) -> &[String] {
-        self.no_textconv_cache.get_or_init(|| {
-            let found = self.config_matching(r"^diff\..*\.cachetextconv$", false).unwrap_or_default();
-            found.into_iter().map(|(k, _)| format!("{k}=false")).collect()
-        })
+    /// otherwise write the cache (`refs/notes/textconv/*`) into the repository. Read each
+    /// time: one may be set up while the app runs.
+    fn textconv_cache_off(&self) -> Result<Vec<String>, GitError> {
+        let found = self.config_matching(r"^diff\..*\.cachetextconv$")?;
+        Ok(found.into_iter().map(|(k, _)| format!("{k}=false")).collect())
     }
 
     fn exec(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output, GitError> {
-        let patches = matches!(args.first(), Some(&("diff" | "log" | "show")));
+        let converts = matches!(args.first(), Some(&("diff" | "log" | "show"))) || args.contains(&"--textconv");
         let mut cmd = Command::new("git");
         cmd.arg("-C")
             .arg(&self.path)
@@ -162,10 +195,16 @@ impl Repo {
                 // still produce no patch output.
                 "-c", "diff.autoRefreshIndex=false",
             ]);
-        if patches {
-            for c in self.textconv_cache_off() {
+        if converts {
+            for c in self.textconv_cache_off()? {
                 cmd.arg("-c").arg(c);
             }
+        }
+        for name in REPO_ENV {
+            cmd.env_remove(name);
+        }
+        if self.offline {
+            cmd.env("GIT_NO_LAZY_FETCH", "1");
         }
         cmd.args(args)
             .env("GIT_OPTIONAL_LOCKS", "0")
@@ -232,32 +271,68 @@ impl Repo {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        let attrs = top.diff_attributes(&paths)?;
+        let (attrs, big) = top.attributes(&paths)?;
         let patches: Vec<Vec<u8>> = paths
             .par_iter()
             .zip(attrs.par_iter())
-            .map(|(p, attr)| untracked_patch(top.path(), p, *attr).unwrap_or_default())
+            .map(|(p, attr)| {
+                let own = || untracked_patch(top.path(), p, attr.diff, big).unwrap_or_default();
+                // A filter of binary files (Git LFS) takes a while, and says nothing here.
+                let converted = attr.converted || (attr.filtered && !starts_binary(&top.path().join(OsStr::from_bytes(p))));
+                if converted { top.converted_patch(p).unwrap_or_else(|_| own()) } else { own() }
+            })
             .collect();
         Ok(patches.concat())
     }
 
+    /// The patch that adds the file at `path` (relative to `self.path()`, the top level), as git
+    /// itself makes it: with the conversions its attributes ask for.
+    fn converted_patch(&self, path: &[u8]) -> Result<Vec<u8>, GitError> {
+        let path = std::str::from_utf8(path).unwrap_or_default();
+        let args = [&["diff"], &PATCH_ARGS[..], &["--no-index", "--", "/dev/null", path]].concat();
+        let out = self.exec(&args, None)?;
+        // Exit 1: they differ, as they should.
+        if matches!(out.status.code(), Some(0 | 1)) { Ok(out.stdout) } else { Err(failed(&args, &out)) }
+    }
+
     /// Top level of the worktree containing `self.path()`.
-    fn toplevel(&self) -> Result<PathBuf, GitError> {
-        let top = self.run(&["rev-parse", "--show-toplevel"])?;
-        Ok(PathBuf::from(OsStr::from_bytes(top.strip_suffix(b"\n").unwrap_or(&top))))
+    pub fn toplevel(&self) -> Result<PathBuf, GitError> {
+        self.git_path(&["--show-toplevel"])
+    }
+
+    /// The one path `git rev-parse` prints for `what`, absolute.
+    pub(crate) fn git_path(&self, what: &[&str]) -> Result<PathBuf, GitError> {
+        let out = self.run(&[&["rev-parse", "--path-format=absolute"], what].concat())?;
+        // One line break ends it; any other is the path's own.
+        Ok(PathBuf::from(OsStr::from_bytes(out.strip_suffix(b"\n").unwrap_or(&out))))
     }
 
     /// Bytes of `path` (relative to the repository top level) at revision `rev`, or in the
     /// working tree when `rev` is None. `Ok(None)` when it doesn't exist there (or is a
-    /// directory or submodule). A symlink reads as its target path, as diffs show it. No
-    /// filters run: a revision gives the blob as stored, the working tree the file as on disk.
+    /// directory or submodule, or is reached through a symlink). A symlink reads as its target
+    /// path; a file a sparse checkout leaves out as it is in the index. A file that git converts
+    /// for its diffs (a text conversion, another encoding, a filter) reads as they show it.
     pub fn read_file(&self, rev: Option<&str>, path: &str) -> Result<Option<Vec<u8>>, GitError> {
         // Only plain relative paths: nothing outside the worktree, no `.`/`..` tricks.
         if path.is_empty() || !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) {
             return Ok(None);
         }
         let Some(rev) = rev else {
-            return read_worktree_file(&self.toplevel()?.join(path));
+            let top = self.toplevel()?;
+            if through_symlink(&top, path) {
+                return Ok(None);
+            }
+            let full = top.join(path);
+            let Some(content) = read_worktree_file(&full)? else { return self.read_left_out(path) };
+            if full.is_symlink() {
+                return Ok(Some(content));
+            }
+            let top = Repo { path: top, ..self.clone() };
+            let (attrs, _) = top.attributes(&[path.as_bytes()])?;
+            if !attrs.first().is_some_and(|a| a.converted || a.filtered) {
+                return Ok(Some(content));
+            }
+            return Ok(Some(added_text(&top.converted_patch(path.as_bytes())?).unwrap_or(content)));
         };
         // ls-tree tells "missing" (no output) from a bad revision (an error) without parsing
         // messages; literal pathspecs from the top level match exactly this path.
@@ -268,12 +343,32 @@ impl Repo {
             let tab = rec.iter().position(|&b| b == b'\t')?;
             let mut meta = rec[..tab].split(|&b| b == b' ');
             let (_, kind, object) = (meta.next()?, meta.next()?, meta.next()?);
-            (&rec[tab + 1..] == path.as_bytes() && kind == b"blob").then_some(object)
+            (&rec[tab + 1..] == path.as_bytes() && kind == b"blob").then_some((object, rec.starts_with(b"120000")))
         });
-        let Some(blob) = blob else {
-            return Ok(None);
-        };
-        self.run(&["cat-file", "blob", &String::from_utf8_lossy(blob)]).map(Some)
+        blob.map(|(object, link)| self.read_blob(&String::from_utf8_lossy(object), if link { None } else { Some(path) })).transpose()
+    }
+
+    /// The content of `blob`, as diffs show a file of it at `path`.
+    fn read_blob(&self, blob: &str, path: Option<&str>) -> Result<Vec<u8>, GitError> {
+        match path {
+            Some(path) => self.run(&["cat-file", "--textconv", &format!("--path={path}"), blob]),
+            None => self.run(&["cat-file", "blob", blob]),
+        }
+    }
+
+    /// Bytes of a file that a sparse checkout leaves out of the working tree; `None` for one
+    /// that is simply gone.
+    fn read_left_out(&self, path: &str) -> Result<Option<Vec<u8>>, GitError> {
+        let top = Repo::new(self.toplevel()?);
+        let out = top.run(&["--literal-pathspecs", "ls-files", "-z", "-t", "-s", "--", path])?;
+        // `<tag> SP <mode> SP <object> SP <stage> TAB <path>` NUL-terminated; S: skip-worktree.
+        let blob = out.split(|&b| b == 0).find_map(|rec| {
+            let tab = rec.iter().position(|&b| b == b'\t')?;
+            let mut meta = rec[..tab].split(|&b| b == b' ');
+            let (tag, mode, object) = (meta.next()?, meta.next()?, meta.next()?);
+            (tag == b"S" && mode.starts_with(b"1") && mode != b"160000" && &rec[tab + 1..] == path.as_bytes()).then_some((object, mode == b"120000"))
+        });
+        blob.map(|(b, link)| self.read_blob(&String::from_utf8_lossy(b), if link { None } else { Some(path) })).transpose()
     }
 
     /// Paths of every file of revision `rev`, or of the working tree when `rev` is None (tracked
@@ -284,8 +379,16 @@ impl Repo {
             let top = Repo::new(self.toplevel()?);
             let out = top.run(&["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"])?;
             // The index also has files deleted since, and submodules (directories here).
-            let is_file = |p: &String| top.path().join(p).symlink_metadata().is_ok_and(|m| !m.is_dir());
-            let mut files: Vec<String> = out.split(|&b| b == 0).filter(|p| !p.is_empty()).filter_map(text).filter(is_file).collect();
+            let mut linked: HashMap<String, bool> = HashMap::new();
+            let mut is_file = |p: &String| {
+                let dir = p.rsplit_once('/').map_or("", |(dir, _)| dir);
+                let linked = match linked.get(dir) {
+                    Some(&l) => l,
+                    None => *linked.entry(dir.to_owned()).or_insert_with(|| through_symlink(top.path(), p)),
+                };
+                !linked && top.path().join(p).symlink_metadata().is_ok_and(|m| !m.is_dir())
+            };
+            let mut files: Vec<String> = out.split(|&b| b == 0).filter(|p| !p.is_empty()).filter_map(text).filter(|p| is_file(p)).collect();
             files.sort();
             return Ok(files);
         };
@@ -300,42 +403,43 @@ impl Repo {
             .collect())
     }
 
-    /// The `diff` attribute of each path (relative to `self.path()`), which decides
-    /// whether git treats a file as binary.
-    fn diff_attributes(&self, paths: &[&[u8]]) -> Result<Vec<DiffAttr>, GitError> {
+    /// What the attributes of each path (relative to `self.path()`) say about its diffs, and the
+    /// size from which files are compared as binary without a look.
+    fn attributes(&self, paths: &[&[u8]]) -> Result<(Vec<Attributes>, u64), GitError> {
         let mut input = Vec::with_capacity(paths.iter().map(|p| p.len() + 1).sum());
         for p in paths {
             input.extend_from_slice(p);
             input.push(0);
         }
-        // Named diff drivers that declare their files binary.
-        let binary_drivers: Vec<String> = self
-            .config_matching(r"^diff\..*\.binary$", true)?
-            .into_iter()
-            .filter(|(_, v)| v == "true")
-            .filter_map(|(k, _)| Some(k.strip_prefix("diff.")?.strip_suffix(".binary")?.to_owned()))
-            .collect();
-        let args = ["check-attr", "-z", "--stdin", "diff"];
+        let set = self.config_matching(r"^(diff\..*\.(textconv|binary)|filter\..*\.(clean|process)|core\.bigfilethreshold)$")?;
+        // `diff.<driver>.binary` → `diff.<driver>`: the ones that do something.
+        let configured: std::collections::HashSet<&str> = set.iter().filter_map(|(k, _)| Some(k.rsplit_once('.')?.0)).collect();
+        let does = |section: &str, value: &[u8]| configured.contains(&*format!("{section}.{}", String::from_utf8_lossy(value)));
+        let big = set.iter().rev().find(|(k, _)| k == "core.bigfilethreshold").and_then(|(_, v)| size(v)).unwrap_or(BIG_FILE_THRESHOLD);
+        let args = ["check-attr", "-z", "--stdin", "diff", "filter", "working-tree-encoding", "ident"];
         let out = self.exec(&args, Some(&input))?;
         if !out.status.success() {
             return Err(failed(&args, &out));
         }
-        // Records of `<path> NUL diff NUL <value> NUL`, one per input path, in order.
+        // Records of `<path> NUL <attribute> NUL <value> NUL`, four per input path, in order.
         let fields: Vec<&[u8]> = out.stdout.split(|&b| b == 0).collect();
-        Ok(paths
+        let attrs = paths
             .iter()
             .enumerate()
-            .map(|(i, p)| match fields.get(i * 3..i * 3 + 3) {
-                Some([path, _, value]) if path == p => match *value {
-                    b"set" => DiffAttr::Text,
-                    b"unset" => DiffAttr::Binary,
-                    b"unspecified" => DiffAttr::Auto,
-                    driver if binary_drivers.iter().any(|d| d.as_bytes() == driver) => DiffAttr::Binary,
-                    _ => DiffAttr::Auto,
+            .map(|(i, p)| match fields.get(i * 12..i * 12 + 12) {
+                Some([path, _, diff, _, _, filter, _, _, encoding, _, _, ident]) if path == p => Attributes {
+                    diff: match *diff {
+                        b"set" => DiffAttr::Text,
+                        b"unset" => DiffAttr::Binary,
+                        _ => DiffAttr::Auto,
+                    },
+                    converted: does("diff", diff) || !matches!(*encoding, b"unspecified" | b"unset" | b"set") || *ident == b"set",
+                    filtered: does("filter", filter),
                 },
-                _ => DiffAttr::Auto,
+                _ => Attributes { diff: DiffAttr::Auto, converted: false, filtered: false },
             })
-            .collect())
+            .collect();
+        Ok((attrs, big))
     }
 }
 
@@ -345,6 +449,13 @@ fn failed(args: &[&str], out: &Output) -> GitError {
         status: out.status.to_string(),
         stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
     }
+}
+
+/// Whether one of the folders of `path` (relative to `top`) is a symlink: what is there isn't
+/// in the repository, and may be outside of it.
+fn through_symlink(top: &Path, path: &str) -> bool {
+    let folders = Path::new(path).ancestors().skip(1).filter(|p| !p.as_os_str().is_empty());
+    folders.into_iter().any(|p| top.join(p).symlink_metadata().is_ok_and(|m| m.is_symlink()))
 }
 
 /// A working-tree file's bytes (a symlink's target path); `None` if it is missing or not a file.
@@ -366,6 +477,52 @@ fn read_worktree_file(full: &Path) -> Result<Option<Vec<u8>>, GitError> {
     }
 }
 
+/// What a file's attributes say about its diffs.
+#[derive(Clone, Copy, Debug)]
+struct Attributes {
+    diff: DiffAttr,
+    /// Its diffs show something else than the file has: a driver's text conversion (or its word
+    /// on what is binary), another encoding, `$Id$`.
+    converted: bool,
+    /// A filter changes it on its way into git.
+    filtered: bool,
+}
+
+/// A size in git's settings: a number, or one with `k`, `m` or `g`.
+fn size(value: &str) -> Option<u64> {
+    let digits = value.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = match value[digits.len()..].to_ascii_lowercase().as_str() {
+        "" => 0,
+        "k" => 10,
+        "m" => 20,
+        "g" => 30,
+        _ => return None,
+    };
+    digits.parse::<u64>().ok()?.checked_shl(unit)
+}
+
+/// Whether the file looks binary by its start, as git tells.
+fn starts_binary(path: &Path) -> bool {
+    let mut start = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, BINARY_PROBE as u64), &mut start));
+    read.is_ok() && start.contains(&0)
+}
+
+/// The content that `patch`, one new file's, adds; `None` for one that is binary.
+fn added_text(patch: &[u8]) -> Option<Vec<u8>> {
+    let diff = crate::parse::parse(patch).ok()?;
+    let mut out = Vec::new();
+    for l in &diff.lines {
+        if l.kind == crate::model::LineKind::NoNewline {
+            out.pop();
+            continue;
+        }
+        out.extend_from_slice(diff.line_text(l).as_bytes());
+        out.extend_from_slice(if l.cr { b"\r\n" } else { b"\n" });
+    }
+    (!diff.files.iter().any(|f| f.binary)).then_some(out)
+}
+
 /// How the `diff` gitattribute classifies a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DiffAttr {
@@ -373,7 +530,7 @@ enum DiffAttr {
     Text,
     /// `-diff` (or `binary`): always binary.
     Binary,
-    /// Unspecified or a diff driver (not declared binary): decided by content.
+    /// Unspecified or a diff driver: decided by content.
     Auto,
 }
 
@@ -383,9 +540,24 @@ const BIG_FILE_THRESHOLD: u64 = 512 << 20;
 /// git looks for a NUL byte in this many leading bytes to detect binary content.
 const BINARY_PROBE: usize = 8000;
 
+/// Reads `path`; with `probe`, only the start of a file that is binary by that.
+fn read_probing(path: &Path, probe: bool) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut content = Vec::new();
+    if probe {
+        Read::take(&mut file, BINARY_PROBE as u64).read_to_end(&mut content)?;
+        if content.contains(&0) {
+            return Ok(content);
+        }
+    }
+    file.read_to_end(&mut content)?;
+    Ok(content)
+}
+
 /// The patch adding untracked file `path` (relative to `top`); `None` if it is gone or
 /// isn't a regular file or symlink. A file that can't be read shows as binary.
-fn untracked_patch(top: &Path, path: &[u8], attr: DiffAttr) -> Option<Vec<u8>> {
+fn untracked_patch(top: &Path, path: &[u8], attr: DiffAttr, big: u64) -> Option<Vec<u8>> {
     let full = top.join(OsStr::from_bytes(path));
     let meta = std::fs::symlink_metadata(&full).ok()?;
     let (mode, content): (&str, Option<Vec<u8>>) = if meta.file_type().is_symlink() {
@@ -393,11 +565,11 @@ fn untracked_patch(top: &Path, path: &[u8], attr: DiffAttr) -> Option<Vec<u8>> {
     } else if meta.is_file() {
         let mode = if meta.permissions().mode() & 0o100 != 0 { "100755" } else { "100644" };
         // Content that would only be reported as binary isn't read.
-        let binary = attr == DiffAttr::Binary || (attr == DiffAttr::Auto && meta.len() > BIG_FILE_THRESHOLD);
+        let binary = attr == DiffAttr::Binary || (attr == DiffAttr::Auto && meta.len() > big);
         if binary && meta.len() > 0 {
             (mode, None)
         } else {
-            (mode, std::fs::read(&full).ok())
+            (mode, read_probing(&full, attr == DiffAttr::Auto).ok())
         }
     } else {
         return None;
@@ -515,7 +687,7 @@ mod tests {
         std::fs::write(dir.join("two"), "a\nb\n").unwrap();
         std::fs::write(dir.join("nonl"), "a").unwrap();
         std::fs::write(dir.join("bin"), b"\0").unwrap();
-        let patch = |p: &str, attr| String::from_utf8(untracked_patch(&dir, p.as_bytes(), attr).unwrap()).unwrap();
+        let patch = |p: &str, attr| String::from_utf8(untracked_patch(&dir, p.as_bytes(), attr, BIG_FILE_THRESHOLD).unwrap()).unwrap();
         assert_eq!(
             patch("two", DiffAttr::Auto),
             "diff --git a/two b/two\nnew file mode 100644\n--- /dev/null\n+++ b/two\n@@ -0,0 +1,2 @@\n+a\n+b\n"
@@ -532,7 +704,7 @@ mod tests {
             patch("two", DiffAttr::Binary),
             "diff --git a/two b/two\nnew file mode 100644\nBinary files /dev/null and b/two differ\n"
         );
-        assert!(untracked_patch(&dir, b"missing", DiffAttr::Auto).is_none());
+        assert!(untracked_patch(&dir, b"missing", DiffAttr::Auto, BIG_FILE_THRESHOLD).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

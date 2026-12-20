@@ -1,22 +1,46 @@
 //! Soft wrapping of diff lines at a column. Layout (how many rows a line takes) and
 //! rendering (where each of its rows starts) use the same breaks, so they always agree.
 
+use unicode_width::UnicodeWidthChar;
+
 /// Byte offsets in `text` (tabs already expanded) where each row after the first starts,
-/// wrapping at `cols` characters: after a space or punctuation when there is one in the
+/// wrapping at `cols` columns: after a space or punctuation when there is one in the
 /// row's second half, else exactly at `cols`.
 pub fn breaks(text: &str, cols: usize) -> Vec<usize> {
-    let cols = cols.max(1);
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut out = Vec::new();
-    let mut start = 0;
-    while chars.len() - start > cols {
-        let limit = start + cols;
-        let earliest = start + cols / 2 + 1;
-        let cut = (earliest..=limit).rev().find(|&i| breaks_after(chars[i - 1].1)).unwrap_or(limit);
-        out.push(chars[cut].0);
-        start = cut;
-    }
+    cut(text.char_indices().map(|(i, c)| (i, char_cols(c), breaks_after(c))), cols.max(1), |at| out.push(at));
     out
+}
+
+/// Columns `c` is drawn in: none for an accent on its own, two for wide ones (Chinese, emoji).
+pub fn char_cols(c: char) -> usize {
+    match c {
+        '\t' => crate::diff_pane::TAB_WIDTH,
+        c if c.is_ascii() || crate::diff_pane::shown_as(c).is_some() => 1,
+        c => c.width().unwrap_or(1),
+    }
+}
+
+/// Wraps a text given, per character, as its offset, the columns it takes and whether a row may
+/// end after it: calls `row` with where each row after the first starts.
+fn cut(chars: impl Iterator<Item = (usize, usize, bool)>, cols: usize, mut row: impl FnMut(usize)) {
+    // In columns: where the row starts, and where it may end (and the offset of that).
+    let (mut start, mut at) = (0, 0);
+    let mut end = (0, 0);
+    let mut after_end = false;
+    for (offset, w, can_break) in chars {
+        if std::mem::take(&mut after_end) {
+            end = (at, offset);
+        }
+        if at + w > start + cols && at > start {
+            // It doesn't fit: cut at the last opportunity in the row's second half.
+            let (next, from) = if end.0 > start + cols / 2 { end } else { (at, offset) };
+            start = next;
+            row(from);
+        }
+        at += w;
+        after_end = can_break;
+    }
 }
 
 const fn breaks_after(c: char) -> bool {
@@ -46,29 +70,24 @@ pub fn long_rows(text: &str, cols: usize) -> usize {
     }
 }
 
-/// `breaks(text, cols).len() + 1` in one pass without allocating (layout runs it on every
-/// long line whenever the width changes).
+/// `breaks(text, cols).len() + 1` without allocating (layout runs it on every long line
+/// whenever the width changes).
 fn count_rows(text: &str, cols: usize) -> usize {
+    let mut rows = 1;
     // Most code is ASCII: classify bytes by table instead of decoding characters.
     if text.is_ascii() {
-        count_rows_by(text.bytes().map(|b| ASCII_BREAKS[b as usize]), cols)
+        let (mut start, mut end) = (0, 0);
+        for (k, b) in text.bytes().enumerate() {
+            if k == start + cols {
+                start = if end > start + cols / 2 { end } else { k };
+                rows += 1;
+            }
+            if ASCII_BREAKS[b as usize] {
+                end = k + 1;
+            }
+        }
     } else {
-        count_rows_by(text.chars().map(breaks_after), cols)
-    }
-}
-
-/// The row count for a text given, per character, whether a row may end after it.
-fn count_rows_by(after: impl Iterator<Item = bool>, cols: usize) -> usize {
-    let (mut rows, mut start, mut opp) = (1, 0, 0);
-    for (k, can_break) in after.enumerate() {
-        if k == start + cols {
-            // Character `k` doesn't fit: cut at the last opportunity in the row's second half.
-            start = if opp > start + cols / 2 { opp } else { k };
-            rows += 1;
-        }
-        if can_break {
-            opp = k + 1;
-        }
+        cut(text.char_indices().map(|(i, c)| (i, char_cols(c), breaks_after(c))), cols, |_| rows += 1);
     }
     rows
 }
@@ -86,7 +105,7 @@ const ASCII_BREAKS: [bool; 256] = {
 
 /// Columns `text` takes with tabs expanded (the width a line needs unwrapped).
 pub fn columns(text: &str) -> usize {
-    text.chars().map(|c| if c == '\t' { crate::diff_pane::TAB_WIDTH } else { 1 }).sum()
+    text.chars().map(char_cols).sum()
 }
 
 /// Splits runs covering a whole text into the runs of each row starting at `cuts`.
@@ -164,6 +183,22 @@ mod tests {
             assert_eq!(rows(text, cols), breaks(text, cols).len() + 1, "cols {cols}");
         }
         assert_eq!(rows("abc", 0), 3, "zero columns acts as one");
+    }
+
+    #[test]
+    fn characters_take_the_room_they_are_drawn_in() {
+        // Accents on their own add nothing; wide ones take two columns.
+        assert_eq!(columns("e\u{301}e\u{301} ABC"), 6);
+        assert_eq!(columns("漢字 ab"), 7);
+        assert_eq!(columns("🙂!"), 3);
+        assert_eq!(columns("a\u{200b}b"), 3, "drawn as a mark");
+        assert_eq!(wrapped("漢字漢字漢", 4), ["漢字", "漢字", "漢"]);
+        assert_eq!(wrapped("e\u{301}e\u{301}e\u{301}", 2), ["e\u{301}e\u{301}", "e\u{301}"]);
+        for t in ["漢字漢字, 漢字 漢字漢字漢字", "e\u{301}e\u{301} x 🙂🙂🙂 abc(🙂)", "a漢b字c漢d字"] {
+            for cols in 2..40 {
+                assert_eq!(rows(t, cols), breaks(t, cols).len() + 1, "{t:?} at {cols}");
+            }
+        }
     }
 
     #[test]

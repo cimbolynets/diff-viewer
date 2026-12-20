@@ -1,0 +1,653 @@
+//! Reading again what changed in the repository: commits, uncommitted work, failures, and the
+//! reader's place.
+
+use super::*;
+use crate::commits_view::Selection;
+use crate::review::LoadState;
+use dv_core::compare::{Comparison, Preset};
+
+fn write(repo: &Fixture, name: &str, text: &str) {
+    std::fs::write(repo.path.join(name), text).unwrap();
+}
+
+fn subjects(r: &Review) -> Vec<String> {
+    commit_list(r).list.iter().map(|c| c.subject.clone()).collect()
+}
+
+/// Text of the first line at the top of the view, and how far down it starts.
+fn reading(r: &Review) -> (String, f32) {
+    let doc = r.doc.as_ref().unwrap();
+    let row = r.top_row();
+    (doc.row_text(&doc.rows[row]).to_owned(), r.layout.top(row) - r.scroll_y() - r.head_h())
+}
+
+#[gpui::test]
+fn an_amended_message_is_the_one_listed(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    git(&repo.path, &["commit", "-q", "--amend", "-m", "three, better"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(subjects(r), ["change", "two", "three, better"]));
+}
+
+#[gpui::test]
+fn a_search_of_all_commits_follows_the_history(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    search_commits(&review, cx, "needle");
+    cx.run_until_parked();
+    let hits = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.all_hits.as_ref().map(|h| h.total));
+    assert_eq!(hits(cx), Some(1));
+    // Other content under the same number of commits.
+    write(&repo, "a.ts", "base\nfirst\nsecond\nneedle needle\n");
+    git(&repo.path, &["commit", "-q", "--amend", "-am", "three"]);
+    refresh(&review, cx);
+    assert_eq!(hits(cx), Some(2));
+    // Fewer of them.
+    git(&repo.path, &["reset", "-q", "--hard", "HEAD~2"]);
+    refresh(&review, cx);
+    assert_eq!(hits(cx), Some(0));
+    review.read_with(cx, |r, _| assert_eq!(subjects(r), ["change"]));
+}
+
+#[gpui::test]
+fn committing_the_changes_shown_lists_the_commit(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    write(&repo, "a.ts", "base\nuncommitted\n");
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| assert!(commit_list(r).wip));
+    git(&repo.path, &["commit", "-q", "-am", "four"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!(subjects(r), ["change", "two", "three", "four"]);
+        assert!(!commit_list(r).wip, "nothing is uncommitted any more");
+    });
+}
+
+#[gpui::test]
+fn uncommitted_changes_once_committed_give_way_to_the_whole(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    write(&repo, "a.ts", "base\nuncommitted\n");
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(Selection::Wip, cx));
+    cx.run_until_parked();
+    // Edited while its own changes are shown: the whole comparison has it too.
+    write(&repo, "a.ts", "base\nedited since\n");
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert!(r.shown == Selection::Wip && contents(r).contains("edited since")));
+    review.update(cx, |r, cx| r.select(Selection::All, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(contents(r).contains("edited since") && !contents(r).contains("uncommitted")));
+
+    review.update(cx, |r, cx| r.select(Selection::Wip, cx));
+    cx.run_until_parked();
+    git(&repo.path, &["commit", "-q", "-am", "four"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!((r.shown, r.selection), (Selection::All, Selection::All));
+        assert_eq!(subjects(r).last().map(String::as_str), Some("four"));
+    });
+}
+
+#[gpui::test]
+fn a_commit_on_its_way_is_still_that_commit_in_a_new_list(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    // A commit before the others, so each moves down by one; then one picked while it is read.
+    git(&repo.path, &["checkout", "-q", "-b", "longer", "main"]);
+    std::fs::write(repo.path.join("z.ts"), "z\n").unwrap();
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "zero"]);
+    git(&repo.path, &["cherry-pick", "main..feature"]);
+    git(&repo.path, &["branch", "-f", "feature", "longer"]);
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    review.update(cx, |r, cx| {
+        r.refresh(cx);
+        r.select(Selection::Commit(2), cx);
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        // Whichever came first, the commit marked is the one shown.
+        if let Selection::Commit(i) = r.shown {
+            assert!(commit_list(r).list[i].subject == "three" && contents(r).contains("needle"));
+        }
+        assert_eq!(r.shown, r.selection);
+    });
+}
+
+#[gpui::test]
+fn lines_shown_around_the_hunks_are_the_current_ones(cx: &mut TestAppContext) {
+    let repo = context_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 1, true, cx));
+    cx.run_until_parked();
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(shown_line(r, 20).as_deref(), Some("// line 20"), "nothing changed: they stay"));
+    // Line 20 changes on both sides, so the patch doesn't.
+    git(&repo.path, &["checkout", "-q", "main"]);
+    let b = std::fs::read_to_string(repo.path.join("b.ts")).unwrap();
+    write(&repo, "b.ts", &b.replace("// line 20", "// changed on main"));
+    git(&repo.path, &["commit", "-q", "-am", "on main"]);
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    git(&repo.path, &["merge", "-q", "--no-edit", "main"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_ne!(shown_line(r, 20).as_deref(), Some("// line 20")));
+    review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 1, true, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(shown_line(r, 20).as_deref(), Some("// changed on main")));
+}
+
+#[gpui::test]
+fn a_failed_refresh_says_so_keeps_the_diff_and_recovers(cx: &mut TestAppContext) {
+    let repo = worktree_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    let (git_dir, aside) = (repo.path.join(".git"), repo.path.join("git-aside"));
+    std::fs::rename(&git_dir, &aside).unwrap();
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        assert!(r.notice.is_some(), "it is said");
+        assert!(contents(r).contains("const a1 = 1;"), "what was read stays");
+    });
+    std::fs::rename(&aside, &git_dir).unwrap();
+    write(&repo, "c.ts", "after the failure\n");
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert!(matches!(r.state, LoadState::Ready) && contents(r).contains("after the failure")));
+}
+
+#[gpui::test]
+fn a_base_that_is_gone_is_said(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    git(&repo.path, &["branch", "-D", "main"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert!(r.doc.is_some() && r.notice.is_some()));
+}
+
+#[gpui::test]
+fn a_tab_that_could_not_be_read_is_once_it_can(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let late = tempfile::tempdir().unwrap();
+    let path = late.path().canonicalize().unwrap();
+    let spec = TabSpec { path: path.clone(), ..TabSpec::default() };
+    cx.update(|window, cx| ws.update(cx, |w, cx| w.open(spec, None, true, false, window, cx)));
+    cx.run_until_parked();
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| assert!(matches!(r.state, LoadState::Failed(_))));
+    git(&path, &["init", "-q"]);
+    std::fs::write(path.join("a.ts"), "a\n").unwrap();
+    git(&path, &["add", "-A"]);
+    git(&path, &["commit", "-q", "-m", "first"]);
+    std::fs::write(path.join("a.ts"), "b\n").unwrap();
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert!(matches!(r.state, LoadState::Ready) && contents(r) == "a\nb\n"));
+}
+
+#[gpui::test]
+fn lines_added_above_in_the_same_file_leave_the_place(cx: &mut TestAppContext) {
+    let repo = worktree_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "a.ts", 175)));
+    let before = review.read_with(cx, |r, _| reading(r));
+    let a = std::fs::read_to_string(repo.path.join("a.ts")).unwrap();
+    write(&repo, "a.ts", &(lines(80, |i| format!("// extra {i}")) + &a));
+    refresh(&review, cx);
+    assert_eq!(review.read_with(cx, |r, _| reading(r)), before);
+    // The line itself rewritten: what is around it stays.
+    let next = review.read_with(cx, |r, _| {
+        let doc = r.doc.as_ref().unwrap();
+        let row = r.top_row() + 1;
+        (doc.row_text(&doc.rows[row]).to_owned(), r.layout.top(row) - r.scroll_y())
+    });
+    let a = std::fs::read_to_string(repo.path.join("a.ts")).unwrap();
+    write(&repo, "a.ts", &("// one more\n".to_owned() + &a.replace(&format!("{}\n", before.0), "rewritten\n")));
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        let doc = r.doc.as_ref().unwrap();
+        let row = (0..doc.rows.len()).find(|&i| doc.row_text(&doc.rows[i]) == next.0).unwrap();
+        assert!((r.layout.top(row) - r.scroll_y() - next.1).abs() < 0.5);
+    });
+}
+
+#[gpui::test]
+fn one_file_at_a_time_starts_where_it_was_read(cx: &mut TestAppContext) {
+    let repo = worktree_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "a.ts", 175)));
+    let before = review.read_with(cx, |r, _| reading(r));
+    for on in [true, false] {
+        ws.update(cx, |w, cx| w.set_one_file(on, cx));
+        cx.run_until_parked();
+        assert_eq!(review.read_with(cx, |r, _| reading(r)), before, "one file: {on}");
+    }
+}
+
+#[gpui::test]
+fn a_preset_asked_for_replaces_the_refs_shown(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::direct("main", "main"));
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().diff.files.is_empty()));
+    let spec = TabSpec { path: repo.path.clone(), comparison: Some(Comparison::new(Preset::LocalBase)), ..TabSpec::default() };
+    cx.update(|window, cx| ws.update(cx, |w, cx| w.open(spec, None, false, true, window, cx)));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.loaded_spec, Some(DiffSpec::merge_base("main", "feature")));
+        assert!(contents(r).contains("needle"));
+    });
+}
+
+/// `dv open --preset P --file F` on an open tab, which reads the repository again when its
+/// window comes up for it.
+#[gpui::test]
+fn a_preset_whose_refs_are_new_is_shown_at_the_file_asked_for(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::direct("main", "main"));
+    let review = active(&ws, cx);
+    git(&repo.path, &["remote", "add", "origin", "/nonexistent"]);
+    git(&repo.path, &["update-ref", "refs/remotes/origin/main", "main"]);
+    let spec = TabSpec { path: repo.path.clone(), comparison: Some(Comparison::new(Preset::RemoteBase)), ..TabSpec::default() };
+    cx.update(|window, cx| {
+        ws.update(cx, |w, cx| {
+            w.open(spec, None, false, true, window, cx);
+            w.active_review().cloned().unwrap().update(cx, |r, cx| r.show_file("a.ts".into(), Some(2), cx));
+            w.refresh_tabs(cx);
+        })
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let shown = r.loaded_spec.as_ref().unwrap();
+        assert!(shown.base.ends_with("origin/main"), "{shown:?}");
+        assert!(contents(r).contains("needle"));
+        assert_eq!(r.notice, None, "the file is in the diff asked for");
+    });
+}
+
+#[gpui::test]
+fn commits_made_while_one_is_shown_are_listed(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    cx.run_until_parked();
+    let before = review.read_with(cx, |r, _| contents(r));
+    write(&repo, "a.ts", "base\nfourth\n");
+    git(&repo.path, &["commit", "-q", "-am", "four"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!(subjects(r), ["change", "two", "three", "four"]);
+        assert_eq!((r.shown, r.selection, contents(r)), (Selection::Commit(1), Selection::Commit(1), before));
+    });
+    // Rewritten without it: there is nothing of it left to show.
+    git(&repo.path, &["reset", "-q", "--hard", "HEAD~3"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!((r.shown, subjects(r)), (Selection::All, vec!["change".to_owned()])));
+}
+
+/// With no file to show there is no list to wait for: these used to redraw without end.
+#[gpui::test]
+fn a_file_asked_for_where_no_file_is_shown(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::direct("main", "main"));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.show_file("a.ts".into(), Some(2), cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("Not in this diff: a.ts")));
+
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.update(|window, cx| review.update(cx, |r, cx| r.set_filter_for_script("nothing-like-this", window, cx)));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().order.is_empty()));
+    review.update(cx, |r, cx| r.show_file("a.ts".into(), None, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(r.filter_text.is_empty() && r.current_file().is_some()));
+}
+
+// ---- reads that overlap, and what changes between them --------------------------------------
+
+#[gpui::test]
+fn a_line_on_its_way_in_a_file_filtered_out_meanwhile(cx: &mut TestAppContext) {
+    let repo = context_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update_in(cx, |r, window, cx| {
+        r.show_file("b.ts".into(), Some(20), cx);
+        r.set_filter_for_script("a.ts", window, cx);
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(!r.doc.as_ref().unwrap().is_shown(file_index(r, "b.ts"))));
+}
+
+#[gpui::test]
+fn a_line_on_its_way_doesnt_take_the_reader_back(cx: &mut TestAppContext) {
+    let repo = context_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| {
+        r.show_file("b.ts".into(), Some(20), cx);
+        r.show_file("a.ts".into(), Some(200), cx);
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(on_screen(r, row_of(r, "a.ts", 200))));
+}
+
+#[gpui::test]
+fn a_commit_is_never_shown_as_another_one(cx: &mut TestAppContext) {
+    // Commits left of two, and of three: nothing is at the place of the one shown, or another is.
+    for (drop, shown, next) in [(2, 1, 0), (1, 0, 1)] {
+        let repo = commits_repo();
+        let (ws, cx) = open(cx, &repo.path);
+        let review = active(&ws, cx);
+        match drop {
+            2 => git(&repo.path, &["reset", "-q", "--hard", "feature~2"]),
+            _ => git(&repo.path, &["branch", "-f", "main", "feature~2"]),
+        }
+        let listing = hold("commits");
+        refresh(&review, cx);
+        review.update(cx, |r, cx| r.select(Selection::Commit(shown), cx));
+        cx.run_until_parked();
+        let first = hold("select");
+        review.update(cx, |r, cx| r.select(Selection::Commit(next), cx));
+        cx.run_until_parked();
+        let second = hold("select");
+        release(listing, cx);
+        review.update(cx, |r, cx| {
+            if let Selection::Commit(i) = r.shown {
+                let subject = &commit_list(r).list[i].subject;
+                assert!(*subject != "two" || contents(r).contains("temp"), "{subject}: {}", contents(r));
+            }
+            r.expand(0, 1, true, cx);
+        });
+        release(first, cx);
+        second.send(()).ok();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn an_older_list_of_commits_never_replaces_a_newer_one(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let older = hold("commits");
+    refresh(&review, cx);
+    write(&repo, "a.ts", "four\n");
+    git(&repo.path, &["commit", "-q", "-am", "four"]);
+    refresh(&review, cx);
+    release(older, cx);
+    review.read_with(cx, |r, _| assert_eq!(subjects(r), ["change", "two", "three", "four"]));
+}
+
+#[gpui::test]
+fn coming_back_while_a_comparison_loads_reads_it_again(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    write(&repo, "a.ts", "one\n");
+    let loading = hold("diff");
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::working_tree("HEAD", false), cx));
+    cx.run_until_parked();
+    write(&repo, "a.ts", "two\n");
+    refresh(&review, cx);
+    release(loading, cx);
+    review.read_with(cx, |r, _| assert!(contents(r).contains("two\n")));
+}
+
+#[gpui::test]
+fn the_commits_listed_are_those_in_the_diff(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let loading = hold("diff");
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "feature"), cx));
+    cx.run_until_parked();
+    write(&repo, "a.ts", "one\n");
+    git(&repo.path, &["commit", "-q", "-am", "four"]);
+    release(loading, cx);
+    review.read_with(cx, |r, _| {
+        assert!(contents(r).contains("needle"));
+        assert_eq!(subjects(r), ["change", "two", "three"]);
+        assert_eq!(commit_list(r).range_label, "main..feature");
+    });
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(subjects(r), ["change", "two", "three", "four"]));
+}
+
+#[gpui::test]
+fn an_edit_around_the_hunks_is_shown_as_one(cx: &mut TestAppContext) {
+    let repo = context_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    let b = std::fs::read_to_string(repo.path.join("b.ts")).unwrap();
+    write(&repo, "b.ts", &b.replace("// line 20\n", "// edited\n"));
+    review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 1, true, cx));
+    cx.run_until_parked();
+    let kind = |r: &Review| {
+        let doc = r.doc.as_ref().unwrap();
+        doc.diff.lines.iter().find(|l| doc.diff.line_text(l) == "// edited").map(|l| l.kind)
+    };
+    review.read_with(cx, |r, _| assert_eq!(kind(r), Some(dv_core::model::LineKind::Added)));
+}
+
+#[gpui::test]
+fn lines_shown_around_the_hunks_are_current_after_a_commit_was_shown(cx: &mut TestAppContext) {
+    let repo = context_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 1, true, cx));
+    cx.run_until_parked();
+    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    cx.run_until_parked();
+    git(&repo.path, &["checkout", "-q", "main"]);
+    let b = std::fs::read_to_string(repo.path.join("b.ts")).unwrap();
+    write(&repo, "b.ts", &b.replace("// line 20", "// changed on both"));
+    git(&repo.path, &["commit", "-q", "-am", "both"]);
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    git(&repo.path, &["merge", "-q", "--no-edit", "main"]);
+    refresh(&review, cx);
+    review.update(cx, |r, cx| r.select(Selection::All, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_ne!(shown_line(r, 20).as_deref(), Some("// line 20")));
+}
+
+#[gpui::test]
+fn lines_that_could_not_be_shown_are_once_they_can(cx: &mut TestAppContext) {
+    let repo = context_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, _| r.file_texts.insert(file_index(r, "b.ts"), crate::context::FileText::Failed));
+    refresh(&review, cx);
+    review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 1, true, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(shown_line(r, 20).as_deref(), Some("// line 20")));
+}
+
+#[gpui::test]
+fn asking_for_the_comparison_shown_leaves_its_commit(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.pick_preset(Preset::LocalBase, cx));
+    cx.run_until_parked();
+    let preset = dv_cli::Compare::Preset { preset: Preset::LocalBase, direct: false, swapped: false, wip: false };
+    for compare in [preset, dv_cli::Compare::Default] {
+        review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+        cx.run_until_parked();
+        let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), file: Some("a.ts".into()), line: Some(4), compare, ..Default::default() };
+        ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
+        cx.run_until_parked();
+        active(&ws, cx).read_with(cx, |r, _| assert!(r.shown == Selection::All && contents(r).contains("needle")));
+    }
+}
+
+#[gpui::test]
+fn a_revision_checked_for_a_closed_picker_changes_nothing(cx: &mut TestAppContext) {
+    use crate::ref_picker::PickSide;
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let checking = hold("revision");
+    review.update_in(cx, |r, window, cx| r.open_ref_picker(PickSide::Target, window, cx));
+    cx.run_until_parked();
+    review.update_in(cx, |r, window, cx| {
+        r.set_picker_text("HEAD~1", window, cx);
+        r.confirm_picker(None, window, cx);
+    });
+    cx.run_until_parked();
+    review.update_in(cx, |r, window, cx| {
+        r.close_ref_picker(window, cx);
+        r.open_ref_picker(PickSide::Base, window, cx);
+    });
+    cx.run_until_parked();
+    release(checking, cx);
+    review.read_with(cx, |r, _| assert!(r.ref_picker.is_some() && !contents(r).contains("temp")));
+}
+
+#[gpui::test]
+fn the_repositories_are_listed_when_the_first_tab_is_gone(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let dir = repo.path.join(".git/dv-state");
+    crate::persist::TEST_DIR.set(Some(dir.clone()));
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::settings::init(cx);
+        crate::actions::bind(cx);
+    });
+    let saved = serde_json::json!({
+        "repos": [{"path": repo.path, "color": 1}],
+        "tabs": [{"path": repo.path.join("gone"), "last": {"base": "main", "target": "feature", "merge_base": true}}],
+    });
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("workspace.json"), saved.to_string()).unwrap();
+    let state = State::load(&dir.join("workspace.json"));
+    let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(state, None, window, cx));
+    cx.run_until_parked();
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| assert!(matches!(r.state, LoadState::Failed(_))));
+    ws.read_with(cx, |w, _| assert!(!w.repos[0].features(0).is_empty()));
+}
+
+#[gpui::test]
+fn one_file_at_a_time_is_the_same_file_after_a_commit(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    ws.update(cx, |w, cx| w.set_one_file(true, cx));
+    review.update(cx, |r, cx| r.show_file("src/c.ts".into(), Some(80), cx));
+    cx.run_until_parked();
+    let before = review.read_with(cx, |r, _| reading(r));
+    for to in [Selection::Commit(0), Selection::All] {
+        review.update(cx, |r, cx| r.select(to, cx));
+        cx.run_until_parked();
+    }
+    review.read_with(cx, |r, _| assert_eq!((r.current_file(), reading(r)), (Some(file_index(r, "src/c.ts")), before)));
+}
+
+#[gpui::test]
+fn a_file_open_already_is_read_again_when_it_is_opened(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.open_file(0, Some(4), cx));
+    cx.run_until_parked();
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    write(&repo, "a.ts", "four\n");
+    git(&repo.path, &["commit", "-q", "-am", "four"]);
+    refresh(&review, cx);
+    review.update(cx, |r, cx| r.open_file(0, Some(1), cx));
+    cx.run_until_parked();
+    active(&ws, cx).read_with(cx, |r, _| assert_eq!(contents(r), "four\n"));
+}
+
+/// A file's text isn't kept: each click shows its lines as they are in the version of the diff.
+#[gpui::test]
+fn each_click_for_more_lines_reads_the_file_again(cx: &mut TestAppContext) {
+    let base = lines(100, |i| format!("// line {i}"));
+    let repo = Fixture::new(&[("a.ts", "a\n".into(), "b\n".into()), ("b.ts", base.clone(), base.clone())]);
+    write(&repo, "b.ts", &base.replace("// line 5\n", "// new 5\n").replace("// line 95\n", "// new 95\n"));
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    let more = |cx: &mut VisualTestContext| {
+        review.update(cx, |r, cx| r.expand(0, 1, false, cx));
+        cx.run_until_parked();
+    };
+    more(cx);
+    review.read_with(cx, |r, _| assert_eq!((shown_line(r, 80).is_some(), shown_line(r, 60)), (true, None)));
+    // Changed where nothing is shown yet: not shown as if it belonged to this diff.
+    let now = std::fs::read_to_string(repo.path.join("b.ts")).unwrap().replace("// line 60\n", "// other 60\n");
+    write(&repo, "b.ts", &now);
+    more(cx);
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert!(contents(r).contains("// other 60"), "read again, it is part of the diff");
+        assert_ne!(shown_line(r, 60).as_deref(), Some("// line 60"));
+    });
+}
+
+#[gpui::test]
+fn going_to_hidden_lines_again_and_again(cx: &mut TestAppContext) {
+    let repo = context_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for no in [12, 28, 12, 20, 400] {
+        review.update(cx, |r, cx| r.go_to_line(file_index(r, "b.ts"), no, cx));
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| {
+            assert_eq!(shown_line(r, no), (no <= 40).then(|| format!("// line {no}")));
+            let (doc, b) = (r.doc.as_ref().unwrap(), file_index(r, "b.ts"));
+            let line = doc.lines_of(b).find(|&l| doc.diff.lines[l as usize].new_no == no);
+            match line {
+                Some(l) => assert!(on_screen(r, doc.line_row(l).unwrap() as usize), "{no}"),
+                None => assert_eq!(r.current_file(), Some(b), "it has no such line"),
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn a_renamed_file_keeps_the_readers_place(cx: &mut TestAppContext) {
+    let base = lines(3_000, |i| format!("// line {i}"));
+    let edit = |t: &str| lines(3_000, |i| if i % 5 == 0 { format!("// {t} {i}") } else { format!("// line {i}") });
+    let small = lines(30, |i| format!("const c{i} = {i};"));
+    let repo = Fixture::new(&[("big.ts", base, edit("new")), ("c.ts", small.clone(), small.replace("c7 ", "seven "))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    // Long files are folded to a card: opened, and the other one folded.
+    review.update(cx, |r, cx| {
+        if r.doc.as_ref().unwrap().display(file_index(r, "big.ts")) == dv_core::doc::FileDisplay::Card {
+            r.toggle_card(file_index(r, "big.ts"), cx);
+        }
+        r.toggle_fold(file_index(r, "c.ts"), cx);
+    });
+    cx.run_until_parked();
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "big.ts", 2_000)) - 150.);
+    let reading = |r: &Review| {
+        let doc = r.doc.as_ref().unwrap();
+        (doc.row_text(&doc.rows[r.top_row()]).to_owned(), r.layout.top(r.top_row()) - r.scroll_y())
+    };
+    let before = review.read_with(cx, |r, _| reading(r));
+    assert!(before.0.contains("line") || before.0.contains("new"), "{before:?}");
+    for (from, to) in [(["big.ts", "c.ts"], ["moved/large.ts", "d.ts"]), (["moved/large.ts", "d.ts"], ["big.ts", "e.ts"])] {
+        std::fs::create_dir_all(repo.path.join("moved")).unwrap();
+        git(&repo.path, &["mv", from[0], to[0]]);
+        git(&repo.path, &["mv", from[1], to[1]]);
+        git(&repo.path, &["commit", "-q", "-m", "renamed"]);
+        refresh(&review, cx);
+        review.read_with(cx, |r, _| {
+            assert_eq!(r.doc.as_ref().unwrap().diff.files[r.current_file().unwrap()].path(), to[0]);
+            assert_eq!(reading(r), before);
+            assert!(r.doc.as_ref().unwrap().is_folded(file_index(r, to[1])));
+        });
+    }
+}

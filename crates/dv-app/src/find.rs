@@ -6,7 +6,7 @@ use crate::review::Review;
 use crate::glass;
 use crate::theme::*;
 use crate::ui::TipExt;
-use dv_core::search::{Match, SearchOptions, SearchResult, matcher, search_diff};
+use dv_core::search::{Match, SearchOptions, SearchResult, matcher, search_file};
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
@@ -45,7 +45,7 @@ impl Review {
                 input,
                 file,
                 query: String::new(),
-                opts: SearchOptions::default(),
+                opts: SearchOptions { limit: crate::review::MAX_MATCHES, ..SearchOptions::default() },
                 result: SearchResult::default(),
                 current: None,
                 error: false,
@@ -123,13 +123,23 @@ impl Review {
         f.current = None;
         f.error = false;
         f.result = match matcher(&f.query, f.opts) {
-            Ok(Some(re)) => search_diff(&doc.diff, &[f.file as u32], &re, f.opts),
-            Ok(None) => SearchResult::default(),
+            // Nothing in a file that is filtered out: it can't be gone to.
+            Ok(Some(re)) if doc.is_shown(f.file) => search_file(doc, f.file, &re, f.opts),
+            Ok(_) => SearchResult::default(),
             Err(_) => {
                 f.error = true;
                 SearchResult::default()
             }
         };
+    }
+
+    /// Searches again after more of the file is shown; the current match stays.
+    pub fn find_more(&mut self) {
+        let current = self.find.as_ref().and_then(Find::current_match);
+        self.run_find();
+        if let Some(f) = self.find.as_mut() {
+            f.current = current.and_then(|m| f.result.matches.iter().position(|x| *x == m));
+        }
     }
 
     /// The next (or previous) match, from the first (or last). Scrolled away from the
@@ -176,6 +186,7 @@ impl Review {
     pub fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let f = self.find.as_ref()?;
         let n = f.result.matches.len();
+        let total = crate::review::count(n, f.result.more);
         let count = if f.error {
             "Invalid regex".to_owned()
         } else if f.query.is_empty() {
@@ -184,9 +195,9 @@ impl Review {
             "No results".to_owned()
         } else {
             match f.current {
-                Some(i) => format!("{} of {}", dv_core::doc::fmt_thousands(i as u64 + 1), dv_core::doc::fmt_thousands(n as u64)),
+                Some(i) => format!("{} of {total}", dv_core::doc::fmt_thousands(i as u64 + 1)),
                 None if n == 1 => "1 match".to_owned(),
-                None => format!("{} matches", dv_core::doc::fmt_thousands(n as u64)),
+                None => format!("{total} matches"),
             }
         };
         let toggle = |id: &'static str, label: AnyElement, on: bool, tip: &'static str| {

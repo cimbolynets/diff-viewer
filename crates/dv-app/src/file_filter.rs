@@ -78,11 +78,16 @@ impl Review {
         self.side_scroll.set_offset(point(px(0.), px(0.)));
         self.set_scroll_y(header.map_or(0., |row| self.layout.top(row)));
         self.rerun_search();
+        self.find_more();
     }
 
     /// Switches the search field's mode and focuses it.
     pub fn set_search_mode(&mut self, mode: crate::file_filter::SearchMode, window: &mut Window, cx: &mut Context<Self>) {
         self.search_mode = mode;
+        // The comments' tab has no search field.
+        if self.panel == crate::commits_view::Panel::Comments {
+            self.set_panel(crate::commits_view::Panel::Files, cx);
+        }
         let input = match mode {
             SearchMode::Content => self.search_input.clone(),
             SearchMode::Files => self.filter_input.clone(),

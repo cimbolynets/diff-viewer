@@ -1,0 +1,1128 @@
+//! Review comments: written in the diff, answered from outside, kept in place.
+
+use super::*;
+use crate::comments::{CardId, DraftOn};
+use crate::commits_view::{Panel, Selection};
+use crate::selection::{SelSide, TextPos, TextSelection};
+use dv_core::Repo;
+use dv_core::comments::{NewThread, Side, Store, Thread};
+use dv_core::follow::Place;
+
+/// `a.ts` (60 lines, 20–29 added on the branch), `b.ts` (a line changed), `old.ts` (removed
+/// lines only).
+fn repo() -> Fixture {
+    let a = |added: bool| lines(60, |i| format!("a{i}")).split_inclusive('\n').enumerate().fold(String::new(), |mut s, (i, l)| {
+        if i == 19 && added {
+            s += &lines(10, |k| format!("new{k}"));
+        }
+        s + l
+    });
+    Fixture::new(&[
+        ("src/a.ts", a(false), a(true)),
+        ("src/b.ts", lines(40, |i| format!("b{i}")), lines(40, |i| if i == 20 { "changed".into() } else { format!("b{i}") })),
+        ("src/long.ts", String::new(), lines(80, |i| format!("l{i}"))),
+        ("src/old.ts", lines(30, |i| format!("o{i}")), lines(30, |i| format!("o{i}")).replace("o14\no15\no16\n", "")),
+    ])
+}
+
+fn store(repo: &Fixture) -> Store {
+    Store::open(&repo.path.join(".git/dv-state"), &Repo::new(&repo.path)).unwrap()
+}
+
+fn threads(repo: &Fixture) -> Vec<Thread> {
+    store(repo).threads().unwrap()
+}
+
+/// A comment left earlier on `path`, as it is in the branch.
+fn leave(repo: &Fixture, path: &str, side: Side, (start, end): (u32, u32), text: &str) -> u32 {
+    let git = Repo::new(&repo.path);
+    let rev = if side == Side::New { "feature" } else { "main" };
+    let content = git.read_file(Some(rev), path).unwrap().unwrap();
+    let commit = dv_core::repo::resolve(&git, "feature").unwrap().unwrap();
+    store(repo).add(&NewThread { branch: "feature", commit: &commit, uncommitted: false, path, side, start, end, text, content: &content }).unwrap().id
+}
+
+fn write(repo: &Fixture, path: &str, text: &str) {
+    std::fs::write(repo.path.join(path), text).unwrap();
+}
+
+fn read(repo: &Fixture, path: &str) -> String {
+    std::fs::read_to_string(repo.path.join(path)).unwrap()
+}
+
+/// What `dv reply` and `dv resolve` do after writing.
+fn tell(ws: &Entity<Workspace>, cx: &mut VisualTestContext, repo: &Fixture) {
+    let repository = store(repo).repository().to_owned();
+    ws.update(cx, |w, cx| w.comments_changed(&repository, cx));
+    cx.run_until_parked();
+}
+
+/// Clicks what shows only while the pointer is on it.
+fn click_hidden(cx: &mut VisualTestContext, over: &str, name: &str) {
+    let bounds = |cx: &mut VisualTestContext, s: &str| cx.debug_bounds(Box::leak(s.to_owned().into_boxed_str()));
+    let hover = |cx: &mut VisualTestContext, at| {
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    let at = bounds(cx, over).unwrap_or_else(|| panic!("no {over}"));
+    hover(cx, at.origin + gpui::point(px(30.), px(16.)));
+    let at = bounds(cx, name).unwrap_or_else(|| panic!("no {name} with the pointer on {over}"));
+    hover(cx, at.center());
+    click(cx, name);
+}
+
+/// Opens the composer on lines `from..=to` of `path`, shown on `side`.
+fn comment_on(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str, side: Side, (from, to): (u32, u32)) {
+    cx.update(|window, cx| {
+        review.update(cx, |r, cx| {
+            let f = file_index(r, path);
+            r.comment_on(f, side, from, to, window, cx)
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// The row a comment's card is under.
+fn under(r: &Review, card: CardId) -> Option<usize> {
+    r.comments.slots.iter().find(|s| s.cards.contains(&card)).map(|s| s.row as usize)
+}
+
+/// What the first line on screen says.
+fn top_line(r: &Review) -> String {
+    let doc = r.doc.as_ref().unwrap();
+    doc.row_text(&doc.rows[r.top_row()]).to_string()
+}
+
+#[gpui::test]
+fn the_plus_opens_a_composer_and_its_text_is_kept_as_a_comment(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let row = review.read_with(cx, |r, _| row_of(r, "src/a.ts", 22));
+    let below = review.read_with(cx, |r, _| r.layout.top(row + 1));
+    click_hidden(cx, &format!("plus-{row}"), &format!("plus-{row}"));
+    assert!(cx.debug_bounds("composer").is_some());
+    // Letters the diff has keys for are text here.
+    cx.simulate_input("just n c j");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("two");
+    assert!(threads(&repo).is_empty(), "nothing is kept until it is saved");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+
+    let t = threads(&repo).remove(0);
+    assert_eq!((t.path.as_str(), t.side, t.start, t.end, t.branch.as_str()), ("src/a.ts", Side::New, 22, 22, "feature"));
+    assert_eq!(t.messages[0].text, "just n c j\ntwo");
+    assert_eq!(store(&repo).saved(&t).unwrap(), read(&repo, "src/a.ts"));
+    assert!(cx.debug_bounds("composer").is_none());
+    let card = cx.debug_bounds("comment-1").expect("its card");
+    review.read_with(cx, |r, _| {
+        assert_eq!(under(r, CardId::Thread(1)), Some(row));
+        assert!(r.layout.top(row + 1) > below + f32::from(card.size.height), "the lines below made room");
+        assert_eq!(r.comments.open_count(), 1);
+        assert_eq!(r.comments.open_in.get(&file_index(r, "src/a.ts")), Some(&1));
+    });
+    cx.update(|window, cx| assert!(review.read(cx).diff_focus.is_focused(window), "the keys are the diff's again"));
+}
+
+#[gpui::test]
+fn c_comments_on_the_selected_lines(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let select = |cx: &mut VisualTestContext, from: (usize, u32), to: (usize, u32), side: SelSide| {
+        cx.update(|window, cx| {
+            review.update(cx, |r, cx| {
+                let pos = |(row, offset): (usize, u32)| TextPos { row: row as u32, offset };
+                r.text_sel = Some(TextSelection::new(r.doc.as_ref().unwrap(), pos(from), pos(to), side));
+                window.focus(&r.diff_focus, cx);
+            })
+        });
+        cx.simulate_keystrokes("c");
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| match r.comments.drafts.last().expect("a composer").on() {
+            DraftOn::New { side, at, .. } => (at.path.clone(), *side, at.place.unwrap()),
+            other => panic!("{other:?}"),
+        })
+    };
+    let at = |start, end| Place::Lines { start, end, changed: false };
+    let (a22, a25) = review.read_with(cx, |r, _| (row_of(r, "src/a.ts", 22), row_of(r, "src/a.ts", 25)));
+    // To the start of line 25: not that line. Backwards is the same.
+    assert_eq!(select(cx, (a22, 1), (a25, 0), SelSide::Unified), ("src/a.ts".into(), Side::New, at(22, 24)));
+    assert_eq!(select(cx, (a25, 2), (a22, 1), SelSide::Unified), ("src/a.ts".into(), Side::New, at(22, 25)));
+    review.read_with(cx, |r, _| {
+        assert!((a22..=a25).all(|row| r.comments.is_covered(row, Side::New)), "the lines are marked");
+        assert!(!r.comments.is_covered(a22 - 1, Side::New));
+        assert_eq!(r.comments.drafts.len(), 1, "the empty one before is gone");
+    });
+    // Only removed lines: the old side. With the changed line after them: the new one.
+    let (minus, plus) = review.read_with(cx, |r, _| {
+        let plus = row_of(r, "src/b.ts", 20);
+        (plus - 1, plus)
+    });
+    assert_eq!(select(cx, (minus, 0), (minus, 3), SelSide::Unified), ("src/b.ts".into(), Side::Old, at(20, 20)));
+    assert_eq!(select(cx, (minus, 0), (plus, 3), SelSide::Unified), ("src/b.ts".into(), Side::New, at(20, 20)));
+    // In split view, the side selected.
+    ws.update(cx, |w, cx| w.set_split(true, cx));
+    cx.run_until_parked();
+    let row = review.read_with(cx, |r, _| row_of(r, "src/b.ts", 21));
+    assert_eq!(select(cx, (row, 0), (row, 2), SelSide::Old), ("src/b.ts".into(), Side::Old, at(21, 21)));
+    // Without a selection or the pointer on a line there is nothing to comment on.
+    cx.simulate_keystrokes("escape");
+    review.update(cx, |r, _| r.comments.drafts.clear());
+    cx.update(|window, cx| review.update(cx, |r, cx| window.focus(&r.diff_focus, cx)));
+    cx.simulate_mouse_move(gpui::point(px(5.), px(5.)), None, gpui::Modifiers::default());
+    cx.simulate_keystrokes("c");
+    review.read_with(cx, |r, _| assert!(r.comments.drafts.is_empty()));
+}
+
+#[gpui::test]
+fn escape_keeps_the_text_and_cancel_drops_it(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let text = |cx: &mut VisualTestContext| review.read_with(cx, |r, cx| r.comments.drafts.iter().map(|d| d.input.read(cx).value().to_string()).collect::<Vec<_>>());
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("half a thought");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(text(cx), [""; 0]);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    assert_eq!(text(cx), ["half a thought"], "the same line has it again");
+    // Another line: a composer of its own, the first stays.
+    comment_on(&review, cx, "src/a.ts", Side::New, (24, 24));
+    assert_eq!(text(cx), ["half a thought", ""]);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    assert_eq!(text(cx).len(), 2, "the same line doesn't get a second one");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    click(cx, "draft-cancel");
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    assert_eq!(text(cx), [""], "cancelled text is gone");
+    // Nothing but spaces isn't saved.
+    cx.simulate_input("  ");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert!(threads(&repo).is_empty());
+}
+
+#[gpui::test]
+fn an_unfinished_comment_moves_with_its_line(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", true));
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 23));
+    cx.simulate_input("not done");
+    // The agent adds two lines above meanwhile.
+    write(&repo, "src/a.ts", &read(&repo, "src/a.ts").replace("new1\n", "up1\nup2\nnew1\n"));
+    ws.update(cx, |w, cx| w.refresh_tabs(cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, cx| {
+        let d = &r.comments.drafts[0];
+        assert_eq!(d.input.read(cx).value(), "not done");
+        assert_eq!(under(r, CardId::Draft(d.id)), Some(row_of(r, "src/a.ts", 25)));
+    });
+    cx.simulate_input(" yet");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(threads(&repo)[0].messages[0].text, "not done yet", "typing went on in it");
+    review.read_with(cx, |r, _| {
+        assert_eq!(under(r, CardId::Thread(1)), Some(row_of(r, "src/a.ts", 25)));
+        assert!(r.comments.thread(1).unwrap().at.unchanged());
+    });
+}
+
+#[gpui::test]
+fn a_comment_the_agent_resolved_folds_under_the_changed_line(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "wrong value");
+    leave(&repo, "src/b.ts", Side::New, (20, 20), "why?");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let open_h = cx.debug_bounds("comment-1").expect("open").size.height;
+    // Reading further down, below the card.
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/b.ts", 18)));
+    let reading = review.read_with(cx, |r, _| top_line(r));
+
+    write(&repo, "src/a.ts", &read(&repo, "src/a.ts").replace("new3\n", "new3 = fixed\n"));
+    git(&repo.path, &["commit", "-q", "-am", "fix"]);
+    store(&repo).resolve(1, Some("Claude"), Some("Fixed.")).unwrap();
+    store(&repo).reply(2, Some("Claude"), "Because.").unwrap();
+    tell(&ws, cx, &repo);
+    review.read_with(cx, |r, _| {
+        let s = r.comments.thread(1).unwrap();
+        assert_eq!(s.at.place, Some(Place::Lines { start: 22, end: 22, changed: true }));
+        assert!(!r.comments.expanded(s));
+        assert_eq!(under(r, CardId::Thread(1)), Some(row_of(r, "src/a.ts", 22)));
+        assert!(r.comments.heights[&CardId::Thread(1)] < f32::from(open_h), "one line");
+        assert_eq!(r.comments.thread(2).unwrap().thread.messages.len(), 2);
+        assert_eq!((r.comments.open_count(), top_line(r)), (1, reading), "what is read stays where it is");
+    });
+
+    // Opened again, it shows the line as it was; replying reopens it.
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/a.ts", 20)) - 60.);
+    let top = review.read_with(cx, |r, _| top_line(r));
+    click(cx, "comment-1");
+    review.read_with(cx, |r, _| {
+        assert!(r.comments.expanded(r.comments.thread(1).unwrap()));
+        assert_eq!(top_line(r), top);
+        let written = &r.comments.thread(1).unwrap().at.written;
+        assert_eq!(written.iter().find(|l| l.commented).map(|l| l.text.as_str()), Some("new3"));
+    });
+    click(cx, "comment-reply-1");
+    cx.simulate_input("not quite");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let t = &threads(&repo)[0];
+    assert!(t.is_open());
+    assert_eq!(t.messages.iter().map(|m| (m.agent.as_deref(), m.text.as_str())).collect::<Vec<_>>(), [(None, "wrong value"), (Some("Claude"), "Fixed."), (None, "not quite")]);
+    // Resolving it here needs no words.
+    click(cx, "comment-toggle-1");
+    assert_eq!(threads(&repo)[0].resolved.as_ref().map(|r| r.agent.clone()), Some(None));
+    review.read_with(cx, |r, _| assert!(!r.comments.expanded(r.comments.thread(1).unwrap())));
+}
+
+#[gpui::test]
+fn a_file_gone_to_stays_at_the_top_when_the_diff_changes(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let go = |cx: &mut VisualTestContext| {
+        review.update(cx, |r, cx| r.go_to_file(file_index(r, "src/b.ts"), cx));
+        cx.run_until_parked();
+        review.update(cx, |r, _| r.settle_scroll());
+    };
+    // How far above the view its header row starts.
+    let offset = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.scroll_y() - r.layout.top(r.doc.as_ref().unwrap().file_rows[file_index(r, "src/b.ts")] as usize));
+    go(cx);
+    let before = offset(cx);
+    write(&repo, "src/a.ts", &read(&repo, "src/a.ts").replace("new3\n", "new3\nnew3b\n"));
+    git(&repo.path, &["commit", "-q", "-am", "more"]);
+    tell(&ws, cx, &repo);
+    assert_eq!(offset(cx), before);
+}
+
+#[gpui::test]
+fn own_messages_can_be_changed_and_deleted(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "typo hree");
+    store(&repo).reply(1, Some("Claude"), "?").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    assert!(cx.debug_bounds("message-edit-1-2").is_none(), "not the agent's");
+    click_hidden(cx, "comment-1", "message-edit-1-1");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("typo here");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let t = threads(&repo).remove(0);
+    assert_eq!((t.messages[0].text.as_str(), t.messages[0].edited.is_some(), t.messages.len()), ("typo here", true, 2));
+    click_hidden(cx, "comment-1", "message-delete-1-1");
+    assert_eq!(threads(&repo).len(), 1, "asked first");
+    click(cx, "message-delete-now-1-1");
+    assert!(threads(&repo).is_empty());
+    review.read_with(cx, |r, _| assert!(r.comments.slots.is_empty() && r.comments.shown.is_empty()));
+}
+
+#[gpui::test]
+fn a_registered_agents_messages_have_its_avatar(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    store(&repo).reply(1, Some("Claude"), "Because.").unwrap();
+    store(&repo).reply(1, Some("Codex"), "Hm.").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let _ = active(&ws, cx);
+    let shown = |cx: &mut VisualTestContext| [1, 2, 3].map(|m| cx.debug_bounds(["", "avatar-1-1", "avatar-1-2", "avatar-1-3"][m]).map(|b| b.size));
+    assert_eq!(shown(cx), [None; 3]);
+    // Registered after it answered, with the window open.
+    let agents = dv_core::agents::Agents::open(&repo.path.join(".git/dv-state"));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(96, 96, image::Rgba([217, 119, 87, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    agents.add("claude", Some(png.get_ref())).unwrap();
+    agents.add("Codex", None).unwrap();
+    // Two changes in a row: the later one is what shows, however the reads end.
+    cx.update(|_, cx| crate::agents::load(cx));
+    cx.update(|_, cx| crate::agents::load(cx));
+    cx.run_until_parked();
+    let side = px(crate::theme::ux(22.));
+    assert_eq!(shown(cx), [None, Some(size(side, side)), None]);
+    agents.remove("Claude").unwrap();
+    cx.update(|_, cx| crate::agents::load(cx));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), [None; 3]);
+}
+
+#[gpui::test]
+fn comments_on_files_that_are_gone_are_after_the_diff(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/b.ts", Side::New, (20, 20), "is this used?");
+    git(&repo.path, &["rm", "-q", "src/b.ts"]);
+    git(&repo.path, &["commit", "-q", "-m", "drop b"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.comments.end, [CardId::Thread(1)]);
+        assert!(r.comments.thread(1).unwrap().at.place.is_none());
+        assert!(r.content_height() > r.layout.total() + r.comments.end_h);
+    });
+    let seen = |cx: &mut VisualTestContext| {
+        let b = cx.debug_bounds("comment-1").expect("its card");
+        review.read_with(cx, |r, _| {
+            let area = r.diff_scroll.bounds();
+            b.top() >= area.top() && b.bottom() <= area.bottom()
+        })
+    };
+    click(cx, "panel-comments");
+    click(cx, "comment-row-1");
+    assert!(seen(cx));
+    // One file at a time: after the last one.
+    ws.update(cx, |w, cx| w.set_one_file(true, cx));
+    review.update(cx, |r, cx| r.go_to_file(0, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("comment-1").is_none());
+    review.read_with(cx, |r, _| assert_eq!(r.end_height(), 0.));
+    click(cx, "comment-row-1");
+    assert!(seen(cx));
+}
+
+#[gpui::test]
+fn the_list_goes_to_comments_wherever_they_are(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (50, 50), "hidden between hunks");
+    leave(&repo, "src/old.ts", Side::Old, (15, 15), "on a removed line");
+    leave(&repo, "src/b.ts", Side::New, (20, 20), "done");
+    store(&repo).resolve(3, None, None).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| {
+        // Its line isn't in the diff: under the last one before it, with the line in the card.
+        assert!(r.comments.off_lines.contains(&CardId::Thread(1)));
+        let doc = r.doc.as_ref().unwrap();
+        let row = under(r, CardId::Thread(1)).unwrap();
+        assert_eq!(doc.rows[row].file as usize, file_index(r, "src/a.ts"));
+        assert_eq!(r.comments.thread(1).unwrap().at.now.iter().find(|l| l.commented).map(|l| l.text.as_str()), Some("a40"));
+        // The old side's line 15.
+        let row = under(r, CardId::Thread(2)).unwrap();
+        assert_eq!(doc.diff.lines[doc.rows[row].index as usize].old_no, 15);
+    });
+    click(cx, "panel-comments");
+    // Folded, and hidden by the filter.
+    review.update(cx, |r, cx| {
+        let old = file_index(r, "src/old.ts");
+        r.toggle_fold(old, cx);
+    });
+    cx.run_until_parked();
+    assert!(review.read_with(cx, |r, _| under(r, CardId::Thread(2)).is_none()));
+    click(cx, "comment-row-2");
+    assert!(cx.debug_bounds("comment-2").is_some());
+    click(cx, "comment-row-3");
+    review.read_with(cx, |r, _| {
+        assert!(r.comments.expanded(r.comments.thread(3).unwrap()), "a resolved one opens");
+        let (top, h) = r.card_top(CardId::Thread(3)).unwrap();
+        assert!(top >= r.scroll_y() + r.head_h() && top + h <= r.scroll_y() + r.viewport_height());
+    });
+    // Revealing the hidden lines brings the card to its line.
+    review.update(cx, |r, cx| {
+        let a = file_index(r, "src/a.ts");
+        let end = r.doc.as_ref().unwrap().diff.files[a].hunks.len();
+        r.expand(a, end, true, cx)
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert_eq!(under(r, CardId::Thread(1)), Some(row_of_any(r, "src/a.ts", 50)));
+        assert!(r.comments.off_lines.is_empty());
+    });
+}
+
+/// The row of new line `no` of `path`, revealed lines included.
+fn row_of_any(r: &Review, path: &str, no: u32) -> usize {
+    let doc = r.doc.as_ref().unwrap();
+    let file = file_index(r, path) as u32;
+    (0..doc.rows.len())
+        .find(|&i| {
+            let row = doc.rows[i];
+            row.file == file && row.kind == dv_core::RowKind::Line && doc.diff.lines[row.index as usize].new_no == no
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_commits_diff_has_the_comments_on_its_lines(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "first");
+    write(&repo, "src/b.ts", &read(&repo, "src/b.ts").replace("b30\n", "b30 second\n"));
+    git(&repo.path, &["commit", "-q", "-am", "second"]);
+    leave(&repo, "src/b.ts", Side::New, (30, 30), "second");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.comments.slots.iter().flat_map(|s| s.cards.clone()).collect::<Vec<_>>());
+    assert_eq!(shown(cx), [CardId::Thread(1), CardId::Thread(2)]);
+    review.update(cx, |r, cx| {
+        r.set_panel(Panel::Comments, cx);
+        r.select(Selection::Commit(1), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(cx), [CardId::Thread(2)]);
+    review.read_with(cx, |r, _| assert_eq!(r.comments.open_count(), 2, "the list has all of them"));
+    // One that isn't in this commit is shown in the whole comparison.
+    click(cx, "comment-row-1");
+    review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::All));
+    assert!(cx.debug_bounds("comment-1").is_some());
+    // Commented on in a commit's diff: that commit's.
+    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    cx.run_until_parked();
+    comment_on(&review, cx, "src/a.ts", Side::New, (23, 23));
+    cx.simulate_input("here");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let first = dv_core::repo::resolve(&Repo::new(&repo.path), "feature~1").unwrap().unwrap();
+    assert_eq!(threads(&repo)[2].commit, first);
+}
+
+#[gpui::test]
+fn the_search_replaces_the_comments_list(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "panel-comments");
+    review.read_with(cx, |r, _| assert_eq!(r.panel, Panel::Comments));
+    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_input("changed");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!((r.panel, r.search.matches.len()), (Panel::Files, 1)));
+}
+
+#[gpui::test]
+fn uncommitted_lines_can_be_commented_on(cx: &mut TestAppContext) {
+    let repo = repo();
+    write(&repo, "src/b.ts", &read(&repo, "src/b.ts").replace("b30\n", "b30 wip\n"));
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/b.ts", Side::New, (30, 30));
+    cx.simulate_input("finish this");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    // Committed since, it is still there in the branch's diff.
+    git(&repo.path, &["commit", "-q", "-am", "wip done"]);
+    let spec = TabSpec { path: repo.path.clone(), explicit: Some(DiffSpec::merge_base("main", "feature")), ..TabSpec::default() };
+    cx.update(|window, cx| ws.update(cx, |w, cx| w.open(spec, None, true, true, window, cx)));
+    cx.run_until_parked();
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!(under(r, CardId::Thread(1)), Some(row_of(r, "src/b.ts", 30)));
+        assert!(r.comments.thread(1).unwrap().at.unchanged());
+    });
+}
+
+#[gpui::test]
+fn comments_on_a_remote_branch_are_that_branchs(cx: &mut TestAppContext) {
+    let repo = repo();
+    git(&repo.path, &["remote", "add", "origin", "/nowhere"]);
+    git(&repo.path, &["update-ref", "refs/remotes/origin/topic", "feature"]);
+    git(&repo.path, &["checkout", "-q", "main"]);
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::merge_base("main", "origin/topic"));
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(threads(&repo)[0].branch, "topic");
+    review.read_with(cx, |r, _| assert_eq!(r.comments.open_count(), 1));
+}
+
+#[gpui::test]
+fn after_the_last_change_is_gone_the_comments_are_still_there(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/b.ts", Side::New, (20, 20), "undo all of it");
+    git(&repo.path, &["checkout", "-q", "main", "--", "src"]);
+    git(&repo.path, &["commit", "-q", "-am", "undo"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().diff.files.is_empty()));
+    assert!(cx.debug_bounds("comment-1").is_some());
+    let _ = review;
+}
+
+#[gpui::test]
+fn changing_tabs_of_the_panel_moves_nothing(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let _ = active(&ws, cx);
+    let at = |cx: &mut VisualTestContext| ["panel-files", "panel-commits", "panel-comments"].map(|s| cx.debug_bounds(s).unwrap());
+    let before = at(cx);
+    for i in 0..12 {
+        leave(&repo, "src/a.ts", Side::New, (20 + i % 8, 20 + i % 8), "x");
+    }
+    tell(&ws, cx, &repo);
+    for tab in ["panel-comments", "panel-commits", "panel-files"] {
+        click(cx, tab);
+        assert_eq!(at(cx), before, "{tab}");
+    }
+}
+
+#[gpui::test]
+fn the_selection_of_a_file_left_behind_is_not_commented_on(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    ws.update(cx, |w, cx| w.set_one_file(true, cx));
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("cmd-a");
+    let first = review.read_with(cx, |r, _| (r.view_file, r.selection_text().is_some()));
+    assert!(first.1);
+    cx.simulate_keystrokes("shift-j");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(r.view_file != first.0 && r.selection_text().is_none()));
+    cx.simulate_mouse_move(gpui::point(px(5.), px(5.)), None, gpui::Modifiers::default());
+    cx.simulate_keystrokes("c");
+    review.read_with(cx, |r, _| assert!(r.comments.drafts.is_empty()));
+}
+
+#[gpui::test]
+fn a_comment_belongs_to_the_branch_it_was_begun_on(cx: &mut TestAppContext) {
+    let repo = repo();
+    write(&repo, "src/b.ts", "uncommitted\n");
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/b.ts", Side::New, (1, 1));
+    cx.simulate_input("about feature");
+    git(&repo.path, &["checkout", "-q", "-b", "next"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!((r.branch.as_ref(), r.comments.drafts.len()), ("next", 1)));
+    review.update(cx, |r, cx| r.save_draft(r.comments.drafts[0].id, cx));
+    cx.run_until_parked();
+    assert_eq!(threads(&repo)[0].branch, "feature");
+}
+
+#[gpui::test]
+fn unfinished_text_waits_while_something_else_is_compared(cx: &mut TestAppContext) {
+    let repo = repo();
+    git(&repo.path, &["branch", "other", "main"]);
+    let id = leave(&repo, "src/b.ts", Side::New, (20, 20), "reply to me");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.update(|window, cx| review.update(cx, |r, cx| r.reply_to_comment(id, window, cx)));
+    cx.simulate_input("half a reply");
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("half a comment");
+    let compare = |cx: &mut VisualTestContext, base: &str, target: &str| {
+        review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct(base, target), cx));
+        cx.run_until_parked();
+    };
+    compare(cx, "feature", "other");
+    review.read_with(cx, |r, _| assert!(r.comments.slots.is_empty() && r.comments.end.is_empty(), "it isn't about this branch"));
+    compare(cx, "main", "feature");
+    let text = review.read_with(cx, |r, cx| r.comments.drafts.iter().map(|d| d.input.read(cx).value().to_string()).collect::<Vec<_>>());
+    assert_eq!(text, ["half a reply", "half a comment"]);
+    assert!(cx.debug_bounds("composer").is_some());
+}
+
+#[gpui::test]
+fn text_waiting_for_another_branch_leaves_the_line_free(cx: &mut TestAppContext) {
+    let repo = repo();
+    git(&repo.path, &["checkout", "-q", "-b", "other", "main"]);
+    write(&repo, "src/a.ts", &format!("{}// its own\n", read(&repo, "src/a.ts")));
+    git(&repo.path, &["commit", "-q", "-am", "other"]);
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("for feature");
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("feature", "other"), cx));
+    cx.run_until_parked();
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    assert!(cx.debug_bounds("composer").is_some(), "a comment on this branch's line");
+    cx.simulate_input("for other");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let saved: Vec<_> = threads(&repo).iter().map(|t| (t.branch.clone(), t.messages[0].text.clone())).collect();
+    assert_eq!(saved, [("other".to_owned(), "for other".to_owned())]);
+}
+
+#[gpui::test]
+fn a_tab_with_unfinished_text_is_not_replaced(cx: &mut TestAppContext) {
+    let repo = repo();
+    git(&repo.path, &["branch", "other", "main"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let show = |cx: &mut VisualTestContext, branch: &str| {
+        let spec = TabSpec { path: repo.path.clone(), branch: Some(branch.into()), ..TabSpec::default() };
+        cx.update(|window, cx| ws.update(cx, |w, cx| w.open(spec, None, false, false, window, cx)));
+        cx.run_until_parked();
+    };
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("not yet finished");
+    show(cx, "other");
+    ws.read_with(cx, |w, _| assert!(w.tabs.len() == 2 && w.tabs[0] == review, "it keeps its tab"));
+    // Nothing is written in this one: it is replaced.
+    show(cx, "main");
+    ws.read_with(cx, |w, _| assert_eq!(w.tabs.len(), 2));
+}
+
+#[gpui::test]
+fn every_comment_closed_with_escape_keeps_its_text(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for (line, text) in [(22, "my first thought"), (24, "and another")] {
+        comment_on(&review, cx, "src/a.ts", Side::New, (line, line));
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+    for (line, text) in [(22, "my first thought"), (24, "and another")] {
+        comment_on(&review, cx, "src/a.ts", Side::New, (line, line));
+        let shown = review.read_with(cx, |r, cx| r.comments.drafts.last().unwrap().input.read(cx).value().to_string());
+        assert_eq!(shown, text);
+    }
+}
+
+#[gpui::test]
+fn a_comment_is_on_the_code_that_was_shown(cx: &mut TestAppContext) {
+    let repo = repo();
+    write(&repo, "src/a.ts", "first\nsecond\nthird\n");
+    write(&repo, "src/b.ts", "only line\n");
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    // Both change before they are commented on: one is rewritten, the other is gone.
+    write(&repo, "src/a.ts", "something\nelse\nentirely\n");
+    std::fs::remove_file(repo.path.join("src/b.ts")).unwrap();
+    comment_on(&review, cx, "src/a.ts", Side::New, (2, 2));
+    cx.simulate_input("about second");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let t = threads(&repo).remove(0);
+    let saved = store(&repo).saved(&t).unwrap();
+    assert_eq!((t.start, saved.lines().nth(1)), (2, Some("second")), "{saved}");
+    review.read_with(cx, |r, _| {
+        assert!(contents(r).contains("entirely"), "the diff caught up");
+        assert_eq!(r.comments.thread(1).unwrap().at.written.iter().find(|l| l.commented).map(|l| l.text.as_str()), Some("second"));
+    });
+}
+
+#[gpui::test]
+fn text_written_while_its_file_went_away_is_kept(cx: &mut TestAppContext) {
+    let repo = repo();
+    write(&repo, "src/b.ts", "only line\n");
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    std::fs::remove_file(repo.path.join("src/b.ts")).unwrap();
+    review.update_in(cx, |r, window, cx| {
+        r.comment_on(file_index(r, "src/b.ts"), Side::New, 1, 1, window, cx);
+        r.comments.drafts[0].input.update(cx, |s, cx| s.set_value("why this?", window, cx));
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, cx| assert_eq!(r.comments.drafts[0].input.read(cx).value(), "why this?"));
+    review.update(cx, |r, cx| r.save_draft(r.comments.drafts[0].id, cx));
+    cx.run_until_parked();
+    let t = threads(&repo).remove(0);
+    assert_eq!((t.messages[0].text.as_str(), store(&repo).saved(&t).unwrap().as_str()), ("why this?", "only line\n"));
+}
+
+#[gpui::test]
+fn saving_twice_saves_once(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("only once");
+    review.update(cx, |r, cx| {
+        let id = r.comments.drafts[0].id;
+        r.save_draft(id, cx);
+        r.save_draft(id, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(threads(&repo).len(), 1);
+    review.read_with(cx, |r, _| assert!(r.comments.drafts.is_empty()));
+}
+
+#[gpui::test]
+fn text_typed_while_saving_goes_on_as_an_edit(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("one line");
+    review.update_in(cx, |r, window, cx| {
+        let id = r.comments.drafts[0].id;
+        r.save_draft(id, cx);
+        r.comments.drafts[0].input.update(cx, |s, cx| s.set_value("one line and the next", window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(threads(&repo)[0].messages[0].text, "one line");
+    let id = review.read_with(cx, |r, cx| {
+        let d = &r.comments.drafts[0];
+        assert_eq!((d.on(), d.input.read(cx).value().as_ref()), (&DraftOn::Edit { thread: 1, message: 1 }, "one line and the next"));
+        d.id
+    });
+    review.update(cx, |r, cx| r.save_draft(id, cx));
+    cx.run_until_parked();
+    let t = threads(&repo);
+    assert_eq!((t.len(), t[0].messages[0].text.as_str()), (1, "one line and the next"));
+}
+
+#[gpui::test]
+fn a_comment_whose_saved_file_is_lost_takes_nothing_with_it(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "an old one");
+    let saved = threads(&repo)[0].saved.clone();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let folders = std::fs::read_dir(repo.path.join(".git/dv-state/comments")).unwrap().map(|e| e.unwrap().path());
+    let folder = folders.into_iter().find(|p| p.is_dir()).unwrap();
+    std::fs::remove_file(folder.join("files").join(saved)).unwrap();
+    comment_on(&review, cx, "src/b.ts", Side::New, (20, 20));
+    cx.simulate_input("a new one");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(threads(&repo).len(), 2);
+    review.read_with(cx, |r, _| {
+        assert!(r.comments.drafts.is_empty(), "it was saved");
+        let texts: Vec<&str> = r.comments.shown.iter().map(|s| s.thread.messages[0].text.as_str()).collect();
+        assert_eq!(texts, ["an old one", "a new one"]);
+    });
+}
+
+// ---- nothing written is lost, and all of it is where it belongs ----------------------------
+
+fn texts(review: &Entity<Review>, cx: &mut VisualTestContext) -> Vec<String> {
+    review.read_with(cx, |r, cx| r.comments.drafts.iter().map(|d| d.input.read(cx).value().to_string()).collect())
+}
+
+fn save_first(review: &Entity<Review>, cx: &mut VisualTestContext) {
+    review.update(cx, |r, cx| r.save_draft(r.comments.drafts[0].id, cx));
+    cx.run_until_parked();
+}
+
+/// The text of the row a comment's card is under.
+fn text_over(r: &Review, card: CardId) -> Option<String> {
+    let doc = r.doc.as_ref().unwrap();
+    under(r, card).map(|row| doc.row_text(&doc.rows[row]).to_string())
+}
+
+#[gpui::test]
+fn an_edit_begun_before_another_one_doesnt_replace_it_unasked(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "original");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.update(|window, cx| review.update(cx, |r, cx| r.edit_message(1, 1, window, cx)));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("begun earlier");
+    store(&repo).edit(1, 1, "original", "from another window").unwrap();
+    save_first(&review, cx);
+    assert_eq!(threads(&repo)[0].messages[0].text, "from another window");
+    assert_eq!(texts(&review, cx), ["begun earlier"]);
+    review.read_with(cx, |r, _| assert!(r.notice.as_ref().is_some_and(|n| n.contains("from another window"))));
+    // Knowing of it, it is replaced.
+    save_first(&review, cx);
+    assert_eq!(threads(&repo)[0].messages[0].text, "begun earlier");
+    assert!(texts(&review, cx).is_empty());
+}
+
+#[gpui::test]
+fn what_was_sent_is_what_is_saved(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let reading = hold("comment");
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("intended");
+    cx.simulate_keystrokes("cmd-enter");
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input(" and more");
+    release(reading, cx);
+    assert_eq!(threads(&repo)[0].messages[0].text, "intended");
+    assert_eq!(texts(&review, cx).len(), 1, "the rest is still being written");
+}
+
+#[gpui::test]
+fn an_answer_to_a_deleted_comment_is_kept_as_a_comment(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "original");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.update(|window, cx| review.update(cx, |r, cx| r.reply_to_comment(1, window, cx)));
+    cx.simulate_input("a long answer");
+    store(&repo).delete(1, 1).unwrap();
+    refresh(&review, cx);
+    assert_eq!(texts(&review, cx), ["a long answer"]);
+    save_first(&review, cx);
+    let t = threads(&repo).remove(0);
+    assert_eq!((t.path.as_str(), t.start, t.messages[0].text.as_str()), ("src/a.ts", 22, "a long answer"));
+    assert_eq!(store(&repo).saved(&t).unwrap(), read(&repo, "src/a.ts"));
+}
+
+#[gpui::test]
+fn a_change_to_a_deleted_reply_is_kept_as_a_reply(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "original");
+    store(&repo).reply(1, None, "a reply").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.update(|window, cx| review.update(cx, |r, cx| r.edit_message(1, 2, window, cx)));
+    cx.simulate_input(", extended");
+    let text = texts(&review, cx);
+    store(&repo).delete(1, 2).unwrap();
+    refresh(&review, cx);
+    assert!(cx.debug_bounds("draft-save").is_some(), "it can be seen and saved");
+    save_first(&review, cx);
+    let t = threads(&repo).remove(0);
+    assert_eq!(t.messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>(), ["original".to_owned(), text[0].clone()]);
+}
+
+#[gpui::test]
+fn text_closed_with_escape_moves_with_its_line(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("about new2");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    write(&repo, "src/a.ts", &format!("inserted\n{}", read(&repo, "src/a.ts")));
+    refresh(&review, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    assert_eq!(texts(&review, cx), [""], "another line by now");
+    comment_on(&review, cx, "src/a.ts", Side::New, (23, 23));
+    assert_eq!(texts(&review, cx), ["about new2"]);
+    save_first(&review, cx);
+    let t = threads(&repo).remove(0);
+    let line = |text: String| text.lines().nth(t.start as usize - 1).map(str::to_owned);
+    assert_eq!(line(store(&repo).saved(&t).unwrap()).as_deref(), Some("new3"));
+}
+
+#[gpui::test]
+fn text_closed_with_escape_is_back_after_another_branch_was_shown(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("still thinking");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    for branch in ["main", "feature"] {
+        let f = ws.read_with(cx, |w, _| w.repos[0].features(0).into_iter().find(|f| f.branch == branch).unwrap());
+        ws.update_in(cx, |w, window, cx| w.open_feature(&f, false, window, cx));
+        cx.run_until_parked();
+    }
+    ws.read_with(cx, |w, _| assert_eq!(w.tabs.len(), 1));
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    assert_eq!(texts(&review, cx), ["still thinking"]);
+}
+
+#[gpui::test]
+fn the_same_words_on_two_lines_are_two_texts(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("why?");
+    cx.simulate_keystrokes("escape");
+    comment_on(&review, cx, "src/a.ts", Side::New, (24, 24));
+    cx.simulate_input("why?");
+    review.update_in(cx, |r, window, cx| {
+        let id = r.comments.drafts[0].id;
+        r.save_draft(id, cx);
+        r.cancel_draft(id, true, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(threads(&repo).len(), 1);
+    comment_on(&review, cx, "src/a.ts", Side::New, (24, 24));
+    assert_eq!(texts(&review, cx), [""], "saved");
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    assert_eq!(texts(&review, cx), ["why?"], "not saved");
+}
+
+#[gpui::test]
+fn what_is_about_to_be_replaced_takes_no_comments(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    cx.run_until_parked();
+    let loading = hold("diff");
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "feature"), cx));
+    cx.run_until_parked();
+    comment_on(&review, cx, "a.ts", Side::New, (3, 3));
+    review.read_with(cx, |r, _| assert!(r.comments.drafts.is_empty(), "line 3 is another one in what is loading"));
+    release(loading, cx);
+    comment_on(&review, cx, "a.ts", Side::New, (3, 3));
+    review.read_with(cx, |r, _| assert_eq!(r.comments.drafts.len(), 1));
+}
+
+#[gpui::test]
+fn a_comment_on_what_is_still_shown_is_the_branchs_it_was_read_from(cx: &mut TestAppContext) {
+    let repo = repo();
+    write(&repo, "src/b.ts", "feature only\n");
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    git(&repo.path, &["checkout", "-q", "-f", "main"]);
+    write(&repo, "src/b.ts", "main only\n");
+    let reading = hold("refresh");
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert!(contents(r).contains("feature only")));
+    review.update_in(cx, |r, window, cx| {
+        r.comment_on(file_index(r, "src/b.ts"), Side::New, 1, 1, window, cx);
+        r.comments.drafts[0].input.update(cx, |s, cx| s.set_value("about feature", window, cx));
+        r.save_draft(r.comments.drafts[0].id, cx);
+    });
+    cx.run_until_parked();
+    release(reading, cx);
+    let t = threads(&repo).remove(0);
+    assert_eq!((t.branch.as_str(), store(&repo).saved(&t).unwrap().lines().next()), ("feature", Some("feature only")));
+}
+
+/// A branch that isn't checked out has no uncommitted changes: what is on disk is another's.
+#[gpui::test]
+fn a_branch_never_shows_another_ones_working_tree(cx: &mut TestAppContext) {
+    use dv_core::compare::{Comparison, Preset};
+    let repo = repo();
+    write(&repo, "src/b.ts", "on feature\n");
+    let (ws, cx) = open(cx, &repo.path);
+    let spec = TabSpec { path: repo.path.clone(), branch: Some("feature".into()), comparison: Some(Comparison::new(Preset::Uncommitted)), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.open(spec, None, true, true, window, cx));
+    cx.run_until_parked();
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| assert!(contents(r).contains("on feature")));
+    git(&repo.path, &["checkout", "-q", "-f", "main"]);
+    write(&repo, "src/b.ts", "on main\n");
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert!(!contents(r).contains("on main") && contents(r).contains("new2"), "the branch against its base"));
+
+    // With nothing to compare it with, it says so.
+    git(&repo.path, &["branch", "-q", "-m", "main", "stable"]);
+    let spec = TabSpec { path: repo.path.clone(), branch: Some("feature".into()), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.open(spec, None, true, false, window, cx));
+    cx.run_until_parked();
+    active(&ws, cx).read_with(cx, |r, _| assert!(r.doc.is_none() && matches!(r.state, crate::review::LoadState::Failed(_))));
+}
+
+#[gpui::test]
+fn uncommitted_changes_are_to_the_commit_they_were_read_from(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    write(&repo, "a.ts", "base\nfirst\nsecond\nuncommitted\n");
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(Selection::Wip, cx));
+    cx.run_until_parked();
+    git(&repo.path, &["commit", "-q", "-am", "four"]);
+    comment_on(&review, cx, "a.ts", Side::Old, (4, 4));
+    cx.simulate_input("about needle");
+    save_first(&review, cx);
+    let t = threads(&repo).remove(0);
+    assert_eq!(store(&repo).saved(&t).unwrap().lines().nth(3), Some("needle"));
+}
+
+#[gpui::test]
+fn a_comment_is_under_its_line_when_the_file_changed_since(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    let line = review.read_with(cx, |r, _| text_over(r, CardId::Draft(r.comments.drafts[0].id)));
+    cx.simulate_input("about this line");
+    write(&repo, "src/a.ts", &format!("inserted\n{}", read(&repo, "src/a.ts")));
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(text_over(r, CardId::Thread(1)), line));
+}
+
+#[gpui::test]
+fn a_branch_named_in_full_is_that_branch(cx: &mut TestAppContext) {
+    let repo = repo();
+    git(&repo.path, &["checkout", "-q", "main"]);
+    git(&repo.path, &["tag", "feature", "main"]);
+    for (i, target) in ["heads/feature", "refs/heads/feature"].into_iter().enumerate() {
+        let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::direct("main", target));
+        let review = active(&ws, cx);
+        comment_on(&review, cx, "src/a.ts", Side::New, (22 + i as u32, 22 + i as u32));
+        cx.simulate_input("about feature");
+        save_first(&review, cx);
+        assert_eq!(threads(&repo)[i].branch, "feature");
+    }
+}
+
+#[gpui::test]
+fn another_repository_in_the_same_place_has_its_own_comments(cx: &mut TestAppContext) {
+    let repo = repo();
+    let other = Fixture::new(&[("src/a.ts", "old\n".into(), "new\n".into())]);
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "about the first");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let (here, aside) = (repo.path.join(".git"), repo.path.join("aside.git"));
+    std::fs::rename(&here, &aside).unwrap();
+    std::fs::rename(other.path.join(".git"), &here).unwrap();
+    std::fs::rename(aside.join("dv-state"), here.join("dv-state")).unwrap();
+    write(&repo, "src/a.ts", "new\n");
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert!(contents(r).contains("new\n") && r.comments.shown.is_empty()));
+    comment_on(&review, cx, "src/a.ts", Side::New, (1, 1));
+    cx.simulate_input("about the second");
+    save_first(&review, cx);
+    assert_eq!(threads(&repo).iter().map(|t| t.messages[0].text.as_str()).collect::<Vec<_>>(), ["about the second"]);
+}
+
+#[gpui::test]
+fn a_comment_in_a_folded_file_is_gone_to_from_a_commit(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "about the first commit");
+    write(&repo, "src/b.ts", "unrelated\n");
+    git(&repo.path, &["commit", "-q", "-am", "other"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| {
+        r.toggle_fold(file_index(r, "src/a.ts"), cx);
+        r.set_panel(Panel::Comments, cx);
+        r.select(Selection::Commit(1), cx);
+    });
+    cx.run_until_parked();
+    click(cx, "comment-row-1");
+    review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::All));
+    assert!(cx.debug_bounds("comment-1").is_some());
+}
+
+#[gpui::test]
+fn a_comment_that_was_sent_is_saved_though_its_tab_is_closed(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let reading = hold("comment");
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("sent");
+    cx.simulate_keystrokes("cmd-enter cmd-w");
+    let closed = review.downgrade();
+    drop(review);
+    cx.run_until_parked();
+    ws.read_with(cx, |w, _| assert!(w.tabs.is_empty()));
+    assert!(closed.upgrade().is_none());
+    release(reading, cx);
+    let t = threads(&repo).remove(0);
+    assert_eq!((t.messages[0].text.as_str(), t.branch.as_str(), t.start), ("sent", "feature", 22));
+}
+
+/// Files that git converts for its diffs: a comment's lines are counted in what is shown.
+#[gpui::test]
+fn comments_and_hidden_lines_of_converted_files(cx: &mut TestAppContext) {
+    let text = |change: &str| format!("title\n{}", lines(40, |i| if i == 5 || i == 35 { format!("{change} {i}") } else { format!("line {i}") }));
+    let repo = Fixture::new(&[(".gitattributes", "*.b diff=body\n".into(), "*.b diff=body\n".into()), ("b.ts.b", text("old"), text("new"))]);
+    git(&repo.path, &["config", "diff.body.textconv", "sed 1d"]);
+    for spec in [DiffSpec::merge_base("main", "feature"), DiffSpec::working_tree("main", false)] {
+        let (ws, cx) = open_spec(cx, &repo.path, spec);
+        let review = active(&ws, cx);
+        review.update(cx, |r, cx| r.expand(0, 1, true, cx));
+        comment_on(&review, cx, "b.ts.b", Side::New, (5, 5));
+        cx.simulate_input("here");
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| {
+            assert!(contents(r).contains("line 20"), "{:?}", r.notice);
+            let at = &r.comments.shown.last().expect("a comment").at;
+            assert!(at.unchanged());
+            assert_eq!(at.now.iter().find(|l| l.commented).unwrap().text, "new 5");
+        });
+        cx.update(|window, _| window.remove_window());
+    }
+}

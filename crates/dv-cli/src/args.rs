@@ -19,6 +19,10 @@ pub enum Command {
     Diff(DiffArgs),
     Search(SearchArgs),
     Log(LogArgs),
+    Comments(CommentsArgs),
+    Reply(AnswerArgs),
+    Resolve(AnswerArgs),
+    Agents(AgentsArgs),
     Help,
     Version,
 }
@@ -45,7 +49,7 @@ impl CompareOpts {
             let target = match (&self.target, self.worktree) {
                 (_, true) => None,
                 (Some(t), false) => Some(t.clone()),
-                (None, false) => Some(subject.branch.clone()),
+                (None, false) => Some(subject.revs.branch.clone()),
             };
             return Compare::Range { base: base.clone(), target, direct: self.direct };
         }
@@ -53,7 +57,7 @@ impl CompareOpts {
             return Compare::Default;
         }
         Compare::Preset {
-            preset: self.preset.unwrap_or_else(|| subject.default_preset()),
+            preset: self.preset.or_else(|| subject.default_preset()).unwrap_or(Preset::Uncommitted),
             direct: self.direct,
             wip: self.wip,
             swapped: self.swap,
@@ -136,6 +140,35 @@ pub struct SearchArgs {
     pub json: bool,
 }
 
+/// `dv comments`: the branch's review comments.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommentsArgs {
+    pub path: Option<PathBuf>,
+    pub branch: Option<String>,
+    /// Resolved ones too.
+    pub all: bool,
+    pub json: bool,
+}
+
+/// `dv reply` and `dv resolve`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AnswerArgs {
+    /// The comment's number.
+    pub id: u32,
+    pub text: String,
+    /// The name to write as.
+    pub name: Option<String>,
+}
+
+/// `dv agents`: those who answer comments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentsArgs {
+    List { json: bool },
+    /// Registers one, or changes it.
+    Add { name: String, avatar: Option<PathBuf> },
+    Remove { name: String },
+}
+
 /// A command line `dv` can't run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
@@ -144,11 +177,12 @@ pub struct ParseError {
     pub usage: Option<&'static str>,
 }
 
-/// Parses `args` (without `argv[0]`). `-psn_*` arguments (old Finder launches) are ignored.
+/// Parses `args` (without `argv[0]`). A leading `-psn_*` (old Finder launches) is ignored.
 /// With no arguments: `DV_GUI_REQUEST` → Gui(that request); stdin not a terminal and
 /// started by launchd (Finder, Dock, `open`) → Gui(default); else open the current directory.
 pub fn parse(args: Vec<OsString>, env: &Env) -> Result<Command, ParseError> {
-    let mut args: Vec<OsString> = args.into_iter().filter(|a| !is_psn(a)).collect();
+    let skip = usize::from(args.first().is_some_and(|a| is_psn(a)));
+    let mut args: Vec<OsString> = args.into_iter().skip(skip).collect();
     if args.is_empty() {
         if let Some(req) = &env.gui_request {
             return serde_json::from_slice(req.as_bytes())
@@ -180,6 +214,10 @@ pub fn parse(args: Vec<OsString>, env: &Env) -> Result<Command, ParseError> {
         Some("diff") => Name::Diff,
         Some("search") => Name::Search,
         Some("log") => Name::Log,
+        Some("comments") => Name::Comments,
+        Some("reply") => Name::Reply,
+        Some("resolve") => Name::Resolve,
+        Some("agents") => Name::Agents,
         // `dv [PATH] [options]`.
         _ => {
             rest.insert(0, OsString::from("open"));
@@ -211,6 +249,10 @@ enum Name {
     Diff,
     Search,
     Log,
+    Comments,
+    Reply,
+    Resolve,
+    Agents,
 }
 
 impl Name {
@@ -222,6 +264,10 @@ impl Name {
             Name::Diff => "usage: dv diff [PATH] [CMP] [--file F]... [--json]",
             Name::Search => SEARCH_USAGE,
             Name::Log => "usage: dv log [PATH] [CMP] [--json]",
+            Name::Comments => "usage: dv comments [PATH] [--branch B] [--all] [--json]",
+            Name::Reply => "usage: dv reply N TEXT [--as NAME]",
+            Name::Resolve => "usage: dv resolve N REASON [--as NAME]",
+            Name::Agents => "usage: dv agents [--json] | add NAME [--avatar FILE] | remove NAME",
         }
     }
 }
@@ -233,6 +279,7 @@ fn parse_command(name: Name, args: Vec<OsString>, mut foreground: bool) -> Resul
     let (mut file, mut line, mut new_tab) = (None, None, false);
     let mut files = Vec::new();
     let (mut json, mut regex, mut case_sensitive) = (false, false, false);
+    let (mut all, mut author, mut avatar) = (false, None, None);
     while let Some(arg) = lx.next()? {
         let opt = match arg {
             Arg::Value(v) => {
@@ -247,9 +294,12 @@ fn parse_command(name: Name, args: Vec<OsString>, mut foreground: bool) -> Resul
         match (name, opt.as_str()) {
             (_, "help") => return Ok(Command::Help),
             (_, "version") => return Ok(Command::Version),
-            (Name::Info | Name::Files | Name::Diff | Name::Search | Name::Log, "json") => json = true,
-            (Name::Info, "branch") => set_once(&mut cmp.branch, lx.string()?, "--branch")?,
-            (Name::Info, _) => return Err(format!("unknown option --{opt}")),
+            (Name::Info | Name::Files | Name::Diff | Name::Search | Name::Log | Name::Comments | Name::Agents, "json") => json = true,
+            (Name::Info | Name::Comments, "branch") => set_once(&mut cmp.branch, lx.string()?, "--branch")?,
+            (Name::Comments, "all") => all = true,
+            (Name::Reply | Name::Resolve, "as") => set_once(&mut author, lx.string()?, "--as")?,
+            (Name::Agents, "avatar") => set_once(&mut avatar, PathBuf::from(lx.value()?), "--avatar")?,
+            (Name::Info | Name::Comments | Name::Reply | Name::Resolve | Name::Agents, _) => return Err(format!("unknown option --{opt}")),
             (Name::Open, "foreground") => foreground = true,
             (Name::Open, "new-tab") => new_tab = true,
             (Name::Open, "file") => set_once(&mut file, lx.string()?, "--file")?,
@@ -267,6 +317,13 @@ fn parse_command(name: Name, args: Vec<OsString>, mut foreground: bool) -> Resul
     cmp.check()?;
 
     let mut positionals = positionals.into_iter();
+    if matches!(name, Name::Reply | Name::Resolve) {
+        let a = parse_answer(positionals, author, if name == Name::Reply { "TEXT" } else { "REASON" })?;
+        return Ok(if name == Name::Reply { Command::Reply(a) } else { Command::Resolve(a) });
+    }
+    if name == Name::Agents {
+        return parse_agents(positionals, avatar, json).map(Command::Agents);
+    }
     let query = match name {
         Name::Search => match positionals.next().map(OsString::into_string) {
             Some(Ok(q)) if !q.is_empty() => q,
@@ -292,7 +349,49 @@ fn parse_command(name: Name, args: Vec<OsString>, mut foreground: bool) -> Resul
         Name::Diff => Command::Diff(DiffArgs { path, compare: cmp, files, json }),
         Name::Search => Command::Search(SearchArgs { query, path, compare: cmp, regex, case_sensitive, json }),
         Name::Log => Command::Log(LogArgs { path, compare: cmp, json }),
+        Name::Comments => Command::Comments(CommentsArgs { path, branch: cmp.branch, all, json }),
+        Name::Reply | Name::Resolve | Name::Agents => unreachable!("parsed above"),
     })
+}
+
+/// `N TEXT`: a comment's number (as `7` or `#7`) and one argument of text, called `what`.
+fn parse_answer(mut args: impl Iterator<Item = OsString>, name: Option<String>, what: &str) -> Result<AnswerArgs, String> {
+    let id = args.next().ok_or("missing N, the comment's number")?;
+    let id = id.to_string_lossy();
+    let n = id.strip_prefix('#').unwrap_or(&id).parse::<u32>().map_err(|_| format!("N is a comment's number, not {id}"))?;
+    let text = args.next().ok_or_else(|| format!("missing {what}"))?;
+    let text = text.into_string().map_err(|_| format!("{what} is not valid UTF-8"))?;
+    if text.trim().is_empty() {
+        return Err(format!("{what} is empty"));
+    }
+    if let Some(extra) = args.next() {
+        return Err(format!("unexpected argument {}: quote {what}", extra.to_string_lossy()));
+    }
+    Ok(AnswerArgs { id: n, text, name })
+}
+
+/// Nothing (list them), `add NAME` or `remove NAME`.
+fn parse_agents(mut args: impl Iterator<Item = OsString>, avatar: Option<PathBuf>, json: bool) -> Result<AgentsArgs, String> {
+    let what = args.next().map(|a| a.to_string_lossy().into_owned());
+    let name = args.next().map(|n| n.into_string().map_err(|_| "NAME is not valid UTF-8")).transpose()?;
+    if let Some(extra) = args.next() {
+        return Err(format!("unexpected argument {}: quote NAME", extra.to_string_lossy()));
+    }
+    if avatar.is_some() && what.as_deref() != Some("add") {
+        return Err("--avatar only applies to add".into());
+    }
+    if json && !matches!(what.as_deref(), None | Some("list")) {
+        return Err("--json only applies to the list".into());
+    }
+    match (what.as_deref(), name) {
+        (None | Some("list"), None) => Ok(AgentsArgs::List { json }),
+        (Some("list"), Some(extra)) => Err(format!("unexpected argument {extra}")),
+        (Some("add" | "remove"), None) => Err("missing NAME".into()),
+        (Some("add"), Some(name)) => Ok(AgentsArgs::Add { name, avatar }),
+        (Some("remove"), Some(name)) => Ok(AgentsArgs::Remove { name }),
+        (Some(other), _) => Err(format!("unknown command {other}")),
+        (None, Some(_)) => unreachable!("a name comes after the command"),
+    }
 }
 
 /// Handles compare option `--o`; false if it isn't one.
@@ -411,6 +510,14 @@ dv: read-only git diff viewer
   dv diff [PATH] [CMP] [--file F]... [--json]
   dv search QUERY [PATH] [CMP] [--regex] [--case-sensitive] [--json]
   dv log [PATH] [CMP] [--json]   the comparison's commits, newest first
+
+Review comments left in the app (N: a comment's number)
+  dv comments [PATH] [--branch B] [--all] [--json]   open ones; --all: resolved too
+  dv reply N TEXT [--as NAME]       answer, without resolving
+  dv resolve N REASON [--as NAME]   resolve, saying why
+  dv agents [--json]                who answers, as the app shows them
+  dv agents add NAME [--avatar FILE]   register one (or change it): its name and picture
+  dv agents remove NAME
 
 CMP (default: the branch's default preset, see dv info)
   --preset P         uncommitted | local-base | remote-base | upstream | remote-pr

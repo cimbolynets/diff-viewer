@@ -157,7 +157,7 @@ pub struct Commit {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CommitFile {
-    /// `A`, `M`, `D`, `R`, `C` or `T`.
+    /// `A`, `M` (also a change of type, such as a file made a link), `D`, `R` or `C`.
     pub status: String,
     pub path: String,
     pub old_path: Option<String>,
@@ -200,6 +200,9 @@ pub struct Line<'a> {
     pub new_line: Option<u32>,
     /// Without the leading `+`/`-`/space.
     pub text: &'a str,
+    /// The line ends with CRLF; only said in files where that differs between changed lines.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cr: bool,
 }
 
 /// `dv search --json`. Matches in display order: by file (tree order), then line.
@@ -227,5 +230,86 @@ pub struct Match<'a> {
     /// Byte range of the match in `text`.
     pub start: u32,
     pub end: u32,
+    /// The line; of one over 1,000 bytes, the part around the match.
     pub text: &'a str,
+    /// Whether `text` is only a part of the line.
+    pub cut: bool,
+}
+
+/// `dv agents --json`, by name.
+#[derive(Clone, Debug, Serialize)]
+pub struct Agents {
+    pub agents: Vec<Agent>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Agent {
+    pub name: String,
+    /// The app's copy of its avatar.
+    pub avatar: Option<std::path::PathBuf>,
+}
+
+/// `dv comments --json`, by number.
+#[derive(Clone, Debug, Serialize)]
+pub struct Comments {
+    pub branch: String,
+    pub comments: Vec<Comment>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Comment {
+    /// Its number, for `dv reply` and `dv resolve`.
+    pub id: u32,
+    /// Null while it is open.
+    pub resolved: Option<CommentResolved>,
+    /// The file's path now (a renamed file's new one).
+    pub path: String,
+    /// `new`, or `old`: on a line as it was before the changes.
+    pub side: &'static str,
+    /// The commented lines now; null when they or the file are gone.
+    pub start: Option<u32>,
+    pub end: Option<u32>,
+    /// What happened to them since: `none`, `line-changed`, `line-removed` or `file-removed`.
+    pub change: &'static str,
+    /// The lines now, with one around them; empty when gone.
+    pub lines: Vec<CommentLine>,
+    /// What was commented on.
+    pub written: CommentWritten,
+    /// The comment, then the replies.
+    pub messages: Vec<CommentMessage>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CommentResolved {
+    /// `user`, or the agent's name.
+    pub by: String,
+    /// Unix seconds.
+    pub time: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CommentLine {
+    pub line: u32,
+    /// A commented line, not one around them.
+    pub commented: bool,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CommentWritten {
+    /// The commit reviewed (for uncommitted code the last one before it).
+    pub commit: String,
+    pub path: String,
+    pub start: u32,
+    pub end: u32,
+    pub lines: Vec<CommentLine>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CommentMessage {
+    /// `user`, or the agent's name.
+    pub author: String,
+    pub text: String,
+    /// Unix seconds.
+    pub time: i64,
 }

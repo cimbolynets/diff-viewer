@@ -2,7 +2,7 @@
 //! whether the working tree's uncommitted changes are included.
 
 use crate::git::{DiffSpec, GitError, Repo, Target};
-use crate::repo::{Head, RepoInfo, resolve};
+use crate::repo::{Head, RepoInfo, unambiguous};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -165,23 +165,23 @@ impl Comparison {
 
     /// The two sides, swap applied.
     pub fn sides(&self, ctx: &RefContext) -> Sides {
-        let local_or_remote = |loc: Loc, branch: &str| match loc {
-            Loc::Local => branch.to_owned(),
-            Loc::Remote => format!("{}/{}", ctx.remote, branch),
+        let pick = |loc: Loc, local: &str, remote: &str| match loc {
+            Loc::Local => local.to_owned(),
+            Loc::Remote => remote.to_owned(),
         };
         let (base, target) = match self.preset {
             Preset::Uncommitted => {
                 return Sides { base: Side::Rev { name: "HEAD".into(), loc: None }, target: Side::WorkingTree };
             }
             Preset::Upstream => {
-                let up = ctx.upstream.map(str::to_owned).unwrap_or_else(|| format!("{}/{}", ctx.remote, ctx.branch));
+                let up = ctx.upstream.unwrap_or(ctx.remote_branch).to_owned();
                 (Side::Rev { name: up, loc: Some(Loc::Remote) }, Side::Rev { name: ctx.branch.to_owned(), loc: Some(Loc::Local) })
             }
             _ => {
                 let (b, t) = self.locs(ctx);
                 (
-                    Side::Rev { name: local_or_remote(b, ctx.base), loc: Some(b) },
-                    Side::Rev { name: local_or_remote(t, ctx.branch), loc: Some(t) },
+                    Side::Rev { name: pick(b, ctx.base, ctx.remote_base), loc: Some(b) },
+                    Side::Rev { name: pick(t, ctx.branch, ctx.remote_branch), loc: Some(t) },
                 )
             }
         };
@@ -202,13 +202,16 @@ impl Comparison {
     }
 }
 
-/// Names a comparison resolves against.
+/// Names a comparison resolves against, each meaning that ref to git ([`Revs`]).
 #[derive(Clone, Copy, Debug)]
 pub struct RefContext<'a> {
     /// The feature branch under review.
     pub branch: &'a str,
-    /// The base branch, short local name.
+    /// The local base branch.
     pub base: &'a str,
+    /// The two on the remote.
+    pub remote_branch: &'a str,
+    pub remote_base: &'a str,
     pub remote: &'a str,
     /// The branch's upstream, if configured (e.g. `origin/feat/x`).
     pub upstream: Option<&'a str>,
@@ -261,6 +264,28 @@ impl Comparison {
     }
 }
 
+/// What names the sides to git: the short names, or `heads/x` and `remotes/origin/x` when
+/// something else goes by the same (a tag `x`, a local branch `origin/x`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Revs {
+    pub branch: String,
+    pub base: String,
+    pub remote_branch: String,
+    pub remote_base: String,
+}
+
+impl Revs {
+    /// The short names.
+    pub fn short(branch: &str, base: &str, remote: &str) -> Revs {
+        Revs {
+            branch: branch.to_owned(),
+            base: base.to_owned(),
+            remote_branch: format!("{remote}/{branch}"),
+            remote_base: format!("{remote}/{base}"),
+        }
+    }
+}
+
 /// What is under review in a worktree, and which presets its refs allow.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subject {
@@ -273,6 +298,7 @@ pub struct Subject {
     pub base: String,
     pub remote: String,
     pub upstream: Option<String>,
+    pub revs: Revs,
     /// Presets whose refs exist, in bar order.
     pub available: Vec<Preset>,
 }
@@ -296,23 +322,39 @@ impl Subject {
     fn build(info: &RepoInfo, branch: String, detached: bool, checked_out: bool) -> Result<Subject, GitError> {
         let repo = Repo::new(&info.root);
         let base = info.base.clone().unwrap_or_else(|| "main".to_owned());
-        let remote = info.remote.clone();
         let tracked = info.branches.iter().find(|b| b.name == branch);
+        // The remote it is pushed to, whatever the branch checked out here is pushed to.
+        let its_own = tracked.and_then(|b| b.upstream.as_deref()).and_then(|up| {
+            let of = info.remotes.iter().filter(|r| up.strip_prefix(r.as_str()).is_some_and(|rest| rest.starts_with('/')));
+            of.max_by_key(|r| r.len())
+        });
+        let remote = its_own.or(info.remote.as_ref()).cloned().unwrap_or_else(|| "origin".to_owned());
+        let mut revs = Revs::short(&branch, &base, &remote);
         let upstream = tracked.filter(|b| !b.upstream_gone).and_then(|b| b.upstream.clone());
-        let local_base = info.branches.iter().any(|b| b.name == base);
-        let (remote_base, remote_branch) = match &remote {
-            Some(r) => (
-                resolve(&repo, &format!("{r}/{base}"))?.is_some(),
-                !detached && resolve(&repo, &format!("{r}/{branch}"))?.is_some(),
-            ),
-            None => (false, false),
-        };
+        if let Some(b) = tracked {
+            revs.branch = b.rev.clone();
+        }
+        let local_base = info.branches.iter().find(|b| b.name == base);
+        if let Some(b) = local_base {
+            revs.base = b.rev.clone();
+        }
+        let (mut remote_base, mut remote_branch) = (false, false);
+        if info.remote.is_some() {
+            let full = [format!("refs/remotes/{remote}/{base}"), format!("refs/remotes/{remote}/{branch}")];
+            let names = unambiguous(&repo, &[&full[0], &full[1]])?;
+            if let Some(rev) = names.get(&full[0]) {
+                (remote_base, revs.remote_base) = (true, rev.clone());
+            }
+            if let Some(rev) = names.get(&full[1]).filter(|_| !detached) {
+                (remote_branch, revs.remote_branch) = (true, rev.clone());
+            }
+        }
         let has_head = if checked_out { !matches!(info.head, Head::Unborn(_)) } else { tracked.is_some() };
         let mut available = Vec::new();
         if has_head && checked_out {
             available.push(Preset::Uncommitted);
         }
-        if local_base && has_head {
+        if local_base.is_some() && has_head {
             available.push(Preset::LocalBase);
         }
         if remote_base && has_head {
@@ -324,13 +366,15 @@ impl Subject {
         if remote_base && remote_branch {
             available.push(Preset::RemotePr);
         }
-        Ok(Subject { branch, detached, checked_out, base, remote: remote.unwrap_or_else(|| "origin".to_owned()), upstream, available })
+        Ok(Subject { branch, detached, checked_out, base, remote, upstream, revs, available })
     }
 
     pub fn ref_context(&self) -> RefContext<'_> {
         RefContext {
-            branch: &self.branch,
-            base: &self.base,
+            branch: &self.revs.branch,
+            base: &self.revs.base,
+            remote_branch: &self.revs.remote_branch,
+            remote_base: &self.revs.remote_base,
             remote: &self.remote,
             upstream: self.upstream.as_deref(),
             checked_out: self.checked_out && !self.detached,
@@ -342,21 +386,16 @@ impl Subject {
     }
 
     /// The preset a review starts with: against the base (remote first) on a feature
-    /// branch; unpushed or uncommitted work on the base branch itself.
-    pub fn default_preset(&self) -> Preset {
+    /// branch; unpushed or uncommitted work on the base branch itself; else whatever there
+    /// is. None if there is nothing: never Uncommitted for a branch that isn't checked out,
+    /// which would show another branch's working tree.
+    pub fn default_preset(&self) -> Option<Preset> {
         let order: &[Preset] = if self.detached || self.branch == self.base {
             &[Preset::Upstream, Preset::Uncommitted]
         } else {
             &[Preset::RemoteBase, Preset::LocalBase, Preset::Uncommitted]
         };
-        // Else whatever there is: never a preset the subject lacks (Uncommitted elsewhere
-        // would show another branch's working tree).
-        order
-            .iter()
-            .copied()
-            .find(|p| self.available.contains(p))
-            .or_else(|| self.available.first().copied())
-            .unwrap_or(Preset::Uncommitted)
+        order.iter().copied().find(|p| self.available.contains(p)).or_else(|| self.available.first().copied())
     }
 }
 
@@ -365,7 +404,15 @@ mod tests {
     use super::*;
 
     fn ctx() -> RefContext<'static> {
-        RefContext { branch: "feat/pay", base: "main", remote: "origin", upstream: Some("origin/feat/pay"), checked_out: true }
+        RefContext {
+            branch: "feat/pay",
+            base: "main",
+            remote_branch: "origin/feat/pay",
+            remote_base: "origin/main",
+            remote: "origin",
+            upstream: Some("origin/feat/pay"),
+            checked_out: true,
+        }
     }
 
     fn labels(c: Comparison) -> String {
@@ -450,12 +497,13 @@ mod tests {
             base: "main".into(),
             remote: "origin".into(),
             upstream: None,
+            revs: Revs::short(branch, "main", "origin"),
             available,
         };
         // The base branch, checked out in another worktree, with no remote.
-        assert_eq!(subject("main", false, vec![Preset::LocalBase]).default_preset(), Preset::LocalBase);
-        assert_eq!(subject("main", true, vec![Preset::Uncommitted, Preset::LocalBase]).default_preset(), Preset::Uncommitted);
-        assert_eq!(subject("feat", true, vec![Preset::Uncommitted, Preset::LocalBase]).default_preset(), Preset::LocalBase);
+        assert_eq!(subject("main", false, vec![Preset::LocalBase]).default_preset(), Some(Preset::LocalBase));
+        assert_eq!(subject("main", true, vec![Preset::Uncommitted, Preset::LocalBase]).default_preset(), Some(Preset::Uncommitted));
+        assert_eq!(subject("feat", true, vec![Preset::Uncommitted, Preset::LocalBase]).default_preset(), Some(Preset::LocalBase));
     }
 
     #[test]

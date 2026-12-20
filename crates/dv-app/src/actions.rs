@@ -63,6 +63,7 @@ actions!(
         SelectAllInFile,
         CopyPath,
         CopyRelativePath,
+        CommentOnLines,
     ]
 );
 
@@ -132,6 +133,7 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("up", ScrollUp, Some(DIFF)),
         KeyBinding::new("pagedown", PageDown, Some(DIFF)),
         KeyBinding::new("space", PageDown, Some(DIFF_KEYS)),
+        KeyBinding::new("c", CommentOnLines, Some(DIFF_KEYS)),
         KeyBinding::new("pageup", PageUp, Some(DIFF)),
         KeyBinding::new("shift-space", PageUp, Some(DIFF_KEYS)),
         KeyBinding::new("home", ScrollToTop, Some(DIFF)),
@@ -166,6 +168,6 @@ mod tests {
             assert!(p.depth_of(&diff).is_some(), "{} works in the diff", k.key());
             assert!(p.depth_of(&field).is_none(), "{} types in a field inside the diff", k.key());
         }
-        assert_eq!(typing_keys, 8, "j k n space, plain and with shift");
+        assert_eq!(typing_keys, 9, "c; j k n space, plain and with shift");
     }
 }

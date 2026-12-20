@@ -223,3 +223,96 @@ fn a_file_that_cant_be_shown_says_why(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn a_file_that_could_not_be_read_is_tried_again(cx: &mut TestAppContext) {
+    let repo = shop();
+    std::fs::write(repo.path.join("src/new.ts"), "hello\n").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let diff = active(&ws, cx);
+    std::fs::remove_file(repo.path.join("src/new.ts")).unwrap();
+    open_path(&diff, cx, "src/new.ts", None);
+    let tab = active(&ws, cx);
+    tab.read_with(cx, |r, _| assert!(r.file.is_some() && matches!(r.state, LoadState::Failed(_))));
+    std::fs::write(repo.path.join("src/new.ts"), "there again\n").unwrap();
+    tab.update(cx, |r, cx| r.retry(cx));
+    cx.run_until_parked();
+    assert_eq!(text(&ws, cx), ["there again"]);
+}
+
+#[gpui::test]
+fn a_deleted_file_opens_where_it_was_read(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", lines(500, |i| format!("line {i}")), String::new())]);
+    git(&repo.path, &["rm", "-q", "-f", "a.ts"]);
+    git(&repo.path, &["commit", "-q", "--amend", "--no-edit"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    diff.update(cx, |r, cx| r.toggle_fold(0, cx));
+    cx.run_until_parked();
+    scroll_to(&diff, cx, |r| r.layout.top(260));
+    open_path(&diff, cx, "a.ts", None);
+    active(&ws, cx).read_with(cx, |r, _| {
+        let line = r.doc.as_ref().unwrap().line_row(258).unwrap() as usize;
+        assert!(on_screen(r, line), "line 259, at {}", r.top_row());
+    });
+}
+
+#[gpui::test]
+fn a_line_outside_the_hunks_is_shown_when_asked_for(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[(
+        "a.ts",
+        lines(500, |i| format!("line {i}")),
+        lines(500, |i| if i == 5 || i == 400 { format!("changed {i}") } else { format!("line {i}") }),
+    )]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    // Between the hunks, after the last one, and one the file doesn't have.
+    for line in [200, 480] {
+        review.update(cx, |r, cx| r.show_file("a.ts".into(), Some(line), cx));
+        cx.run_until_parked();
+        review.update(cx, |r, _| r.settle_scroll());
+        review.read_with(cx, |r, _| {
+            let doc = r.doc.as_ref().unwrap();
+            let want = format!("line {line}");
+            let row = (0..doc.rows.len()).find(|&i| doc.row_text(&doc.rows[i]) == want).expect("it is shown");
+            assert!(on_screen(r, row));
+        });
+    }
+    review.update(cx, |r, cx| r.show_file("a.ts".into(), Some(9000), cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(0)));
+    review.update(cx, |r, cx| r.show_file("src/other.ts".into(), None, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(r.notice.as_ref().is_some_and(|n| n.contains("other.ts")), "{:?}", r.notice));
+}
+
+/// git doesn't record where the checkout of a separate git directory is.
+#[gpui::test]
+fn a_repository_is_listed_once_whichever_worktree_it_was_opened_in(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let dir = repo.path.join(".git/elsewhere");
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q", "--separate-git-dir", "sep.git", "home"]);
+    let home = dir.join("home");
+    std::fs::write(home.join("a"), "a\n").unwrap();
+    git(&home, &["add", "-A"]);
+    git(&home, &["commit", "-q", "-m", "a"]);
+    git(&home, &["worktree", "add", "-q", "-b", "feat", "../linked"]);
+    std::fs::write(dir.join("linked/a"), "b\n").unwrap();
+    git(&dir.join("linked"), &["commit", "-q", "-am", "b"]);
+    let (ws, cx) = open(cx, &repo.path);
+    for path in [dir.join("linked"), home] {
+        let spec = crate::review::TabSpec { path, ..Default::default() };
+        ws.update_in(cx, |w, window, cx| w.open(spec, None, true, false, window, cx));
+        cx.run_until_parked();
+    }
+    ws.read_with(cx, |w, _| {
+        assert_eq!((w.tabs.len(), w.repos.len()), (3, 2));
+        let keys: Vec<_> = w.repos[1].features(1).into_iter().map(|f| f.key).collect();
+        assert!(!keys.is_empty());
+        for tab in &w.tabs[1..] {
+            let key = tab.read_with(cx, |r, _| r.feature_key().unwrap());
+            assert!(keys.contains(&key), "{key:?} is in {keys:?}");
+        }
+    });
+}

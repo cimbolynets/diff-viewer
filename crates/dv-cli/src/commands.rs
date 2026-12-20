@@ -44,17 +44,17 @@ impl From<ResolveError> for Failure {
     }
 }
 
-type Out<'a> = &'a mut dyn Write;
+pub(crate) type Out<'a> = &'a mut dyn Write;
 
 /// The directory PATH names (default: the working directory) and its repository.
-struct Located {
+pub(crate) struct Located {
     dir: PathBuf,
     /// PATH itself when it names a file.
     file: Option<PathBuf>,
-    info: RepoInfo,
+    pub(crate) info: RepoInfo,
 }
 
-fn locate(path: Option<&Path>, env: &Env, allow_file: bool) -> Result<Located, Failure> {
+pub(crate) fn locate(path: Option<&Path>, env: &Env, allow_file: bool) -> Result<Located, Failure> {
     let given = path.unwrap_or(Path::new("."));
     let joined = env.cwd.join(given);
     let not_found = |e: io::Error| match e.kind() {
@@ -78,7 +78,7 @@ fn locate(path: Option<&Path>, env: &Env, allow_file: bool) -> Result<Located, F
     Ok(Located { dir, file, info })
 }
 
-fn repo_error(e: &GitError, dir: &Path) -> String {
+pub(crate) fn repo_error(e: &GitError, dir: &Path) -> String {
     let msg = git_message(e);
     if msg.contains("not a git repository") { format!("not a git repository: {}", dir.display()) } else { msg }
 }
@@ -126,7 +126,7 @@ fn repo_path(f: &str, root: &Path) -> Result<String, Failure> {
         });
         let rel = p.strip_prefix(root).ok().or_else(|| resolved.as_deref()?.strip_prefix(root).ok());
         return match rel {
-            Some(r) => Ok(r.to_string_lossy().into_owned()),
+            Some(r) => Ok(as_in_git(&r.to_string_lossy(), root)),
             None => Err(Failure::Error(format!("not in the repository: {f}"))),
         };
     }
@@ -138,7 +138,21 @@ fn repo_path(f: &str, root: &Path) -> Result<String, Failure> {
         s = rest.trim_start_matches('/');
     }
     let s = s.trim_end_matches('/');
-    Ok(if s == "." { String::new() } else { s.to_owned() })
+    Ok(if s == "." { String::new() } else { as_in_git(s, root) })
+}
+
+/// `path` spelled as git has it: macOS gives accented names out decomposed, and git keeps them
+/// composed.
+fn as_in_git(path: &str, root: &Path) -> String {
+    if path.is_ascii() {
+        return path.to_owned();
+    }
+    let args = ["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", path];
+    let out = Repo::new(root).run(&args).unwrap_or_default();
+    // For a folder, the files in it.
+    let first = String::from_utf8_lossy(out.split(|&b| b == 0).next().unwrap_or_default()).into_owned();
+    let found: Vec<&str> = first.split('/').take(path.split('/').count()).collect();
+    if first.is_empty() { path.to_owned() } else { found.join("/") }
 }
 
 /// Explicit refs must exist (presets only offer refs that do).
@@ -198,7 +212,7 @@ impl Query {
     }
 }
 
-fn write_json(out: Out, env: &Env, value: &impl Serialize) -> Result<(), Failure> {
+pub(crate) fn write_json(out: Out, env: &Env, value: &impl Serialize) -> Result<(), Failure> {
     let written = if env.stdout_is_terminal {
         serde_json::to_writer_pretty(&mut *out, value)
     } else {
@@ -408,6 +422,7 @@ pub(crate) fn diff(a: &DiffArgs, env: &Env, out: Out) -> Result<(), Failure> {
 }
 
 fn diff_file_json(diff: &Diff, i: usize) -> json::DiffFile<'_> {
+    let endings = diff.mixed_endings(i);
     let hunks = diff.files[i]
         .hunks
         .iter()
@@ -427,6 +442,7 @@ fn diff_file_json(diff: &Diff, i: usize) -> json::DiffFile<'_> {
                         old_line: nonzero(l.old_no),
                         new_line: nonzero(l.new_no),
                         text: diff.line_text(l),
+                        cr: endings && l.cr,
                     }
                 })
                 .collect(),
@@ -506,6 +522,8 @@ pub(crate) fn search(a: &SearchArgs, env: &Env, out: Out) -> Result<(), Failure>
         let f = &d.files[fm.file as usize];
         for m in &found.matches[fm.start as usize..(fm.start + fm.count) as usize] {
             let line = &d.lines[m.line as usize];
+            let text = d.line_text(line);
+            let part = around_match(text, m.start as usize..m.end as usize);
             matches.push(json::Match {
                 path: f.path(),
                 old_path: renamed_from(f),
@@ -513,9 +531,10 @@ pub(crate) fn search(a: &SearchArgs, env: &Env, out: Out) -> Result<(), Failure>
                 old_line: nonzero(line.old_no),
                 new_line: nonzero(line.new_no),
                 column: m.start + 1,
-                start: m.start,
-                end: m.end,
-                text: d.line_text(line),
+                start: m.start - part.start as u32,
+                end: m.end - part.start as u32,
+                text: &text[part.clone()],
+                cut: part.len() < text.len(),
             });
         }
     }
@@ -539,9 +558,24 @@ pub(crate) fn search(a: &SearchArgs, env: &Env, out: Out) -> Result<(), Failure>
             "added" => (m.path, m.new_line, '+'),
             _ => (m.path, m.new_line, ' '),
         };
-        writeln!(out, "{}:{}:{}: {marker}{}", quote(path), line.unwrap_or(0), m.column, m.text)?;
+        // The part of a long line starts after its beginning if the match is further on in it.
+        let before = if m.column > m.start + 1 { "…" } else { "" };
+        let after = if m.cut && (m.text.len() - m.end as usize) >= AROUND_MATCH - 3 { "…" } else { "" };
+        writeln!(out, "{}:{}:{}: {marker}{before}{}{after}", quote(path), line.unwrap_or(0), m.column, m.text)?;
     }
     Ok(())
+}
+
+/// Bytes of a long line given on either side of a match.
+const AROUND_MATCH: usize = 200;
+
+/// The part of a line to give with a match in it: all of it, unless the line is longer than
+/// the app shows (a minified file can have thousands of matches in one).
+fn around_match(text: &str, m: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    if text.len() <= dv_core::doc::MAX_DISPLAY_BYTES {
+        return 0..text.len();
+    }
+    text.ceil_char_boundary(m.start.saturating_sub(AROUND_MATCH))..text.floor_char_boundary(m.end + AROUND_MATCH)
 }
 
 fn head_json(h: &Head) -> json::Head {
@@ -617,7 +651,7 @@ pub(crate) fn info(a: &InfoArgs, env: &Env, out: Out) -> Result<(), Failure> {
     let info = locate(a.path.as_deref(), env, false)?.info;
     let subject = request::subject(&info, a.branch.as_deref())?;
     let dirty = dirty_counts(&info.worktrees);
-    let default = Some(subject.default_preset()).filter(|p| subject.available.contains(p));
+    let default = subject.default_preset();
     if a.json {
         let j = json::Info {
             name: info.name.clone(),

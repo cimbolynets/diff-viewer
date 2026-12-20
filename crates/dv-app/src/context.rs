@@ -6,15 +6,53 @@ use crate::review::Review;
 use dv_core::model::{FileDiff, FileStatus, LineKind};
 use dv_core::DiffDocument;
 use gpui::Context;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 /// Lines one click reveals (⌥-click: all).
 pub const STEP: u32 = 20;
 
+/// Lines shown beyond one that was asked for.
+const AROUND: u32 = 3;
+
+/// What is known of a file's new side. Its text isn't kept (a long diff has hundreds of files,
+/// and little of them is ever looked at): it is read for each use, and the lines revealed are
+/// the document's then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileText {
-    Loading,
-    Ready(Arc<str>),
+    /// It goes with the diff; `mark` tells it from another version.
+    Read { lines: u32, mark: u64 },
+    /// It can't be read, or doesn't go with the diff (any more).
     Failed,
+}
+
+impl FileText {
+    fn of(text: &str) -> FileText {
+        FileText::Read { lines: text.lines().count() as u32, mark: mark(text) }
+    }
+}
+
+fn mark(text: &str) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// `path` at `rev` (none: on disk) as diffs show it.
+fn text_at(repo: &dv_core::Repo, rev: Option<&str>, path: &str) -> Option<String> {
+    let bytes = repo.read_file(rev, path).ok().flatten()?;
+    Some(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
+/// The texts of `files` at `rev`, by path, with the marks they had: those that are another
+/// version by now, or gone, are `false`.
+pub(crate) fn read_again(repo: &dv_core::Repo, rev: Option<&str>, files: Vec<(String, u64)>) -> HashMap<String, (Option<String>, bool)> {
+    let read = |(path, was): (String, u64)| {
+        let text = text_at(repo, rev, &path);
+        let same = text.as_ref().is_some_and(|t| mark(t) == was);
+        (path, (text, same))
+    };
+    files.into_iter().map(read).collect()
 }
 
 /// Whether `text` is the new side `doc` shows for `file`: each line its hunks show there
@@ -31,6 +69,41 @@ pub fn fits_diff(doc: &DiffDocument, file: usize, text: &str) -> bool {
             _ => true,
         }
     })
+}
+
+/// Whether `new` has the lines of `old` around `file`'s hunks.
+fn same_around(doc: &DiffDocument, file: usize, old: &str, new: &str) -> bool {
+    let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    // From which line on each side: an empty one starts after the line it names.
+    let first = |start: u32, count: u32| (start + u32::from(count == 0)) as usize;
+    let (mut at_old, mut at_new) = (1, 1);
+    let mut around = Vec::new();
+    for h in &doc.diff.files[file].hunks {
+        let (o, n) = (first(h.old_start, h.old_count), first(h.new_start, h.new_count));
+        around.push((at_old..o, at_new..n));
+        (at_old, at_new) = (o + h.old_count as usize, n + h.new_count as usize);
+    }
+    around.push((at_old..old.len() + 1, at_new..new.len() + 1));
+    let lines = |of: &[&str], r: std::ops::Range<usize>| {
+        let lines = of.get(r.start - 1..r.end.max(r.start) - 1)?;
+        Some(lines.iter().map(|l| l.trim_end_matches('\r').to_owned()).collect::<Vec<_>>())
+    };
+    around.into_iter().all(|(o, n)| lines(&old, o).is_some_and(|o| Some(o) == lines(&new, n)))
+}
+
+/// What is shown around one file's hunks: to show it again.
+pub struct Revealed {
+    /// Index in the document it is shown in.
+    pub file: usize,
+    path: String,
+    hunks: Vec<[u32; 4]>,
+    /// How many lines of which gap.
+    gaps: Vec<(usize, u32)>,
+}
+
+/// Where the hunks of `f` are, on both sides.
+fn hunks_at(f: &FileDiff) -> Vec<[u32; 4]> {
+    f.hunks.iter().map(|h| [h.old_start, h.old_count, h.new_start, h.new_count]).collect()
 }
 
 /// Whether a file can have unchanged lines outside its hunks.
@@ -62,7 +135,7 @@ impl Review {
         let path = doc.diff.files[file].new_path.clone()?;
         let rev = match self.shown {
             Selection::Commit(i) => match &self.commits {
-                crate::commits_view::CommitsState::Ready(c) => Some(c.list[i].sha.clone()),
+                crate::commits_view::CommitsState::Ready(c) => Some(c.list.get(i)?.sha.clone()),
                 _ => return None,
             },
             Selection::Wip => None,
@@ -71,26 +144,111 @@ impl Review {
         Some((rev, path))
     }
 
-    /// Starts reading `file`'s text unless it is read or being read.
-    pub fn ensure_text(&mut self, file: usize, cx: &mut Context<Self>) {
-        if self.file_texts.contains_key(&file) {
-            return;
+    /// The files whose hidden lines are shown, as they were read: path and mark.
+    pub(crate) fn texts_shown(&self) -> Vec<(String, u64)> {
+        let Some(doc) = &self.doc else { return Vec::new() };
+        let shown = self.file_texts.iter().filter(|(f, _)| doc.has_revealed(**f));
+        shown
+            .filter_map(|(&f, t)| match t {
+                FileText::Read { mark, .. } => Some((doc.diff.files[f].new_path.clone()?, *mark)),
+                FileText::Failed => None,
+            })
+            .collect()
+    }
+
+    /// The lines shown around the hunks.
+    pub(crate) fn revealed(&self) -> Vec<Revealed> {
+        let Some(doc) = &self.doc else { return Vec::new() };
+        let of = |file: usize| Revealed {
+            file,
+            path: doc.diff.files[file].path().to_owned(),
+            hunks: hunks_at(&doc.diff.files[file]),
+            gaps: doc.revealed(file),
+        };
+        (0..doc.diff.files.len()).filter(|&f| doc.has_revealed(f)).map(of).collect()
+    }
+
+    /// Shows them again in another read of the diff, with the files' texts as they are now, where
+    /// its hunks are the same. `now`: where a file is in it.
+    pub(crate) fn reveal_again(&mut self, revealed: Vec<Revealed>, texts: &HashMap<String, (Option<String>, bool)>, now: impl Fn(usize) -> Option<usize>) {
+        let Some(doc) = self.doc.as_mut().filter(|_| !revealed.is_empty()) else { return };
+        let mut known = HashMap::new();
+        for r in revealed {
+            let (Some(f), Some((Some(text), _))) = (now(r.file), texts.get(&r.path)) else { continue };
+            if hunks_at(&doc.diff.files[f]) != r.hunks || !fits_diff(doc, f, text) {
+                continue;
+            }
+            for (gap, lines) in r.gaps {
+                doc.reveal_context(f, gap, text, Some(lines));
+            }
+            known.insert(f, FileText::of(text));
         }
+        self.rows_changed();
+        self.put_texts_back(known);
+    }
+
+    /// The files are another version now, though the diff is the same: those not shown around
+    /// the hunks yet are read again when they are.
+    pub(crate) fn drop_texts(&mut self) {
+        let Some(doc) = &self.doc else { return };
+        self.file_texts.retain(|&f, t| doc.has_revealed(f) && matches!(t, FileText::Read { .. }));
+        self.trailing_done.clear();
+        self.trailing_idle.clear();
+        self.heights_changed();
+    }
+
+    /// Back on a document that was put aside: what is known of its files.
+    pub(crate) fn put_texts_back(&mut self, texts: HashMap<usize, FileText>) {
+        for (f, text) in texts {
+            if let FileText::Read { lines, .. } = text {
+                self.file_texts.insert(f, text);
+                self.check_trailing(f, lines, false);
+            }
+        }
+    }
+
+    /// Files whose text couldn't be used are tried again.
+    pub(crate) fn forget_failed_texts(&mut self) {
+        self.file_texts.retain(|_, t| !matches!(t, FileText::Failed));
+    }
+
+    /// The old side of `file` as it is in git, if the new one is on disk: files can change
+    /// there after the diff was read.
+    fn old_source(&self, file: usize) -> Option<(String, String)> {
+        let rev = match self.shown {
+            Selection::Wip => self.wip_side.clone()?,
+            _ => self.old_side.clone()?,
+        };
+        Some((rev, self.doc.as_ref()?.diff.files[file].old_path.clone()?))
+    }
+
+    /// Finds out whether `file` goes on after its last hunk, unless that is known or on its way.
+    pub fn look_below(&mut self, file: usize, cx: &mut Context<Self>) {
+        if !self.file_texts.contains_key(&file) {
+            self.read_text(file, cx);
+        }
+    }
+
+    /// Reads `file`'s text, for what waits for it, unless that is on its way.
+    fn read_text(&mut self, file: usize, cx: &mut Context<Self>) {
         let Some((rev, path)) = self.text_source(file) else {
             self.file_texts.insert(file, FileText::Failed);
             return;
         };
-        self.file_texts.insert(file, FileText::Loading);
+        if !self.texts_reading.insert(file) {
+            return;
+        }
+        let old = if rev.is_none() { self.old_source(file) } else { None };
         let serial = self.doc_serial;
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
-            let read = cx
+            let (read, old) = cx
                 .background_executor()
-                .spawn(async move { repo.read_file(rev.as_deref(), &path).ok().flatten().map(|b| Arc::<str>::from(String::from_utf8_lossy(&b))) })
+                .spawn(async move { (text_at(&repo, rev.as_deref(), &path), old.and_then(|(rev, path)| text_at(&repo, Some(&rev), &path))) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.doc_serial == serial {
-                    this.text_read(file, read, cx);
+                    this.text_read(file, read, old, cx);
                 }
             })
             .ok();
@@ -98,38 +256,110 @@ impl Review {
         .detach();
     }
 
-    fn text_read(&mut self, file: usize, text: Option<Arc<str>>, cx: &mut Context<Self>) {
+    /// `file`'s text was read, and (if that was from disk) its old side.
+    fn text_read(&mut self, file: usize, text: Option<String>, old: Option<String>, cx: &mut Context<Self>) {
+        self.texts_reading.remove(&file);
+        let Some(doc) = &self.doc else { return };
         // A file changed since its diff was read: its lines no longer go with the diff's.
-        let text = match (text, &self.doc) {
-            (Some(t), Some(doc)) if !fits_diff(doc, file, &t) => {
-                self.notice = Some(format!("{} changed since the diff was read", doc.diff.files[file].path()).into());
-                None
+        let text = text.filter(|t| {
+            let path = doc.diff.files[file].path();
+            let around = old.is_none_or(|old| same_around(doc, file, &old, t) || self.doubted.get(path) == Some(&mark(t)));
+            if !around {
+                self.doubted.insert(path.to_owned(), mark(t));
             }
-            (t, _) => t,
-        };
+            around && fits_diff(doc, file, t)
+        });
+        let line = self.pending_line.take_if(|p| p.0 == file).map(|p| p.1);
+        let (asked, others) = std::mem::take(&mut self.pending_reveals).into_iter().partition::<Vec<_>, _>(|p| p.0 == file);
+        self.pending_reveals = others;
         let Some(text) = text else {
             self.file_texts.insert(file, FileText::Failed);
-            self.pending_reveals.retain(|p| p.0 != file);
+            if line.is_some() || !asked.is_empty() {
+                self.changed_since(file, cx);
+            }
             return;
         };
-        self.file_texts.insert(file, FileText::Ready(text.clone()));
-        for (f, gap, count) in std::mem::take(&mut self.pending_reveals) {
-            if f == file {
-                self.reveal(file, gap, count, &text, cx);
-            } else {
-                self.pending_reveals.push((f, gap, count));
-            }
+        let known = FileText::of(&text);
+        self.file_texts.insert(file, known);
+        for (_, gap, count) in &asked {
+            self.reveal(file, *gap, *count, &text, cx);
         }
-        self.check_trailing(file, &text, true);
+        // The filter may hide the file by now.
+        if let Some(no) = line.filter(|_| self.doc.as_ref().is_some_and(|d| d.is_shown(file))) {
+            self.reveal_line_no(file, no, &text, cx);
+        }
+        if let FileText::Read { lines, .. } = known {
+            self.check_trailing(file, lines, asked.is_empty() && line.is_none());
+        }
         cx.notify();
+    }
+
+    /// Shows new-side line `no` of `file`, hidden until now, with [`AROUND`] more beyond it, and
+    /// goes there.
+    fn reveal_line_no(&mut self, file: usize, no: u32, text: &str, cx: &mut Context<Self>) {
+        if let Some((gap, hidden)) = self.hidden_around(file, no, text.lines().count() as u32) {
+            // From the hunk it is next to on.
+            let last = self.doc.as_ref().is_some_and(|d| gap == d.diff.files[file].hunks.len());
+            let reach = if last { no - hidden.start() } else { hidden.end() - no };
+            self.reveal(file, gap, Some(reach + 1 + AROUND), text, cx);
+        }
+        if !self.go_to_shown_line(file, no, cx) {
+            self.go_to_file(file, cx);
+        }
+    }
+
+    /// The gap of `file` that hides line `no`, and the lines it hides.
+    fn hidden_around(&self, file: usize, no: u32, lines: u32) -> Option<(usize, std::ops::RangeInclusive<u32>)> {
+        let doc = self.doc.as_ref()?;
+        (0..=doc.diff.files[file].hunks.len()).find_map(|g| Some((g, doc.hidden_lines(file, g, Some(lines)).filter(|r| r.contains(&no))?)))
+    }
+
+    /// The lines asked for aren't those of the diff any more: says so, and reads it again.
+    fn changed_since(&mut self, file: usize, cx: &mut Context<Self>) {
+        let Some(doc) = &self.doc else { return };
+        self.say(format!("{} changed since the diff was read", doc.diff.files[file].path()).into(), cx);
+        if self.text_source(file).is_some_and(|(rev, _)| rev.is_none()) {
+            self.refresh(cx);
+        }
+    }
+
+    /// Goes to new-side line `no` of `file`. One hidden around the hunks is shown, once the file
+    /// is read; for one it doesn't have, its header.
+    pub fn go_to_line(&mut self, file: usize, no: u32, cx: &mut Context<Self>) {
+        if self.go_to_shown_line(file, no, cx) {
+            return;
+        }
+        let Some(doc) = self.doc.as_ref() else { return };
+        let hidden = match self.file_texts.get(&file) {
+            _ if !has_gaps(&doc.diff.files[file]) => false,
+            Some(FileText::Failed) => false,
+            Some(&FileText::Read { lines, .. }) => self.hidden_around(file, no, lines).is_some(),
+            None => true,
+        };
+        self.go_to_file(file, cx);
+        if hidden {
+            self.pending_line = Some((file, no));
+            self.read_text(file, cx);
+        }
+    }
+
+    /// Goes to line `no` of `file` if the document has it.
+    fn go_to_shown_line(&mut self, file: usize, no: u32, cx: &mut Context<Self>) -> bool {
+        let Some(doc) = self.doc.as_mut() else { return false };
+        let Some(line) = doc.lines_of(file).find(|&l| doc.diff.lines[l as usize].new_no == no) else { return false };
+        let row = doc.reveal_line(line) as usize;
+        self.rows_changed();
+        self.reveal_row(row);
+        cx.notify();
+        true
     }
 
     /// Drops the strip under `file` once nothing is hidden after its last hunk; with
     /// `keep_on_screen`, a strip on screen stays (empty) until it is off screen.
-    fn check_trailing(&mut self, file: usize, text: &str, keep_on_screen: bool) {
+    fn check_trailing(&mut self, file: usize, lines: u32, keep_on_screen: bool) {
         let Some(doc) = &self.doc else { return };
         let gap = doc.diff.files[file].hunks.len();
-        if doc.hidden_lines(file, gap, Some(text.lines().count() as u32)).is_some() || self.trailing_done.contains(&file) {
+        if doc.hidden_lines(file, gap, Some(lines)).is_some() || self.trailing_done.contains(&file) {
             return;
         }
         if keep_on_screen && self.trailing_on_screen(file) {
@@ -167,6 +397,9 @@ impl Review {
         let Some(doc) = self.doc.as_mut() else { return };
         if doc.reveal_context(file, gap, text, count) > 0 {
             self.rows_changed();
+            if self.finding() {
+                self.find_more();
+            }
             self.highlight(cx);
         }
     }
@@ -175,17 +408,11 @@ impl Review {
     /// above hunk `h`, gap `hunks.len()` after the last hunk.
     pub fn expand(&mut self, file: usize, gap: usize, all: bool, cx: &mut Context<Self>) {
         let count = (!all).then_some(STEP);
-        match self.file_texts.get(&file) {
-            Some(FileText::Ready(text)) => {
-                let text = text.clone();
-                self.reveal(file, gap, count, &text, cx);
-                self.check_trailing(file, &text, false);
-            }
-            Some(FileText::Failed) => {}
-            _ => {
-                self.pending_reveals.push((file, gap, count));
-                self.ensure_text(file, cx);
-            }
+        if self.file_texts.get(&file) == Some(&FileText::Failed) {
+            self.changed_since(file, cx);
+        } else {
+            self.pending_reveals.push((file, gap, count));
+            self.read_text(file, cx);
         }
         cx.notify();
     }

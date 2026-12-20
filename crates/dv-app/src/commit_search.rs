@@ -9,7 +9,7 @@ use crate::glass::Glass;
 use crate::theme::*;
 use crate::vlist::Layout;
 use dv_core::model::{Diff, LineKind};
-use dv_core::search::{SearchResult, matcher, search_diff};
+use dv_core::search::{SearchOptions, SearchResult, matcher, search_diff};
 use dv_core::tree::FileTree;
 use dv_core::{Match, commits};
 use gpui::{
@@ -22,6 +22,9 @@ use std::sync::Arc;
 const H_COMMIT: f32 = 48.;
 const H_FILE: f32 = 26.;
 const H_HIT: f32 = 22.;
+
+/// How long the patches read for a search are kept after it.
+const KEEP_PATCHES: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Which commits a search in the Commits tab covers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +55,8 @@ pub struct AllHits {
     /// Commits with matches, in list order.
     pub hits: Vec<CommitHits>,
     pub total: usize,
+    /// There are more than that: the search stopped.
+    more: bool,
     pub rows: Vec<HitRow>,
     pub layout: Layout,
     /// (hits entry, match index).
@@ -60,6 +65,9 @@ pub struct AllHits {
     /// finishes they stay listed, but can't be opened.
     token: u64,
 }
+
+/// The base and target commits a range's patches were read for.
+pub type Range = (String, String);
 
 /// Every commit's patch in the range, oldest first.
 pub type Patches = Arc<Vec<Arc<dv_core::model::Diff>>>;
@@ -79,7 +87,8 @@ impl AllHits {
         }
         let layout = Self::layout_of(&rows);
         let total = hits.iter().map(|h| h.result.matches.len()).sum();
-        AllHits { hits, total, rows, layout, current: None, token }
+        let more = hits.last().is_some_and(|h| h.result.more);
+        AllHits { hits, total, more, rows, layout, current: None, token }
     }
 
     fn layout_of(rows: &[HitRow]) -> Layout {
@@ -110,7 +119,7 @@ impl Review {
     }
 
     /// Searches every commit's patch on a background thread (reading the patches once per
-    /// comparison).
+    /// range).
     pub fn rerun_commit_search(&mut self, cx: &mut Context<Self>) {
         self.hits_generation += 1;
         let token = self.hits_generation;
@@ -118,20 +127,20 @@ impl Review {
             Ok(Some(re)) if self.searching_all_commits() => re,
             _ => {
                 self.all_hits = None;
-                return;
+                return self.forget_patches(token, cx);
             }
         };
         let CommitsState::Ready(cs) = &self.commits else { return };
-        let (base, target) = (cs.base_sha.clone(), cs.target_sha.clone());
-        let cached = self.patches.clone().filter(|(g, _)| *g == self.generation).map(|(_, p)| p);
-        let generation = self.generation;
+        let range = (cs.base_sha.clone(), cs.target_sha.clone());
+        let cached = self.patches.clone().filter(|(r, _)| *r == range).map(|(_, p)| p);
         // Reading the patches takes seconds on a long range: every query typed meanwhile
         // waits for the one read.
         let loading = match (&cached, &self.patches_loading) {
             (Some(_), _) => None,
-            (None, Some((g, l))) if *g == generation => Some(l.clone()),
+            (None, Some((r, l))) if *r == range => Some(l.clone()),
             (None, _) => {
                 let repo = self.repo.clone();
+                let (base, target) = range.clone();
                 let read = cx
                     .background_executor()
                     .spawn(async move {
@@ -140,7 +149,7 @@ impl Review {
                         Ok::<Patches, String>(Arc::new(p.into_iter().map(Arc::new).collect()))
                     })
                     .shared();
-                self.patches_loading = Some((generation, read.clone()));
+                self.patches_loading = Some((range.clone(), read.clone()));
                 Some(read)
             }
         };
@@ -156,19 +165,26 @@ impl Review {
                 .background_executor()
                 .spawn(async move {
                     let patches = patches?;
-                    let hits: Vec<CommitHits> = patches
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(commit, diff)| {
-                            let order: Vec<u32> = FileTree::build_with(diff, |f| filter.matches(&diff.files[f]))
-                                .file_order(diff)
-                                .into_iter()
-                                .map(|i| i as u32)
-                                .collect();
-                            let result = search_diff(diff, &order, &re, opts);
-                            (!result.matches.is_empty()).then(|| CommitHits { commit, diff: diff.clone(), result })
-                        })
-                        .collect();
+                    let mut hits: Vec<CommitHits> = Vec::new();
+                    let mut left = opts.limit;
+                    for (commit, diff) in patches.iter().enumerate() {
+                        let order: Vec<u32> = FileTree::build_with(diff, |f| filter.matches(&diff.files[f]))
+                            .file_order(diff)
+                            .into_iter()
+                            .map(|i| i as u32)
+                            .collect();
+                        let result = search_diff(diff, &order, &re, SearchOptions { limit: left, ..opts });
+                        left -= result.matches.len();
+                        let more = result.more;
+                        if !result.matches.is_empty() {
+                            hits.push(CommitHits { commit, diff: diff.clone(), result });
+                        } else if more && let Some(last) = hits.last_mut() {
+                            last.result.more = true;
+                        }
+                        if more {
+                            break;
+                        }
+                    }
                     Ok::<_, String>((patches, hits))
                 })
                 .await;
@@ -178,9 +194,7 @@ impl Review {
                 }
                 match found {
                     Ok((patches, hits)) => {
-                        if this.generation == generation {
-                            this.patches = Some((generation, patches));
-                        }
+                        this.patches = Some((range, patches));
                         this.all_hits = Some(AllHits::new(hits, token));
                     }
                     Err(e) => {
@@ -192,6 +206,24 @@ impl Review {
                 }
                 this.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
                 cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Every commit's patch can take more memory than all else: they go a while after the last
+    /// search of them (`token`: none was begun since).
+    fn forget_patches(&mut self, token: u64, cx: &mut Context<Self>) {
+        if self.patches.is_none() && self.patches_loading.is_none() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(KEEP_PATCHES).await;
+            this.update(cx, |this, _| {
+                if this.hits_generation == token {
+                    (this.patches, this.patches_loading) = (None, None);
+                }
             })
             .ok();
         })
@@ -222,9 +254,7 @@ impl Review {
                 self.select_generation += 1;
                 self.pending_match = None;
             }
-            if let Some(ix) = self.search.matches.iter().position(|x| *x == target) {
-                self.select_match(ix, cx);
-            }
+            self.go_to_match(target, cx);
         } else {
             // The commit's document has the same lines as its patch.
             self.pending_match = Some(target);
@@ -281,7 +311,7 @@ impl Review {
         if all.total == 0 {
             return Some("0 matches".into());
         }
-        let total = dv_core::doc::fmt_thousands(all.total as u64);
+        let total = crate::review::count(all.total, all.more);
         Some(
             match all.current {
                 Some((k, m)) => {
@@ -304,7 +334,7 @@ impl Review {
             return None;
         }
         let selected = match self.selection {
-            Selection::Commit(i) => Some(short(&cs.list[i].sha).to_owned()),
+            Selection::Commit(i) => cs.list.get(i).map(|c| short(&c.sha).to_owned()),
             _ => None,
         };
         let all = self.searching_all_commits();

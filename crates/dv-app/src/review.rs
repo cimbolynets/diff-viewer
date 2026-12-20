@@ -4,6 +4,7 @@
 use crate::actions::*;
 use crate::assets::icon;
 use crate::diff_pane;
+use crate::entrance::Arrival;
 use crate::file_tab::FileRef;
 use crate::palette::{Mode, Palette, PaletteEvent, Source};
 use crate::glass::Glass;
@@ -16,9 +17,6 @@ use dv_core::search::{SearchOptions, SearchResult, search};
 use dv_core::tree::{FileTree, TreeRow};
 use dv_core::doc::{Layout as DocLayout, NO_ROW};
 use dv_core::highlight::Work;
-
-/// Lines highlighted while a document loads, so that its first screen shows in color.
-pub const FIRST_SCREEN_LINES: u32 = 150;
 use crate::commits_view::{CommitsState, Panel, Selection};
 use dv_core::{DiffDocument, DiffSpec, Match, Repo, RowKind, Target};
 use crate::persist::{Explicit, TabState, TabTitle};
@@ -33,10 +31,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+/// Matches a search stops at: no one steps through more, and one letter can be everywhere.
+pub const MAX_MATCHES: usize = 100_000;
+
+/// Lines highlighted while a document loads, so that its first screen shows in color.
+pub const FIRST_SCREEN_LINES: u32 = 150;
+
 /// What a context menu was opened on (paths are relative to the repository).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuTarget {
-    /// A changed file, and the line of the new file under the pointer.
+    /// A changed file, and the line of the new file (or the deleted one) under the pointer.
     File { path: String, file: usize, line: Option<u32> },
     /// A folder in the file tree.
     Dir { path: String },
@@ -91,6 +95,8 @@ pub enum ReviewEvent {
     CloseRequested,
     /// Show a whole file in a tab of its own, at a line.
     OpenFile { file: FileRef, line: Option<u32> },
+    /// The repository's review comments were changed here.
+    CommentsChanged,
 }
 
 pub enum LoadState {
@@ -121,6 +127,8 @@ pub struct Review {
     initial: Option<Comparison>,
     /// File (and line) to show once the diff is loaded.
     pending_target: Option<(String, Option<u32>)>,
+    /// A line to go to once its file is read: it is hidden around the hunks.
+    pub(crate) pending_line: Option<(usize, u32)>,
     started: bool,
     sidebar: AnyView,
     /// One file at a time instead of all files in one scroll.
@@ -147,24 +155,28 @@ pub struct Review {
     pub compare_open: bool,
     pub state: LoadState,
     pub doc: Option<DiffDocument>,
+    /// The first diff came, and the repository: they fade in.
+    pub doc_came: Arrival,
+    pub repo_came: Arrival,
     /// Files or commits in the side panel.
     pub panel: Panel,
     pub commits: CommitsState,
+    pub comments: crate::comments::Comments,
     /// What the user picked in the commits panel, and what the diff shows (they differ
     /// while a commit loads).
     pub selection: Selection,
     pub shown: Selection,
-    /// The whole comparison's document (and scroll) while a commit is shown.
-    pub stash: Option<(DiffDocument, f32)>,
+    /// The whole comparison while a commit is shown.
+    pub stash: Option<Stash>,
     pub select_generation: u64,
     /// Search in the Commits tab: the selected commit or all of them.
     pub commit_scope: crate::commit_search::CommitScope,
     pub all_hits: Option<crate::commit_search::AllHits>,
     pub hits_generation: u64,
-    /// Every commit's patch (oldest first), for the comparison of that generation.
-    pub patches: Option<(u64, crate::commit_search::Patches)>,
-    /// The patches being read for the search, with the comparison generation they are of.
-    pub patches_loading: Option<(u64, crate::commit_search::PatchRead)>,
+    /// Every commit's patch (oldest first) in that range.
+    pub patches: Option<(crate::commit_search::Range, crate::commit_search::Patches)>,
+    /// The patches being read for the search, and of which range.
+    pub patches_loading: Option<(crate::commit_search::Range, crate::commit_search::PatchRead)>,
     /// Match to show once the commit being loaded is shown.
     pub pending_match: Option<Match>,
     /// Bumped whenever another document is shown (file indices change meaning).
@@ -175,6 +187,8 @@ pub struct Review {
     pub hl_after_frame: bool,
     /// New-side text of files, for showing more context.
     pub file_texts: HashMap<usize, crate::context::FileText>,
+    /// Files whose text is being read.
+    pub(crate) texts_reading: HashSet<usize>,
     /// Context asked for before the file's text was read: (file, gap, count).
     pub pending_reveals: Vec<(usize, usize, Option<u32>)>,
     /// Files with nothing hidden after their last hunk.
@@ -233,6 +247,8 @@ pub struct Review {
     pub header_text: std::cell::RefCell<Vec<crate::selection::HeaderText>>,
     /// What a context menu acts on: set by the right-click that opens it.
     pub menu_target: Option<MenuTarget>,
+    /// The line of the diff it was opened on (and the side), if it takes comments.
+    pub menu_row: Option<(usize, crate::selection::SelSide)>,
     /// Width of the diff's scroll area at the last render, and the width the rows were
     /// last wrapped for.
     pub area_w: f32,
@@ -258,7 +274,8 @@ pub struct Review {
     /// target named when the diff was read (a branch can move on), or `None` for the working
     /// tree; unset until a diff came in.
     pub new_side: Option<Option<String>>,
-    /// What the old side of the whole comparison is read from: the merge base, or the base.
+    /// What the old side of the whole comparison is read from: the merge base, or the commit
+    /// its base named.
     pub old_side: Option<String>,
     /// The whole file this tab shows, instead of a comparison.
     pub file: Option<FileRef>,
@@ -267,7 +284,108 @@ pub struct Review {
     /// The filter was cleared without a window: the input still shows the old text.
     filter_input_stale: bool,
     pub(crate) generation: u64,
+    /// Bumped with each read of the repository: an older one that ends later is dropped.
+    repo_reads: u64,
+    /// The repository is being read.
+    reading_repo: bool,
+    /// The same for refreshes of the diff shown.
+    diff_reads: u64,
+    /// Bumped by each read of the commits: only the latest counts.
+    pub(crate) commit_reads: u64,
+    /// Read the diff again once it is loaded: it was asked for meanwhile.
+    read_again: bool,
+    /// Tells where characters are, for what is under the pointer.
+    pub(crate) text_system: Option<std::rc::Rc<gpui::WindowTextSystem>>,
+    /// A whole file's tab is reading it.
+    pub(crate) reading_file: bool,
+    /// The commit the uncommitted changes shown are to.
+    pub(crate) wip_side: Option<String>,
+    /// The comparison's target, or the last commit under the working tree, when it was read.
+    pub(crate) target_commit: Option<String>,
+    /// The branch that was compared when what is shown was read ([`Review::branch_compared`]).
+    pub(crate) branch_shown: Option<String>,
+    /// Files whose lines around the hunks aren't the old side's, as read: edited since, or
+    /// git's doing if a refresh finds the same diff.
+    pub(crate) doubted: HashMap<String, u64>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A comparison's diff, and the commits its sides were then.
+pub(crate) struct Read {
+    pub doc: DiffDocument,
+    /// Its merge base, if it starts from one.
+    merge_base: Option<String>,
+    pub old_side: String,
+    /// `None`: the working tree.
+    new_side: Option<String>,
+    /// The base and the target, or the last commit under the working tree.
+    ends: (String, String),
+    #[cfg_attr(not(feature = "bench"), allow(dead_code))]
+    timings: dv_core::doc::LoadTimings,
+}
+
+/// The whole comparison while one of its commits is shown, and where the reader was in it.
+pub struct Stash {
+    pub doc: DiffDocument,
+    pub scroll: f32,
+    /// The file shown in one-file mode.
+    pub view_file: Option<usize>,
+    /// What the lines shown around the hunks are from.
+    pub texts: HashMap<usize, crate::context::FileText>,
+}
+
+/// Reads `spec`'s diff, its first screen highlighted.
+pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec) -> Result<Read, dv_core::doc::LoadError> {
+    let join = "git thread panicked";
+    let commit = |rev: &str| repo::resolve(repo, rev).ok().flatten();
+    let target = match &spec.target {
+        Target::Rev(t) => t,
+        Target::WorkingTree => "HEAD",
+    };
+    // Its refs are read once: they can move while it is. (Git says what is wrong with others.)
+    let (base, target) = std::thread::scope(|s| {
+        let base = s.spawn(|| commit(&spec.base));
+        let target = commit(target);
+        (base.join().expect(join), target)
+    });
+    let mut spec = spec.clone();
+    if let (Some(b), Some(t)) = (&base, &target) {
+        spec.base = b.clone();
+        if let Target::Rev(rev) = &mut spec.target {
+            *rev = t.clone();
+        }
+    }
+    let spec = &spec;
+    std::thread::scope(|s| {
+        let merge_base = s.spawn(|| merge_base(repo, spec));
+        let loaded = DiffDocument::load(repo, spec).map(|(mut doc, timings)| {
+            doc.highlight_head(FIRST_SCREEN_LINES);
+            (doc, timings)
+        });
+        let merge_base = merge_base.join().expect(join);
+        let (doc, timings) = loaded?;
+        let ends = (base.unwrap_or_else(|| spec.base.clone()), target.unwrap_or_default());
+        let new_side = match &spec.target {
+            Target::Rev(t) => Some(t.clone()),
+            Target::WorkingTree => None,
+        };
+        Ok(Read { doc, old_side: merge_base.clone().unwrap_or_else(|| ends.0.clone()), merge_base, new_side, ends, timings })
+    })
+}
+
+/// What went wrong, in git's words.
+fn reason(e: dv_core::GitError) -> String {
+    match e {
+        dv_core::GitError::Failed { stderr, .. } => stderr,
+        other => other.to_string(),
+    }
+}
+
+fn load_reason(e: dv_core::doc::LoadError) -> String {
+    match e {
+        dv_core::doc::LoadError::Git(e) => reason(e),
+        other => other.to_string(),
+    }
 }
 
 impl Review {
@@ -291,12 +409,14 @@ impl Review {
             branch_override: spec.branch.clone(),
             initial: spec.comparison,
             pending_target: None,
+            pending_line: None,
             started: false,
             sidebar,
             one_file: false,
             split: false,
             panel: Panel::Files,
             commits: CommitsState::Loading,
+            comments: Default::default(),
             selection: Selection::All,
             shown: Selection::All,
             stash: None,
@@ -311,6 +431,7 @@ impl Review {
             hl_job: 0,
             hl_after_frame: false,
             file_texts: HashMap::new(),
+            texts_reading: HashSet::new(),
             pending_reveals: Vec::new(),
             trailing_done: HashSet::new(),
             trailing_idle: HashSet::new(),
@@ -330,6 +451,8 @@ impl Review {
             compare_open: false,
             state: LoadState::Loading,
             doc: None,
+            doc_came: Arrival::default(),
+            repo_came: Arrival::default(),
             layout: Layout::default(),
             tree: None,
             tree_rows: Vec::new(),
@@ -341,7 +464,7 @@ impl Review {
             filter_text: String::new(),
             filter: dv_core::filter::PathFilter::default(),
             query: String::new(),
-            search_opts: SearchOptions::default(),
+            search_opts: SearchOptions { limit: MAX_MATCHES, ..SearchOptions::default() },
             search: SearchResult::default(),
             search_error: false,
             current_match: None,
@@ -363,6 +486,7 @@ impl Review {
             sel_pointer: point(px(0.), px(0.)),
             header_text: Default::default(),
             menu_target: None,
+            menu_row: None,
             area_w: 0.,
             wrapped_w: 0.,
             file_cols: Vec::new(),
@@ -380,6 +504,17 @@ impl Review {
             opener: None,
             filter_input_stale: false,
             generation: 0,
+            repo_reads: 0,
+            reading_repo: false,
+            diff_reads: 0,
+            commit_reads: 0,
+            read_again: false,
+            text_system: None,
+            reading_file: false,
+            wip_side: None,
+            target_commit: None,
+            branch_shown: None,
+            doubted: HashMap::new(),
             _subscriptions: subs,
         };
         if load {
@@ -388,7 +523,6 @@ impl Review {
         review
     }
 
-    #[cfg(feature = "dev-tools")]
     pub fn started(&self) -> bool {
         self.started
     }
@@ -411,6 +545,18 @@ impl Review {
         }
     }
 
+    /// Whether the diff, its commits and its comments are there, or can't be.
+    pub fn settle(&mut self, cx: &mut Context<Self>) -> bool {
+        if matches!(self.state, LoadState::Loading) || matches!(self.commits, CommitsState::Loading) {
+            return false;
+        }
+        // Drawing does this otherwise.
+        if self.comments.stale {
+            self.load_comments(cx);
+        }
+        !self.comments.reading
+    }
+
     /// Re-targets an open tab: a new comparison and/or a file to show.
     pub fn apply(&mut self, spec: &TabSpec, cx: &mut Context<Self>) {
         if let Some(e) = &spec.explicit {
@@ -420,11 +566,15 @@ impl Review {
             }
         } else if let Some(cmp) = spec.comparison {
             // A preset replaces explicit refs (also those of a tab not read yet).
-            self.explicit = None;
             if self.subject.as_ref().is_some_and(|s| s.is_available(cmp.preset)) {
                 self.set_comparison(cmp, cx);
-            } else {
-                self.initial = Some(cmp);
+                return self.select(Selection::All, cx);
+            }
+            self.explicit = None;
+            self.initial = Some(cmp);
+            if self.subject.is_some() {
+                // Its refs may be there since the repository was read.
+                self.load_repo(true, cx);
             }
         }
     }
@@ -439,40 +589,44 @@ impl Review {
     /// Goes to the pending target once the comparison is settled and its diff shown (and
     /// laid out: render tries again). A file the filter hides clears the filter.
     pub fn apply_pending_target(&mut self, cx: &mut Context<Self>) {
-        let settled = self.subject.is_some() || self.file.is_some();
-        if self.pending_target.is_none() || self.doc.is_none() || !settled || !matches!(self.state, LoadState::Ready) {
+        // A preset asked for with it is still to be read.
+        let settled = match self.file {
+            // The lines asked for are those of the file as it is now.
+            Some(_) => !self.reading_repo && !self.reading_file,
+            None => self.subject.is_some() && self.initial.is_none(),
+        };
+        let (Some((path, line)), Some(doc)) = (&self.pending_target, &self.doc) else { return };
+        if !settled || !matches!(self.state, LoadState::Ready) {
             return;
         }
+        let Some(file) = doc.diff.files.iter().position(|f| f.path() == path || f.old_path.as_ref() == Some(path)) else {
+            let gone = format!("Not in this diff: {path}");
+            self.pending_target = None;
+            return self.say(gone.into(), cx);
+        };
+        let line = *line;
+        if !doc.is_shown(file) {
+            self.drop_filter(cx);
+        }
+        // Only now: without a file to show, the diff's list isn't there and never has a size.
         if self.diff_scroll.bounds().size.height <= px(0.) {
             cx.notify();
             return;
         }
-        let Some((path, line)) = self.pending_target.take() else { return };
-        let Some(doc) = &self.doc else { return };
-        let Some(file) = doc.diff.files.iter().position(|f| f.path() == path || f.old_path.as_deref() == Some(&path)) else {
-            return;
-        };
-        if !doc.is_shown(file) {
-            self.filter_text.clear();
-            self.filter = dv_core::filter::PathFilter::default();
-            self.filter_input_stale = true;
-            self.apply_filter();
-            self.rerun_commit_search(cx);
-        }
-        let Some(doc) = &self.doc else { return };
-        let target_line = line.and_then(|n| {
-            let r = doc.diff.files[file].line_range();
-            (r.start..r.end).find(|&li| doc.diff.lines[li as usize].new_no == n)
-        });
-        match target_line {
-            Some(li) => {
-                let row = self.doc.as_mut().map(|d| d.reveal_line(li)).unwrap_or(0);
-                self.rows_changed();
-                self.reveal_row(row as usize);
-                cx.notify();
-            }
+        self.pending_target = None;
+        match line {
+            Some(n) => self.go_to_line(file, n, cx),
             None => self.go_to_file(file, cx),
         }
+    }
+
+    /// Shows every file again.
+    pub fn drop_filter(&mut self, cx: &mut Context<Self>) {
+        self.filter_text.clear();
+        self.filter = dv_core::filter::PathFilter::default();
+        self.filter_input_stale = true;
+        self.apply_filter();
+        self.rerun_commit_search(cx);
     }
 
     pub fn spec_path(&self) -> &Path {
@@ -502,9 +656,9 @@ impl Review {
                 dv_core::Head::Detached(sha) => format!("HEAD@{}", &sha[..sha.len().min(7)]),
                 _ => subject.branch.clone(),
             };
-            FeatureKey { repo: info.main_root.clone(), worktree: Some(info.root.clone()), branch }
+            FeatureKey { repo: info.common_dir.clone(), worktree: Some(info.root.clone()), branch }
         } else {
-            FeatureKey { repo: info.main_root.clone(), worktree: None, branch: subject.branch.clone() }
+            FeatureKey { repo: info.common_dir.clone(), worktree: None, branch: subject.branch.clone() }
         })
     }
 
@@ -540,6 +694,9 @@ impl Review {
     pub fn load_repo(&mut self, first: bool, cx: &mut Context<Self>) {
         let path = self.repo.path().to_owned();
         let branch = self.branch_override.clone();
+        self.repo_reads += 1;
+        self.reading_repo = true;
+        let read = self.repo_reads;
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -555,6 +712,10 @@ impl Review {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                if this.repo_reads != read {
+                    return;
+                }
+                this.reading_repo = false;
                 match loaded {
                     Ok((info, subject, dirty, fetched)) => {
                         this.project = info.name.clone().into();
@@ -563,23 +724,46 @@ impl Review {
                         if let FetchState::Idle(_) = this.fetch {
                             this.fetch = FetchState::Idle(fetched);
                         }
-                        if first {
+                        // With nothing to compare a branch with, the base it lacks is shown.
+                        let nothing = if subject.checked_out { Preset::Uncommitted } else { Preset::LocalBase };
+                        let default = || Comparison::new(subject.default_preset().unwrap_or(nothing));
+                        // What is on disk isn't of a branch that isn't checked out (any more).
+                        let elsewhere = match &this.explicit {
+                            Some(e) => e.target == Target::WorkingTree,
+                            None => this.cmp.preset == Preset::Uncommitted,
+                        } && !subject.checked_out;
+                        // Or asked for since, by a read that this one came after.
+                        if first || this.initial.is_some() {
                             this.cmp = match this.initial.take() {
                                 Some(c) if subject.is_available(c.preset) => c,
-                                _ => Comparison::new(subject.default_preset()),
+                                _ => default(),
                             };
+                        } else if elsewhere {
+                            this.cmp = default();
+                        }
+                        if elsewhere {
+                            this.explicit = None;
                         }
                         this.info = Some(info);
-                        this.subject = Some(subject);
+                        if this.subject.replace(subject).is_none() {
+                            this.repo_came = Arrival::now();
+                        }
+                        // It can be another repository by now.
+                        this.comments.forget_store();
                         if this.file.is_some() {
-                            if !first {
+                            if !first || matches!(this.state, LoadState::Failed(_)) {
                                 this.load_file(cx);
                             }
+                            this.apply_pending_target(cx);
                         } else if this.loaded_spec.is_some() && this.loaded_spec == this.spec() {
                             if first {
                                 // Already loading (or showing) this diff; the dirty count is new.
+                                this.branch_shown = this.branch_compared();
                                 this.commit_rows_changed();
+                                this.comments.stale = true;
                                 this.apply_pending_target(cx);
+                            } else if matches!(this.state, LoadState::Failed(_)) {
+                                this.reload(cx);
                             } else {
                                 // The same comparison: its refs or files may have moved on.
                                 this.refresh_diff(cx);
@@ -589,15 +773,14 @@ impl Review {
                         }
                         cx.emit(ReviewEvent::Loaded { first });
                     }
+                    // What was read before stays.
+                    Err(e) if this.doc.is_some() => {
+                        this.initial = None;
+                        this.not_refreshed(&reason(e), cx)
+                    }
                     Err(e) => {
-                        let msg = match e {
-                            dv_core::GitError::Failed { stderr, .. } => stderr,
-                            other => other.to_string(),
-                        };
-                        // A file may have been read all the same.
-                        if this.file.is_none() || this.doc.is_none() {
-                            this.state = LoadState::Failed(msg.into());
-                        }
+                        this.state = LoadState::Failed(reason(e).into());
+                        cx.emit(ReviewEvent::DiffLoaded);
                     }
                 }
                 cx.notify();
@@ -607,129 +790,132 @@ impl Review {
         .detach();
     }
 
-    /// Reads the repository and the comparison again, keeping the reader's place (once it
-    /// has been read: the first read is on its way otherwise).
+    /// Reads the repository and the comparison again, keeping the reader's place. What could
+    /// not be read is tried again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.stale = false;
         if self.started && self.subject.is_some() {
             self.load_repo(false, cx);
+        } else if self.started && !self.reading_repo {
+            self.load_repo(true, cx);
         }
+    }
+
+    fn not_refreshed(&mut self, why: &str, cx: &mut Context<Self>) {
+        let why = why.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+        self.say(format!("Not refreshed: {}", why.trim_start_matches("fatal: ")).into(), cx);
     }
 
     /// Reads the shown diff again (the repository may have changed meanwhile). One that
     /// changed replaces it where the reader is ([`Review::replace_doc`]); an unchanged one
     /// changes nothing. A commit's diff doesn't change.
     pub fn refresh_diff(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, LoadState::Loading) {
+            // What is being read may be older than what there is to see now.
+            self.read_again = true;
+        }
         if !matches!(self.state, LoadState::Ready) || self.doc.is_none() {
             return;
         }
-        let spec = match self.shown {
-            Selection::All => self.loaded_spec.clone(),
-            Selection::Wip => Some(DiffSpec::working_tree("HEAD", false)),
+        let Some(whole) = self.loaded_spec.clone() else { return };
+        let shown = self.shown;
+        // The whole comparison is read again when it is shown.
+        self.refresh_all |= shown != Selection::All;
+        let spec = match shown {
+            Selection::All => whole.clone(),
+            // Committed, or undone: there is nothing left of them to show.
+            Selection::Wip if self.dirty == 0 && self.selection == shown => return self.select(Selection::All, cx),
+            Selection::Wip => DiffSpec::working_tree("HEAD", false),
             Selection::Commit(_) => {
-                self.refresh_all = true;
-                None
+                self.comments.stale = true;
+                self.forget_failed_texts();
+                return self.load_commits(&whole, None, cx);
             }
         };
-        let Some(spec) = spec else { return };
-        let (generation, serial, shown) = (self.generation, self.doc_serial, self.shown);
+        self.diff_reads += 1;
+        let (generation, serial, read_no) = (self.generation, self.doc_serial, self.diff_reads);
         let repo = self.repo.clone();
-        let read = spec.clone();
+        let around = self.texts_shown();
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
-                    let new_side = match &read.target {
-                        Target::Rev(t) => Some(repo::resolve(&repo, t).ok().flatten().unwrap_or_else(|| t.clone())),
-                        Target::WorkingTree => None,
-                    };
-                    let mb = merge_base(&repo, &read);
-                    DiffDocument::load(&repo, &read).map(|(mut doc, _)| {
-                        doc.highlight_head(FIRST_SCREEN_LINES);
-                        (doc, mb, new_side)
-                    })
+                    let read = read_diff(&repo, &spec)?;
+                    // The patch doesn't have the lines shown around it.
+                    let around = crate::context::read_again(&repo, read.new_side.as_deref(), around);
+                    Ok::<_, dv_core::doc::LoadError>((read, around))
                 })
                 .await;
+            crate::pause("refresh").await;
             this.update(cx, |this, cx| {
-                // Something else was shown meanwhile, or it failed: keep what is shown.
-                if this.generation != generation || this.doc_serial != serial || this.shown != shown {
+                // Something else was shown, or a later read begun meanwhile.
+                if this.diff_reads != read_no || this.generation != generation || this.doc_serial != serial || this.shown != shown {
                     return;
                 }
-                let Ok((doc, mb, new_side)) = loaded else { return };
-                if shown == Selection::All {
-                    this.set_merge_base_found(&spec, mb);
-                }
-                if this.doc.as_ref().is_some_and(|d| d.same_patch(&doc)) {
-                    return;
-                }
-                this.replace_doc(doc);
-                if shown == Selection::All {
-                    this.new_side = Some(new_side);
-                    // The range may have new commits too.
-                    this.load_commits(&spec, cx);
-                } else {
-                    this.commit_rows_changed();
-                }
+                // The comments may have changed even if the diff didn't.
+                this.comments.stale = true;
                 cx.notify();
+                let (read, around) = match loaded {
+                    Ok(r) => r,
+                    Err(e) => return this.not_refreshed(&load_reason(e), cx),
+                };
+                this.branch_shown = this.branch_compared();
+                let moved = if shown == Selection::All {
+                    let was = (this.old_side.take(), this.new_side.take());
+                    this.sides_read(&read);
+                    was != (this.old_side.clone(), this.new_side.clone())
+                } else {
+                    this.wip_side.replace(read.old_side.clone()) != Some(read.old_side)
+                };
+                if around.values().any(|(_, same)| !same) || !this.doc.as_ref().is_some_and(|d| d.same_patch(&read.doc)) {
+                    this.replace_doc(read.doc, &around);
+                } else if moved {
+                    this.drop_texts();
+                } else {
+                    this.forget_failed_texts();
+                }
+                // The range may have other commits, or the same ones may be pushed now.
+                let ends = (shown == Selection::All).then_some(read.ends);
+                this.load_commits(&whole, ends, cx);
+                this.commit_rows_changed();
             })
             .ok();
         })
         .detach();
     }
 
-    /// Shows `doc`, a newer read of the shown comparison, where the reader is: the same
-    /// line at the same place on screen (found by file and line number), the same files
-    /// folded and cards open, the same file alone (one-file mode) and in the find bar.
-    /// Revealed context and the selection go: the files may have changed.
-    pub fn replace_doc(&mut self, doc: DiffDocument) {
+    /// Shows `doc`, a newer read of the shown comparison, where the reader is: the same code
+    /// at the same place on screen ([`crate::place`]), the same files folded and cards open,
+    /// the same file alone (one-file mode) and in the find bar, also where it has another name
+    /// now. Lines revealed around the hunks are from the files' `texts` now; the selection goes.
+    pub fn replace_doc(&mut self, doc: DiffDocument, texts: &HashMap<String, (Option<String>, bool)>) {
         self.settle_scroll();
+        let place = self.place();
         let Some(old) = self.doc.as_ref() else { return self.set_doc(doc) };
-        let path = |d: &DiffDocument, f: usize| d.diff.files[f].path().to_owned();
-        let folds: Vec<(String, bool, bool)> = (0..old.diff.files.len()).map(|f| (path(old, f), old.is_folded(f), old.is_card_open(f))).collect();
-        let view_file = (self.view_file < old.diff.files.len()).then(|| path(old, self.view_file));
-        let find_file = self.find.as_ref().filter(|f| f.file < old.diff.files.len()).map(|f| path(old, f.file));
-        // The row under the sticky header, and how far down it the view starts.
-        let top = self.top_row();
-        let anchor = old.rows.get(top).map(|r| {
-            let line = r.line().map(|l| {
-                let l = &old.diff.lines[l as usize];
-                let old_side = l.kind == dv_core::model::LineKind::Removed;
-                (old_side, if old_side { l.old_no } else { l.new_no })
-            });
-            let into = self.nav_y() + self.head_h() - self.layout.top(top);
-            (path(old, r.file as usize), r.kind == RowKind::FileHeader, line, into)
-        });
+        let was = crate::place::same_files(&old.diff, &doc.diff);
+        let states: Vec<Option<(bool, bool)>> = was.iter().map(|w| w.map(|f| (old.is_folded(f), old.is_card_open(f)))).collect();
+        let now = |file: usize| was.iter().position(|w| *w == Some(file));
+        let placed = self.comments.placed;
+        let around = self.revealed();
+        let (view_file, find_file) = (now(self.view_file), self.find.as_ref().and_then(|f| now(f.file)));
         self.set_doc(doc);
+        self.reveal_again(around, texts, now);
+        // Where the comments are is nearly right until they are read again.
+        self.comments.placed = placed;
         let Some(doc) = self.doc.as_mut() else { return };
-        let index: HashMap<String, usize> = (0..doc.diff.files.len()).map(|f| (doc.diff.files[f].path().to_owned(), f)).collect();
-        for (p, folded, card_open) in folds {
-            if let Some(&f) = index.get(&p) {
-                doc.set_folded(f, folded);
-                doc.set_card_open(f, card_open);
-            }
-        }
-        if let Some(&f) = view_file.and_then(|p| index.get(&p)).filter(|&&f| doc.is_shown(f)) {
+        doc.set_displays(|f| states[f]);
+        if let Some(f) = view_file.filter(|&f| doc.is_shown(f)) {
             self.view_file = f;
         }
-        if let (Some(find), Some(&f)) = (self.find.as_mut(), find_file.and_then(|p| index.get(&p))) {
+        if let (Some(find), Some(f)) = (self.find.as_mut(), find_file) {
             find.file = f;
         }
-        let row = anchor.and_then(|(p, header, line, into)| {
-            let f = *index.get(&p).filter(|&&f| doc.is_shown(f))?;
-            let near = line.filter(|_| !header).and_then(|(old_side, no)| {
-                // The line with that number, or the next one the diff shows.
-                doc.diff.files[f].line_range().find_map(|li| {
-                    let l = &doc.diff.lines[li as usize];
-                    let (kind, n) = if old_side { (dv_core::model::LineKind::Added, l.old_no) } else { (dv_core::model::LineKind::Removed, l.new_no) };
-                    (l.kind != kind && l.kind != dv_core::model::LineKind::NoNewline && n >= no).then(|| doc.line_row(li)).flatten()
-                })
-            });
-            Some((near.unwrap_or(doc.file_rows[f]) as usize, into))
-        });
         self.run_find();
         self.rows_changed();
-        if let Some((row, into)) = row {
-            self.set_scroll_y(self.layout.top(row) + into.min(self.layout.height(row)) - self.head_h());
+        if let Some(place) = place
+            && let Some(file) = now(place.file)
+        {
+            self.go_back_to(&place, file);
         }
     }
 
@@ -741,7 +927,7 @@ impl Review {
         }
         if self.subject.is_none() {
             self.load_repo(true, cx);
-        } else {
+        } else if self.file.is_none() {
             self.reload(cx);
         }
         cx.notify();
@@ -752,14 +938,25 @@ impl Review {
         if let Some(e) = &self.explicit {
             return Some(e.clone());
         }
-        Some(self.cmp.spec(&self.subject.as_ref()?.ref_context()))
+        // None either for a branch elsewhere that there is nothing to compare with.
+        let subject = self.subject.as_ref().filter(|s| s.checked_out || !s.available.is_empty())?;
+        Some(self.cmp.spec(&subject.ref_context()))
     }
 
     /// Loads the diff for the current comparison on a background thread.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         if let Some(spec) = self.spec() {
-            self.load_doc(spec, cx);
+            return self.load_doc(spec, cx);
         }
+        let Some(subject) = &self.subject else { return };
+        self.state = LoadState::Failed(format!("No branch {} to compare {} with", subject.base, subject.branch).into());
+        self.generation += 1;
+        self.select_generation += 1;
+        (self.selection, self.shown) = (Selection::All, Selection::All);
+        (self.loaded_spec, self.doc, self.stash) = (None, None, None);
+        self.commits = CommitsState::Failed("".into());
+        cx.emit(ReviewEvent::DiffLoaded);
+        cx.notify();
     }
 
     /// Loads `spec`'s diff on a background thread, then the commits in its range.
@@ -773,6 +970,7 @@ impl Review {
         self.stash = None;
         self.select_generation += 1;
         self.refresh_all = false;
+        self.read_again = false;
         // A search of the previous range's commits may still be running: drop its results.
         self.hits_generation += 1;
         self.all_hits = None;
@@ -780,40 +978,37 @@ impl Review {
         self.patches_loading = None;
         self.commits = CommitsState::Loading;
         let commits_spec = spec.clone();
+        let branch = self.branch_compared();
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(async move {
-                    let mb = merge_base(&repo, &spec);
-                    let new_side = match &spec.target {
-                        Target::Rev(t) => Some(repo::resolve(&repo, t).ok().flatten().unwrap_or_else(|| t.clone())),
-                        Target::WorkingTree => None,
-                    };
-                    DiffDocument::load(&repo, &spec).map(|(mut doc, t)| {
-                        doc.highlight_head(FIRST_SCREEN_LINES);
-                        (doc, mb, new_side, t)
-                    })
-                })
+                .spawn(async move { read_diff(&repo, &spec) })
                 .await;
+            crate::pause("diff").await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
                 match loaded {
-                    Ok((doc, mb, new_side, _timings)) => {
-                        this.new_side = Some(new_side);
+                    Ok(read) => {
                         #[cfg(feature = "bench")]
-                        crate::bench_hook::loaded(_timings, doc.rows.len());
-                        this.set_merge_base_found(&commits_spec, mb);
+                        crate::bench_hook::loaded(read.timings, read.doc.rows.len());
+                        this.sides_read(&read);
+                        this.branch_shown = branch.or_else(|| this.branch_compared());
                         if this.shown == Selection::All {
-                            this.set_doc(doc);
+                            this.set_doc(read.doc);
                         } else {
                             // A commit was picked and loaded first: keep this for "All changes".
-                            this.stash = Some((doc, 0.));
+                            this.stash = Some(Stash { doc: read.doc, scroll: 0., view_file: None, texts: HashMap::new() });
                         }
-                        this.load_commits(&commits_spec, cx);
+                        // Listed again meanwhile: by what the refs are now.
+                        let ends = (!this.refresh_all).then_some(read.ends);
+                        this.load_commits(&commits_spec, ends, cx);
                         this.apply_pending_target(cx);
+                        if std::mem::take(&mut this.read_again) {
+                            this.refresh_diff(cx);
+                        }
                     }
                     Err(_) if this.subject.is_none() => {
                         // Last session's diff, started before the repository was read: the
@@ -822,11 +1017,7 @@ impl Review {
                         return;
                     }
                     Err(e) => {
-                        let msg = match e {
-                            dv_core::doc::LoadError::Git(dv_core::GitError::Failed { stderr, .. }) => stderr,
-                            other => other.to_string(),
-                        };
-                        this.state = LoadState::Failed(msg.into());
+                        this.state = LoadState::Failed(load_reason(e).into());
                         this.doc = None;
                         this.commits = CommitsState::Failed("".into());
                     }
@@ -839,9 +1030,12 @@ impl Review {
         .detach();
     }
 
-    fn set_merge_base_found(&mut self, spec: &DiffSpec, found: Option<String>) {
-        self.merge_base = found.as_ref().map(|s| s[..s.len().min(7)].to_owned().into());
-        self.old_side = Some(found.unwrap_or_else(|| spec.base.clone()));
+    /// Takes which commits the sides of the whole comparison are.
+    fn sides_read(&mut self, read: &Read) {
+        self.merge_base = read.merge_base.as_ref().map(|s| s[..s.len().min(7)].to_owned().into());
+        self.old_side = Some(read.old_side.clone());
+        self.new_side = Some(read.new_side.clone());
+        self.target_commit = Some(read.ends.1.clone());
     }
 
     pub(crate) fn set_doc(&mut self, mut doc: DiffDocument) {
@@ -854,12 +1048,19 @@ impl Review {
         self.view_file = doc.order.first().map_or(0, |&f| f as usize);
         self.nav_file = None;
         self.doc_serial += 1;
+        self.comments.placed = false;
+        self.comments.stale = true;
         self.line_cols.clear();
         self.file_texts.clear();
+        self.texts_reading.clear();
         self.pending_reveals.clear();
+        self.pending_line = None;
+        self.doubted.clear();
         self.trailing_done.clear();
         self.trailing_idle.clear();
-        self.doc = Some(doc);
+        if self.doc.replace(doc).is_none() {
+            self.doc_came = Arrival::now();
+        }
         self.rows_changed();
         self.state = LoadState::Ready;
         self.glide = None;
@@ -1049,7 +1250,8 @@ impl Review {
                 diff_pane::line_columns(doc, &mut self.line_cols);
             }
             let wrap = cols.map(|(full, split)| diff_pane::Wrap { split, full, line_cols: &self.line_cols });
-            self.layout = diff_pane::layout(doc, self.one_file.then_some(self.view_file), &self.trailing, wrap, self.file.is_some());
+            self.comments.place(doc, self.shown);
+            self.layout = diff_pane::layout(doc, self.one_file.then_some(self.view_file), &self.trailing, &self.comments.slots, wrap, self.file.is_some());
         }
         self.remap_selection();
     }
@@ -1069,7 +1271,7 @@ impl Review {
         let target = self.glide.as_ref().map(|g| anchor(&self.layout, g.to));
         let glide = self.glide.take();
         self.rows_changed();
-        let y = (self.layout.top(row) + off).clamp(0., self.max_scroll());
+        let y = (self.layout.top(row) + off.min(self.layout.height(row))).clamp(0., self.max_scroll());
         self.diff_scroll.set_offset(point(px(0.), px(-y)));
         if let (Some(mut g), Some((row, off))) = (glide, target) {
             g.from += y - cur;
@@ -1084,14 +1286,23 @@ impl Review {
         if on == self.one_file {
             return;
         }
+        self.settle_scroll();
         let file = self.current_file();
+        let anchor = self.line_at_top();
         self.one_file = on;
         if let Some(f) = file {
             self.view_file = f;
         }
         self.rows_changed();
         if let Some(f) = file {
-            self.go_to_file(f, cx);
+            match anchor.filter(|&(line, _)| self.doc.as_ref().is_some_and(|d| d.file_of_line(line) == f)) {
+                Some(anchor) => {
+                    self.keep_line(anchor);
+                    let header = self.doc.as_ref().map_or(0., |d| self.layout.top(d.file_rows[f] as usize));
+                    self.nav_file = Some((f, self.nav_y(), header));
+                }
+                None => self.go_to_file(f, cx),
+            }
         }
         cx.emit(ReviewEvent::LayoutChanged);
         cx.notify();
@@ -1112,22 +1323,29 @@ impl Review {
     /// of the viewport in place.
     pub fn relayout(&mut self, change: impl FnOnce(&mut DiffDocument)) {
         self.settle_scroll();
+        let anchor = self.line_at_top();
         let scroll = self.scroll_y();
-        let top = self.top_row();
         let Some(doc) = self.doc.as_mut() else { return };
-        // The first line row at or below the top, and where it sits relative to the viewport.
-        let anchor = doc.rows.get(top..).unwrap_or_default()
-            .iter()
-            .position(|r| r.kind == RowKind::Line)
-            .and_then(|k| Some((doc.rows[top + k].line()?, self.layout.top(top + k) - scroll)));
         change(doc);
         self.rows_changed();
-        let Some(doc) = self.doc.as_ref() else { return };
-        let y = match anchor.and_then(|(line, offset)| Some(self.layout.top(doc.line_row(line)? as usize) - offset)) {
-            Some(y) => y,
-            None => scroll,
-        };
-        self.set_scroll_y(y);
+        self.set_scroll_y(scroll);
+        if let Some(anchor) = anchor {
+            self.keep_line(anchor);
+        }
+    }
+
+    /// The first line at or below the top of the view, and where it is in the view.
+    fn line_at_top(&self) -> Option<(u32, f32)> {
+        let (doc, top) = (self.doc.as_ref()?, self.top_row());
+        let row = top + doc.rows.get(top..)?.iter().position(|r| r.kind == RowKind::Line)?;
+        Some((doc.rows[row].line()?, self.layout.top(row) - self.scroll_y()))
+    }
+
+    /// Scrolls `line` to where it was in the view ([`Review::line_at_top`]).
+    fn keep_line(&mut self, (line, y): (u32, f32)) {
+        if let Some(row) = self.doc.as_ref().and_then(|d| d.line_row(line)) {
+            self.set_scroll_y(self.layout.top(row as usize) - y);
+        }
     }
 
     /// Font sizes or wrapping changed: every list's row heights follow.
@@ -1153,7 +1371,7 @@ impl Review {
     }
 
     /// In one-file mode, shows the file `row` belongs to; whether that changed the file.
-    fn show_file_of_row(&mut self, row: usize) -> bool {
+    pub(crate) fn show_file_of_row(&mut self, row: usize) -> bool {
         if !self.one_file {
             return false;
         }
@@ -1179,7 +1397,7 @@ impl Review {
     pub fn scroll_y(&self) -> f32 {
         crate::vlist::scroll_top(
             f32::from(self.diff_scroll.offset().y),
-            self.layout.total() + diff_pane::BOTTOM_PAD,
+            self.content_height(),
             f32::from(self.diff_scroll.bounds().size.height),
         )
     }
@@ -1194,7 +1412,7 @@ impl Review {
 
     /// Height of everything the diff scrolls through.
     pub fn content_height(&self) -> f32 {
-        self.layout.total() + diff_pane::BOTTOM_PAD
+        self.layout.total() + self.end_height() + diff_pane::BOTTOM_PAD
     }
 
     /// Scrolls to `y` now (ending any animated scroll).
@@ -1245,11 +1463,20 @@ impl Review {
 
     /// Scrolls `row` into view, centered if it was off screen.
     pub fn reveal_row(&mut self, row: usize) {
+        self.reveal_in_row(row, None);
+    }
+
+    /// [`Review::reveal_row`], or only the part of it that starts `part.0` down and is `part.1`
+    /// high.
+    fn reveal_in_row(&mut self, row: usize, part: Option<(f32, f32)>) {
+        self.pending_line = None;
         let other_file = self.show_file_of_row(row);
-        let top = self.layout.top(row);
+        let notes = self.comments.slot(row).map_or(0., |s| s.h);
+        let (down, high) = part.unwrap_or((0., self.layout.height(row) - notes));
+        let top = self.layout.top(row) + down;
         let y = self.nav_y();
         let h = self.viewport_height();
-        if top < y + self.head_h() || top + self.layout.height(row) > y + h {
+        if top < y + self.head_h() || top + high > y + h {
             if other_file { self.set_scroll_y(top - h / 2.) } else { self.glide_to(top - h / 2.) }
         }
     }
@@ -1301,7 +1528,9 @@ impl Review {
     /// Whether `row` is on screen, below the sticky header.
     pub fn row_on_screen(&self, row: usize) -> bool {
         let (top, bottom) = (self.nav_y() + self.head_h(), self.nav_y() + self.viewport_height());
-        self.layout.top(row) < bottom && self.layout.top(row) + self.layout.height(row) > top
+        let h = self.layout.height(row);
+        // Rows of files not shown one at a time take no room.
+        h > 0. && self.layout.top(row) < bottom && self.layout.top(row) + h > top
     }
 
     /// Scrolls `file`'s header to the top (as far as it goes); a file the filter hides
@@ -1309,6 +1538,7 @@ impl Review {
     pub fn go_to_file(&mut self, file: usize, cx: &mut Context<Self>) {
         let Some(doc) = self.doc.as_ref().filter(|d| d.is_shown(file)) else { return };
         let row = doc.file_rows[file] as usize;
+        self.pending_line = None;
         self.scroll_to_row(row);
         self.nav_file = Some((file, self.nav_y(), self.layout.top(row)));
         cx.notify();
@@ -1376,26 +1606,29 @@ impl Review {
         };
         let target_is_checkout = match target {
             Target::WorkingTree => true,
-            Target::Rev(r) => subject.checked_out && (r == subject.branch || r == "HEAD"),
+            Target::Rev(r) => subject.checked_out && (r == subject.revs.branch || r == "HEAD"),
         };
         // A single commit's lines needn't match the file on disk.
         let on_disk = !matches!(self.shown, Selection::Commit(_));
         (on_disk && target_is_checkout).then_some(info.root.as_path())
     }
 
-    /// New-side line at the top of the viewport within `file` (or its first hunk).
+    /// New-side line at the top of the viewport within `file` (or its first hunk); of a deleted
+    /// file, the old one.
     pub fn current_line(&self, file: usize) -> Option<u32> {
         let doc = self.doc.as_ref()?;
         let from = self.top_row().max(doc.file_rows[file] as usize);
+        let deleted = doc.diff.files[file].new_path.is_none();
         let in_view = doc.rows[from..]
             .iter()
             .take_while(|r| r.file as usize == file)
             .filter(|r| r.kind == RowKind::Line)
             // The new side of a split row, else the row's one line (no new side: removed).
             .map(|r| if r.right != NO_ROW { r.right } else { r.index })
-            .map(|l| doc.diff.lines[l as usize].new_no)
+            .map(|l| &doc.diff.lines[l as usize])
+            .map(|l| if deleted { l.old_no } else { l.new_no })
             .find(|&n| n > 0);
-        in_view.or_else(|| doc.diff.files[file].hunks.first().map(|h| h.new_start))
+        in_view.or_else(|| doc.diff.files[file].hunks.first().map(|h| if deleted { h.old_start } else { h.new_start }))
     }
 
     pub fn open_in_editor(&mut self, file: usize, line: Option<u32>, cx: &mut Context<Self>) {
@@ -1417,11 +1650,12 @@ impl Review {
 
     /// Shows `notice` for a few seconds.
     pub fn say(&mut self, notice: SharedString, cx: &mut Context<Self>) {
-        self.notice = Some(notice);
+        self.notice = Some(notice.clone());
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
             this.update(cx, |this, cx| {
-                this.notice = None;
+                // Another one since has its own time.
+                this.notice.take_if(|n| *n == notice);
                 cx.notify();
             })
             .ok();
@@ -1493,6 +1727,34 @@ impl Review {
         self.results_layout = crate::side_panel::results_layout(&self.search);
     }
 
+    /// Goes to match `m` of the shown document, also when the search stopped before it.
+    pub(crate) fn go_to_match(&mut self, m: Match, cx: &mut Context<Self>) {
+        match self.search.matches.iter().position(|x| *x == m) {
+            Some(ix) => self.select_match(ix, cx),
+            None => self.reveal_line_match(m),
+        }
+    }
+
+    /// What was found, in short: "3 / 12", "12 in 2 files".
+    pub fn results_summary(&self) -> SharedString {
+        let r = &self.search;
+        if self.search_error {
+            return "Invalid regex".into();
+        }
+        if r.matches.is_empty() {
+            return "0 matches".into();
+        }
+        let total = count(r.matches.len(), r.more);
+        match self.current_match {
+            Some(i) => format!("{} / {total}", dv_core::doc::fmt_thousands(i as u64 + 1)),
+            None => {
+                let n = r.files.len();
+                format!("{total} in {} {}", dv_core::doc::fmt_thousands(n as u64), if n == 1 { "file" } else { "files" })
+            }
+        }
+        .into()
+    }
+
     pub fn current(&self) -> Option<Match> {
         self.current_match.and_then(|i| self.search.matches.get(i).copied())
     }
@@ -1549,7 +1811,15 @@ impl Review {
         if hidden {
             self.rows_changed();
         }
-        self.reveal_row(row);
+        // Of a wrapped line, the row the match starts on.
+        let part = self.doc.as_ref().and_then(|doc| {
+            let cols = self.file_wrap_cols(doc.rows[row].file as usize)?;
+            let (text, map) = diff_pane::expand_tabs(doc.display_text(m.line as usize));
+            let at = map.map_or(m.start, |map| map.get(m.start as usize).or(map.last()).copied().unwrap_or(0));
+            let k = crate::wrap::breaks(&text, cols).iter().filter(|&&b| b <= at as usize).count();
+            Some((k as f32 * metrics().line_h, metrics().line_h))
+        });
+        self.reveal_in_row(row, part);
         self.reveal_x(m.line, m.start, m.end);
     }
 
@@ -1640,7 +1910,7 @@ impl Review {
         // Its files are this diff's: another one may have replaced it meanwhile.
         let serial = self.doc_serial;
         let palette = cx.new(|cx| Palette::new(source, mode, window, cx));
-        let sub = cx.subscribe_in(&palette, window, move |this, _, ev: &PaletteEvent, window, cx| {
+        cx.subscribe_in(&palette, window, move |this, _, ev: &PaletteEvent, window, cx| {
             this.palette = None;
             // Focus first, so actions a command dispatches start from the diff (and a
             // command can focus something else).
@@ -1658,8 +1928,8 @@ impl Review {
                 _ => {}
             }
             cx.notify();
-        });
-        self._subscriptions.push(sub);
+        })
+        .detach();
         let input = palette.read(cx).input.clone();
         input.update(cx, |s, cx| s.focus(window, cx));
         self.palette = Some(palette);
@@ -1723,6 +1993,7 @@ impl Review {
             .on_action(cx.listener(|this, _: &PresetRemoteBase, _, cx| this.pick_preset(Preset::RemoteBase, cx)))
             .on_action(cx.listener(|this, _: &PresetUpstream, _, cx| this.pick_preset(Preset::Upstream, cx)))
             .on_action(cx.listener(|this, _: &PresetRemotePr, _, cx| this.pick_preset(Preset::RemotePr, cx)))
+            .on_action(cx.listener(|this, _: &CommentOnLines, window, cx| this.comment_on_selection(window, cx)))
             .on_action(cx.listener(|this, _: &NextHunk, _, cx| this.step_hunk(true, cx)))
             .on_action(cx.listener(|this, _: &PrevHunk, _, cx| this.step_hunk(false, cx)))
             .on_action(cx.listener(|this, _: &NextFile, _, cx| this.step_file(true, cx)))
@@ -1832,6 +2103,9 @@ impl Render for Review {
             let text = self.filter_text.clone();
             self.filter_input.update(cx, |s, cx| s.set_value(text, window, cx));
         }
+        if self.comments.stale {
+            self.load_comments(cx);
+        }
         // Trackpad input, in step with frames, before anything reads where things are.
         crate::smooth::apply(&mut self.side_wheel_input, &self.side_scroll, window);
         if let Some(p) = &mut self.ref_picker {
@@ -1845,12 +2119,13 @@ impl Render for Review {
         if self.wheel_input.active() {
             window.request_animation_frame();
         }
+        let (doc_shows, repo_shows) = (self.doc_came.opacity(window, cx), self.repo_came.opacity(window, cx));
         let body = div()
             .flex()
             .flex_1()
             .min_h_0()
             .child(self.sidebar.clone())
-            .when(crate::ui::panels(cx).side_open && self.file.is_none(), |d| d.child(self.render_side_panel(window, cx)))
+            .when(crate::ui::panels(cx).side_open && self.file.is_none(), |d| d.child(self.render_side_panel(doc_shows, window, cx)))
             .child(
                 div()
                     .flex_1()
@@ -1858,6 +2133,7 @@ impl Render for Review {
                     .h_full()
                     .flex()
                     .flex_col()
+                    .opacity(doc_shows)
                     .children(self.file.is_none().then(|| self.render_commit_header(cx)).flatten())
                     .child(self.render_diff_pane(window, cx)),
             );
@@ -1889,7 +2165,7 @@ impl Render for Review {
             None => self.render_compare_bar(cx).into_any_element(),
         };
         self.register_actions(root, cx)
-            .child(bar)
+            .child(div().flex_none().opacity(repo_shows).child(bar))
             .child(body)
             .child(self.render_status_bar())
             .when_some(self.notice.clone(), |el, n| {
@@ -1915,6 +2191,11 @@ fn merge_base(repo: &Repo, spec: &DiffSpec) -> Option<String> {
         Target::WorkingTree => "HEAD",
     };
     spec.merge_base.then(|| repo::merge_base(repo, &spec.base, target).ok().flatten()).flatten()
+}
+
+/// `n` as shown; `more`: there are more than that.
+pub fn count(n: usize, more: bool) -> String {
+    dv_core::doc::fmt_thousands(n as u64) + if more { "+" } else { "" }
 }
 
 /// The match after (`forward`) or before `current` of `n`, round the end; with none

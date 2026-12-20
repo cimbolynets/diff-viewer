@@ -1,10 +1,14 @@
 //! `dv`: a native, read-only git diff viewer.
 
 mod actions;
+mod agents;
 mod assets;
 mod backdrop;
 #[cfg(feature = "bench")]
 mod bench_hook;
+mod comment_cards;
+mod comments;
+mod comments_panel;
 mod commit_search;
 mod commits_view;
 mod compare_bar;
@@ -15,6 +19,7 @@ mod diff_pane;
 #[cfg(all(test, feature = "dev-tools"))]
 mod e2e;
 mod editor;
+mod entrance;
 mod file_filter;
 mod file_mark;
 mod file_tab;
@@ -24,6 +29,7 @@ mod menus;
 mod palette;
 mod patterns;
 mod persist;
+mod place;
 mod ref_picker;
 mod requests;
 mod review;
@@ -41,12 +47,20 @@ mod vlist;
 mod workspace;
 mod wrap;
 
+/// Where a test can hold up what was read, to see what happens meanwhile.
+#[cfg(not(all(test, feature = "dev-tools")))]
+async fn pause(_: &str) {}
+#[cfg(all(test, feature = "dev-tools"))]
+use e2e::pause;
+
 use gpui::{App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::Root;
 use review::TabSpec;
 use workspace::Workspace;
 
 fn main() {
+    #[cfg(feature = "dev-tools")]
+    std::sync::LazyLock::force(&dev::STARTED);
     #[cfg(feature = "bench")]
     let bench = std::env::var_os("DV_BENCH_OUT").is_some();
     #[cfg(not(feature = "bench"))]
@@ -64,16 +78,20 @@ fn main() {
     let foreground = std::env::args_os().any(|a| a == "--foreground");
 
     // Later `dv` calls reach this app through its socket.
-    let (tx, mut rx) = futures::channel::mpsc::unbounded::<dv_cli::OpenRequest>();
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<dv_cli::ipc::Request>();
     // Where the CLI looks for it.
     let socket = dv_cli::ipc::socket_path();
     let listen_tx = tx.clone();
-    let server = if bench || foreground {
+    // A scripted run listens only where it is told to, never in the user's app's place.
+    let scripted = cfg!(feature = "dev-tools") && foreground && std::env::var_os(dv_cli::ipc::SOCKET_ENV).is_some();
+    let server = if bench || foreground && !scripted {
         None
     } else {
         match dv_cli::ipc::serve(&socket, move |mut req| {
-            if let Some(p) = &req.path {
-                req.path = Some(requests::toplevel(p)?);
+            if let dv_cli::ipc::Request::Open(open) = &mut req
+                && let Some(p) = &open.path
+            {
+                open.path = Some(requests::toplevel(p)?);
             }
             listen_tx.unbounded_send(req).map_err(|_| "the app is closing".to_owned())
         }) {
@@ -105,7 +123,7 @@ fn main() {
                 Err(e) => eprintln!("dv: {e}"),
             }
         }
-        let _ = tx.unbounded_send(req);
+        let _ = tx.unbounded_send(dv_cli::ipc::Request::Open(req));
     }
 
     let state = persist::State::load(&persist::dir().join("workspace.json"));
@@ -163,7 +181,8 @@ fn main() {
             // The title bar is ours: it starts window moves itself.
             app_owns_titlebar_drag: true,
             focus: !background,
-            show: true,
+            // Once it has something to show (see `entrance`).
+            show: false,
             // A notched wheel never counts as GPUI's "high-rate input", so an unfocused
             // window under the pointer would scroll at 30 fps. It only draws on demand.
             inactive_frame_interval: None,
@@ -173,7 +192,7 @@ fn main() {
         #[cfg(feature = "bench")]
         let options = if bench_hook::active() {
             // Stay above other windows (macOS throttles hidden ones) and never cap frames.
-            WindowOptions { kind: gpui::WindowKind::PopUp, inactive_frame_interval: None, low_power_frame_interval: None, ..options }
+            WindowOptions { kind: gpui::WindowKind::PopUp, show: true, inactive_frame_interval: None, low_power_frame_interval: None, ..options }
         } else {
             options
         };
@@ -185,7 +204,7 @@ fn main() {
             // render offscreen), and never throttled for not being the active window.
             let right = cx.displays().iter().map(|d| f32::from(d.bounds().right())).fold(0., f32::max);
             let bounds = Bounds::new(point(px(right + 400.), px(0.)), size(px(1440.), px(900.)));
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), inactive_frame_interval: None, show: false, ..options }
+            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), inactive_frame_interval: None, ..options }
         } else {
             options
         };
@@ -202,12 +221,22 @@ fn main() {
             // Light or dark with the system (when the setting says so).
             window.observe_window_appearance(|_, cx| settings::appearance_changed(cx)).detach();
             let workspace = cx.new(|cx| Workspace::new(state.clone(), open.clone(), window, cx));
+            if !bench {
+                entrance::begin(workspace.clone(), background, window, cx);
+            }
             let ws = workspace.clone();
             window
                 .spawn(cx, async move |cx| {
                     use futures::StreamExt;
                     while let Some(req) = rx.next().await {
-                        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.handle_request(req, window, cx))).ok();
+                        cx.update(|window, cx| {
+                            ws.update(cx, |ws, cx| match req {
+                                dv_cli::ipc::Request::Open(open) => ws.handle_request(open, window, cx),
+                                dv_cli::ipc::Request::Comments(repository) => ws.comments_changed(&repository, cx),
+                                dv_cli::ipc::Request::Agents {} => agents::load(cx),
+                            })
+                        })
+                        .ok();
                     }
                 })
                 .detach();
@@ -217,6 +246,9 @@ fn main() {
                 // Again once shown: opening a window brings it to the front.
                 window.on_next_frame(|window, _| dev::hide_window(window));
                 dev::run(s, workspace.clone(), window, cx);
+                if let Some(dir) = std::env::var_os("DV_FILM") {
+                    dev::film(dir, workspace.clone(), window, cx);
+                }
             }
             cx.new(|cx| Root::new(workspace, window, cx))
         })

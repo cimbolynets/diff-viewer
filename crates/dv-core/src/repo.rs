@@ -33,6 +33,9 @@ pub struct Worktree {
 pub struct Branch {
     /// Short name, e.g. `feat/x`.
     pub name: String,
+    /// What git takes for this branch and nothing else: its name, or `heads/feat/x` when a
+    /// tag, say, has the same.
+    pub rev: String,
     pub sha: String,
     /// Committer date of the tip, Unix seconds.
     pub time: i64,
@@ -53,8 +56,13 @@ pub struct Branch {
 pub struct RepoInfo {
     /// Top level of the worktree containing the opened path.
     pub root: PathBuf,
-    /// The main worktree (for a bare repository with linked worktrees: the bare repository).
+    /// git's own name of that worktree, unique in the repository; none for the main one.
+    pub linked: Option<String>,
+    /// The main worktree. For a bare repository, and where git doesn't record which directory it
+    /// is (`--separate-git-dir`, seen from a linked worktree), the git directory.
     pub main_root: PathBuf,
+    /// The git directory all worktrees share: the same from each of them.
+    pub common_dir: PathBuf,
     /// Display name: the main worktree's directory name.
     pub name: String,
     /// HEAD of `root`.
@@ -90,42 +98,51 @@ pub const BASE_CANDIDATES: [&str; 4] = ["main", "master", "trunk", "develop"];
 /// Local branches with their upstream state, `<remote>/HEAD` symrefs and the remote
 /// refs among [`BASE_CANDIDATES`].
 const REFS_FORMAT: &str = "--format=%(refname)%00%(symref)%00%(HEAD)%00%(upstream:remotename)%00%(objectname)\
-    %00%(committerdate:unix)%00%(upstream)%00%(upstream:track,nobracket)";
+    %00%(committerdate:unix)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(refname:short)";
 
 impl RepoInfo {
     /// Reads the repository containing `path` (any directory inside a main or linked
-    /// worktree). Runs four git processes in parallel, then, when there is a base
+    /// worktree). Runs five git processes in parallel, then, when there is a base
     /// branch, one more for the branches' ahead/behind counts against it.
     ///
     /// Worktrees are in git's order: the main one first, then linked ones by path.
     pub fn load(path: &Path) -> Result<RepoInfo, GitError> {
-        let repo = Repo::new(path);
+        let repo = Repo::new(path).offline();
         let candidates: Vec<String> = BASE_CANDIDATES.iter().map(|c| format!("refs/remotes/*/{c}")).collect();
         let mut refs_args = vec!["for-each-ref", REFS_FORMAT, "refs/heads/", "refs/remotes/*/HEAD"];
         refs_args.extend(candidates.iter().map(String::as_str));
-        let (top, worktrees, remotes, refs) = std::thread::scope(|s| {
-            let top = s.spawn(|| {
-                repo.run(&["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"])
+        let (root, git_dirs, worktrees, remotes, refs) = std::thread::scope(|s| {
+            let root = s.spawn(|| repo.toplevel());
+            let git_dirs = s.spawn(|| {
+                let common = repo.git_path(&["--git-common-dir"])?;
+                Ok::<_, GitError>((repo.git_path(&["--git-dir"])?, common))
             });
             let worktrees = s.spawn(|| repo.run(&["worktree", "list", "--porcelain", "-z"]));
             let remotes = s.spawn(|| repo.run(&["remote"]));
             let refs = repo.run(&refs_args);
             let join = "git thread panicked";
-            (top.join().expect(join), worktrees.join().expect(join), remotes.join().expect(join), refs)
+            (root.join().expect(join), git_dirs.join().expect(join), worktrees.join().expect(join), remotes.join().expect(join), refs)
         });
-        let top = top?;
-        let top: Vec<&[u8]> = top.split(|&b| b == b'\n').collect();
-        let root = path_from(top[0]);
-        let in_main_worktree = top.get(1) == top.get(2);
+        let (root, (git_dir, common_dir)) = (root?, git_dirs?);
+        let linked = (git_dir != common_dir).then(|| file_name(&git_dir));
         let mut listed = parse_worktrees(&worktrees?);
         let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
         let root_canonical = canonical(&root);
         let mut current = listed.iter().position(|w| w.path == root || canonical(&w.path) == root_canonical);
         // git lists the main worktree as the git directory's parent, which is wrong for
         // submodules and `--separate-git-dir` checkouts.
-        if current.is_none() && in_main_worktree && listed.first().is_some_and(|w| !w.bare) {
+        let mut nowhere = None;
+        if current.is_none() && linked.is_none() && listed.first().is_some_and(|w| !w.bare) {
             listed[0].path = root.clone();
             current = Some(0);
+        } else if linked.is_some() && listed.first().is_some_and(|w| !w.bare && !w.path.join(".git").exists()) {
+            match recorded_worktree(&repo, &common_dir)? {
+                Some(path) => listed[0].path = path,
+                None => {
+                    nowhere = Some(listed.remove(0).path);
+                    current = current.and_then(|i| i.checked_sub(1));
+                }
+            }
         }
         let remotes: Vec<String> = remotes?.split(|&b| b == b'\n').filter(|l| !l.is_empty()).map(lossy).collect();
         let Refs { mut branches, upstream_remote, remote_heads, remote_refs } = Refs::parse(&refs?);
@@ -140,15 +157,15 @@ impl RepoInfo {
             .as_ref()
             .and_then(|r| remote_heads.get(r).cloned())
             .or_else(|| BASE_CANDIDATES.iter().find(|c| local.contains(**c) || on_remote(c)).map(|c| c.to_string()));
-        let base_full = base.as_ref().map(|b| match &remote {
-            Some(r) if !local.contains(b.as_str()) => format!("refs/remotes/{r}/{b}"),
-            _ => format!("refs/heads/{b}"),
-        });
         drop(local);
 
-        // `)` would end the atom; no real base branch has one.
-        if let Some(base_full) = base_full.filter(|b| !b.contains(')')) {
-            let counts = ahead_behind(&repo, &base_full)?;
+        // `)` would end the atom: such a branch goes by its commit.
+        let counted = match base_ref(base.as_deref(), remote.as_deref(), &branches) {
+            Some(b) if b.contains(')') => resolve(&repo, &b)?,
+            b => b,
+        };
+        if let Some(counted) = counted {
+            let counts = ahead_behind(&repo, &counted)?;
             for b in &mut branches {
                 (b.ahead_base, b.behind_base) = counts.get(&b.name).copied().unwrap_or_default();
             }
@@ -170,30 +187,43 @@ impl RepoInfo {
             Some(h) => h,
             None => read_head(&repo)?,
         };
-        let main_root = listed.first().map_or_else(|| root.clone(), |w| w.path.clone());
-        let name = repo_name(&main_root, listed.first().is_some_and(|w| w.bare));
+        let no_main = nowhere.is_some();
+        let bare = no_main || listed.first().is_some_and(|w| w.bare);
+        let main_root = nowhere.or_else(|| listed.first().map(|w| w.path.clone())).unwrap_or_else(|| root.clone());
+        let name = repo_name(&main_root, bare);
+        let common_dir = canonical(&common_dir);
         let worktrees = listed
             .into_iter()
             .enumerate()
             .filter_map(|(i, w)| {
-                Some(Worktree { path: w.path, head: w.head?, is_main: i == 0, locked: w.locked, prunable: w.prunable })
+                Some(Worktree { path: w.path, head: w.head?, is_main: i == 0 && !no_main, locked: w.locked, prunable: w.prunable })
             })
             .collect();
-        Ok(RepoInfo { root, main_root, name, head, remotes, remote, base, branches, worktrees })
+        Ok(RepoInfo { root, linked, main_root, common_dir, name, head, remotes, remote, base, branches, worktrees })
     }
 
-    /// The ref to compare branches with: the local base branch if it exists, else
-    /// `<remote>/<base>`.
+    /// The ref to compare branches with, in full: the local base branch if it exists, else
+    /// the remote's.
     pub fn base_ref(&self) -> Option<String> {
-        let base = self.base.as_ref()?;
-        if self.branches.iter().any(|b| &b.name == base) {
-            return Some(base.clone());
-        }
-        Some(match &self.remote {
-            Some(r) => format!("{r}/{base}"),
-            None => base.clone(),
-        })
+        base_ref(self.base.as_deref(), self.remote.as_deref(), &self.branches)
     }
+}
+
+/// The main worktree as the repository's own settings have it (a submodule's do).
+fn recorded_worktree(repo: &Repo, common_dir: &Path) -> Result<Option<PathBuf>, GitError> {
+    let config = common_dir.join("config");
+    let Some(config) = config.to_str() else { return Ok(None) };
+    let found = repo.run_allowing(&["config", "-z", "--file", config, "--get", "core.worktree"], 1)?;
+    let path = found.and_then(|v| common_dir.join(path_from(v.strip_suffix(b"\0")?)).canonicalize().ok());
+    Ok(path.filter(|p| p.join(".git").exists()))
+}
+
+fn base_ref(base: Option<&str>, remote: Option<&str>, branches: &[Branch]) -> Option<String> {
+    let base = base?;
+    Some(match remote {
+        Some(r) if !branches.iter().any(|b| b.name == base) => format!("refs/remotes/{r}/{base}"),
+        _ => format!("refs/heads/{base}"),
+    })
 }
 
 /// The ref listing of [`REFS_FORMAT`], parsed.
@@ -214,7 +244,7 @@ impl Refs {
         let mut refs = Refs::default();
         for line in out.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
             let f: Vec<String> = line.split(|&b| b == 0).map(lossy).collect();
-            let [refname, symref, head, upstream_remote, sha, time, upstream, track] = &f[..] else { continue };
+            let [refname, symref, head, upstream_remote, sha, time, upstream, track, rev] = &f[..] else { continue };
             if let Some(name) = refname.strip_prefix("refs/heads/") {
                 if head == "*" && !upstream_remote.is_empty() {
                     refs.upstream_remote = Some(upstream_remote.clone());
@@ -229,9 +259,10 @@ impl Refs {
                 }
                 refs.branches.push(Branch {
                     name: name.to_owned(),
+                    rev: rev.clone(),
                     sha: sha.clone(),
                     time: time.parse().unwrap_or(0),
-                    upstream: (!upstream.is_empty()).then(|| short_ref(upstream)),
+                    upstream: (!upstream.is_empty()).then(|| upstream.clone()),
                     upstream_gone: track == "gone",
                     ahead_upstream,
                     behind_upstream,
@@ -325,16 +356,19 @@ fn read_head(repo: &Repo) -> Result<Head, GitError> {
     })
 }
 
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 /// The main worktree's directory name; for a bare repository without its `.git` suffix
 /// (or the parent's name for a hidden one such as `.bare`).
 fn repo_name(main_root: &Path, bare: bool) -> String {
-    let file = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let name = file(main_root);
+    let name = file_name(main_root);
     if !bare {
         return name;
     }
     match name.strip_suffix(".git").unwrap_or(&name) {
-        n if n.is_empty() || n.starts_with('.') => main_root.parent().map(file).unwrap_or(name),
+        n if n.is_empty() || n.starts_with('.') => main_root.parent().map(file_name).unwrap_or(name),
         n => n.to_owned(),
     }
 }
@@ -345,9 +379,12 @@ fn short_ref(r: &str) -> String {
 }
 
 /// Entries of `git status --porcelain=v1 -z --untracked-files=all` for the worktree
-/// containing `worktree`, in git's order (by path). Paths are relative to its root.
+/// containing `worktree`, in git's order (by path). Paths are relative to its root. Where
+/// telling a renamed file takes one that a partial clone doesn't have, it is two entries.
 pub fn status(worktree: &Path) -> Result<Vec<StatusEntry>, GitError> {
-    let out = Repo::new(worktree).run(&["status", "--porcelain=v1", "-z", "--untracked-files=all", "--renames"])?;
+    let repo = Repo::new(worktree).offline();
+    let read = |renames: &str| repo.run(&["status", "--porcelain=v1", "-z", "--untracked-files=all", renames]);
+    let out = read("--renames").or_else(|_| read("--no-renames"))?;
     let mut fields = out.split(|&b| b == 0);
     let mut entries = Vec::new();
     while let Some(f) = fields.next() {
@@ -377,6 +414,16 @@ pub fn resolve(repo: &Repo, rev: &str) -> Result<Option<String>, GitError> {
     Ok(repo.run_allowing(&["rev-parse", "--verify", "-q", "--end-of-options", &commit], 1)?.map(|o| lossy(trim_newline(&o))))
 }
 
+/// The short names of `refs` (in full), as far as they exist, each meaning that ref to git:
+/// `remotes/origin/x` when there is a local branch `origin/x` too.
+pub(crate) fn unambiguous(repo: &Repo, refs: &[&str]) -> Result<HashMap<String, String>, GitError> {
+    let mut args = vec!["for-each-ref", "--format=%(refname)%00%(refname:short)"];
+    args.extend(refs);
+    let out = repo.run(&args)?;
+    let names = lossy(&out).lines().filter_map(|l| l.split_once('\0')).map(|(f, s)| (f.to_owned(), s.to_owned())).collect();
+    Ok(names)
+}
+
 /// What kind of ref a [`RefEntry`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RefKind {
@@ -388,7 +435,7 @@ pub enum RefKind {
 /// A branch or tag that a comparison can name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefEntry {
-    /// Short name: `main`, `origin/main`, `v1.0.0`.
+    /// Short name: `main`, `origin/main`, `v1.0.0` (`heads/x` and `tags/x` when both exist).
     pub name: String,
     pub kind: RefKind,
     /// Commit (or annotated tag) time, Unix seconds.
@@ -397,11 +444,12 @@ pub struct RefEntry {
 
 /// Local and remote branches and tags, newest first (remotes' `HEAD` left out).
 pub fn list_refs(repo: &Repo) -> Result<Vec<RefEntry>, GitError> {
-    let out = repo.run(&["for-each-ref", "--format=%(refname)%00%(creatordate:unix)", "refs/heads", "refs/remotes", "refs/tags"])?;
+    let out = repo.run(&["for-each-ref", "--format=%(refname)%00%(refname:short)%00%(creatordate:unix)", "refs/heads", "refs/remotes", "refs/tags"])?;
     let mut refs: Vec<RefEntry> = lossy(&out)
         .lines()
         .filter_map(|l| {
-            let (full, time) = l.split_once('\0')?;
+            let (full, rest) = l.split_once('\0')?;
+            let (short, time) = rest.split_once('\0')?;
             let (kind, name) = if let Some(n) = full.strip_prefix("refs/heads/") {
                 (RefKind::Local, n)
             } else if let Some(n) = full.strip_prefix("refs/remotes/") {
@@ -412,7 +460,7 @@ pub fn list_refs(repo: &Repo) -> Result<Vec<RefEntry>, GitError> {
             if kind == RefKind::Remote && (name.ends_with("/HEAD") || !name.contains('/')) {
                 return None;
             }
-            Some(RefEntry { name: name.to_owned(), kind, time: time.trim().parse().unwrap_or(0) })
+            Some(RefEntry { name: short.to_owned(), kind, time: time.trim().parse().unwrap_or(0) })
         })
         .collect();
     refs.sort_by(|a, b| b.time.cmp(&a.time).then(a.kind.cmp(&b.kind)).then_with(|| a.name.cmp(&b.name)));
@@ -423,28 +471,43 @@ pub fn list_refs(repo: &Repo) -> Result<Vec<RefEntry>, GitError> {
 /// It updates `remote`'s remote-tracking refs (removing those deleted on the remote) and,
 /// as git does by default, adds tags that point into the fetched history and writes
 /// `FETCH_HEAD` (whose time [`fetched_at`] reports). It leaves the index, working tree,
-/// local branches and tags alone (even with `fetch.pruneTags`) and skips automatic
-/// maintenance and submodules. Never prompts for credentials (fails instead).
+/// local branches and tags alone (even with `fetch.pruneTags`, or a remote set up to fetch
+/// into them) and skips automatic maintenance and submodules. Never prompts for credentials
+/// (fails instead).
 pub fn fetch(repo: &Repo, remote: &str) -> Result<(), GitError> {
-    repo.run(&[
-        "fetch",
-        "--prune",
-        "--no-prune-tags",
-        "--no-auto-maintenance",
-        "--no-recurse-submodules",
-        "--end-of-options",
-        remote,
-    ])?;
+    let key = format!("remote.{remote}.fetch");
+    let configured = repo.run_allowing(&["config", "-z", "--get-all", &key], 1)?.unwrap_or_default();
+    let refspecs: Vec<String> = configured.split(|&b| b == 0).filter(|r| !r.is_empty()).map(lossy).collect();
+    let tracking: Vec<&str> = refspecs.iter().map(String::as_str).filter(|r| keeps_to_remotes(r)).collect();
+    let mut args = vec!["fetch", "--prune", "--no-prune-tags", "--no-auto-maintenance", "--no-recurse-submodules"];
+    if tracking.len() == refspecs.len() {
+        args.extend(["--end-of-options", remote]);
+    } else if tracking.iter().all(|r| r.starts_with('^')) {
+        return Err(GitError::NoTracking(remote.to_owned()));
+    } else {
+        // The rest would overwrite local branches and tags, and prune the remote's missing ones.
+        args.extend(["--refmap=", "--end-of-options", remote]);
+        args.extend(tracking);
+    }
+    repo.run(&args)?;
     Ok(())
+}
+
+/// Whether what `refspec` fetches is written to `refs/remotes/`, or to no ref at all.
+fn keeps_to_remotes(refspec: &str) -> bool {
+    match refspec.split_once(':') {
+        Some((_, to)) if !refspec.starts_with('^') => {
+            to.is_empty() || to.starts_with("refs/remotes/") || to.starts_with("remotes/")
+        }
+        _ => true,
+    }
 }
 
 /// When the repository was last fetched: the time of `FETCH_HEAD`, the main worktree's or
 /// this one's (each worktree has its own), whichever is later.
 pub fn fetched_at(repo: &Repo) -> Option<std::time::SystemTime> {
-    let out = repo.run(&["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "FETCH_HEAD"]).ok()?;
-    let mut lines = out.split(|&b| b == b'\n').filter(|l| !l.is_empty());
-    let common = path_from(lines.next()?).join("FETCH_HEAD");
-    let own = lines.next().map(path_from);
+    let common = repo.git_path(&["--git-common-dir"]).ok()?.join("FETCH_HEAD");
+    let own = repo.git_path(&["--git-path", "FETCH_HEAD"]).ok();
     [Some(common), own].into_iter().flatten().filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).max()
 }
 

@@ -120,7 +120,9 @@ fn a_running_app_gets_the_request() {
     let s = seen.clone();
     let sock = sb.join("dv.sock");
     let _server = ipc::serve(&sock, move |r| {
-        s.lock().unwrap().push(r);
+        if let dv_cli::ipc::Request::Open(r) = r {
+            s.lock().unwrap().push(r);
+        }
         Ok(())
     })
     .unwrap();

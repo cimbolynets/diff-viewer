@@ -1,0 +1,1122 @@
+//! Review comments: loading the branch's, placing them in the diff, and writing them. How
+//! they look is in `comment_cards.rs`, the list of them in `comments_panel.rs`.
+
+use crate::commits_view::{CommitsState, Selection};
+use crate::diff_pane::file_span;
+use crate::review::{LoadState, Review, ReviewEvent};
+use crate::selection::SelSide;
+use dv_core::comments::{CommentError, NewThread, Side, Store, Thread, branch_of};
+use dv_core::doc::{FileDisplay, NO_ROW};
+use dv_core::follow::{self, Code, Located, Place, Versions, excerpt};
+use dv_core::model::LineKind;
+use dv_core::{DiffDocument, Repo, RowKind, Target};
+use gpui::{AppContext, Context, Entity, Subscription, Window};
+use gpui_component::input::{InputEvent, TextareaState};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CardId {
+    Thread(u32),
+    /// A comment being written.
+    Draft(u32),
+}
+
+/// A comment of the branch, and where it is in the diff shown.
+pub struct Shown {
+    pub thread: Thread,
+    pub at: Located,
+    code: Code,
+    /// Resolved, and its work is part of the base by now: in the list, not in the diff.
+    pub past: bool,
+}
+
+/// What a draft becomes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DraftOn {
+    New {
+        side: Side,
+        at: Located,
+        /// The commented file, once read.
+        code: Option<Code>,
+        /// The code isn't in a commit.
+        uncommitted: bool,
+    },
+    Reply(u32),
+    Edit { thread: u32, message: u32 },
+}
+
+/// What a text is for.
+#[derive(Clone)]
+struct About {
+    /// The branch compared when it was begun: a new comment belongs to it, whatever is
+    /// compared when it is saved.
+    branch: String,
+    on: DraftOn,
+    /// The message as it was when changing it was begun.
+    was: String,
+    /// A comment on the lines of the one it answers, should that be deleted.
+    instead: Option<DraftOn>,
+}
+
+pub struct Draft {
+    pub id: u32,
+    about: About,
+    pub input: Entity<TextareaState>,
+    /// A new comment on what is compared now; else it waits until that is compared again.
+    here: bool,
+    /// Being saved, or waiting for its file to be read to be.
+    pub saving: bool,
+    /// The text to save once the file is read. The read has it too: it saves it also when
+    /// the tab is closed by then.
+    sent: Rc<RefCell<Option<String>>>,
+    _sub: Subscription,
+}
+
+impl Draft {
+    pub fn on(&self) -> &DraftOn {
+        &self.about.on
+    }
+}
+
+/// Text of a comment closed with Esc.
+#[derive(Clone)]
+pub struct Kept {
+    /// The draft it was.
+    draft: u32,
+    about: About,
+    text: String,
+}
+
+/// The cards under a row of the diff.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Slot {
+    pub row: u32,
+    pub cards: Vec<CardId>,
+    pub h: f32,
+}
+
+/// How far to scroll for a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reveal {
+    /// Only as much as it takes to see it.
+    Nearest,
+    /// Its line a third down the view, unless all of it is in view.
+    Go,
+}
+
+#[derive(Default)]
+pub struct Comments {
+    store: Option<Arc<Store>>,
+    /// The branch's comments, by number.
+    pub shown: Vec<Shown>,
+    pub drafts: Vec<Draft>,
+    next_draft: u32,
+    /// Back when the comment is opened again.
+    kept: Vec<Kept>,
+    /// Resolved comments the user opened.
+    opened: HashSet<u32>,
+    /// The message whose delete button was pressed once.
+    pub confirm_delete: Option<(u32, u32)>,
+    /// The comment last gone to from the list.
+    pub current: Option<u32>,
+    /// Read them again at the next frame.
+    pub stale: bool,
+    /// They are being read.
+    pub reading: bool,
+    /// The diff was read again because the files on disk turned out to be others.
+    caught_up: bool,
+    /// Where they are is known for the document shown.
+    pub placed: bool,
+    generation: u64,
+    /// Card heights as last measured, and what for.
+    pub heights: HashMap<CardId, f32>,
+    pub measured: Option<MeasuredFor>,
+    /// Bumped when what the cards show or where they are changes.
+    pub serial: u64,
+    /// The cards in the diff, by row.
+    pub slots: Vec<Slot>,
+    /// The cards of files that aren't in the diff, shown after it.
+    pub end: Vec<CardId>,
+    pub end_h: f32,
+    /// Comments in the diff whose lines aren't visible: they show them.
+    pub off_lines: HashSet<CardId>,
+    /// Rows and sides covered by a comment on several lines (sorted).
+    bars: Vec<(u32, Side)>,
+    /// Open comments per file of the diff.
+    pub open_in: HashMap<usize, usize>,
+    pub reveal: Option<(CardId, Reveal)>,
+    /// The draft being typed in.
+    pub focused: Option<u32>,
+    /// Heights of the drafts' fields, as last measured.
+    pub fields: std::cell::RefCell<HashMap<u32, f32>>,
+}
+
+/// What card heights depend on: the cards, the area's width, sizes, and the layout.
+pub type MeasuredFor = (u64, u32, crate::theme::Metrics, bool);
+
+/// A change to the comments, and the message it wrote (its comment and number), if any.
+type Change = Box<dyn FnOnce(&Store) -> Result<Option<(u32, u32)>, CommentError> + Send>;
+
+/// The draft a change saves, with its text then.
+struct Saving {
+    draft: u32,
+    text: String,
+}
+
+impl Comments {
+    pub fn thread(&self, id: u32) -> Option<&Shown> {
+        self.shown.iter().find(|s| s.thread.id == id)
+    }
+
+    pub fn draft(&self, id: u32) -> Option<&Draft> {
+        self.drafts.iter().find(|d| d.id == id)
+    }
+
+    /// Whether there is text that isn't saved yet.
+    pub fn writing(&self, cx: &gpui::App) -> bool {
+        self.drafts.iter().any(|d| !d.input.read(cx).value().trim().is_empty())
+    }
+
+    /// Takes the texts closed with Esc, for the tab that replaces this one.
+    pub fn take_kept(&mut self) -> Vec<Kept> {
+        std::mem::take(&mut self.kept)
+    }
+
+    pub fn has_kept(&self) -> bool {
+        !self.kept.is_empty()
+    }
+
+    pub fn keep(&mut self, kept: Vec<Kept>) {
+        // Numbered apart from this tab's own.
+        self.next_draft = kept.iter().map(|k| k.draft).max().unwrap_or(0).max(self.next_draft);
+        self.kept = kept;
+    }
+
+    /// Reads another repository's comments from now on, if there is another one here.
+    pub fn forget_store(&mut self) {
+        self.store = None;
+    }
+
+    /// The draft answering comment `thread`.
+    pub fn reply_to(&self, thread: u32) -> Option<&Draft> {
+        self.drafts.iter().find(|d| *d.on() == DraftOn::Reply(thread))
+    }
+
+    /// The draft changing a message.
+    pub fn edit_of(&self, thread: u32, message: u32) -> Option<&Draft> {
+        self.drafts.iter().find(|d| *d.on() == DraftOn::Edit { thread, message })
+    }
+
+    /// Whether a comment shows as a card, not as one line: it is open, or was opened.
+    pub fn expanded(&self, s: &Shown) -> bool {
+        let id = s.thread.id;
+        let writing = |d: &Draft| matches!(*d.on(), DraftOn::Reply(t) | DraftOn::Edit { thread: t, .. } if t == id);
+        s.thread.is_open() || self.opened.contains(&id) || self.drafts.iter().any(writing)
+    }
+
+    pub fn open_count(&self) -> usize {
+        self.shown.iter().filter(|s| s.thread.is_open()).count()
+    }
+
+    /// The side a card's lines are on.
+    pub fn side(&self, card: CardId) -> Side {
+        match card {
+            CardId::Thread(id) => self.thread(id).map_or(Side::New, |s| s.thread.side),
+            CardId::Draft(id) => match self.draft(id).map(Draft::on) {
+                Some(DraftOn::New { side, .. }) => *side,
+                _ => Side::New,
+            },
+        }
+    }
+
+    pub fn slot(&self, row: usize) -> Option<&Slot> {
+        self.slots.binary_search_by_key(&(row as u32), |s| s.row).ok().map(|i| &self.slots[i])
+    }
+
+    pub fn is_covered(&self, row: usize, side: Side) -> bool {
+        self.bars.binary_search(&(row as u32, side)).is_ok()
+    }
+
+    /// The comments are those of `repository` (its common git directory), as far as known.
+    pub fn may_be_of(&self, repository: &Path) -> bool {
+        self.store.as_ref().is_none_or(|s| s.repository() == repository)
+    }
+
+    /// Finds the rows the cards go under. Where a file is folded (or hidden by the filter)
+    /// its cards aren't shown.
+    pub fn place(&mut self, doc: &DiffDocument, view: Selection) {
+        self.slots.clear();
+        self.end.clear();
+        self.bars.clear();
+        self.off_lines.clear();
+        self.open_in.clear();
+        self.serial += 1;
+        if !self.placed {
+            return;
+        }
+        struct Want {
+            card: CardId,
+            side: Side,
+            place: Place,
+            bar: bool,
+        }
+        let mut files: HashMap<usize, Vec<Want>> = HashMap::new();
+        let in_commit = matches!(view, Selection::Commit(_));
+        let file_of = |side: Side, path: &str| {
+            doc.diff.files.iter().position(|f| if side == Side::Old { f.old_path.as_deref() == Some(path) } else { f.new_path.as_deref() == Some(path) })
+        };
+        for s in &self.shown {
+            let (id, open) = (s.thread.id, s.thread.is_open());
+            // One commit's diff only has the comments whose lines are in it.
+            if in_commit && !s.at.unchanged() || s.past && !self.opened.contains(&id) {
+                continue;
+            }
+            let card = CardId::Thread(id);
+            match file_of(s.thread.side, &s.at.path).zip(s.at.place) {
+                Some((f, place)) => {
+                    if open {
+                        *self.open_in.entry(f).or_default() += 1;
+                    }
+                    files.entry(f).or_default().push(Want { card, side: s.thread.side, place, bar: open });
+                }
+                None if in_commit => {}
+                None => self.end.push(card),
+            }
+        }
+        for d in &self.drafts {
+            let DraftOn::New { side, at, .. } = d.on() else { continue };
+            if !d.here {
+                continue;
+            }
+            let card = CardId::Draft(d.id);
+            match file_of(*side, &at.path).zip(at.place) {
+                Some((f, place)) => files.entry(f).or_default().push(Want { card, side: *side, place, bar: true }),
+                None => self.end.push(card),
+            }
+        }
+        let mut under: HashMap<u32, Vec<CardId>> = HashMap::new();
+        for (file, wants) in files {
+            if !doc.is_shown(file) || doc.display(file) == FileDisplay::Folded {
+                continue;
+            }
+            let span = file_span(doc, file);
+            let rows: Vec<(u32, u32, u32)> = span
+                .clone()
+                .filter(|&r| doc.rows[r].kind == RowKind::Line)
+                .map(|r| {
+                    let (old, new) = numbers(doc, r);
+                    (r as u32, old, new)
+                })
+                .collect();
+            for w in wants {
+                let no = |r: &(u32, u32, u32)| if w.side == Side::Old { r.1 } else { r.2 };
+                let (start, end, gone) = match w.place {
+                    Place::Lines { start, end, .. } => (start, end, false),
+                    Place::Removed { after } => (after, after, true),
+                };
+                // Its last line, or the last one the diff shows before it.
+                let at = rows.iter().rev().find(|r| (1..=end).contains(&no(r)));
+                let exact = at.is_some_and(|r| no(r) == end);
+                if in_commit && !exact {
+                    continue;
+                }
+                if !exact && !gone {
+                    self.off_lines.insert(w.card);
+                }
+                let first = (span.start + 1).min(span.end - 1) as u32;
+                under.entry(at.map_or(first, |r| r.0)).or_default().push(w.card);
+                if w.bar && start < end {
+                    self.bars.extend(rows.iter().filter(|r| (start..=end).contains(&no(r))).map(|r| (r.0, w.side)));
+                }
+            }
+        }
+        self.bars.sort_unstable();
+        self.slots = under.into_iter().map(|(row, cards)| Slot { row, cards, h: 0. }).collect();
+        self.slots.sort_unstable_by_key(|s| s.row);
+        for s in &mut self.slots {
+            s.cards.sort_unstable();
+        }
+        self.sum_heights();
+    }
+}
+
+/// The line numbers a row shows on the old and the new side (0: none).
+fn numbers(doc: &DiffDocument, row: usize) -> (u32, u32) {
+    let r = doc.rows[row];
+    let line = |l: u32| doc.diff.lines.get(l as usize).filter(|_| l != NO_ROW);
+    let left = line(r.index);
+    (left.map_or(0, |l| l.old_no), line(r.right).or(left).map_or(0, |l| l.new_no))
+}
+
+/// The new side of a file as its diff shows it, without the lines it doesn't show.
+struct AsShown {
+    /// Of each hunk: where its old side starts and ends, and its new side, from which line on.
+    hunks: Vec<(usize, usize, usize, Vec<String>)>,
+}
+
+impl AsShown {
+    fn of(doc: &DiffDocument, file: usize) -> AsShown {
+        let side = |lines: std::ops::Range<u32>| {
+            let lines = doc.diff.lines[lines.start as usize..lines.end as usize].iter();
+            lines.filter(|l| matches!(l.kind, LineKind::Context | LineKind::Added)).map(|l| doc.diff.line_text(l).to_owned()).collect()
+        };
+        let hunks = doc.diff.files[file].hunks.iter().map(|h| {
+            // An empty side starts after the line it names.
+            let first = |start: u32, count: u32| if count == 0 { start as usize } else { (start as usize).saturating_sub(1) };
+            let old = first(h.old_start, h.old_count);
+            (old, old + h.old_count as usize, first(h.new_start, h.new_count), side(h.lines.clone()))
+        });
+        AsShown { hunks: hunks.collect() }
+    }
+
+    /// The whole file, the lines between the hunks from its old side `old`.
+    fn over(&self, old: &str) -> String {
+        let old: Vec<&str> = old.lines().collect();
+        let between = |from: usize, to: usize| old.get(from.min(old.len())..to.clamp(from, old.len().max(from)).min(old.len())).unwrap_or_default();
+        let mut out: Vec<&str> = Vec::new();
+        let mut at = 0;
+        for (start, end, new_start, lines) in &self.hunks {
+            out.extend(between(at, *start));
+            // Line numbers are what the diff says, whatever the old side turned out to be.
+            out.resize(*new_start, "");
+            out.extend(lines.iter().map(String::as_str));
+            at = *end;
+        }
+        out.extend(between(at, old.len()));
+        out.iter().flat_map(|l| [l, "\n"]).collect()
+    }
+}
+
+impl Review {
+    /// The versions the diff shows; none until they are known, and while another comparison
+    /// is loading in its place.
+    fn versions_shown(&self) -> Option<Versions> {
+        if !matches!(self.state, LoadState::Ready) {
+            return None;
+        }
+        Some(match self.shown {
+            Selection::All => Versions { old: self.old_side.clone(), new: self.new_side.clone()? },
+            Selection::Wip => Versions { old: Some(self.wip_side.clone()?), new: None },
+            Selection::Commit(i) => {
+                let CommitsState::Ready(c) = &self.commits else { return None };
+                let commit = c.list.get(i)?;
+                Versions { old: commit.parents.first().cloned(), new: Some(commit.sha.clone()) }
+            }
+        })
+    }
+
+    /// The branch new comments belong to: the one that was compared when what is shown was
+    /// read.
+    fn comment_branch(&self) -> Option<String> {
+        self.branch_shown.clone()
+    }
+
+    /// The branch compared, if it was given by name (a remote's `origin/x` is `x`, as it is
+    /// called where it is worked on), else the one checked out.
+    pub(crate) fn branch_compared(&self) -> Option<String> {
+        let info = self.info.as_ref()?;
+        if let Some(Target::Rev(t)) = self.explicit.as_ref().map(|e| &e.target) {
+            let full = t.strip_prefix("refs/heads/").or_else(|| t.strip_prefix("heads/"));
+            let named = info.branches.iter().find(|b| b.rev == *t).or_else(|| info.branches.iter().find(|b| full == Some(&b.name)));
+            if let Some(b) = named {
+                return Some(b.name.clone());
+            }
+            let t = t.strip_prefix("refs/remotes/").or_else(|| t.strip_prefix("remotes/")).unwrap_or(t);
+            if let Some(name) = info.remotes.iter().find_map(|r| t.strip_prefix(r.as_str())?.strip_prefix('/')) {
+                return Some(name.to_owned());
+            }
+        }
+        Some(branch_of(info, self.subject.as_ref()?))
+    }
+
+    /// Reads the branch's comments and finds where they are in the diff shown.
+    pub fn load_comments(&mut self, cx: &mut Context<Self>) {
+        if self.versions_shown().is_some() && self.comment_branch().is_some() {
+            self.comments.stale = false;
+            self.read_comments(None, cx);
+        }
+    }
+
+    /// [`Review::load_comments`], after making `change` (which ends the draft it saves).
+    fn read_comments(&mut self, change: Option<(Change, Option<Saving>)>, cx: &mut Context<Self>) {
+        if self.file.is_some() {
+            return;
+        }
+        let Some(branch) = self.comment_branch() else { return };
+        // Unknown while the diff is loading: a change is still made.
+        let at = self.versions_shown();
+        self.comments.generation += 1;
+        self.comments.reading = true;
+        let generation = self.comments.generation;
+        let (store, state_dir, repo) = (self.comments.store.clone(), crate::persist::dir(), self.repo.clone());
+        let own: HashSet<String> = match &self.commits {
+            CommitsState::Ready(c) => c.list.iter().map(|c| c.sha.clone()).collect(),
+            _ => HashSet::new(),
+        };
+        let base = self.old_side.clone();
+        let drafts: Vec<(u32, Code)> = self
+            .comments
+            .drafts
+            .iter()
+            .map(|d| (d.id, d.on()))
+            .chain(self.comments.kept.iter().map(|k| (k.draft, &k.about.on)))
+            .filter_map(|(id, on)| match on {
+                DraftOn::New { code: Some(code), .. } => Some((id, code.clone())),
+                _ => None,
+            })
+            .collect();
+        let changes = change.is_some();
+        let (change, saving) = change.unzip();
+        let read_at = at.clone();
+        cx.spawn(async move |this, cx| {
+            let (changed, found) = cx
+                .background_executor()
+                .spawn(async move {
+                    let store = match store.map_or_else(|| Store::open(&state_dir, &repo).map(Arc::new), Ok) {
+                        Ok(s) => s,
+                        Err(e) => return (Err(e), Ok(None)),
+                    };
+                    // Whether it was made doesn't depend on what is read after it.
+                    let changed = change.map_or(Ok(None), |f| f(&store));
+                    let Some(at) = read_at else { return (changed, Ok(None)) };
+                    let found = read(&store, &repo, &branch, &own, base.as_deref(), &drafts, &at);
+                    (changed, found.map(|f| Some((store, f))))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(s) = saving.flatten() {
+                    this.draft_saved(s, &changed, cx);
+                }
+                if changes && changed.is_ok() {
+                    cx.emit(ReviewEvent::CommentsChanged);
+                }
+                match (&changed, &found) {
+                    (Err(CommentError::Changed(now)), _) => {
+                        let now = now.lines().next().unwrap_or_default();
+                        this.say(format!("Changed meanwhile to “{now}”. Save again to replace it.").into(), cx)
+                    }
+                    (Err(e), _) | (_, Err(e)) => this.say(format!("Comments: {e}").into(), cx),
+                    _ => {}
+                }
+                this.comments.reading &= this.comments.generation != generation;
+                if this.comments.generation != generation || this.versions_shown() != at {
+                    // A later read may have come before this change.
+                    this.comments.stale |= changes;
+                } else if let Ok(Some((store, found))) = found {
+                    this.comments.store = Some(store);
+                    this.show_comments(found, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Draft `s.draft` was saved as the message `saved` says, or wasn't.
+    fn draft_saved(&mut self, s: Saving, saved: &Result<Option<(u32, u32)>, CommentError>, cx: &mut Context<Self>) {
+        let current = self.comment_branch();
+        let c = &mut self.comments;
+        c.serial += 1;
+        let open = c.drafts.iter().position(|d| d.id == s.draft);
+        // Closed meanwhile, its text was kept.
+        let kept = c.kept.iter().position(|k| k.draft == s.draft);
+        let about = match (open, kept) {
+            (Some(i), _) => &mut c.drafts[i].about,
+            (_, Some(i)) => &mut c.kept[i].about,
+            _ => return,
+        };
+        let edit = match saved {
+            Ok(Some((thread, message))) => DraftOn::Edit { thread: *thread, message: *message },
+            Err(CommentError::Changed(now)) => {
+                about.was = now.clone();
+                about.on.clone()
+            }
+            _ => about.on.clone(),
+        };
+        let text = match (open, kept) {
+            (Some(i), _) => c.drafts[i].input.read(cx).value().trim().to_owned(),
+            (_, Some(i)) => c.kept[i].text.trim().to_owned(),
+            _ => return,
+        };
+        if saved.is_err() {
+            if let Some(i) = open {
+                c.drafts[i].saving = false;
+            }
+        } else if text.is_empty() || text == s.text {
+            let about = match (open, kept) {
+                (Some(i), _) => c.drafts.remove(i).about,
+                (_, Some(i)) => c.kept.remove(i).about,
+                _ => return,
+            };
+            if matches!(about.on, DraftOn::New { .. }) && current.is_some_and(|b| b != about.branch) {
+                self.say(format!("Saved on {}", about.branch).into(), cx);
+            }
+        } else {
+            // Typing went on: what was added changes the message.
+            let about = match (open, kept) {
+                (Some(i), _) => {
+                    c.drafts[i].saving = false;
+                    &mut c.drafts[i].about
+                }
+                (_, Some(i)) => &mut c.kept[i].about,
+                _ => return,
+            };
+            if let DraftOn::New { .. } = about.on {
+                about.instead = Some(about.on.clone());
+            }
+            (about.on, about.was) = (edit, s.text);
+        }
+    }
+
+    fn show_comments(&mut self, found: Found, cx: &mut Context<Self>) {
+        let branch = self.comment_branch().unwrap_or_default();
+        let c = &mut self.comments;
+        c.shown = found.shown;
+        c.placed = true;
+        // What an answer is to can be deleted: the message changed, then it is a reply; the
+        // whole comment, then it is one of its own (if anything was written).
+        c.drafts.retain(|d| match *d.on() {
+            DraftOn::Reply(t) | DraftOn::Edit { thread: t, .. } => found.all.contains(&t) || !d.input.read(cx).value().trim().is_empty(),
+            DraftOn::New { .. } => true,
+        });
+        let mut answered: HashSet<u32> = c.drafts.iter().filter_map(|d| if let DraftOn::Reply(t) = d.on() { Some(*t) } else { None }).collect();
+        let shown = &c.shown;
+        let abouts = c.drafts.iter_mut().map(|d| &mut d.about).chain(c.kept.iter_mut().map(|k| &mut k.about));
+        for about in abouts {
+            let gone = match about.on {
+                DraftOn::New { .. } => false,
+                DraftOn::Reply(t) => !found.all.contains(&t),
+                DraftOn::Edit { thread, message } if found.all.contains(&thread) => {
+                    let there = shown.iter().find(|s| s.thread.id == thread).is_none_or(|s| s.thread.messages.iter().any(|m| m.id == message));
+                    if !there && answered.insert(thread) {
+                        about.on = DraftOn::Reply(thread);
+                        false
+                    } else {
+                        !there
+                    }
+                }
+                DraftOn::Edit { .. } => true,
+            };
+            if gone && let Some(instead) = about.instead.take() {
+                about.on = instead;
+                // Where that is now is still to be found.
+                c.stale = true;
+            }
+        }
+        for d in &mut c.drafts {
+            let DraftOn::New { at, .. } = &mut d.about.on else { continue };
+            d.here = d.about.branch == branch;
+            if let Some((_, now, own)) = found.drafts.iter().find(|f| f.0 == d.id) {
+                // Also where its code is the same (a new branch was begun from here).
+                d.here |= *own || now.unchanged();
+                *at = now.clone();
+            }
+        }
+        for k in &mut c.kept {
+            if let DraftOn::New { at, .. } = &mut k.about.on
+                && let Some((_, now, _)) = found.drafts.iter().find(|f| f.0 == k.draft)
+            {
+                *at = now.clone();
+            }
+        }
+        self.heights_changed();
+        self.catch_up(cx);
+    }
+
+    /// Comments are placed in the files as they are on disk: reads the diff again if it shows
+    /// others (once: what git makes of a file can differ from it for good).
+    fn catch_up(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.as_ref().filter(|_| self.versions_shown().is_some_and(|v| v.new.is_none())) else { return };
+        let on_disk = self.comments.shown.iter().filter(|s| s.thread.side == Side::New).map(|s| &s.at);
+        let fits = |at: &Located| {
+            let Some(f) = doc.diff.files.iter().position(|f| f.new_path.as_ref() == Some(&at.path)) else { return true };
+            let shown = doc.lines_of(f).map(|l| &doc.diff.lines[l as usize]).filter(|l| l.new_no > 0);
+            let now: HashMap<u32, &str> = at.now.iter().map(|l| (l.no, l.text.trim_end_matches('\r'))).collect();
+            shown.filter_map(|l| Some((doc.diff.line_text(l), now.get(&l.new_no)?))).all(|(shown, now)| shown.trim_end_matches('\r') == *now)
+        };
+        if on_disk.into_iter().all(fits) {
+            self.comments.caught_up = false;
+        } else if !std::mem::replace(&mut self.comments.caught_up, true) {
+            self.refresh(cx);
+        }
+    }
+
+    /// Makes `change` to the comments, then shows them.
+    fn change_comments(
+        &mut self,
+        change: impl FnOnce(&Store) -> Result<Option<(u32, u32)>, CommentError> + Send + 'static,
+        saving: Option<Saving>,
+        cx: &mut Context<Self>,
+    ) {
+        self.comments.confirm_delete = None;
+        self.read_comments(Some((Box::new(change), saving)), cx);
+    }
+
+    // ---- writing ---------------------------------------------------------------------
+
+    /// Starts a comment on lines `start..=end` of `file`.
+    pub fn comment_on(&mut self, file: usize, side: Side, start: u32, end: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.as_ref().filter(|_| self.file.is_none()) else { return };
+        let (Some(at), Some(branch)) = (self.versions_shown(), self.comment_branch()) else { return };
+        let f = &doc.diff.files[file];
+        let Some(path) = (if side == Side::Old { f.old_path.clone() } else { f.new_path.clone() }) else { return };
+        // What the diff shows in its place: a file of the working tree can be another by now.
+        let shown: Vec<(usize, String)> = file_span(doc, file)
+            .filter(|&r| doc.rows[r].kind == RowKind::Line)
+            .filter_map(|r| {
+                let (old, new) = numbers(doc, r);
+                let no = if side == Side::Old { old } else { new };
+                let row = doc.rows[r];
+                let l = if side == Side::New && row.right != NO_ROW { row.right } else { row.index };
+                (start..=end).contains(&no).then(|| (no as usize, doc.diff.line_text(&doc.diff.lines[l as usize]).to_owned()))
+            })
+            .collect();
+        let as_shown = (side == Side::New && at.new.is_none()).then(|| (AsShown::of(doc, file), f.old_path.clone(), at.old.clone()));
+        let place = Place::Lines { start, end, changed: false };
+        let uncommitted = side == Side::New && at.new.is_none();
+        let on = DraftOn::New { side, at: Located { path: path.clone(), place: Some(place), written: Vec::new(), now: Vec::new() }, code: None, uncommitted };
+        if let Some(d) = self.comments.drafts.iter().find(|d| same_target(d.on(), &on)) {
+            let id = d.id;
+            return self.focus_draft(id, window, cx);
+        }
+        // Of uncommitted changes: the last one before them.
+        let commit = match (&at.new, self.shown) {
+            (Some(c), _) => Some(c.clone()),
+            (None, Selection::Wip) => self.wip_side.clone(),
+            (None, _) => self.target_commit.clone(),
+        };
+        self.clear_selection();
+        let id = self.add_draft(on, "", None, window, cx);
+        // The whole file: what the comment's lines are followed from.
+        let rev = if side == Side::Old { at.old } else { at.new };
+        let repo = self.repo.clone();
+        let sent = self.comments.draft(id).map(|d| d.sent.clone()).unwrap_or_default();
+        let (state_dir, repo_again) = (crate::persist::dir(), repo.clone());
+        cx.spawn(async move |this, cx| {
+            let code = cx
+                .background_executor()
+                .spawn(async move {
+                    let text = |rev: Option<&str>, path: &str| {
+                        let bytes = repo.read_file(rev, path).ok().flatten()?;
+                        Some(String::from_utf8_lossy(&bytes).into_owned())
+                    };
+                    let now = text(rev.as_deref(), &path);
+                    let commit = commit.unwrap_or_default();
+                    let (text, differs) = match (now, as_shown) {
+                        (Some(now), None) => (now, false),
+                        (Some(now), Some(_)) if has_lines(&now, &shown) => (now, false),
+                        // Changed or gone since the diff was read: the comment is on what was.
+                        (_, Some((was, old_path, old_rev))) => {
+                            let old = old_path.and_then(|p| text(Some(&old_rev?), &p)).unwrap_or_default();
+                            (was.over(&old), true)
+                        }
+                        (None, None) => return None,
+                    };
+                    Some((Code { commit, path, side, start, end, text: text.into() }, differs))
+                })
+                .await;
+            crate::pause("comment").await;
+            let unsaved = code.as_ref().map(|c| c.0.clone());
+            let updated = this.update(cx, |this, cx| {
+                let Some((code, differs)) = code else {
+                    this.keep_text(id, cx);
+                    this.say("The file can't be read".into(), cx);
+                    this.refresh(cx);
+                    return this.heights_changed();
+                };
+                let Some(d) = this.comments.drafts.iter_mut().find(|d| d.id == id) else { return };
+                if let DraftOn::New { code: c, at, .. } = &mut d.about.on {
+                    at.written = excerpt(&code.text, code.start, code.end);
+                    *c = Some(code);
+                }
+                let sent = d.sent.take();
+                if let Some(text) = sent {
+                    this.send_draft(id, text, cx);
+                }
+                if differs {
+                    this.refresh(cx);
+                }
+            });
+            // The tab was closed on a comment that was sent already.
+            if let (Err(_), Some(code), Some(text)) = (updated, unsaved, sent.take()) {
+                let saved = cx.background_executor().spawn(async move { add(&Store::open(&state_dir, &repo_again)?, &branch, &code, uncommitted, &text) });
+                if let Err(e) = saved.await {
+                    eprintln!("dv: a comment was not saved: {e}");
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// C: comments on the selected lines, else on the line under the pointer.
+    pub fn comment_on_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.selected_lines().or_else(|| {
+            let p = window.mouse_position();
+            if !self.diff_scroll.bounds().contains(&p) {
+                return None;
+            }
+            let side = self.side_at(f32::from(p.x));
+            let row = self.pos_at(p, side, true)?.row as usize;
+            self.line_of_row(row, side)
+        });
+        match target {
+            Some((file, side, start, end)) => self.comment_on(file, side, start, end, window, cx),
+            None if self.file.is_none() => self.say("Select the lines to comment on".into(), cx),
+            None => {}
+        }
+    }
+
+    /// The line a row shows on `side`: its file, side and number (as a range).
+    fn line_of_row(&self, row: usize, side: SelSide) -> Option<(usize, Side, u32, u32)> {
+        let doc = self.doc.as_ref()?;
+        let r = doc.rows.get(row).filter(|r| r.kind == RowKind::Line)?;
+        let (old, new) = numbers(doc, row);
+        let (side, no) = match side {
+            SelSide::Old if doc.split_file(r.file as usize) => (Side::Old, old),
+            SelSide::New if doc.split_file(r.file as usize) => (Side::New, new),
+            _ if new > 0 => (Side::New, new),
+            _ => (Side::Old, old),
+        };
+        (no > 0).then_some((r.file as usize, side, no, no))
+    }
+
+    /// The lines a click on the plus of `row` comments on: the selected ones if it is one of
+    /// them, else its own.
+    pub fn plus_lines(&self, row: usize, side: SelSide) -> Option<(usize, Side, u32, u32)> {
+        self.versions_shown()?;
+        let own = self.line_of_row(row, side)?;
+        let selected = self.selected_lines().filter(|s| s.0 == own.0 && s.1 == own.1 && (s.2..=s.3).contains(&own.2));
+        Some(selected.unwrap_or(own))
+    }
+
+    /// The selected lines, of the first file they are in: on the new side, unless all of them
+    /// were removed (or the old side of a split view is selected).
+    fn selected_lines(&self) -> Option<(usize, Side, u32, u32)> {
+        let sel = self.text_sel.filter(|s| !s.is_empty())?;
+        let doc = self.doc.as_ref()?;
+        let (s, mut e) = sel.ordered();
+        // Up to the start of a line doesn't take that line.
+        if e.offset == 0 && e.row > s.row {
+            e.row -= 1;
+        }
+        let rows = (s.row as usize..=e.row as usize).filter(|&r| doc.rows.get(r).is_some_and(|r| r.kind == RowKind::Line));
+        let file = doc.rows[rows.clone().next()?].file;
+        let split = doc.split_file(file as usize);
+        let (mut old, mut new) = (Vec::new(), Vec::new());
+        for r in rows.filter(|&r| doc.rows[r].file == file) {
+            let (o, n) = numbers(doc, r);
+            old.push(o);
+            new.push(n);
+        }
+        let range = |v: &[u32]| {
+            let v = || v.iter().copied().filter(|&n| n > 0);
+            v().min().zip(v().max())
+        };
+        let (side, (start, end)) = match sel.side {
+            SelSide::Old if split => (Side::Old, range(&old)?),
+            SelSide::New if split => (Side::New, range(&new)?),
+            _ => match range(&new) {
+                Some(r) => (Side::New, r),
+                None => (Side::Old, range(&old)?),
+            },
+        };
+        Some((file as usize, side, start, end))
+    }
+
+    pub fn reply_to_comment(&mut self, thread: u32, window: &mut Window, cx: &mut Context<Self>) {
+        match self.comments.reply_to(thread).map(|d| d.id) {
+            Some(id) => self.focus_draft(id, window, cx),
+            None => {
+                let instead = self.comments.in_place_of(thread);
+                self.add_draft(DraftOn::Reply(thread), "", instead, window, cx);
+            }
+        }
+    }
+
+    pub fn edit_message(&mut self, thread: u32, message: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.comments.edit_of(thread, message).map(|d| d.id) {
+            return self.focus_draft(id, window, cx);
+        }
+        let Some(text) = self.comments.thread(thread).and_then(|s| s.thread.messages.iter().find(|m| m.id == message)).map(|m| m.text.clone())
+        else {
+            return;
+        };
+        let instead = self.comments.in_place_of(thread);
+        self.add_draft(DraftOn::Edit { thread, message }, &text, instead, window, cx);
+    }
+
+    /// Opens a composer for `on` (a message that says `was`) and types in it.
+    fn add_draft(&mut self, on: DraftOn, was: &str, instead: Option<DraftOn>, window: &mut Window, cx: &mut Context<Self>) -> u32 {
+        // Ones left empty go.
+        self.comments.drafts.retain(|d| d.saving || !d.input.read(cx).value().trim().is_empty());
+        let branch = self.comment_branch().unwrap_or_default();
+        let kept = self.comments.kept.iter().position(|k| k.about.branch == branch && same_target(&k.about.on, &on));
+        let (text, was) = kept.map_or_else(|| (was.to_owned(), was.to_owned()), |i| {
+            let k = self.comments.kept.remove(i);
+            (k.text, k.about.was)
+        });
+        let placeholder = match on {
+            DraftOn::New { .. } => "Comment",
+            DraftOn::Reply(_) => "Reply",
+            DraftOn::Edit { .. } => "",
+        };
+        let input = cx.new(|cx| {
+            let mut s = TextareaState::new(window, cx).placeholder(placeholder);
+            s.set_value(text, window, cx);
+            s
+        });
+        self.comments.next_draft += 1;
+        let id = self.comments.next_draft;
+        let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => {
+                this.comments.serial += 1;
+                this.comments.reveal = matches!(ev, InputEvent::Change).then_some(this.comments.card_of(id)).flatten().map(|c| (c, Reveal::Nearest));
+                cx.notify();
+            }
+            InputEvent::PressEnter { secondary: true, .. } => {
+                this.save_draft(id, cx);
+                window.focus(&this.diff_focus, cx);
+            }
+            InputEvent::PressEnter { .. } => {}
+        });
+        let about = About { branch, on, was, instead };
+        self.comments.drafts.push(Draft { id, about, input, here: true, saving: false, sent: Rc::default(), _sub: sub });
+        self.comments.placed = true;
+        self.heights_changed();
+        self.focus_draft(id, window, cx);
+        id
+    }
+
+    fn focus_draft(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.comments.draft(id).map(|d| d.input.clone()) else { return };
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.comments.reveal = self.comments.card_of(id).map(|c| (c, Reveal::Nearest));
+        cx.notify();
+    }
+
+    /// Saves draft `id`, unless it is empty or being saved.
+    pub fn save_draft(&mut self, id: u32, cx: &mut Context<Self>) {
+        let Some(d) = self.comments.drafts.iter_mut().find(|d| d.id == id && !d.saving) else { return };
+        let text = d.input.read(cx).value().trim().to_owned();
+        if !text.is_empty() {
+            d.saving = true;
+            self.send_draft(id, text, cx);
+        }
+    }
+
+    /// Saves `text` as what draft `id` is for.
+    fn send_draft(&mut self, id: u32, text: String, cx: &mut Context<Self>) {
+        let Some(d) = self.comments.draft(id) else { return };
+        let About { branch, on, was, .. } = d.about.clone();
+        let saving = Some(Saving { draft: id, text: text.clone() });
+        match on {
+            // Saved once its file is read.
+            DraftOn::New { code: None, .. } => {
+                d.sent.replace(Some(text));
+            }
+            DraftOn::New { code: Some(code), uncommitted, .. } => {
+                self.change_comments(move |store| add(store, &branch, &code, uncommitted, &text).map(|t| Some((t.id, t.last_message))), saving, cx)
+            }
+            DraftOn::Reply(thread) => {
+                self.change_comments(move |store| store.reply(thread, None, &text).map(|t| Some((thread, t.last_message))), saving, cx)
+            }
+            DraftOn::Edit { thread, message } => {
+                self.change_comments(move |store| store.edit(thread, message, &was, &text).map(|_| Some((thread, message))), saving, cx)
+            }
+        }
+    }
+
+    /// Closes draft `id`; with `keep`, its text is back when it is opened again.
+    pub fn cancel_draft(&mut self, id: u32, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if keep {
+            self.keep_text(id, cx);
+        }
+        self.comments.drafts.retain(|d| d.id != id);
+        self.heights_changed();
+        window.focus(&self.diff_focus, cx);
+        cx.notify();
+    }
+
+    /// Closes draft `id` but keeps its text.
+    fn keep_text(&mut self, id: u32, cx: &mut Context<Self>) {
+        let Some(i) = self.comments.drafts.iter().position(|d| d.id == id) else { return };
+        let d = self.comments.drafts.remove(i);
+        let text = d.input.read(cx).value().to_string();
+        if !text.trim().is_empty() {
+            self.comments.kept.push(Kept { draft: d.id, about: d.about, text });
+        }
+    }
+
+    // ---- the cards' buttons ----------------------------------------------------------
+
+    /// Opens a resolved comment, or folds it again.
+    pub fn toggle_comment(&mut self, id: u32, cx: &mut Context<Self>) {
+        if !self.comments.opened.remove(&id) {
+            self.comments.opened.insert(id);
+        }
+        self.comments.reveal = Some((CardId::Thread(id), Reveal::Nearest));
+        self.heights_changed();
+        cx.notify();
+    }
+
+    pub fn resolve_comment(&mut self, id: u32, cx: &mut Context<Self>) {
+        self.comments.opened.remove(&id);
+        self.comments.reveal = Some((CardId::Thread(id), Reveal::Nearest));
+        self.change_comments(move |store| store.resolve(id, None, None).map(|_| None), None, cx);
+    }
+
+    pub fn reopen_comment(&mut self, id: u32, cx: &mut Context<Self>) {
+        self.comments.opened.remove(&id);
+        self.change_comments(move |store| store.reopen(id).map(|_| None), None, cx);
+    }
+
+    /// The first press asks, the second deletes.
+    pub fn delete_message(&mut self, thread: u32, message: u32, cx: &mut Context<Self>) {
+        if self.comments.confirm_delete != Some((thread, message)) {
+            self.comments.confirm_delete = Some((thread, message));
+            return cx.notify();
+        }
+        self.change_comments(move |store| store.delete(thread, message).map(|_| None), None, cx);
+    }
+
+    /// Shows comment `id`: opened, in the whole comparison if it isn't in the commit shown.
+    pub fn go_to_comment(&mut self, id: u32, cx: &mut Context<Self>) {
+        let Some(s) = self.comments.thread(id) else { return };
+        let (side, path) = (s.thread.side, s.at.path.clone());
+        if !s.thread.is_open() {
+            self.comments.opened.insert(id);
+        }
+        self.comments.current = Some(id);
+        self.comments.reveal = Some((CardId::Thread(id), Reveal::Go));
+        if let Some(doc) = &self.doc {
+            let file = doc.diff.files.iter().position(|f| if side == Side::Old { f.old_path.as_ref() == Some(&path) } else { f.new_path.as_ref() == Some(&path) });
+            if let Some(f) = file {
+                if !doc.is_shown(f) {
+                    self.drop_filter(cx);
+                }
+                if let Some(doc) = self.doc.as_mut() {
+                    doc.set_folded(f, false);
+                    doc.set_card_open(f, true);
+                }
+            }
+        }
+        self.rows_changed();
+        let missing = self.card_top(CardId::Thread(id)).is_none();
+        if missing && self.shown != Selection::All {
+            self.select(Selection::All, cx);
+            if self.shown == Selection::All {
+                return self.go_to_comment(id, cx);
+            }
+        }
+        cx.notify();
+    }
+}
+
+impl Comments {
+    /// The card draft `id` is in.
+    fn card_of(&self, id: u32) -> Option<CardId> {
+        Some(match *self.draft(id)?.on() {
+            DraftOn::New { .. } => CardId::Draft(id),
+            DraftOn::Reply(t) | DraftOn::Edit { thread: t, .. } => CardId::Thread(t),
+        })
+    }
+
+    /// A new comment on the lines `thread` is on.
+    fn in_place_of(&self, thread: u32) -> Option<DraftOn> {
+        let s = self.thread(thread)?;
+        Some(DraftOn::New { side: s.thread.side, at: s.at.clone(), code: Some(s.code.clone()), uncommitted: s.thread.uncommitted })
+    }
+
+    /// Slot and end heights from the cards'.
+    pub fn sum_heights(&mut self) {
+        let heights = &self.heights;
+        let of = |card: &CardId| heights.get(card).copied().unwrap_or(crate::comment_cards::GUESS_H);
+        for s in &mut self.slots {
+            s.h = s.cards.iter().map(of).sum();
+        }
+        self.end_h = self.end.iter().map(of).sum();
+    }
+}
+
+/// Whether two drafts are for the same thing.
+fn same_target(a: &DraftOn, b: &DraftOn) -> bool {
+    match (a, b) {
+        (DraftOn::New { side: s, at, .. }, DraftOn::New { side, at: to, .. }) => {
+            let lines = |l: &Located| if let Some(Place::Lines { start, end, .. }) = l.place { Some((start, end)) } else { None };
+            s == side && at.path == to.path && lines(at).is_some() && lines(at) == lines(to)
+        }
+        (a, b) => a == b,
+    }
+}
+
+/// Adds the user's comment `text` on `code`.
+fn add(store: &Store, branch: &str, code: &Code, uncommitted: bool, text: &str) -> Result<Thread, CommentError> {
+    let Code { commit, path, side, start, end, text: content } = code;
+    store.add(&NewThread { branch, commit, uncommitted, path, side: *side, start: *start, end: *end, text, content: content.as_bytes() })
+}
+
+/// Whether `text` has each of `lines` (1-based number and text) at its number.
+fn has_lines(text: &str, lines: &[(usize, String)]) -> bool {
+    let text: Vec<&str> = text.lines().collect();
+    lines.iter().all(|(no, l)| text.get(no - 1).is_some_and(|t| t.trim_end_matches('\r') == l.trim_end_matches('\r')))
+}
+
+struct Found {
+    shown: Vec<Shown>,
+    /// Where the drafts are, and whether they are on one of the range's own commits.
+    drafts: Vec<(u32, Located, bool)>,
+    /// Every comment of the repository.
+    all: HashSet<u32>,
+}
+
+/// The comments of `branch` (or on one of its `own` commits), and where they and `drafts`
+/// are in `at`.
+fn read(store: &Store, repo: &Repo, branch: &str, own: &HashSet<String>, base: Option<&str>, drafts: &[(u32, Code)], at: &Versions) -> Result<Found, CommentError> {
+    let mut threads = store.threads()?;
+    let all = threads.iter().map(|t| t.id).collect();
+    threads.retain(|t| t.is_about(branch, own));
+    let mut code = threads.iter().map(|t| Code::of(store, t)).collect::<Result<Vec<_>, _>>()?;
+    code.extend(drafts.iter().map(|(_, c)| c.clone()));
+    let mut found = follow::locate(repo, &code, at)?;
+    let found_drafts = found.split_off(threads.len());
+    let drafts = drafts.iter().zip(found_drafts).map(|((id, c), at)| (*id, at, own.contains(&c.commit))).collect();
+    let resolved: Vec<String> = threads.iter().filter(|t| !t.is_open()).map(|t| t.commit.clone()).collect();
+    let behind = base.map(|b| follow::behind(repo, &resolved, b)).unwrap_or_default();
+    let shown = threads
+        .into_iter()
+        .zip(found)
+        .zip(code)
+        .map(|((thread, at), code)| Shown { past: !thread.is_open() && behind.contains(&thread.commit), thread, at, code })
+        .collect();
+    Ok(Found { shown, drafts, all })
+}
+
+/// Whether a comment can be on a line of this kind.
+pub fn takes_comments(kind: LineKind) -> bool {
+    kind != LineKind::NoNewline
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_put_together_again_from_its_diff() {
+        let rebuilt = |old: &str, patch: &str| {
+            let head = "diff --git a/f b/f\n--- a/f\n+++ b/f\n";
+            let doc = DiffDocument::new(dv_core::parse::parse(format!("{head}{patch}").as_bytes()).unwrap());
+            AsShown::of(&doc, 0).over(old)
+        };
+        let old = "1\n2\n3\n4\n5\n6\n7\n8\n";
+        assert_eq!(rebuilt(old, "@@ -2,1 +2,2 @@\n-2\n+two\n+2.5\n@@ -7,1 +7,0 @@\n-7\n"), "1\ntwo\n2.5\n3\n4\n5\n6\n8\n");
+        assert_eq!(rebuilt(old, "@@ -0,0 +1,1 @@\n+0\n"), "0\n1\n2\n3\n4\n5\n6\n7\n8\n", "added at the top");
+        assert_eq!(rebuilt(old, "@@ -8,1 +8,2 @@\n 8\n+9\n"), "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+        assert_eq!(rebuilt("", "@@ -0,0 +1,2 @@\n+a\n+b\n"), "a\nb\n", "a new file");
+        assert_eq!(rebuilt("1\n", "@@ -5,1 +5,1 @@\n-5\n+five\n"), "1\n\n\n\nfive\n", "another old side: the line numbers hold");
+    }
+}

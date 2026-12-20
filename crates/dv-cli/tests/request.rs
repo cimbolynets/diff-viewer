@@ -1,7 +1,7 @@
 use dv_cli::OpenRequest;
 use dv_cli::request::{self, Compare, Resolved};
 use dv_core::DiffSpec;
-use dv_core::compare::{Comparison, Preset, Subject};
+use dv_core::compare::{Comparison, Preset, Revs, Subject};
 use serde_json::json;
 
 fn feat() -> Subject {
@@ -12,6 +12,7 @@ fn feat() -> Subject {
         base: "main".into(),
         remote: "origin".into(),
         upstream: Some("origin/feat".into()),
+        revs: Revs::short("feat", "main", "origin"),
         available: Preset::ALL.to_vec(),
     }
 }

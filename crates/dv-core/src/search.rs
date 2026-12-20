@@ -1,6 +1,6 @@
 //! Text search across the patch's lines, folded files included. Context revealed with
-//! [`DiffDocument::reveal_context`] is not searched: only lines in a file's
-//! `line_range()` are, and revealed lines are appended after all of them.
+//! [`DiffDocument::reveal_context`] is only searched by [`search_file`]: the others look at
+//! the lines in a file's `line_range()`, and revealed lines are appended after all of them.
 
 use crate::doc::DiffDocument;
 use crate::model::{Diff, LineKind};
@@ -13,11 +13,13 @@ pub struct SearchOptions {
     pub added: bool,
     pub removed: bool,
     pub context: bool,
+    /// Matches to stop at: one character can be everywhere.
+    pub limit: usize,
 }
 
 impl Default for SearchOptions {
     fn default() -> Self {
-        SearchOptions { case_sensitive: false, regex: false, added: true, removed: true, context: true }
+        SearchOptions { case_sensitive: false, regex: false, added: true, removed: true, context: true, limit: usize::MAX }
     }
 }
 
@@ -44,6 +46,8 @@ pub struct SearchResult {
     pub matches: Vec<Match>,
     /// Files with matches, in display order.
     pub files: Vec<FileMatches>,
+    /// There are more than [`SearchOptions::limit`]: these are the first.
+    pub more: bool,
     /// `matches` sorted by line, for per-line lookups while rendering.
     by_line: Vec<Match>,
 }
@@ -81,34 +85,67 @@ pub fn matcher(query: &str, opts: SearchOptions) -> Result<Option<regex::Regex>,
 /// [`search`] on a parsed diff without building a document: `order` is the files' display
 /// order (`FileTree::file_order`), as in [`DiffDocument::order`].
 pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOptions) -> SearchResult {
-    let per_file: Vec<(u32, Vec<Match>)> = order
-        .par_iter()
-        .map(|&fi| {
-            let mut out = Vec::new();
-            let lines = diff.files.get(fi as usize).map_or(0..0, |f| f.line_range());
-            for li in lines {
-                let line = &diff.lines[li as usize];
-                let wanted = match line.kind {
-                    LineKind::Added => opts.added,
-                    LineKind::Removed => opts.removed,
-                    LineKind::Context => opts.context,
-                    LineKind::NoNewline => false,
-                };
-                if !wanted {
-                    continue;
-                }
-                for m in re.find_iter(diff.line_text(line)) {
-                    if m.start() != m.end() {
-                        out.push(Match { line: li, start: m.start() as u32, end: m.end() as u32 });
-                    }
+    let mut per_file: Vec<(u32, Vec<Match>)> = Vec::new();
+    let mut found = 0;
+    // Some files first, then twice as many each time: what is everywhere ends soon, and what is
+    // nowhere isn't held up.
+    let (mut rest, mut some) = (order, FIRST_FILES);
+    while !rest.is_empty() {
+        let (files, after) = rest.split_at(some.min(rest.len()));
+        (rest, some) = (after, some * 2);
+        let found_in: Vec<(u32, Vec<Match>)> = files
+            .par_iter()
+            .map(|&fi| (fi, matches_in(diff, diff.files.get(fi as usize).map_or(0..0, |f| f.line_range()), re, opts)))
+            .collect();
+        found += found_in.iter().map(|(_, m)| m.len()).sum::<usize>();
+        per_file.extend(found_in.into_iter().filter(|(_, m)| !m.is_empty()));
+        if found > opts.limit {
+            break;
+        }
+    }
+    result_of(per_file, opts.limit)
+}
+
+/// Files searched before looking at how much was found.
+const FIRST_FILES: usize = 128;
+
+/// [`search_diff`] in one file of `doc`, also in the context revealed around its hunks.
+pub fn search_file(doc: &DiffDocument, file: usize, re: &regex::Regex, opts: SearchOptions) -> SearchResult {
+    result_of(vec![(file as u32, matches_in(&doc.diff, doc.lines_of(file), re, opts))], opts.limit)
+}
+
+/// The matches in `lines`, up to one more than the limit.
+fn matches_in(diff: &Diff, lines: impl Iterator<Item = u32>, re: &regex::Regex, opts: SearchOptions) -> Vec<Match> {
+    let mut out = Vec::new();
+    for li in lines {
+        let line = &diff.lines[li as usize];
+        let wanted = match line.kind {
+            LineKind::Added => opts.added,
+            LineKind::Removed => opts.removed,
+            LineKind::Context => opts.context,
+            LineKind::NoNewline => false,
+        };
+        if !wanted {
+            continue;
+        }
+        for m in re.find_iter(diff.line_text(line)) {
+            if m.start() != m.end() {
+                out.push(Match { line: li, start: m.start() as u32, end: m.end() as u32 });
+                if out.len() > opts.limit {
+                    return out;
                 }
             }
-            (fi, out)
-        })
-        .collect();
+        }
+    }
+    out
+}
+
+fn result_of(per_file: Vec<(u32, Vec<Match>)>, limit: usize) -> SearchResult {
+    let more = per_file.iter().map(|(_, m)| m.len()).sum::<usize>() > limit;
     let mut matches = Vec::new();
     let mut files = Vec::new();
-    for (fi, ms) in per_file {
+    for (fi, mut ms) in per_file {
+        ms.truncate(limit - matches.len());
         if !ms.is_empty() {
             files.push(FileMatches { file: fi, start: matches.len() as u32, count: ms.len() as u32 });
             matches.extend(ms);
@@ -116,7 +153,7 @@ pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOp
     }
     let mut by_line = matches.clone();
     by_line.sort_unstable_by_key(|m| (m.line, m.start));
-    SearchResult { matches, files, by_line }
+    SearchResult { matches, files, more, by_line }
 }
 
 #[cfg(test)]
@@ -150,6 +187,19 @@ mod tests {
         assert_eq!(search_diff(&d.diff, &d.order, &re, opts), search(&d, "format", opts).unwrap());
         assert!(matcher("", opts).unwrap().is_none());
         assert!(matcher("(", SearchOptions { regex: true, ..opts }).is_err());
+    }
+
+    #[test]
+    fn a_search_stops_at_its_limit() {
+        let d = doc();
+        let all = search(&d, "format", SearchOptions::default()).unwrap();
+        assert!(!all.more);
+        for limit in 1..=5 {
+            let r = search(&d, "format", SearchOptions { limit, ..Default::default() }).unwrap();
+            assert_eq!((&r.matches[..], r.more), (&all.matches[..limit], limit < 5));
+            assert_eq!(r.files.iter().map(|f| f.count as usize).sum::<usize>(), limit);
+            assert_eq!(r.file_of(limit - 1), FileMatches { count: r.files.last().unwrap().count, ..all.file_of(limit - 1) });
+        }
     }
 
     #[test]

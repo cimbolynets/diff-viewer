@@ -6,7 +6,8 @@
 
 use crate::patterns::{self, ASPECT, Painter, Pattern, Tone};
 use gpui::{App, Bounds, Global, Pixels, RenderImage, Window, WindowBackgroundAppearance, point, size};
-use image::{DynamicImage, ImageDecoder, RgbaImage};
+use dv_cli::picture;
+use image::{DynamicImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -56,18 +57,18 @@ const TILE: u32 = 640;
 
 type Key = (Background, bool);
 
+/// The blurred and the sharp background.
+type Images = (Arc<RenderImage>, Arc<RenderImage>);
+
 /// The background shown.
 #[derive(Default)]
 pub struct Backdrop {
     /// What is shown or on its way, and whether in the light look.
     key: Option<Key>,
-    /// The blurred copy is drawn first, and stands in until the sharp one is there.
-    frost: Option<Arc<RenderImage>>,
-    sharp: Option<Arc<RenderImage>>,
+    images: Option<Images>,
     /// They are a pattern, not an image of the user's.
     pattern: bool,
-    /// The sharp one is still being drawn.
-    #[cfg_attr(not(feature = "dev-tools"), allow(dead_code))]
+    /// The one chosen isn't shown yet.
     drawing: bool,
     thumbs: HashMap<Key, Arc<RenderImage>>,
 }
@@ -76,14 +77,11 @@ impl Global for Backdrop {}
 
 /// The blurred and the sharp background, when there is one (not over the desktop, and not
 /// before it is drawn).
-pub fn shown(cx: &App) -> Option<(&Arc<RenderImage>, &Arc<RenderImage>)> {
-    let b = cx.try_global::<Backdrop>()?;
-    let frost = b.frost.as_ref()?;
-    Some((frost, b.sharp.as_ref().unwrap_or(frost)))
+pub fn shown(cx: &App) -> Option<&Images> {
+    cx.try_global::<Backdrop>()?.images.as_ref()
 }
 
-/// Whether a background chosen isn't shown in full yet.
-#[cfg(feature = "dev-tools")]
+/// Whether a background chosen isn't shown yet.
 pub fn drawing(cx: &App) -> bool {
     cx.try_global::<Backdrop>().is_some_and(|b| b.drawing)
 }
@@ -122,36 +120,33 @@ pub fn follow(background: &Background, light: bool, cx: &mut App) {
         }
     });
     if *background == Background::Desktop {
-        return show(&key, None, None, cx);
+        return show(&key, None, cx);
     }
     cx.global_mut::<Backdrop>().drawing = true;
     cx.spawn(async move |cx| {
         let wanted = key.clone();
-        let source = cx.background_executor().spawn(async move { Source::load(&wanted.0).map(Arc::new) });
-        let Some(source) = source.await else {
-            // Its file is gone: plain ground.
-            return cx.update(|cx| show(&key, None, None, cx));
-        };
-        let from = source.clone();
-        let frost = cx.background_executor().spawn(async move { from.frost(light) }).await;
-        cx.update(|cx| show(&key, Some(frost.clone()), None, cx));
-        let sharp = cx.background_executor().spawn(async move { source.draw(WIDTH, light).image() }).await;
-        cx.update(|cx| show(&key, Some(frost), Some(sharp), cx));
+        // None if its file is gone: plain ground.
+        let images = cx.background_executor().spawn(async move {
+            let source = Source::load(&wanted.0)?;
+            Some((source.frost(light), source.draw(WIDTH, light).image()))
+        });
+        let images = images.await;
+        cx.update(|cx| show(&key, images, cx));
     })
     .detach();
 }
 
 /// Puts the images up, unless something else was chosen meanwhile.
-fn show(key: &Key, frost: Option<Arc<RenderImage>>, sharp: Option<Arc<RenderImage>>, cx: &mut App) {
+fn show(key: &Key, images: Option<Images>, cx: &mut App) {
     let b = cx.default_global::<Backdrop>();
     if b.key.as_ref() != Some(key) {
         return;
     }
-    b.drawing = frost.is_some() && sharp.is_none();
+    b.drawing = false;
     b.pattern = matches!(key.0, Background::Pattern(_));
-    let old = [std::mem::replace(&mut b.frost, frost.clone()), std::mem::replace(&mut b.sharp, sharp)];
-    for old in old.into_iter().flatten().filter(|o| frost.as_ref().is_none_or(|f| !Arc::ptr_eq(f, o))) {
-        cx.drop_image(old, None);
+    if let Some((frost, sharp)) = std::mem::replace(&mut b.images, images) {
+        cx.drop_image(frost, None);
+        cx.drop_image(sharp, None);
     }
     cx.refresh_windows();
 }
@@ -201,7 +196,7 @@ pub fn images() -> Vec<String> {
 
 /// Keeps a copy of the image at `from`, no larger than is shown; its file name.
 pub fn import(from: &Path) -> Result<String, String> {
-    let mut image = read(from).ok_or_else(|| {
+    let mut image = picture::read(from, None).ok_or_else(|| {
         let name = from.file_name().unwrap_or(from.as_os_str()).to_string_lossy();
         format!("Can't read {name}")
     })?;
@@ -245,30 +240,6 @@ fn is_tile(image: &DynamicImage) -> bool {
     image.width().max(image.height()) <= TILE
 }
 
-/// An image file, upright.
-fn read(path: &Path) -> Option<DynamicImage> {
-    let decode = |path: &Path| -> image::ImageResult<DynamicImage> {
-        let mut decoder = image::ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
-        let orientation = decoder.orientation()?;
-        let mut image = DynamicImage::from_decoder(decoder)?;
-        image.apply_orientation(orientation);
-        Ok(image)
-    };
-    if let Ok(image) = decode(path) {
-        return Some(image);
-    }
-    // What macOS reads and we don't: HEIC, above all.
-    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("dv-image-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok()?;
-    let png = dir.join("image.png");
-    let done = std::process::Command::new("/usr/bin/sips").args(["-s", "format", "png"]).arg(path).arg("--out").arg(&png).output();
-    let image = done.ok().filter(|o| o.status.success()).and_then(|_| decode(&png).ok());
-    let _ = std::fs::remove_dir_all(dir);
-    image
-}
-
 // ---- drawing --------------------------------------------------------------------------
 
 /// What a background is drawn from.
@@ -285,7 +256,7 @@ impl Source {
             Background::Pattern(p) => Some(Source::Pattern(p.painter())),
             Background::Image(name) => {
                 let path = images_dir().join(Path::new(name).file_name()?);
-                let image = read(&path)?;
+                let image = picture::read(&path, None)?;
                 let tile = is_tile(&image);
                 Some(Source::Image(image.into_rgba8(), tile))
             }

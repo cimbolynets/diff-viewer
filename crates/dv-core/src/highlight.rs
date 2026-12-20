@@ -374,19 +374,19 @@ pub fn highlight_files(diff: &Diff, files: &[u32]) -> Vec<FileSpans> {
     files.par_iter().map(|&f| highlight_file(diff, f as usize)).collect()
 }
 
-/// Highlights all of `diff`.
-pub fn highlight_diff(diff: &Diff) -> Highlights {
-    let mut h = Highlights::plain(diff.lines.len());
-    let all: Vec<u32> = (0..diff.files.len() as u32).collect();
-    for f in highlight_files(diff, &all) {
-        h.apply(f);
-    }
-    h
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Highlights all of `diff`.
+    fn highlight_diff(diff: &Diff) -> Highlights {
+        let mut h = Highlights::plain(diff.lines.len());
+        let all: Vec<u32> = (0..diff.files.len() as u32).collect();
+        for f in highlight_files(diff, &all) {
+            h.apply(f);
+        }
+        h
+    }
 
     /// The styled pieces of `lines` of a file named `path`, highlighted in order.
     fn styled(path: &str, lines: &[&str]) -> Vec<Vec<(String, Style)>> {

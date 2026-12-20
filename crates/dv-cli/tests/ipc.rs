@@ -1,5 +1,5 @@
 use dv_cli::OpenRequest;
-use dv_cli::ipc::{self, PROTOCOL_VERSION};
+use dv_cli::ipc::{self, PROTOCOL_VERSION, Request};
 use dv_cli::request::Compare;
 use dv_core::compare::Preset;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -21,16 +21,23 @@ fn dir() -> Dir {
 
 type Seen = Arc<Mutex<Vec<OpenRequest>>>;
 
-/// A server that records what it receives.
+/// A server that records what it is asked to open.
 fn recording(path: &Path) -> (ipc::Server, Seen) {
     let seen: Seen = Arc::default();
     let s = seen.clone();
     let server = ipc::serve(path, move |r| {
-        s.lock().unwrap().push(r);
+        s.lock().unwrap().push(opened(r));
         Ok(())
     })
     .unwrap();
     (server, seen)
+}
+
+fn opened(r: Request) -> OpenRequest {
+    match r {
+        Request::Open(o) => o,
+        other => panic!("not an open request: {other:?}"),
+    }
 }
 
 fn request() -> OpenRequest {
@@ -161,7 +168,7 @@ fn bad_requests_get_an_error_reply_and_the_server_keeps_running() {
 fn rejected_requests_are_errors_with_the_apps_message() {
     let d = dir();
     let sock = d.path.join("dv.sock");
-    let _server = ipc::serve(&sock, |r| if r.new_tab { Err("no tabs today".into()) } else { Ok(()) }).unwrap();
+    let _server = ipc::serve(&sock, |r| if opened(r).new_tab { Err("no tabs today".into()) } else { Ok(()) }).unwrap();
     let e = ipc::send(&sock, &request()).unwrap_err();
     assert!(e.to_string().contains("no tabs today"), "{e}");
     assert!(ipc::send(&sock, &OpenRequest::default()).unwrap());
@@ -171,9 +178,26 @@ fn rejected_requests_are_errors_with_the_apps_message() {
 fn a_panicking_handler_does_not_take_the_server_down() {
     let d = dir();
     let sock = d.path.join("dv.sock");
-    let _server = ipc::serve(&sock, |r| if r.new_tab { panic!("boom") } else { Ok(()) }).unwrap();
+    let _server = ipc::serve(&sock, |r| if opened(r).new_tab { panic!("boom") } else { Ok(()) }).unwrap();
     assert!(ipc::send(&sock, &request()).is_err());
     assert!(ipc::send(&sock, &OpenRequest::default()).unwrap());
+}
+
+#[test]
+fn comments_changed_is_a_request_of_its_own() {
+    let d = dir();
+    let sock = d.path.join("dv.sock");
+    let seen: Arc<Mutex<Vec<Request>>> = Arc::default();
+    let s = seen.clone();
+    let _server = ipc::serve(&sock, move |r| {
+        s.lock().unwrap().push(r);
+        Ok(())
+    })
+    .unwrap();
+    let changed = Request::Comments("/repo/with space/.git".into());
+    assert!(ipc::send_timeout(&sock, &changed, Duration::from_secs(1)).unwrap());
+    assert_eq!(raw(&sock, "{\"version\":1,\"comments\":\"/x\"}\n")["ok"], true);
+    assert_eq!(*seen.lock().unwrap(), [changed, Request::Comments("/x".into())]);
 }
 
 #[test]
@@ -183,7 +207,7 @@ fn send_times_out_on_a_server_that_does_not_answer() {
     // Listening but never accepting: connect and write succeed, the reply never comes.
     let _silent = UnixListener::bind(&sock).unwrap();
     let t = Instant::now();
-    let e = ipc::send_timeout(&sock, &request(), Duration::from_millis(200)).unwrap_err();
+    let e = ipc::send_timeout(&sock, &Request::Open(request()), Duration::from_millis(200)).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::TimedOut, "{e}");
     assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
 
@@ -196,7 +220,7 @@ fn send_times_out_on_a_server_that_does_not_answer() {
         drop(s);
     });
     let t = Instant::now();
-    let e = ipc::send_timeout(&sock2, &request(), Duration::from_millis(200)).unwrap_err();
+    let e = ipc::send_timeout(&sock2, &Request::Open(request()), Duration::from_millis(200)).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::TimedOut, "{e}");
     assert!(t.elapsed() < Duration::from_secs(1), "took {:?}", t.elapsed());
     held.join().unwrap();

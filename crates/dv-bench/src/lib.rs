@@ -170,11 +170,6 @@ impl Bench {
         FrameState { top_row: top_row.min(max_top).max(0.0), query, done: false }
     }
 
-    /// Optional: time the app spent building/painting the last frame.
-    pub fn record_work(&mut self, d: Duration) {
-        self.work.push((self.phase_now, d.as_secs_f64() * 1000.0));
-    }
-
     fn since_spawn(&self, now: Instant) -> Duration {
         match self.t0_ns {
             Some(t0) => {

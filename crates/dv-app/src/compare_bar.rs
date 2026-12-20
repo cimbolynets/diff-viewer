@@ -555,23 +555,4 @@ impl Review {
     }
 }
 
-/// "just now", "5 min ago", "2 h ago".
-pub fn ago(t: std::time::SystemTime) -> String {
-    let s = t.elapsed().map(|d| d.as_secs()).unwrap_or(0);
-    match s {
-        0..60 => "just now".to_owned(),
-        60..3600 => format!("{} min ago", s / 60),
-        3600..86400 => format!("{} h ago", s / 3600),
-        86400..172_800 => "1 day ago".to_owned(),
-        _ => format!("{} days ago", s / 86400),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn ages_read_naturally() {
-        let ago = |s: u64| super::ago(std::time::SystemTime::now() - std::time::Duration::from_secs(s));
-        assert_eq!([30, 90, 7200, 100_000, 200_000].map(ago), ["just now", "1 min ago", "2 h ago", "1 day ago", "2 days ago"]);
-    }
-}
+pub use dv_core::when::ago;

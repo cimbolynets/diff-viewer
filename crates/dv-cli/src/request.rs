@@ -92,10 +92,10 @@ impl Compare {
     pub fn resolve(&self, subject: &Subject) -> Result<Resolved, ResolveError> {
         match self {
             Compare::Default => {
-                if subject.available.is_empty() {
-                    return err(format!("nothing to compare on {} (no commits)", subject.branch));
-                }
-                let preset = subject.default_preset();
+                let Some(preset) = subject.default_preset() else {
+                    let why = if subject.checked_out { "no commits" } else { "no base branch; give one with --base" };
+                    return err(format!("nothing to compare on {} ({why})", subject.branch));
+                };
                 Compare::Preset { preset, direct: false, wip: false, swapped: false }.resolve(subject)
             }
             &Compare::Preset { preset, direct, wip, swapped } => {

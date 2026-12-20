@@ -2,7 +2,6 @@
 //! or new line, or a unified row's line) and across file paths; double-click selects a word,
 //! triple-click a line; ⌘C copies, ⌘A selects the file.
 
-use crate::diff_pane::TAB_WIDTH;
 use crate::review::Review;
 use crate::theme::*;
 use dv_core::doc::{Layout as DocLayout, NO_ROW};
@@ -106,7 +105,7 @@ pub fn row_text(doc: &DiffDocument, row: usize, side: SelSide) -> Option<&str> {
 }
 
 /// The text copied for a selection: each row's selected part, one per line. A line selected
-/// to its shown end is copied whole, even past the display limit.
+/// from its start, or on into the next one, is copied whole, even past the display limit.
 pub fn selected_text(doc: &DiffDocument, sel: &TextSelection) -> String {
     let (s, e) = sel.ordered();
     let mut out = String::new();
@@ -117,8 +116,8 @@ pub fn selected_text(doc: &DiffDocument, sel: &TextSelection) -> String {
             Some(l) => doc.diff.line_text(&doc.diff.lines[l as usize]),
             None => shown,
         };
-        let Some((r, _)) = sel.in_row(row, shown.len()) else { continue };
-        let end = if r.end == shown.len() { full.len() } else { r.end };
+        let Some((r, goes_on)) = sel.in_row(row, shown.len()) else { continue };
+        let end = if r.end == shown.len() && (r.start == 0 || goes_on) { full.len() } else { r.end };
         if !first {
             out.push('\n');
         }
@@ -128,11 +127,12 @@ pub fn selected_text(doc: &DiffDocument, sel: &TextSelection) -> String {
     out
 }
 
-/// The char boundary of `text` nearest to column `col` (tabs take [`TAB_WIDTH`] columns).
+/// The char boundary of `text` nearest to column `col` (tabs take
+/// [`TAB_WIDTH`](crate::diff_pane::TAB_WIDTH) columns).
 pub fn offset_at_col(text: &str, col: f32) -> usize {
     let mut at = 0.;
     for (i, ch) in text.char_indices() {
-        let w = if ch == '\t' { TAB_WIDTH as f32 } else { 1. };
+        let w = crate::wrap::char_cols(ch) as f32;
         if col < at + w / 2. {
             return i;
         }
@@ -141,9 +141,20 @@ pub fn offset_at_col(text: &str, col: f32) -> usize {
     text.len()
 }
 
+/// The offset in `text` of offset `at` in what [`expand_tabs`](crate::diff_pane::expand_tabs)
+/// made of it (with its `map`).
+fn unexpanded(text: &str, map: Option<&[u32]>, at: usize) -> usize {
+    let Some(map) = map else { return at.min(text.len()) };
+    let i = text.floor_char_boundary(map.partition_point(|&m| m as usize <= at).saturating_sub(1));
+    // In a tab: the nearer end of it.
+    let past_half = text[i..].starts_with('\t') && (at - map[i] as usize) * 2 > crate::diff_pane::TAB_WIDTH;
+    i + usize::from(past_half)
+}
+
 /// The word at `offset`: a run of letters, digits and `_`, else the one character there.
 pub fn word_at(text: &str, offset: usize) -> Range<usize> {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    // With the accents that are characters of their own.
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || crate::wrap::char_cols(c) == 0;
     let offset = offset.min(text.len());
     let after = text[offset..].chars().next();
     let before = text[..offset].chars().next_back();
@@ -186,7 +197,7 @@ impl HeaderText {
 
 impl Review {
     /// The side of a line row under window x `x`.
-    fn side_at(&self, x: f32) -> SelSide {
+    pub fn side_at(&self, x: f32) -> SelSide {
         let split = self.doc.as_ref().is_some_and(|d| d.layout() == DocLayout::Split);
         let b = self.diff_scroll.bounds();
         let local = x - f32::from(b.origin.x);
@@ -252,17 +263,27 @@ impl Review {
                     let file = r.file as usize;
                     let x0 = self.code_x0(if doc.split_file(file) { side } else { SelSide::Unified });
                     let x = (lx - x0).max(0.) + self.file_x(file);
-                    let mut col = x / m.char_w;
+                    let (shown, map) = crate::diff_pane::expand_tabs(text);
+                    // Of a wrapped line, the row of it under the pointer.
+                    let mut part = 0..shown.len();
                     if let Some(cols) = self.file_wrap_cols(file) {
-                        // A wrapped line: the row of it under the pointer, from that row's start.
-                        let (shown, _) = crate::diff_pane::expand_tabs(text);
                         let cuts = crate::wrap::breaks(&shown, cols);
                         let k = (((y - self.layout.top(row)) / m.line_h).floor().max(0.) as usize).min(cuts.len());
-                        let start = if k == 0 { 0 } else { shown[..cuts[k - 1]].chars().count() };
-                        let end = cuts.get(k).map_or_else(|| shown.chars().count(), |&c| shown[..c].chars().count());
-                        col = (start as f32 + col).min(end as f32);
+                        part = if k == 0 { 0 } else { cuts[k - 1] }..cuts.get(k).copied().unwrap_or(shown.len());
                     }
-                    offset_at_col(text, col)
+                    let piece = &shown[part.clone()];
+                    match &self.text_system {
+                        // Where characters of other widths are, only the text system knows.
+                        Some(ts) if !piece.is_ascii() => {
+                            let run = gpui::TextRun { len: piece.len(), font: gpui::font(MONO_FONT), ..Default::default() };
+                            let line = ts.shape_line(piece.to_owned().into(), gpui::px(m.code), &[run], None);
+                            unexpanded(text, map.as_deref(), part.start + line.closest_index_for_x(gpui::px(x)))
+                        }
+                        _ => {
+                            let col = |at: usize| crate::wrap::columns(&shown[..at]) as f32;
+                            offset_at_col(text, (col(part.start) + x / m.char_w).min(col(part.end)))
+                        }
+                    }
                 }
                 None => 0,
             },
@@ -405,7 +426,10 @@ impl Review {
         let last = span.end - 1;
         let len = row_text(doc, last, side).map_or(0, str::len);
         // From the first line: the path isn't part of the file's text.
-        let first = span.clone().find(|&r| doc.rows[r].kind == RowKind::Line).unwrap_or(span.start);
+        let Some(first) = span.clone().find(|&r| doc.rows[r].kind == RowKind::Line) else {
+            self.clear_selection();
+            return cx.notify();
+        };
         self.text_sel = Some(TextSelection::new(
             doc,
             TextPos { row: first as u32, offset: 0 },
@@ -426,8 +450,10 @@ impl Review {
             RowKey::Other => None,
         };
         let same_kind = (sel.side == SelSide::Unified) == unified;
+        // One file at a time, what was selected in another one can't be seen.
+        let seen = |r: u32| !self.one_file || doc.rows[r as usize].file as usize == self.view_file;
         match (find(sel.keys[0]), find(sel.keys[1])) {
-            (Some(a), Some(h)) if same_kind => {
+            (Some(a), Some(h)) if same_kind && seen(a) && seen(h) => {
                 self.text_sel = Some(TextSelection {
                     anchor: TextPos { row: a, ..sel.anchor },
                     head: TextPos { row: h, ..sel.head },
