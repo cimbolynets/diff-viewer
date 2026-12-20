@@ -98,7 +98,7 @@ impl Pattern {
             Pattern::Tides => &[0x020912, 0x103886, 0x007573, 0x80e0f6],
             Pattern::Solstice => &[0x100918, 0x3e1946, 0xf6683c, 0xffdf8f, 0x642433],
             Pattern::Prism => &[0x070714, 0x314bd6, 0xa333ce, 0xf35685, 0xc3eeff],
-            Pattern::Alpine => &[0x192c2c, 0xc5c499, 0x375d50, 0x081910, 0xffe6bc],
+            Pattern::Alpine => &[0x192c2c, 0xc5c499, 0x375d50, 0x081910, 0xffe6bc, 0x04090d],
             Pattern::Beacon => &[0x070d1d, 0x393455, 0xd68368, 0xe9e1b8, 0x273b53, 0xbb4336],
             Pattern::Sakura => &[0x2d0c23, 0x120c19, 0x100710, 0x9d3553, 0xffc575, 0xf9a3ac],
             Pattern::Paper => &[0xf4efe5, 0xd9cfbd],
@@ -441,7 +441,10 @@ impl Painter {
                     col = mix(col, mix(fir, c[1], mist), tree);
                 }
                 let edges = (0.74 * smooth(0.55, 0.1, x)).max(smooth(0.157, 0.076, y));
-                mix(col, c[3], 0.74 * (1. - edges))
+                let forest = mix(col, c[3], 0.74 * (1. - edges));
+                // Below the bar, shade the firs so green additions stand out through the glass.
+                let shade = smooth(0.13, 0.22, y) * smooth(0.85, 0.48, x);
+                mix(forest, c[5], 0.65 * shade)
             }
             Pattern::Beacon => {
                 let (dx, coast) = (x - BAR_FOCUS, 0.089);
