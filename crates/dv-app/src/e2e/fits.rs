@@ -59,3 +59,68 @@ fn the_comparison_bar_fits_half_a_screen(cx: &mut TestAppContext) {
         assert!(button <= window, "{font} px: the options end at {button} of {window}");
     }
 }
+
+#[gpui::test]
+fn both_rows_of_a_tab_fit_in_it(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    for font in [11., 13., 14., 16.] {
+        sized(cx, font, 1440., 300.);
+        let [tab, project, name] = ["tab-0", "tab-project", "tab-name"].map(|n| cx.debug_bounds(n).unwrap());
+        assert!(tab.top() < project.top() && project.bottom() <= name.top() && name.bottom() < tab.bottom(), "{font} px: {tab:?} {project:?} {name:?}");
+        assert!(tab.top() > px(0.) && tab.bottom() < px(crate::theme::TITLE_BAR_H), "{font} px: {tab:?}");
+    }
+}
+
+#[gpui::test]
+fn with_many_tabs_the_active_one_and_the_button_stay_in_view(cx: &mut TestAppContext) {
+    let mut names: Vec<String> = (0..13).map(|i| format!("src/file-{i}.ts")).collect();
+    names.push("src/the-last-file-with-quite-a-long-name-for-a-tab.ts".into());
+    let files: Vec<_> = names.iter().map(|n| (n.as_str(), "old\n".to_owned(), "new\n".to_owned())).collect();
+    let repo = Fixture::new(&files);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    sized(cx, 14., 960., 300.);
+    let in_view = |cx: &mut VisualTestContext, tab: &'static str, window: f32| {
+        let [tab, tabs, button] = [tab, "tabs", "new-tab"].map(|n| cx.debug_bounds(n).unwrap());
+        assert!(tabs.left() <= tab.left() && tab.right() <= tabs.right(), "{tab:?} in {tabs:?}");
+        assert!(tabs.right() < button.left() && button.right() < px(window), "{tabs:?} {button:?}");
+        assert!(button.size.width > px(20.), "{button:?}");
+    };
+    for i in 0..14 {
+        diff.update(cx, |r, cx| r.open_file(i, None, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 15);
+    for (i, tab) in [(14, "tab-14"), (0, "tab-0"), (9, "tab-9")] {
+        ws.update_in(cx, |w, window, cx| w.activate(i, window, cx));
+        cx.run_until_parked();
+        in_view(cx, tab, 960.);
+    }
+    // Still so in a narrower window.
+    sized(cx, 14., 880., 300.);
+    in_view(cx, "tab-9", 880.);
+    // And when something else in the bar takes more room.
+    ws.update_in(cx, |w, window, cx| w.activate(14, window, cx));
+    sized(cx, 11., 880., 300.);
+    in_view(cx, "tab-14", 880.);
+    sized(cx, 16., 880., 300.);
+    in_view(cx, "tab-14", 880.);
+    // Until the tabs are scrolled by hand.
+    let at = cx.debug_bounds("tabs").unwrap().center();
+    cx.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(4000.))), ..Default::default() });
+    cx.run_until_parked();
+    ws.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let [tab, tabs] = ["tab-0", "tabs"].map(|n| cx.debug_bounds(n).unwrap());
+    assert!(tabs.left() <= tab.left() && tab.left() < tabs.right(), "{tab:?} in {tabs:?}");
+    // Each opened beside the diff, so the last one is the first. Short names stay whole; a long
+    // one gives way, but not all of it.
+    let widths = |cx: &mut VisualTestContext| ["tab-9", "tab-1"].map(|n| f32::from(cx.debug_bounds(n).unwrap().size.width));
+    sized(cx, 14., 880., 300.);
+    let [short, long] = widths(cx);
+    sized(cx, 14., 4000., 300.);
+    let [whole, longest] = widths(cx);
+    assert!((short - whole).abs() <= 1., "{short} of {whole}");
+    assert!(long >= 160. && long < longest, "{long} of {longest}");
+}

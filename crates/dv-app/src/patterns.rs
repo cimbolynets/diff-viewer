@@ -125,7 +125,7 @@ impl Pattern {
             Pattern::Solstice => (BAR_FOCUS - 0.20, 0.40),
             Pattern::Alpine => (BAR_FOCUS - 0.16, 0.32),
             Pattern::Beacon => (BAR_FOCUS - 0.165, 0.30),
-            Pattern::Sakura => (0.98, 0.35),
+            Pattern::Sakura => (BAR_FOCUS - 0.175, 0.35),
             Pattern::Tides | Pattern::Prism => (0., 0.76),
             Pattern::Skyline => (0.90, 0.45),
             Pattern::Lanterns => (0.88, 0.60),
@@ -542,9 +542,9 @@ impl Painter {
             Pattern::Sakura | Pattern::Blossom => {
                 let night = self.pattern == Pattern::Sakura;
                 let sky = if night {
-                    let haze = 0.9 * glow(x, y, 0.12, 0.4, 0.45) + 0.86 * glow(x, y, 1.18, 0.02, 0.51);
+                    let haze = 0.9 * glow(x, y, 0.12, 0.4, 0.45) + 0.86 * glow(x, y, 1.28, 0.04, 0.45);
                     let sky = mix(c[1], c[0], haze);
-                    mix(sky, c[3], 0.28 * glow(x, y, 0.14, 0.25, 0.25))
+                    mix(sky, c[3], 0.28 * glow(x, y, 0.14, 0.25, 0.25) + 0.26 * glow(x, y, 1.28, 0.05, 0.22))
                 } else {
                     mix(c[0], c[1], smooth(-0.1, 0.9, y))
                 };
@@ -552,10 +552,22 @@ impl Painter {
                 if night && y >= 0.17 {
                     return ground;
                 }
+                // At night the light falls where the top bar has no controls: before Fetch in the
+                // title bar, and on the right below it. The other flowers are in shadow: as large
+                // as the buttons, they would hide them.
+                let light = |px: f32, py: f32| {
+                    if !night {
+                        return 1.;
+                    }
+                    let gap = smooth(1.02, 1.10, px) * smooth(1.28, 1.22, px) * smooth(0.050, 0.042, py);
+                    gap.max(smooth(1.20, 1.28, px) * smooth(0.040, 0.050, py))
+                };
                 let mut col = sky;
                 // A trunk on the left, a branch along the top, and twigs off it.
                 let bough = |x: f32| if night {
-                    0.016 + 0.020 * (x * 7.).sin() + 0.014 * noise(x * 6., 1.)
+                    // Down through the gap, and on under the buttons on the right.
+                    let high = 0.011 + 0.016 * (x * 7.).sin() + 0.014 * noise(x * 6., 1.);
+                    high + (0.060 + 0.006 * (x * 13.).sin() - high) * smooth(1.18, 1.36, x)
                 } else {
                     0.030 + 0.030 * (noise(x * 3.2, 2.) - 0.5) + 0.010 * (x * 11.).sin()
                 };
@@ -579,9 +591,10 @@ impl Painter {
                         if py > 0.12 && px > 0.36 {
                             return col;
                         }
-                        let near = (-((py - bough(px)) / 0.026).powi(2)).exp().max(0.8 * (-((px - trunk(py)) / 0.075).powi(2)).exp());
+                        let lit = light(px, py);
+                        let near = (-((py - bough(px)) / if night { 0.020 } else { 0.026 }).powi(2)).exp().max(0.8 * (-((px - trunk(py)) / 0.075).powi(2)).exp());
                         let density = if night {
-                            0.22 + 1.05 * glow(px, py, 1.15, 0.04, 0.22) + 0.62 * glow(px, py, 0.20, 0.02, 0.25)
+                            0.30 + 1.05 * lit
                         } else {
                             1.
                         };
@@ -592,8 +605,9 @@ impl Painter {
                         let (d, a) = ((dx * dx + dy * dy).sqrt(), dy.atan2(dx) + hash(id, 3) * TAU);
                         let petal = petal_radius(r, a);
                         let hue = mix(c[3], c[5], 0.75 * hash(id, 4) * smooth(0., 1., d / r) + 0.15);
-                        let col = mix(col, lift(hue, -0.03 * layer as f32 * (1. - d / r)), smooth(petal + e, petal - e, d) * 0.96);
-                        mix(col, c[4], smooth(0.22 * r + e, 0.16 * r, d) * 0.8)
+                        let hue = mix(sky, lift(hue, -0.03 * layer as f32 * (1. - d / r)), 0.15 + 0.85 * lit);
+                        let col = mix(col, hue, smooth(petal + e, petal - e, d) * 0.96);
+                        mix(col, c[4], smooth(0.22 * r + e, 0.16 * r, d) * 0.8 * lit)
                     });
                 }
                 // Petals on the wind.
@@ -602,7 +616,7 @@ impl Painter {
                     let (u, v) = (dx * a.cos() + dy * a.sin(), dy * a.cos() - dx * a.sin());
                     let r = 0.005 + 0.005 * hash(id, 2);
                     let d = (u * u + (v * 1.9).powi(2)).sqrt();
-                    if hash(id, 1) < 0.5 { mix(col, c[3], 0.85 * smooth(r + e, r - e, d)) } else { col }
+                    if hash(id, 1) < 0.5 { mix(col, c[3], 0.85 * (0.15 + 0.85 * light(x - dx, y - dy)) * smooth(r + e, r - e, d)) } else { col }
                 });
                 if night { mix(flowers, ground, smooth(0.09, 0.17, y)) } else { flowers }
             }

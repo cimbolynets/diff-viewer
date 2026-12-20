@@ -14,8 +14,8 @@ use dv_core::RepoInfo;
 use dv_core::compare::Preset;
 use dv_core::repo::{self, Head};
 use gpui::{
-    AnyView, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
+    AnyElement, AnyView, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, IconName, InteractiveElementExt};
@@ -220,6 +220,11 @@ pub struct Workspace {
     /// Bumped with each read of the repositories: an older one that ends later is dropped.
     repo_reads: u64,
     focus: FocusHandle,
+    /// The tabs, when there are more than fit.
+    tab_scroll: ScrollHandle,
+    /// The active tab, and how many there were, when the user scrolled the tabs. Until then,
+    /// and from the next change on, the active one is kept in view.
+    tabs_scrolled: Option<(usize, usize)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -269,6 +274,8 @@ impl Workspace {
             state_path: persist::dir().join("workspace.json"),
             repo_reads: 0,
             focus: cx.focus_handle(),
+            tab_scroll: ScrollHandle::new(),
+            tabs_scrolled: None,
             _subscriptions: vec![activation, bounds, quit],
         };
         for t in &state.tabs {
@@ -896,7 +903,7 @@ impl Workspace {
 
     // ---- rendering ---------------------------------------------------------------------
 
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs: Vec<gpui::AnyElement> = self.tabs.iter().enumerate().map(|(i, t)| {
             let r = t.read(cx);
             let on = i == self.active;
@@ -909,22 +916,20 @@ impl Workspace {
             let group: SharedString = format!("tab-{i}").into();
             let name: SharedString = r.file.as_ref().map_or_else(|| r.branch.clone(), |f| f.name().to_owned().into());
             let file = r.file.as_ref().map(|f| f.path.clone());
-            let project = if file.is_some() { SharedString::default() } else { project };
             let dragged = DraggedTab { ix: i, color, file: file.clone(), project: project.clone(), name: name.clone() };
             glass::capsule(div()
                 .id(crate::diff_pane::eid("tab", i))
+                .debug_selector(move || format!("tab-{i}"))
                 .group(group.clone())
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .h(px(30.))
-                .min_w(px(60.))
+                .h(px(TAB_H))
+                .min_w(tab_min_width(file.is_some(), &project, &name, window))
                 .max_w(px(270.))
-                .pl(px(12.))
-                .pr(px(5.))
+                .pl(px(14.))
+                .pr(px(9.))
                 .glass_tab(on)
-                .text_size(tx(12.5))
-                .whitespace_nowrap()
                 .overflow_hidden()
                 .cursor_pointer()
                 .when(!on, |d| d.hover(|s| s.bg(ca(HOVER_SOFT))))
@@ -940,20 +945,7 @@ impl Workspace {
                 .on_drag(dragged, |t: &DraggedTab, _, _, cx| cx.new(|_| t.clone()))
                 .drag_over::<DraggedTab>(|s, _, _, _| s.border_color(c(ACCENT)))
                 .on_drop(cx.listener(move |this, t: &DraggedTab, _, cx| this.move_tab(t.ix, i, cx)))
-                .child(match &file {
-                    Some(path) => crate::file_mark::glyph(path).into_any_element(),
-                    None => div().size(px(8.)).flex_none().rounded(px(4.)).bg(c(repo_display(color))).into_any_element(),
-                })
-                .when(file.is_none(), |d| d.child(div().flex_none().text_color(c(FG_MUTED)).child(project)))
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(if on { FG_ON } else { FG_MUTED }))
-                        .child(name),
-                )
+                .children(tab_label(file.as_deref(), color, project, name, on))
                 // Always there (so the tab doesn't change width), visible on the active or
                 // hovered tab.
                 .child(
@@ -1005,13 +997,34 @@ impl Workspace {
                     .h_full()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
                     .min_w_0()
-                    .overflow_hidden()
-                    .children(tabs)
+                    .pr(px(8.))
+                    .child(
+                        div()
+                            .id("tabs")
+                            .debug_selector(|| "tabs".into())
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .pl(px(8.))
+                            .pr(px(2.))
+                            .min_w_0()
+                            .overflow_x_scroll()
+                            .track_scroll(&self.tab_scroll)
+                            .on_scroll(cx.listener(|this, _, _, _| {
+                                if this.tab_scroll.max_offset().x > px(0.) {
+                                    this.tabs_scrolled = Some((this.active, this.tabs.len()));
+                                }
+                            }))
+                            .children(tabs),
+                    )
+                    // Beside them, so it stays when they don't all fit.
                     .child(
                         glass::capsule(icon_button("new-tab", Icon::new(IconName::Plus), "New tab", Some("⌘T"))
+                            .debug_selector(|| "new-tab".into())
+                            .flex_none()
+                            .ml(px(4.))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_switcher(true, window, cx)))),
                     ),
@@ -1163,6 +1176,11 @@ fn is_file_tab(tab: &Entity<Review>, cx: &gpui::App) -> bool {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Whatever changes around it: the window, or what else the title bar shows.
+        if self.tabs_scrolled != Some((self.active, self.tabs.len())) {
+            self.tabs_scrolled = None;
+            self.tab_scroll.scroll_to_item(self.active);
+        }
         let body = match self.active_review() {
             Some(r) => div().flex_1().min_h_0().flex().child(r.clone()),
             None => div()
@@ -1227,7 +1245,7 @@ impl Render for Workspace {
                             }
                         }),
                     )
-                    .child(self.render_title_bar(cx))
+                    .child(self.render_title_bar(window, cx))
                     .child(body),
             )
             .when_some(self.settings.clone(), |d, s| d.child(s))
@@ -1235,6 +1253,50 @@ impl Render for Workspace {
     }
 }
 
+
+/// Two rows of text at the largest interface font, and room around them in the title bar.
+const TAB_H: f32 = 38.;
+/// How narrow tabs get before they scroll: `feature/` and the start of what follows.
+const TAB_MIN_W: f32 = 168.;
+
+/// [`TAB_MIN_W`], or the whole width of a tab with shorter names.
+fn tab_min_width(file: bool, project: &SharedString, name: &SharedString, window: &Window) -> Pixels {
+    let width = |text: &SharedString, size: Pixels, weight: FontWeight| {
+        let font = gpui::Font { weight, ..gpui::font(UI_FONT) };
+        let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        window.text_system().shape_line(text.clone(), size, &[run], None).width
+    };
+    let text = width(project, tx(10.), FontWeight::NORMAL).max(width(name, tx(13.), FontWeight::MEDIUM));
+    // The mark, the close button, the gaps and the edges.
+    (text.ceil() + px(if file { 73. } else { 67. })).min(px(TAB_MIN_W))
+}
+
+/// What a tab says: the branch (or the file), and over it the repository, small. Beside them
+/// the repository's colour, or the file's kind.
+fn tab_label(file: Option<&str>, color: u32, project: SharedString, name: SharedString, on: bool) -> [AnyElement; 2] {
+    let row = |text: SharedString| div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(text);
+    [
+        match file {
+            Some(path) => crate::file_mark::glyph(path).into_any_element(),
+            None => div().size(px(8.)).flex_none().rounded(px(4.)).bg(c(repo_display(color))).into_any_element(),
+        },
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(row(project).debug_selector(|| "tab-project".into()).text_size(tx(10.)).line_height(tx(12.)).text_color(c(if on { FG_MUTED } else { FG_DIM })))
+            .child(
+                row(name)
+                    .debug_selector(|| "tab-name".into())
+                    .text_size(tx(13.))
+                    .line_height(tx(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(if on { FG_ON } else { FG })),
+            )
+            .into_any_element(),
+    ]
+}
 
 /// A tab being dragged to another place in the title bar (also what the drag shows).
 #[derive(Clone)]
@@ -1253,18 +1315,12 @@ impl Render for DraggedTab {
             .flex()
             .items_center()
             .gap(px(8.))
-            .h(px(30.))
-            .px(px(12.))
+            .h(px(TAB_H))
+            .max_w(px(270.))
+            .px(px(14.))
             .opacity(0.9)
             .font_family(UI_FONT)
-            .text_size(tx(12.5))
-            .whitespace_nowrap()
-            .child(match &self.file {
-                Some(path) => crate::file_mark::glyph(path).into_any_element(),
-                None => div().size(px(8.)).rounded(px(4.)).bg(c(repo_display(self.color))).into_any_element(),
-            })
-            .when(self.file.is_none(), |d| d.child(div().text_color(c(FG_DIM)).child(self.project.clone())))
-            .child(div().font_weight(FontWeight::MEDIUM).text_color(c(FG_ON)).child(self.name.clone())))
+            .children(tab_label(self.file.as_deref(), self.color, self.project.clone(), self.name.clone(), true)))
     }
 }
 
