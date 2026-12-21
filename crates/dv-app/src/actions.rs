@@ -102,6 +102,10 @@ pub const WORKSPACE_SHIFTED: &str = "Workspace ShiftedDigits";
 /// What ⌘ and + is: the key of 1 there, else one of its own.
 const PLUS_IS_ONE: &str = "Workspace && ShiftedDigits";
 const PLUS_IS_PLUS: &str = "Workspace && !ShiftedDigits";
+/// The window and a review in it, with a keyboard that has the digits under shift: there the
+/// keys of [ and ] are ú and ä (/ and ( with shift), and [ ] need ⌥.
+const SHIFTED: &str = "Workspace && ShiftedDigits";
+const SHIFTED_REVIEW: &str = "ShiftedDigits > Review";
 /// Keys that type, outside the diff too.
 const WORKSPACE_KEYS: &str = "Workspace && !Input";
 const REVIEW_KEYS: &str = "Review && !Input";
@@ -193,6 +197,12 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-č", PresetUpstream, Some(REVIEW_KEYS)),
         KeyBinding::new("alt-ť", PresetRemotePr, Some(REVIEW_KEYS)),
         KeyBinding::new("escape", Dismiss, Some(DIFF)),
+        KeyBinding::new("cmd-ú", GoBack, Some(SHIFTED)),
+        KeyBinding::new("cmd-ä", GoForward, Some(SHIFTED)),
+        KeyBinding::new("cmd-/", PrevTab, Some(SHIFTED)),
+        KeyBinding::new("cmd-(", NextTab, Some(SHIFTED)),
+        KeyBinding::new("alt-cmd-ú", CollapseAllFiles, Some(SHIFTED_REVIEW)),
+        KeyBinding::new("alt-cmd-ä", ExpandAllFiles, Some(SHIFTED_REVIEW)),
         KeyBinding::new("alt-cmd-[", CollapseAllFiles, Some(REVIEW)),
         KeyBinding::new("alt-cmd-]", ExpandAllFiles, Some(REVIEW)),
         KeyBinding::new("j", NextHunk, Some(DIFF_KEYS)),
@@ -287,6 +297,26 @@ mod tests {
                 assert!(!(one && k.modifiers().shift) || k.key().chars().all(|c| c.is_ascii_lowercase()), "never arrives: {k:?}");
             }
         }
+    }
+
+    /// What ⌘, ⇧⌘ and ⌥⌘ with the keys of [ and ] arrive as (UCKeyTranslate, as GPUI reads it). On
+    /// Slovak those keys are ú and ä (/ and ( with shift), and [ ] need ⌥; Ukrainian-PC has the
+    /// U.S. ones with ⌘.
+    #[test]
+    fn bracket_keys_work_on_the_layouts_in_use() {
+        let does = |k: &str, workspace: &str| bound(&gpui::Keystroke::parse_with_os(k, gpui::OperatingSystem::Mac).unwrap(), workspace);
+        let actions = ["dv::GoBack", "dv::GoForward", "dv::PrevTab", "dv::NextTab", "dv::CollapseAllFiles", "dv::ExpandAllFiles"];
+        let layouts = [
+            (WORKSPACE, ["cmd-[", "cmd-]", "cmd-{", "cmd-}", "alt-cmd-[", "alt-cmd-]"]),
+            (WORKSPACE_SHIFTED, ["cmd-ú", "cmd-ä", "cmd-/", "cmd-(", "alt-cmd-ú", "alt-cmd-ä"]),
+        ];
+        for (layout, keys) in layouts {
+            for (k, action) in keys.iter().zip(actions) {
+                assert_eq!(does(k, layout), [action], "{layout}: {k}");
+            }
+        }
+        // ⌘/ is a key of its own where it isn't ⇧⌘ú.
+        assert!(does("cmd-/", WORKSPACE).is_empty());
     }
 
     /// What macOS sends (UCKeyTranslate, as GPUI reads it) for the row of digits, and for + − ?.
