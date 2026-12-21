@@ -19,6 +19,8 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::{Icon, IconName};
 
 const H_TREE: f32 = 24.;
+/// How much of a viewed file's row shows.
+const VIEWED_FADE: f32 = 0.5;
 const H_RESULT_FILE: f32 = 30.;
 const H_RESULT_HIT: f32 = 22.;
 /// Longest line excerpt shown in a result row.
@@ -468,6 +470,7 @@ impl Review {
         let pinned = self.render_pinned_dirs(&self.tree_rows, &self.tree_layout, cx);
         let Some(doc) = &self.doc else { return div().into_any_element() };
         let (current, serial) = (self.current_file(), self.doc_serial);
+        let unseen = self.unseen_files();
         let rows = |ix: usize| -> AnyElement {
             let r = &self.tree_rows[ix];
             let pad = 8. + r.depth as f32 * 14.;
@@ -500,6 +503,9 @@ impl Review {
                     let file = *file;
                     let f = &doc.diff.files[file];
                     let generated = doc.cards[file].is_some_and(|c| c.is_generated());
+                    // Viewed: a check where its glyph is, and the rest of it faded.
+                    let viewed = self.view(file) == dv_core::marks::View::Yes;
+                    let faded = |d: gpui::Div| d.when(viewed, |d| d.opacity(VIEWED_FADE));
                     base.relative()
                         .debug_selector(move || format!("tree-row-{ix}"))
                         .text_color(c(FG))
@@ -507,11 +513,14 @@ impl Review {
                         .when(current != Some(file), |d| d.hover(|s| s.bg(ca(HOVER))))
                         .child(crate::file_mark::edge_bar(f.status, 5., 2.5))
                         .child(crate::file_mark::letter(f.status))
-                        .child(crate::file_mark::glyph(f.path()))
-                        .child(crate::file_mark::name(r.label.clone(), f.status).flex_1().min_w_0().overflow_hidden().text_ellipsis())
+                        .when(viewed, |d| {
+                            d.child(div().debug_selector(move || format!("tree-viewed-{ix}")).flex_none().child(Icon::new(IconName::Check).size(px(14.)).text_color(c(ACCENT))))
+                        })
+                        .when(!viewed, |d| d.child(crate::file_mark::glyph(f.path())))
+                        .child(faded(crate::file_mark::name(r.label.clone(), f.status).flex_1().min_w_0().overflow_hidden().text_ellipsis()))
                         .when(generated, |d| d.child(tag("generated", FG_DIM, NUMBER_BG)))
-                        .children(self.comments.open_in.get(&file).map(|&n| crate::comments_panel::comment_count(n)))
-                        .child(div().flex_none().debug_selector(move || format!("tree-counts-{ix}")).child(counts(r.additions, r.deletions)))
+                        .children(self.comments.open_in.get(&file).map(|&n| crate::comments_panel::comment_count(n, unseen.contains(&file))))
+                        .child(faded(div().flex_none().debug_selector(move || format!("tree-counts-{ix}")).child(counts(r.additions, r.deletions))))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.emit(crate::review::ReviewEvent::Jump(this.look()));
                             this.go_to_file(file, cx)

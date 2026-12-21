@@ -84,7 +84,12 @@ pub enum Command {
     Revision,
     GoToLine,
     NextComment,
+    NextUnseen,
+    SeeAll,
     FoldFile,
+    ToggleViewed,
+    NextUnviewed,
+    ClearViewed,
     ToggleWrap,
     CopyPath,
     CopyRelativePath,
@@ -126,6 +131,11 @@ impl Command {
         Command::CollapseAllFolders,
         Command::ExpandAllFolders,
         Command::FoldFile,
+        Command::ToggleViewed,
+        Command::NextUnviewed,
+        Command::ClearViewed,
+        Command::NextUnseen,
+        Command::SeeAll,
         Command::Fetch,
         Command::CompareOptions,
         Command::Swap,
@@ -196,6 +206,11 @@ impl Command {
             Command::GoToLine => "Go to line",
             Command::NextComment => "Next comment",
             Command::FoldFile => "Fold file",
+            Command::ToggleViewed => "Toggle file viewed",
+            Command::NextUnviewed => "Next file not viewed",
+            Command::ClearViewed => "Clear viewed marks",
+            Command::NextUnseen => "Next unseen answer",
+            Command::SeeAll => "Mark all answers seen",
             Command::ToggleWrap => "Toggle word wrap",
             Command::CopyPath => "Copy path of current file",
             Command::CopyRelativePath => "Copy relative path of current file",
@@ -229,7 +244,21 @@ impl Command {
         use WindowCommand as W;
         matches!(
             self,
-            CollapseAllFiles | ExpandAllFiles | ExpandAllFolders | FoldFile | NextComment | Search | FilterFiles | CompareOptions | Swap | Preset(_)
+            CollapseAllFiles
+                | ExpandAllFiles
+                | ExpandAllFolders
+                | FoldFile
+                | ToggleViewed
+                | NextUnviewed
+                | ClearViewed
+                | NextComment
+                | NextUnseen
+                | SeeAll
+                | Search
+                | FilterFiles
+                | CompareOptions
+                | Swap
+                | Preset(_)
         ) || matches!(self, Window(W::ShowCommits | W::ShowComments | W::LayoutOneFile | W::LayoutScroll | W::ViewUnified | W::ViewSplit))
     }
 
@@ -238,7 +267,7 @@ impl Command {
         use Command::*;
         matches!(
             self,
-            FoldFile | GoToDefinition | FindReferences | FindInFile | GoToLine | CopyPath | CopyRelativePath | Window(WindowCommand::OpenInEditor)
+            FoldFile | ToggleViewed | GoToDefinition | FindReferences | FindInFile | GoToLine | CopyPath | CopyRelativePath | Window(WindowCommand::OpenInEditor)
         )
     }
 
@@ -259,6 +288,9 @@ impl Command {
             Command::GoToLine => "⌃G",
             Command::NextComment => "M",
             Command::FoldFile => "F",
+            Command::ToggleViewed => "V",
+            Command::NextUnviewed => "⇧V",
+            Command::NextUnseen => "U",
             Command::ToggleWrap => "⌥Z",
             Command::CopyPath => "⌥⌘C",
             Command::CopyRelativePath => "⌥⇧⌘C",
@@ -302,6 +334,11 @@ impl Command {
             Command::GoToLine => window.dispatch_action(Box::new(GoToLine), cx),
             Command::NextComment => review.next_comment(true, cx),
             Command::FoldFile => review.fold_current(cx),
+            Command::ToggleViewed => review.toggle_viewed_current(cx),
+            Command::NextUnviewed => review.next_unviewed(cx),
+            Command::ClearViewed => review.clear_viewed(cx),
+            Command::NextUnseen => review.next_unseen(true, cx),
+            Command::SeeAll => review.see_all(cx),
             Command::ToggleWrap => window.dispatch_action(Box::new(ToggleWrap), cx),
             Command::CopyPath => review.copy_path(true, cx),
             Command::CopyRelativePath => review.copy_path(false, cx),

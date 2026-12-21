@@ -10,6 +10,7 @@ use crate::theme::*;
 use crate::ui::{TipExt, icon_button, icon_button_if, tag, text_button};
 use crate::vlist::Layout;
 use dv_core::doc::{FileDisplay, NO_ROW};
+use dv_core::marks::View;
 use dv_core::model::LineKind;
 use dv_core::{DiffDocument, RowKind};
 use gpui::{
@@ -46,6 +47,9 @@ pub const ROW_X0: f32 = CARD_INSET + 1.;
 const FILE_PAD: f32 = 14.;
 
 /// Height of a file header's row: the gap above the card, and the header.
+/// The diff's width from which a file's header says "Viewed" beside its box.
+const VIEWED_SAID_FROM: f32 = 600.;
+
 pub fn head_h() -> f32 {
     metrics().file_h + CARD_GAP
 }
@@ -1318,6 +1322,9 @@ impl Review {
         };
         let folded = doc.display(file) == FileDisplay::Folded;
         let generated = doc.cards[file].is_some_and(|c| c.is_generated());
+        let (marks, view) = (self.viewed_key().is_some() && !doc.changes.is_empty(), self.view(file));
+        // A narrow diff keeps its room for the path: the box says what it is when pointed at.
+        let says_viewed = self.row_w() >= ux(VIEWED_SAID_FROM);
         let renamed_from = f.old_path.as_deref().filter(|o| *o != path && f.new_path.is_some());
         // The path is selectable text; the rest of the header folds the file.
         let row = doc.file_rows[file];
@@ -1390,6 +1397,7 @@ impl Review {
                 d.child(from)
             })
             .when(generated, |d| d.child(tag("generated", FG_DIM, NUMBER_BG)))
+            .when(view == View::Changed, |d| d.child(tag("changed since viewed", OUTDATED_FG, OUTDATED_BG)))
             .child(div().flex_1())
             .child(counts(f.additions as u64, f.deletions as u64))
             .when(!f.binary, |d| {
@@ -1407,6 +1415,27 @@ impl Review {
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             this.open_in_editor(file, None, cx)
+                        })),
+                )
+            })
+            // In the same place ticked or not.
+            .when(marks, |d| {
+                d.child(
+                    div()
+                        .id(eid(if sticky { "viewed-sticky" } else { "viewed" }, file))
+                        .debug_selector(move || format!("viewed-{file}"))
+                        .flex_none()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .pl(px(8.))
+                        .child(crate::ui::check_box(view == View::Yes))
+                        .when(says_viewed, |d| d.child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child("Viewed")))
+                        .when(!says_viewed, |d| d.tip("Viewed"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_viewed(file, cx)
                         })),
                 )
             })

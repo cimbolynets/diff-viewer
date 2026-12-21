@@ -6,7 +6,9 @@ use crate::comments::{CardId, Comments};
 use crate::review::Review;
 use crate::glass;
 use crate::theme::*;
+use crate::ui::UNSEEN_DOT;
 use crate::vlist::Layout;
+use std::collections::HashMap;
 use dv_core::doc::NO_ROW;
 use dv_core::model::LineKind;
 use dv_core::search::SearchResult;
@@ -32,11 +34,13 @@ const DEL: u8 = 2;
 const HIT: u8 = 4;
 /// An open comment.
 const NOTE: u8 = 8;
+/// A comment with answers not seen yet.
+const UNSEEN: u8 = 16;
 
 /// Change and match marks per bucket, rebuilt when what they summarize changes.
 #[derive(Default)]
 pub struct Ruler {
-    key: (usize, u32, u32, u64, u64),
+    key: (usize, u32, u32, u64, u64, u64),
     buckets: Rc<Vec<u8>>,
     pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// While dragging: where in the thumb it was grabbed (pixels from its top).
@@ -52,8 +56,8 @@ impl Ruler {
     /// matches and the open comments; `results` names those matches (it changes whenever they
     /// do).
     #[allow(clippy::too_many_arguments)]
-    pub fn update(&mut self, doc: &DiffDocument, layout: &Layout, end: f32, height: f32, search: &SearchResult, results: u64, notes: &Comments) {
-        let key = (doc.rows.len(), (layout.total() + end).to_bits(), height.to_bits(), results, notes.serial);
+    pub fn update(&mut self, doc: &DiffDocument, layout: &Layout, end: f32, height: f32, search: &SearchResult, results: u64, notes: &Comments, unseen: (&HashMap<u32, u32>, u64)) {
+        let key = (doc.rows.len(), (layout.total() + end).to_bits(), height.to_bits(), results, notes.serial, unseen.1);
         if key == self.key && !self.buckets.is_empty() {
             return;
         }
@@ -93,10 +97,12 @@ impl Ruler {
             }
         }
         for s in &notes.slots {
-            let open = s.cards.iter().any(|&c| matches!(c, CardId::Thread(id) if notes.thread(id).is_some_and(|s| s.thread.is_open())));
-            if open && layout.height(s.row as usize) > 0. {
-                buckets[at(layout.top(s.row as usize))] |= NOTE;
+            if layout.height(s.row as usize) == 0. {
+                continue;
             }
+            let open = s.cards.iter().any(|&c| matches!(c, CardId::Thread(id) if notes.thread(id).is_some_and(|s| s.thread.is_open())));
+            let unseen = s.cards.iter().any(|c| matches!(c, CardId::Thread(id) if unseen.0.contains_key(id)));
+            buckets[at(layout.top(s.row as usize))] |= if open { NOTE } else { 0 } | if unseen { UNSEEN } else { 0 };
         }
         self.buckets = Rc::new(buckets);
     }
@@ -130,7 +136,7 @@ impl Review {
         let mut ruler = std::mem::take(&mut self.ruler);
         if let Some(doc) = &self.doc {
             let results = (self.results_serial << 1) | u64::from(self.finding());
-            ruler.update(doc, &self.layout, self.end_height(), height, self.highlights().0, results, &self.comments);
+            ruler.update(doc, &self.layout, self.end_height(), height, self.highlights().0, results, &self.comments, (&self.unseen, self.unseen_serial));
         }
         self.ruler = ruler;
         let buckets = self.ruler.buckets.clone();
@@ -189,6 +195,11 @@ impl Review {
                             if b & NOTE != 0 {
                                 let mark = Bounds::new(point(bounds.origin.x + px(1.), y - px(1.)), size(bounds.size.width - px(2.), px(5.)));
                                 window.paint_quad(fill(mark, c(RULER_NOTE)).corner_radii(px(2.5)));
+                            }
+                            // Beside the ruler.
+                            if b & UNSEEN != 0 {
+                                let dot = Bounds::new(point(bounds.origin.x - px(UNSEEN_DOT + 2.), y - px(0.5)), size(px(UNSEEN_DOT), px(UNSEEN_DOT)));
+                                window.paint_quad(fill(dot, c(ACCENT)).corner_radii(px(UNSEEN_DOT / 2.)));
                             }
                             if b & HIT != 0 {
                                 window.paint_quad(fill(Bounds::new(point(bounds.origin.x + px(1.), y), size(bounds.size.width - px(2.), px(3.))), c(MATCH_EDGE)));

@@ -1,0 +1,150 @@
+//! Files marked viewed: with V or the box in their header, kept for the comparison shown, folded
+//! while they are.
+
+use super::*;
+use crate::commits_view::Selection;
+use dv_core::Repo;
+use dv_core::comments::Store;
+use dv_core::marks::{VIEWED_FILE, View, Viewed};
+
+/// `a.ts`, `b.ts` and `c.ts`, a line of each changed on the branch, each in a commit of its own.
+fn repo() -> Fixture {
+    let file = |name: &str, changed: bool| lines(30, |i| if i == 10 && changed { format!("{name} changed") } else { format!("{name}{i}") });
+    let repo = Fixture::new(&[("src/a.ts", file("a", false), file("a", true))]);
+    for name in ["b", "c"] {
+        let path = repo.path.join(format!("src/{name}.ts"));
+        std::fs::write(&path, file(name, false)).unwrap();
+        git(&repo.path, &["checkout", "-q", "main"]);
+        git(&repo.path, &["add", "-A"]);
+        git(&repo.path, &["commit", "-q", "-m", name]);
+        git(&repo.path, &["checkout", "-q", "feature"]);
+        git(&repo.path, &["merge", "-q", "main", "-m", "merge"]);
+        std::fs::write(&path, file(name, true)).unwrap();
+        git(&repo.path, &["commit", "-q", "-am", &format!("change {name}")]);
+    }
+    repo
+}
+
+fn views(r: &Review) -> Vec<View> {
+    (0..r.doc.as_ref().unwrap().diff.files.len()).map(|f| r.view(f)).collect()
+}
+
+fn folded(r: &Review, path: &str) -> bool {
+    r.doc.as_ref().unwrap().is_folded(file_index(r, path))
+}
+
+/// The marks on disk, once written.
+fn kept(repo: &Fixture) -> Viewed {
+    assert!(crate::drafts::flush());
+    Store::open(&repo.path.join(".git/dv-state"), &Repo::new(&repo.path)).unwrap().read_own(VIEWED_FILE).unwrap()
+}
+
+#[gpui::test]
+fn v_marks_the_current_file_viewed_and_folds_it_until_it_is_unmarked(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    focus_diff(&review, cx);
+    let a = review.read_with(cx, |r, _| file_index(r, "src/a.ts"));
+    review.read_with(cx, |r, _| assert_eq!((r.current_file(), r.viewed_shown()), (Some(a), Some(0))));
+    cx.simulate_keystrokes("v");
+    review.read_with(cx, |r, _| {
+        assert_eq!(views(r), [View::Yes, View::No, View::No]);
+        assert!(folded(r, "src/a.ts"));
+        assert_eq!(r.viewed_shown(), Some(1));
+        assert_eq!(r.current_file(), Some(a), "it stays the current file");
+    });
+    assert!(cx.debug_bounds("totals-viewed").is_some());
+    let key = review.read_with(cx, |r, _| r.viewed_key()).unwrap();
+    assert_eq!(key, "main...feature");
+    assert_eq!(kept(&repo).comparisons[&key].files.len(), 1);
+
+    cx.simulate_keystrokes("v");
+    review.read_with(cx, |r, _| {
+        assert_eq!(views(r), [View::No; 3]);
+        assert!(!folded(r, "src/a.ts"));
+    });
+    assert!(kept(&repo).comparisons.is_empty(), "nothing is left marked");
+}
+
+/// Marks of a comparison with what is checked out are of the commits it was: another checkout
+/// has none of them.
+#[gpui::test]
+fn marks_with_head_are_of_the_commit_it_was(cx: &mut TestAppContext) {
+    let repo = repo();
+    git(&repo.path, &["checkout", "-q", "--detach"]);
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::merge_base("main", "HEAD"));
+    let review = active(&ws, cx);
+    let head = dv_core::repo::resolve(&Repo::new(&repo.path), "HEAD").unwrap().unwrap();
+    assert_eq!(review.read_with(cx, |r, _| r.viewed_key()), Some(format!("main...{head}")));
+}
+
+#[gpui::test]
+fn shift_v_goes_to_the_next_file_not_viewed(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    focus_diff(&review, cx);
+    let current = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.doc.as_ref().unwrap().diff.files[r.current_file().unwrap()].path().to_owned());
+    cx.simulate_keystrokes("v shift-v");
+    assert_eq!(current(cx), "src/b.ts");
+    // Past the last, from the first.
+    cx.simulate_keystrokes("shift-v shift-v");
+    assert_eq!(current(cx), "src/b.ts");
+    cx.simulate_keystrokes("v shift-v v shift-v");
+    review.read_with(cx, |r, _| assert_eq!(views(r), [View::Yes; 3]));
+    assert_eq!(current(cx), "src/c.ts", "none left to go to");
+}
+
+#[gpui::test]
+fn a_mark_is_kept_for_the_files_change_in_its_comparison(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let b = review.read_with(cx, |r, _| file_index(r, "src/b.ts"));
+    click(cx, &format!("viewed-{b}"));
+    review.read_with(cx, |r, _| assert_eq!(views(r), [View::No, View::Yes, View::No]));
+
+    // Read again, as at the next start: viewed and folded at once.
+    assert!(crate::drafts::flush());
+    cx.update(|_, cx| cx.set_global(crate::marks::Marks::default()));
+    let spec = TabSpec { path: repo.path.clone(), explicit: Some(DiffSpec::merge_base("main", "feature")), ..TabSpec::default() };
+    cx.update(|window, cx| ws.update(cx, |w, cx| w.open(spec, None, true, true, window, cx)));
+    cx.run_until_parked();
+    let again = active(&ws, cx);
+    assert_ne!(again, review);
+    again.read_with(cx, |r, _| {
+        assert_eq!(views(r), [View::No, View::Yes, View::No]);
+        assert!(folded(r, "src/b.ts"));
+    });
+
+    // Not in the commit that changed it: that is another comparison.
+    let commit = again.read_with(cx, |r, _| {
+        let crate::commits_view::CommitsState::Ready(c) = &r.commits else { panic!("no commits") };
+        c.list.iter().position(|c| c.subject == "change b").unwrap()
+    });
+    again.update(cx, |r, cx| r.select(Selection::Commit(commit), cx));
+    cx.run_until_parked();
+    again.read_with(cx, |r, _| {
+        assert_eq!(r.doc.as_ref().unwrap().diff.files[0].path(), "src/b.ts");
+        assert_eq!(r.viewed_key().unwrap()[..7], *"commit ");
+        assert_eq!(views(r), [View::No]);
+    });
+    again.update(cx, |r, cx| r.select(Selection::All, cx));
+    cx.run_until_parked();
+    again.read_with(cx, |r, _| assert_eq!(views(r), [View::No, View::Yes, View::No]));
+
+    // Changed since: unfolded, and said so.
+    std::fs::write(repo.path.join("src/b.ts"), lines(30, |i| format!("b{i} again"))).unwrap();
+    git(&repo.path, &["commit", "-q", "-am", "b again"]);
+    refresh(&again, cx);
+    again.read_with(cx, |r, _| {
+        assert_eq!(views(r), [View::No, View::Changed, View::No]);
+        assert!(!folded(r, "src/b.ts"));
+        assert_eq!(r.viewed_shown(), Some(0));
+    });
+    // Marked again, of its change now.
+    click(cx, &format!("viewed-{b}"));
+    again.read_with(cx, |r, _| assert_eq!(views(r), [View::No, View::Yes, View::No]));
+    review.read_with(cx, |r, _| assert_eq!(r.view(b), View::Changed, "the first tab still shows the change before"));
+}

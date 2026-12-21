@@ -189,6 +189,8 @@ pub struct Comments {
     bars: Vec<(u32, Side)>,
     /// Open comments per file of the diff.
     pub open_in: HashMap<usize, usize>,
+    /// The file of each comment in the diff.
+    pub files: HashMap<u32, usize>,
     pub reveal: Option<(CardId, Reveal)>,
     /// The draft being typed in.
     pub focused: Option<u32>,
@@ -469,6 +471,7 @@ impl Comments {
         self.bars.clear();
         self.off_lines.clear();
         self.open_in.clear();
+        self.files.clear();
         self.serial += 1;
         if !self.placed {
             return;
@@ -496,6 +499,7 @@ impl Comments {
                     if open {
                         *self.open_in.entry(f).or_default() += 1;
                     }
+                    self.files.insert(id, f);
                     files.entry(f).or_default().push(Want { card, side: s.thread.side, place, bar: open });
                 }
                 None if in_commit => {}
@@ -930,6 +934,15 @@ impl Review {
         }
         self.heights_changed();
         self.catch_up(cx);
+        // What was seen of comments that are gone goes with them.
+        if let Some(common) = self.info.as_ref().map(|i| i.common_dir.clone()) {
+            crate::marks::change_seen(&common, cx, |s| {
+                let had = s.comments.len();
+                s.keep_only(&found.all);
+                s.comments.len() != had
+            });
+        }
+        self.follow_seen(cx);
     }
 
     /// Comments are placed in the files as they are on disk: reads the diff again if it shows

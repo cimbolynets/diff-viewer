@@ -307,6 +307,28 @@ pub fn list_line() -> Div {
 }
 
 /// A state, or what something is called, in a few letters.
+/// The size of [`unseen_dot`].
+pub const UNSEEN_DOT: f32 = 6.;
+
+/// What marks answers not seen yet.
+pub fn unseen_dot() -> Div {
+    div().flex_none().size(px(UNSEEN_DOT)).rounded_full().bg(c(ACCENT))
+}
+
+/// A box, ticked or not, as menus and file headers have them.
+pub fn check_box(on: bool) -> Div {
+    div()
+        .size(px(14.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(c(if on { ACCENT } else { CHECK_BORDER }))
+        .when(on, |d| d.bg(c(ACCENT)).child(Icon::new(IconName::Check).size(px(11.)).text_color(c(ON_ACCENT))))
+}
+
 pub fn tag(says: impl IntoElement, fg: Tone, bg: Tone) -> Div {
     div()
         .flex_none()

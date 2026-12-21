@@ -44,6 +44,7 @@ const SNIPPET_PAD: f32 = 6.;
 const MESSAGE_PAD: f32 = 10.;
 const TEXT_H: f32 = 19.;
 const AVATAR: f32 = 22.;
+use crate::ui::UNSEEN_DOT;
 /// The buttons under a message being edited.
 const EDIT_BUTTONS_H: f32 = 36.;
 /// Around the composer's field, and inside it (the field's own padding).
@@ -823,6 +824,10 @@ impl Review {
             .pb(px(ux(MESSAGE_PAD)))
             .when(line, |d| d.border_t_1().border_color(ca(HAIRLINE)))
             .children(self.flash.as_ref().and_then(|f| f.around_message(thread, message)))
+            .when(self.is_unseen(thread, message, m.agent.is_some()), |d| {
+                let top = ux(MESSAGE_PAD) - if line { 1. } else { 0. } + (ux(AVATAR) - UNSEEN_DOT) / 2.;
+                d.child(crate::ui::unseen_dot().absolute().left(px(5.)).top(px(top)).debug_selector(move || format!("unseen-{thread}-{message}")))
+            })
             .child(avatar)
             .child(
                 div()

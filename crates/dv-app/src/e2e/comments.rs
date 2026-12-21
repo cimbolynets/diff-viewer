@@ -10,7 +10,7 @@ use dv_core::follow::Place;
 
 /// `a.ts` (60 lines, 20–29 added on the branch), `b.ts` (a line changed), `old.ts` (removed
 /// lines only).
-fn repo() -> Fixture {
+pub(super) fn repo() -> Fixture {
     let a = |added: bool| lines(60, |i| format!("a{i}")).split_inclusive('\n').enumerate().fold(String::new(), |mut s, (i, l)| {
         if i == 19 && added {
             s += &lines(10, |k| format!("new{k}"));
@@ -25,7 +25,7 @@ fn repo() -> Fixture {
     ])
 }
 
-fn store(repo: &Fixture) -> Store {
+pub(super) fn store(repo: &Fixture) -> Store {
     Store::open(&repo.path.join(".git/dv-state"), &Repo::new(&repo.path)).unwrap()
 }
 
@@ -34,7 +34,7 @@ fn threads(repo: &Fixture) -> Vec<Thread> {
 }
 
 /// A comment left earlier on `path`, as it is in the branch.
-fn leave(repo: &Fixture, path: &str, side: Side, (start, end): (u32, u32), text: &str) -> u32 {
+pub(super) fn leave(repo: &Fixture, path: &str, side: Side, (start, end): (u32, u32), text: &str) -> u32 {
     let git = Repo::new(&repo.path);
     let rev = if side == Side::New { "feature" } else { "main" };
     let content = git.read_file(Some(rev), path).unwrap().unwrap();
@@ -51,7 +51,7 @@ fn read(repo: &Fixture, path: &str) -> String {
 }
 
 /// What `dv reply` and `dv resolve` do after writing.
-fn tell(ws: &Entity<Workspace>, cx: &mut VisualTestContext, repo: &Fixture) {
+pub(super) fn tell(ws: &Entity<Workspace>, cx: &mut VisualTestContext, repo: &Fixture) {
     let repository = store(repo).repository().to_owned();
     ws.update(cx, |w, cx| w.comments_changed(&repository, cx));
     cx.run_until_parked();

@@ -27,6 +27,7 @@ const COLUMNS: [&[Group]; 2] = [
                 ("Next, previous hunk", &["J K", "F7 ⇧F7"]),
                 ("Next, previous file", &["⇧J ⇧K"]),
                 ("Next, previous comment", &["M ⇧M"]),
+                ("Next, previous unseen answer", &["U ⇧U"]),
                 ("Definition", &["D", "F12"]),
                 ("References", &["R", "⇧F12"]),
                 ("Back, forward", &["⌘[ ⌘]", "⌃- ⌃⇧-"]),
@@ -61,6 +62,8 @@ const COLUMNS: [&[Group]; 2] = [
             &[
                 ("Fold file", &["F"]),
                 ("Fold all files", &["⇧F"]),
+                ("Viewed", &["V"]),
+                ("Next not viewed", &["⇧V"]),
                 ("Split or unified", &["S"]),
                 ("Word wrap", &["⌥Z"]),
                 ("Text size", &["⌘+ ⌘− ⌘0"]),

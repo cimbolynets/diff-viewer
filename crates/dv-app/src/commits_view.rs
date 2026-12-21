@@ -330,6 +330,9 @@ impl Review {
                 if let Some(stash) = self.stash.take() {
                     let left = std::mem::replace(&mut self.shown, Selection::All);
                     self.set_doc(stash.doc);
+                    // Folded as they were left, but for those marked or unmarked since.
+                    self.views = stash.views;
+                    self.follow_views(cx);
                     if let Some(f) = stash.view_file.filter(|&f| self.doc.as_ref().is_some_and(|d| d.is_shown(f))) {
                         self.view_file = f;
                     }
@@ -389,7 +392,8 @@ impl Review {
                             let texts = std::mem::take(&mut this.file_texts);
                             let side = (this.panel, if this.lists_shown() { f32::from(this.side_scroll.offset().y) } else { 0. });
                             this.keep_for_palette();
-                            this.stash = this.doc.take().map(|doc| Stash { doc, place, cards, view_file, texts, side });
+                            let views = std::mem::take(&mut this.views);
+                            this.stash = this.doc.take().map(|doc| Stash { doc, place, cards, view_file, texts, side, views });
                         }
                         if this.lists_shown() {
                             this.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -400,6 +404,7 @@ impl Review {
                             this.catch_up_checkout(on, cx);
                         }
                         this.set_doc(doc);
+                        this.follow_views(cx);
                         this.commit_rows_changed();
                         if let Some((_, m)) = this.pending_match.take().filter(|&(t, _)| t == token) {
                             this.go_to_match(m, cx);
@@ -510,13 +515,16 @@ impl Review {
         };
         // All as wide, whatever the counts are; a narrow panel has room for the words only.
         let narrow = crate::ui::panels(cx).side_w < ux(270.);
-        let tab = |id: &'static str, label: &'static str, keys: &'static str, count: String, on: bool| {
+        let tab = |id: &'static str, label: &'static str, keys: &'static str, count: String, on: bool, unseen: bool| {
             let says = div()
                 .flex()
                 .items_center()
                 .gap(px(5.))
                 .child(div().flex_none().debug_selector(move || format!("{id}-label")).child(label))
-                .when(!count.is_empty() && !narrow, |d| d.child(div().text_size(tx(SMALL)).text_color(c(FG_DIM)).child(count)));
+                .when(!count.is_empty() && !narrow, |d| d.child(div().text_size(tx(SMALL)).text_color(c(FG_DIM)).child(count)))
+                // Off its corner: the words stay where they are.
+                .relative()
+                .when(unseen, |d| d.child(crate::ui::unseen_dot().absolute().top(px(-1.)).right(px(-8.)).debug_selector(move || format!("{id}-unseen"))));
             equal(segment(id, says, on, true))
                 .debug_selector(move || id.to_owned())
                 .when(narrow, |d| d.text_size(tx(SMALL)))
@@ -528,11 +536,11 @@ impl Review {
             segments()
                 .debug_selector(|| "panel-tabs".into())
                 .child(
-                    tab("panel-files", "Files", "⌃1", String::new(), self.panel == Panel::Files)
+                    tab("panel-files", "Files", "⌃1", String::new(), self.panel == Panel::Files, false)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Files, cx))),
                 )
                 .child(
-                    tab("panel-commits", "Commits", "⌃2", count, self.panel == Panel::Commits)
+                    tab("panel-commits", "Commits", "⌃2", count, self.panel == Panel::Commits, false)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| match this.panel {
                             // As a list's tab does: from what was opened in it back to the list.
                             Panel::Commits => this.leave_commit(cx),
@@ -540,7 +548,7 @@ impl Review {
                         })),
                 )
                 .child(
-                    tab("panel-comments", "Comments", "⌃3", open, self.panel == Panel::Comments)
+                    tab("panel-comments", "Comments", "⌃3", open, self.panel == Panel::Comments, !self.unseen.is_empty())
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Comments, cx))),
                 ),
         )

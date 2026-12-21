@@ -212,6 +212,15 @@ pub struct Review {
     pub pending_match: Option<(u64, Match)>,
     /// Bumped whenever another document is shown (file indices change meaning).
     pub doc_serial: u64,
+    /// How each file of the diff is marked viewed ([`crate::viewed`]): none known, no file is.
+    pub views: Vec<dv_core::marks::View>,
+    /// The comments with answers not seen yet ([`crate::unseen`]), and how far each is seen.
+    pub unseen: HashMap<u32, u32>,
+    /// Bumped when `unseen` changes.
+    pub unseen_serial: u64,
+    /// Those whose answers are on screen, each with the token of its wait to be seen.
+    pub seeing: HashMap<u32, u64>,
+    pub seeing_token: u64,
     /// Bumped whenever highlighting restarts: an older job stops taking work.
     hl_job: u64,
     /// Highlight the rest of the document once its first frame is drawn ([`Review::highlight`]).
@@ -421,6 +430,8 @@ pub struct Stash {
     pub texts: HashMap<usize, crate::context::FileText>,
     /// The side panel's tab, and its list's scroll offset.
     pub side: (Panel, f32),
+    /// How its files were marked viewed ([`Review::views`]).
+    pub views: Vec<dv_core::marks::View>,
 }
 
 /// Loads a document with `load`, its first screen highlighted: each hunk from where it is in its
@@ -432,6 +443,7 @@ pub(crate) fn load_with_head<T, E>(repo: &Repo, rev: Option<&str>, load: impl Fn
         let mut texts = texts.join().expect("git thread panicked");
         loaded.map(|(mut doc, t)| {
             doc.highlight_head_in(FIRST_SCREEN_LINES, |paths| texts.as_mut().map(|t| t.read(paths)).unwrap_or_default());
+            doc.find_changes();
             (doc, t)
         })
     })
@@ -508,6 +520,12 @@ impl Review {
             cx.observe_global::<crate::persist::Settings>(|this, cx| this.settings_changed(cx)),
             cx.observe_global_in::<crate::persist::Settings>(window, |this, window, cx| this.servers_changed(window, cx)),
             cx.observe_global_in::<crate::language_servers::Servers>(window, |this, window, cx| this.servers_changed(window, cx)),
+            cx.observe_global::<crate::marks::Marks>(|this, cx| {
+                this.follow_views(cx);
+                this.follow_seen(cx);
+            }),
+            // Answers are seen in the active window only.
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         ];
         let diff_focus = cx.focus_handle();
         let explicit = spec.explicit.clone();
@@ -543,6 +561,11 @@ impl Review {
             patches_loading: None,
             pending_match: None,
             doc_serial: 0,
+            views: Vec::new(),
+            unseen: HashMap::new(),
+            unseen_serial: 0,
+            seeing: HashMap::new(),
+            seeing_token: 0,
             hl_job: 0,
             hl_after_frame: false,
             file_texts: HashMap::new(),
@@ -982,6 +1005,10 @@ impl Review {
                             this.explicit = None;
                         }
                         this.info = Some(info);
+                        // Marks are of its repository: a diff that came first has them now.
+                        this.want_marks(cx);
+                        this.follow_views(cx);
+                        this.follow_seen(cx);
                         // The working tree can be another branch's by now.
                         this.cmp = this.cmp.fit(&subject.ref_context());
                         if this.subject.replace(subject).is_none() {
@@ -1160,6 +1187,7 @@ impl Review {
                     };
                     if around.values().any(|(_, same)| !same) || !this.doc.as_ref().is_some_and(|d| d.same_patch(&read.doc)) {
                         this.replace_doc(read.doc, &around);
+                        this.follow_views(cx);
                     } else if moved {
                         this.drop_texts();
                     } else {
@@ -1193,7 +1221,12 @@ impl Review {
         let placed = self.comments.placed;
         let around = self.revealed();
         let (view_file, find_file) = (now(self.view_file), self.find.as_ref().and_then(|f| now(f.file)));
+        let views = std::mem::take(&mut self.views);
         self.set_doc(doc);
+        // As they were of the same files: those that change since are unfolded.
+        if !views.is_empty() {
+            self.views = was.iter().map(|w| w.and_then(|f| views.get(f).copied()).unwrap_or_default()).collect();
+        }
         self.reveal_again(around, texts, now);
         // Where the comments are is nearly right until they are read again.
         self.comments.placed = placed;
@@ -1307,9 +1340,10 @@ impl Review {
                         this.branch_shown = branch.or_else(|| this.branch_compared());
                         if this.shown == Selection::All {
                             this.set_doc(read.doc);
+                            this.follow_views(cx);
                         } else {
                             // A commit was picked and loaded first: keep this for "All changes".
-                            this.stash = Some(Stash { doc: read.doc, place: None, cards: None, view_file: None, texts: HashMap::new(), side: (Panel::default(), 0.) });
+                            this.stash = Some(Stash { doc: read.doc, place: None, cards: None, view_file: None, texts: HashMap::new(), side: (Panel::default(), 0.), views: Vec::new() });
                         }
                         // Listed again meanwhile: by what the refs are now.
                         let ends = (!this.refresh_all).then_some(read.ends);
@@ -1375,6 +1409,7 @@ impl Review {
         self.nav_file = None;
         self.flash = None;
         self.doc_serial += 1;
+        self.views.clear();
         self.comments.placed = false;
         self.comments.stale = true;
         self.line_cols.clear();
@@ -1961,7 +1996,7 @@ impl Review {
     }
 
     /// Scrolls `file`'s header to the top (as far as it goes), if the file is shown.
-    fn file_to_top(&mut self, file: usize, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn file_to_top(&mut self, file: usize, cx: &mut Context<Self>) -> bool {
         let Some(doc) = self.doc.as_ref().filter(|d| d.is_shown(file)) else { return false };
         let row = doc.file_rows[file] as usize;
         self.pending_line = None;
@@ -1972,7 +2007,7 @@ impl Review {
     }
 
     /// `file` is the current one until the view moves.
-    fn went_to(&mut self, file: usize) {
+    pub(crate) fn went_to(&mut self, file: usize) {
         if let Some(doc) = &self.doc {
             self.nav_file = Some((file, self.nav_y(), self.layout.top(doc.file_rows[file] as usize)));
         }
@@ -2587,9 +2622,13 @@ impl Review {
             .on_action(cx.listener(|this, _: &PrevFile, _, cx| this.step_file(false, cx)))
             .on_action(cx.listener(|this, _: &CollapseAllFiles, _, cx| this.set_all_folded(true, cx)))
             .on_action(cx.listener(|this, _: &FoldFile, _, cx| this.fold_current(cx)))
+            .on_action(cx.listener(|this, _: &ToggleViewed, _, cx| this.toggle_viewed_current(cx)))
+            .on_action(cx.listener(|this, _: &NextUnviewed, _, cx| this.next_unviewed(cx)))
             .on_action(cx.listener(|this, _: &FoldAllFiles, _, cx| this.fold_all(cx)))
             .on_action(cx.listener(|this, _: &NextComment, _, cx| this.next_comment(true, cx)))
             .on_action(cx.listener(|this, _: &PrevComment, _, cx| this.next_comment(false, cx)))
+            .on_action(cx.listener(|this, _: &NextUnseen, _, cx| this.next_unseen(true, cx)))
+            .on_action(cx.listener(|this, _: &PrevUnseen, _, cx| this.next_unseen(false, cx)))
             .on_action(cx.listener(|this, _: &ExpandAllFiles, _, cx| this.set_all_folded(false, cx)))
             .on_action(cx.listener(|this, _: &CollapseAllFolders, _, cx| this.set_all_dirs_collapsed(true, cx)))
             .on_action(cx.listener(|this, _: &ExpandAllFolders, _, cx| this.set_all_dirs_collapsed(false, cx)))
@@ -2684,6 +2723,8 @@ impl EventEmitter<ReviewEvent> for Review {}
 impl Render for Review {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.open_taken_texts(window, cx);
+        self.want_marks(cx);
+        self.watch_unseen(window, cx);
         if let Some(before) = self.in_place_of.clone() {
             if !self.has_come(cx) {
                 // Its keys, the other's look.

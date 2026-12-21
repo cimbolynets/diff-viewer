@@ -1,6 +1,7 @@
 //! The texts of comments not sent yet, kept on disk as they change ([`dv_core::drafts`]): a
 //! thread of their own writes them, the last version of each, so that typing never waits for
-//! the disk. Each is shown in one tab at a time: the one that holds it.
+//! the disk. Each is shown in one tab at a time: the one that holds it. The app's other records
+//! of the review are written in turn with them ([`write_in_turn`]), and waited for alike.
 
 use crate::review::Review;
 use dv_core::drafts::{Drafts, Record, Target};
@@ -21,6 +22,8 @@ enum Job {
     Read(PathBuf, u64, String, Arc<str>),
     /// Run once what was asked for before it is written.
     Done(Box<dyn Fn() + Send>),
+    /// Writes another record, named by its path.
+    Write(PathBuf, Box<dyn Fn() + Send>),
 }
 
 fn send(job: Job) {
@@ -92,6 +95,12 @@ pub fn end_read(dir: PathBuf, key: u64, file: Option<(String, Arc<str>)>) {
 
 pub fn reading(key: u64) -> bool {
     reading_now().as_ref().is_some_and(|r| r.contains(&key))
+}
+
+/// Has `write` write the record at `path` in turn with the texts: of those asked for at once,
+/// the last.
+pub fn write_in_turn(path: PathBuf, write: impl Fn() + Send + 'static) {
+    send(Job::Write(path, Box::new(write)));
 }
 
 /// Waits until what was asked for is written, a while at most: whether it is.
@@ -175,6 +184,7 @@ fn write(rx: mpsc::Receiver<Job>) {
                         eprintln!("dv: can't forget a comment's text: {e}");
                     }
                 }
+                Job::Write(path, write) if !jobs[i + 1..].iter().take_while(|j| !matches!(j, Job::Done(_))).any(|j| matches!(j, Job::Write(p, _) if p == path)) => write(),
                 Job::Done(done) => done(),
                 _ => {}
             }
@@ -260,6 +270,19 @@ mod tests {
         }
         drop(tx);
         write(rx);
+    }
+
+    /// Of the writes of one record asked for at once, the last is made; one asked for before a
+    /// flush is made by then.
+    #[test]
+    fn a_record_is_written_as_last_asked() {
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let job = |path: &str, n: u32| {
+            let made = made.clone();
+            Job::Write(PathBuf::from(path), Box::new(move || made.lock().unwrap().push(n)))
+        };
+        written(vec![job("a", 1), job("b", 2), job("a", 3), Job::Done(Box::new(|| {})), job("a", 4)]);
+        assert_eq!(*made.lock().unwrap(), [2, 3, 4]);
     }
 
     #[test]

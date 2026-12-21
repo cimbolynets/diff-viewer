@@ -56,6 +56,8 @@ struct Totals {
     all: usize,
     adds: u64,
     dels: u64,
+    /// Files shown that are viewed, where files are marked.
+    viewed: Option<usize>,
 }
 
 /// How it is said in the room there is.
@@ -66,6 +68,8 @@ struct Said {
     /// Lines in thousands.
     short: bool,
     cut: bool,
+    /// The files viewed are said.
+    viewed: bool,
 }
 
 impl Totals {
@@ -81,14 +85,18 @@ impl Totals {
             let parts: Vec<f32> = [("+", self.adds), ("−", self.dels)].iter().filter(|p| p.1 > 0).map(|(sign, n)| width(&format!("{sign}{}", fmt(*n)), true, COUNTS_SIZE)).collect();
             parts.iter().sum::<f32>() + 6. * parts.len().saturating_sub(1) as f32
         };
-        let ways = [(Some(whole), false), (Some(less.clone()), false), (Some(less), true), (None, true)];
-        let fits = |(files, short): &(Option<String>, bool)| {
+        // The files viewed go first when there isn't room for all.
+        let viewed = self.viewed.map(|n| 4. + width(&viewed_said(n), false, SECONDARY));
+        let base = [(Some(whole), false), (Some(less.clone()), false), (Some(less), true), (None, true)].map(|(files, short)| (files, short, false));
+        let ways: Vec<(Option<String>, bool, bool)> = viewed.map(|_| (base[0].0.clone(), false, true)).into_iter().chain(base).collect();
+        let fits = |(files, short, said): &(Option<String>, bool, bool)| {
             let files = files.as_ref().map_or(0., |f| 4. + width(f, false, SECONDARY));
-            number + files + TOTALS_GAP + lines(if *short { in_thousands } else { thousands }) <= room
+            let viewed = if *said { viewed.unwrap_or_default() } else { 0. };
+            number + files + viewed + TOTALS_GAP + lines(if *short { in_thousands } else { thousands }) <= room
         };
         let way = ways.iter().position(fits).unwrap_or(ways.len() - 1);
-        let (files, short) = ways.into_iter().nth(way).expect("one of them");
-        Said { files, short, cut: way > 0 }
+        let (files, short, viewed) = ways.into_iter().nth(way).expect("one of them");
+        Said { files, short, cut: way > 0, viewed }
     }
 
     /// All of it, for when what is said was cut: as it is said with room for all.
@@ -98,9 +106,15 @@ impl Totals {
             true => format!("{} {noun}", thousands(self.all as u64)),
             false => format!("{} of {} {noun}", thousands(self.shown as u64), thousands(self.all as u64)),
         };
+        let viewed = self.viewed.map(|n| format!(" {}", viewed_said(n)));
         let lines = [("+", self.adds), ("−", self.dels)].into_iter().filter(|p| p.1 > 0).map(|(sign, n)| format!("  {sign}{}", thousands(n)));
-        std::iter::once(files).chain(lines).collect()
+        std::iter::once(files).chain(viewed).chain(lines).collect()
     }
+}
+
+/// `· 3 viewed`.
+fn viewed_said(n: usize) -> String {
+    format!("· {} viewed", thousands(n as u64))
 }
 
 fn thousands(n: u64) -> String {
@@ -303,7 +317,7 @@ impl Review {
             doc.order.iter().map(|&f| &doc.diff.files[f as usize]).fold((0, 0), |(a, d), f| (a + f.additions as u64, d + f.deletions as u64))
         };
         let room = crate::ui::panels(cx).side_w - crate::glass::GAP - 2. - 2. * PANEL_TEXT;
-        let totals = Totals { shown, all, adds, dels };
+        let totals = Totals { shown, all, adds, dels, viewed: self.viewed_shown() };
         let said = totals.in_room(room, |text, mono, size| {
             let font = if mono { gpui::font(MONO_FONT) } else { gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(UI_FONT) } };
             f32::from(crate::ui::text_width(text.to_owned(), font, tx(size), window))
@@ -326,7 +340,13 @@ impl Review {
                             .flex_none()
                             .gap(px(4.))
                             .child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(thousands(shown as u64)))
-                            .children(said.files),
+                            .children(said.files)
+                            .when_some(totals.viewed.filter(|_| said.viewed), |d, n| {
+                                d.debug_selector(|| "totals-viewed".into())
+                                    .child(div().text_color(c(FG_DIM)).child("·"))
+                                    .child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(thousands(n as u64)))
+                                    .child("viewed")
+                            }),
                     )
                     .child(crate::diff_pane::counts_as(adds, dels, if said.short { in_thousands } else { thousands }).debug_selector(|| "totals-said".into()))
                     // What was left out.
@@ -359,18 +379,7 @@ impl Review {
             popup::row(kind.label(), false)
                 .debug_selector(move || format!("kind-{}", kind.label()))
                 .h(px(ux(popup::MENU_ROW_H)))
-                .child(
-                    div()
-                        .size(px(14.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(c(if on { ACCENT } else { CHECK_BORDER }))
-                        .when(on, |d| d.bg(c(ACCENT)).child(Icon::new(IconName::Check).size(px(11.)).text_color(c(ON_ACCENT)))),
-                )
+                .child(crate::ui::check_box(on))
                 .child(div().flex_1().min_w_0().text_color(c(if on { FG } else { FG_MUTED })).child(kind.label()))
                 .child(popup::aside(dv_core::doc::fmt_thousands(n as u64)).text_size(tx(popup::MENU_ASIDE)))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
@@ -424,7 +433,7 @@ mod tests {
     #[test]
     fn the_totals_say_what_there_is_room_for() {
         let width = |t: &str, _: bool, _: f32| t.chars().count() as f32;
-        let t = Totals { shown: 1024, all: 1361, adds: 55_789, dels: 1_828 };
+        let t = Totals { shown: 1024, all: 1361, adds: 55_789, dels: 1_828, viewed: None };
         let said = |room: f32| {
             let s = t.in_room(room, width);
             (s.files, s.short, s.cut)
@@ -434,12 +443,22 @@ mod tests {
         assert_eq!(said(49.), (some("of 1,361"), false, true));
         assert_eq!(said(43.), (some("of 1,361"), true, true));
         assert_eq!(said(31.), (None, true, true));
-        let one = Totals { shown: 1, all: 1, adds: 3, dels: 0 };
-        assert_eq!(one.in_room(100., width), Said { files: some("file"), short: false, cut: false });
+        let one = Totals { shown: 1, all: 1, adds: 3, dels: 0, viewed: None };
+        assert_eq!(one.in_room(100., width), Said { files: some("file"), short: false, cut: false, viewed: false });
+        // The files viewed come after them, and go first when there isn't room.
+        let v = Totals { viewed: Some(3), ..t };
+        let said = |room: f32| {
+            let s = v.in_room(room, width);
+            (s.files, s.short, s.cut, s.viewed)
+        };
+        assert_eq!(said(64.), (some("of 1,361 files"), false, false, true));
+        assert_eq!(said(63.), (some("of 1,361 files"), false, true, false));
+        assert_eq!(said(49.), (some("of 1,361"), false, true, false));
+        assert_eq!(v.tip(), "1,024 of 1,361 files · 3 viewed  +55,789  −1,828");
         // What was cut, said whole.
         assert_eq!(t.tip(), "1,024 of 1,361 files  +55,789  −1,828");
         assert_eq!(one.tip(), "1 file  +3");
-        assert_eq!(Totals { shown: 0, all: 1, adds: 0, dels: 0 }.tip(), "0 of 1 file");
+        assert_eq!(Totals { shown: 0, all: 1, adds: 0, dels: 0, viewed: None }.tip(), "0 of 1 file");
         assert_eq!([0, 999, 1_000, 1_828, 55_789, 999_949, 999_950, 2_000_000].map(in_thousands), ["0", "999", "1k", "1.8k", "55.8k", "999.9k", "1M", "2M"]);
     }
 }

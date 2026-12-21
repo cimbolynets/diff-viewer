@@ -25,7 +25,9 @@ mod navigation;
 mod refresh;
 mod revisions;
 mod settings;
+mod unseen;
 mod view;
+mod viewed;
 
 /// Runs git in `dir` with a neutral config; panics on failure.
 fn git(dir: &Path, args: &[&str]) {

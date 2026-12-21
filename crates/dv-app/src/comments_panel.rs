@@ -104,9 +104,10 @@ impl Card<'_> {
 }
 
 /// A small comment icon with a number.
-pub fn comment_count(n: usize) -> gpui::Div {
+pub fn comment_count(n: usize, unseen: bool) -> gpui::Div {
     div()
         .flex_none()
+        .relative()
         .flex()
         .items_center()
         .gap(px(3.))
@@ -114,6 +115,7 @@ pub fn comment_count(n: usize) -> gpui::Div {
         .text_color(c(NOTE_COUNT))
         .child(app_icon("message-square").size(px(12.)))
         .child(n.to_string())
+        .when(unseen, |d| d.child(crate::ui::unseen_dot().absolute().top(px(-2.)).right(px(-5.))))
 }
 
 /// `range` of a text's `runs`, with `marks` in it highlighted.
@@ -243,7 +245,7 @@ fn last_said(t: &dv_core::comments::Thread) -> i64 {
 
 /// The open comments and the resolved ones (as places among `threads`), each by the time on their
 /// cards: the newest first, unless `oldest`.
-fn listing_order<'a>(threads: impl Iterator<Item = &'a dv_core::comments::Thread>, oldest: bool) -> (Vec<usize>, Vec<usize>) {
+pub(crate) fn listing_order<'a>(threads: impl Iterator<Item = &'a dv_core::comments::Thread>, oldest: bool) -> (Vec<usize>, Vec<usize>) {
     let mut keyed: Vec<(bool, (i64, u32), usize)> = threads.enumerate().map(|(i, t)| (t.is_open(), (last_said(t), t.id), i)).collect();
     keyed.sort_by_key(|&(_, when, _)| when);
     if !oldest {
@@ -444,10 +446,9 @@ impl Review {
             )
             .child(div().flex_1())
             .children(tag.map(tag_pill))
-            .when(!crowded, |d| {
-                d.children(t.resolved.as_ref().map(|r| avatar(r.agent.as_deref(), ux(15.), cx)))
-                    .child(div().flex_none().text_size(tx(SMALL)).debug_selector(move || format!("comment-row-time-{id}")).child(short(time)))
-            });
+            .when(!crowded, |d| d.children(t.resolved.as_ref().map(|r| avatar(r.agent.as_deref(), ux(15.), cx))))
+            .when(self.unseen.contains_key(&id), |d| d.child(crate::ui::unseen_dot().debug_selector(move || format!("comment-row-unseen-{id}"))))
+            .when(!crowded, |d| d.child(div().flex_none().text_size(tx(SMALL)).debug_selector(move || format!("comment-row-time-{id}")).child(short(time))));
         let text = div().min_w_0().flex_1().line_height(px(ux(H_TEXT))).text_size(tx(TEXT)).text_ellipsis().child(styled(&card.text));
         let text = if card.rows > 1 { text.line_clamp(card.rows) } else { text.overflow_hidden().whitespace_nowrap() };
         let text = self
@@ -555,7 +556,7 @@ impl Review {
     }
 
     /// Goes to a message from the list.
-    fn jump_to_message(&mut self, id: u32, message: u32, cx: &mut Context<Self>) {
+    pub(crate) fn jump_to_message(&mut self, id: u32, message: u32, cx: &mut Context<Self>) {
         cx.emit(crate::review::ReviewEvent::Jump(self.look()));
         self.go_to_message(id, message, cx);
     }
