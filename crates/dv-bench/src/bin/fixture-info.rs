@@ -78,6 +78,31 @@ fn ms(t: Instant) -> f64 {
 /// Highlighting from each file's start, its new side read as the app reads it (batch by batch),
 /// against each hunk on its own; the first screen both ways, read with it; the files that cost
 /// the most.
+/// The files that take longest to highlight from their starts, one at a time.
+fn slowest(repo: &Repo, spec: &DiffSpec, rev: Option<&str>) {
+    let (mut doc, _) = DiffDocument::load(repo, spec).expect("load fixture");
+    let mut texts = Texts::open(repo, rev).expect("texts");
+    let mut took: Vec<(f64, String, u32)> = Vec::new();
+    while doc.highlight_pending() {
+        let batch = doc.highlight_batch(0, 8_000);
+        let got = texts.read(&highlight::texts_wanted(&doc.diff, &batch));
+        let mut spans = Vec::new();
+        for w in &batch {
+            let t = Instant::now();
+            spans.extend(highlight::highlight_work_in(&doc.diff, std::slice::from_ref(w), &|p| got.get(p).map(String::as_str)));
+            let f = &doc.diff.files[w.file()];
+            took.push((ms(t), f.path().to_owned(), w.len(&doc.diff)));
+        }
+        doc.apply_highlights(&batch, spans);
+    }
+    let total: f64 = took.iter().map(|t| t.0).sum();
+    took.sort_by(|a, b| b.0.total_cmp(&a.0));
+    println!("highlight one at a time {total:.0} ms; the slowest:");
+    for (ms, path, lines) in took.iter().take(12) {
+        println!("  {ms:>9.0} ms  {lines:>6} lines  {path}");
+    }
+}
+
 fn highlight_timings(repo: &Repo, spec: &DiffSpec) {
     let rev = match &spec.target {
         Target::Rev(t) => Some(t.as_str()),
@@ -104,6 +129,7 @@ fn highlight_timings(repo: &Repo, spec: &DiffSpec) {
         doc.apply_highlights(&batch, spans);
     }
     println!("highlight in the app's batches, from files' starts {:.0} ms, of it reading {:.0} ms ({:.1} MB)", ms(t), reading, read as f64 / 1e6);
+    slowest(repo, spec, rev);
     for with in [false, true, false, true] {
         let t = Instant::now();
         let d = if with {

@@ -10,6 +10,8 @@
 //! `action:<name>`, `scroll:<px>`, `wip` (toggle the working tree), `loc:base|target`
 //! (toggle local/remote), `mode:mb|direct`, `switch:<text>` (type into the ⌘K switcher),
 //! `log:<label>` (print the ms since the previous `log`), `mem:<label>` (print the memory used),
+//! `time-type:<text>` (type it, printing each key's time with its frame), `settled` (wait until
+//! read and highlighted),
 //! `sweep:<px>` (scroll through the whole diff), `layout:file|scroll`, `come-back` (as
 //! when the app is activated again), `panel:files|commits`, `commit:all|wip|<n>` (1-based, as
 //! listed: newest first), `file:<path>[:<line>]`, `expand:<gap>|end[:all]` (more context in the current
@@ -85,6 +87,15 @@ fn loading(ws: &Entity<Workspace>, cx: &App) -> bool {
                 || r.selection != r.shown
                 || (r.searching_all_commits() && r.all_hits.is_none()))
     })
+}
+
+/// The keystroke that types `ch`.
+fn key_name(ch: char) -> String {
+    match ch {
+        ' ' => "space".to_owned(),
+        c if c.is_ascii_uppercase() => format!("shift-{}", c.to_ascii_lowercase()),
+        c => c.to_string(),
+    }
 }
 
 /// Keeps a scripted run's window out of the user's way: transparent, click-through, behind
@@ -220,6 +231,47 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                     let out = String::from_utf8_lossy(&out).into_owned();
                     let used = out.lines().find_map(|l| l.trim().strip_prefix("phys_footprint:")).unwrap_or("?").trim().to_owned();
                     eprintln!("dv script: {arg} {used}");
+                    continue;
+                }
+                // `time-type:<text>`: each character as `type` types it, and how long it takes with
+                // the frame that shows it.
+                if cmd == "time-type" {
+                    for ch in arg.chars() {
+                        let took = cx.update(|window, cx| {
+                            let start = std::time::Instant::now();
+                            if let Ok(k) = gpui::Keystroke::parse_with_os(&key_name(ch), gpui::OperatingSystem::Mac) {
+                                window.dispatch_keystroke(k, cx);
+                            }
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                            start.elapsed()
+                        });
+                        if let Ok(t) = took {
+                            eprintln!("dv script: key {ch:?} {:.1} ms", t.as_secs_f64() * 1000.);
+                        }
+                        timer(150, cx).await;
+                    }
+                    continue;
+                }
+                // `settled`: waits until what is shown is read and highlighted, two minutes at most.
+                if cmd == "settled" {
+                    let start = std::time::Instant::now();
+                    while start.elapsed() < Duration::from_secs(120) {
+                        let busy = cx.update(|_, cx| {
+                            loading(&ws, cx) || ws.read(cx).active_review().is_some_and(|r| r.read(cx).doc.as_ref().is_some_and(|d| d.highlight_pending()))
+                        });
+                        if !busy.unwrap_or(false) {
+                            break;
+                        }
+                        if HIDDEN.load(std::sync::atomic::Ordering::Relaxed) {
+                            let _ = cx.update(|window, cx| {
+                                window.refresh();
+                                window.draw(cx).clear(cx);
+                            });
+                        }
+                        timer(20, cx).await;
+                    }
+                    eprintln!("dv script: settled after {} ms", start.elapsed().as_millis());
                     continue;
                 }
                 // `sweep:<px>`: the whole diff, that far at a time.
@@ -374,12 +426,7 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                         // (key bindings first, then the focused field).
                         "type" => {
                             for ch in arg.chars() {
-                                let name = match ch {
-                                    ' ' => "space".to_owned(),
-                                    c if c.is_ascii_uppercase() => format!("shift-{}", c.to_ascii_lowercase()),
-                                    c => c.to_string(),
-                                };
-                                let k = gpui::Keystroke::parse_with_os(&name, gpui::OperatingSystem::Mac).map_err(|e| format!("{e:?}"))?;
+                                let k = gpui::Keystroke::parse_with_os(&key_name(ch), gpui::OperatingSystem::Mac).map_err(|e| format!("{e:?}"))?;
                                 window.dispatch_keystroke(k, cx);
                             }
                         }
