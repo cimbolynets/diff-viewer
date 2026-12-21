@@ -345,9 +345,11 @@ impl Review {
                         self.side_scroll.set_offset(gpui::point(px(0.), px(y)));
                         self.reveal_commit_row(left);
                     }
-                    if std::mem::take(&mut self.refresh_all) {
-                        self.refresh_diff(cx);
-                    }
+                }
+                // A refresh that came while something else was shown, or asked for (a commit
+                // given up before it was): read again now that all of the changes are.
+                if self.shown == Selection::All && std::mem::take(&mut self.refresh_all) {
+                    self.refresh_diff(cx);
                 }
                 cx.notify();
                 return;

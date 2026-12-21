@@ -621,6 +621,35 @@ fn a_file_asked_for_in_a_comparison_that_failed_is_found_in_the_default_one(cx: 
     });
 }
 
+/// A refresh that comes while a commit is being opened, which is given up for all changes
+/// before it is shown: those are read again.
+#[gpui::test]
+fn a_refresh_that_comes_while_a_commit_given_up_was_opened_is_shown(cx: &mut TestAppContext) {
+    use crate::commits_view::Selection;
+    let repo = Fixture::new(&[("a.ts", "base\n".into(), "base\nfirst\n".into())]);
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    std::fs::write(repo.path.join("z.ts"), "just added\n").unwrap();
+    let incoming = hold("refresh");
+    refresh(&review, cx);
+    let pick = |sel, cx: &mut VisualTestContext| {
+        review.update(cx, |r, cx| r.select(sel, cx));
+        cx.run_until_parked();
+    };
+    pick(Selection::Commit(0), cx);
+    pick(Selection::All, cx);
+    let opening = hold("select");
+    pick(Selection::Commit(0), cx);
+    release(incoming, cx);
+    assert_eq!(review.read_with(cx, |r, _| (r.shown, r.selection)), (Selection::All, Selection::Commit(0)));
+    pick(Selection::All, cx);
+    release(opening, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!((r.shown, r.selection), (Selection::All, Selection::All));
+        assert!(contents(r).contains("just added"), "{}", contents(r));
+    });
+}
+
 /// Back to all of the changes before a refresh of them came: they are the ones read then.
 #[gpui::test]
 fn a_refresh_that_comes_once_all_is_shown_again_is_shown(cx: &mut TestAppContext) {
