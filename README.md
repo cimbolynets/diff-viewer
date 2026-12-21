@@ -125,8 +125,8 @@ dv resolve 7 'Uses a set now.'     # resolves, saying why
 ```
 
 An answer you haven't seen has a blue dot: on its card, in the Comments tab and list, on its file
-in the tree and beside the scroll ruler. It is seen once its card has been on screen for a moment,
-in the active window; a reply of yours sees what came before it. U and ⇧U go through them in the
+in the tree and beside the scroll ruler. It is seen once it has been on screen for a moment, in
+the active window; a reply of yours sees what came before it. U and ⇧U go through them in the
 order of the list, and Mark all answers seen (⇧⌘P) clears them.
 
 The open window shows answers as they come. A comment shows what you and the agent said last; the
