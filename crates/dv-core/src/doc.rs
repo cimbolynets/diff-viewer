@@ -6,6 +6,7 @@
 
 use crate::commits;
 use crate::git::{DiffSpec, GitError, Repo};
+use crate::carried::Carried;
 use crate::highlight::{self, Highlights};
 use crate::model::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::parse::{self, ParseError};
@@ -438,25 +439,7 @@ impl DiffDocument {
     pub fn same_patch(&self, other: &DiffDocument) -> bool {
         let (a, b) = (&self.diff, &other.diff);
         a.files.len() == b.files.len()
-            && a.files.iter().zip(&b.files).all(|(f, g)| {
-                f.old_path == g.old_path
-                    && f.new_path == g.new_path
-                    && f.status == g.status
-                    && f.binary == g.binary
-                    && f.similarity == g.similarity
-                    && f.old_mode == g.old_mode
-                    && f.new_mode == g.new_mode
-                    && f.hunks.len() == g.hunks.len()
-                    && f.hunks.iter().zip(&g.hunks).all(|(h, i)| {
-                        (h.old_start, h.old_count, h.new_start, h.new_count) == (i.old_start, i.old_count, i.new_start, i.new_count)
-                            && a.str_at(&h.section) == b.str_at(&i.section)
-                    })
-                    && f.line_range().len() == g.line_range().len()
-                    && f.line_range().zip(g.line_range()).all(|(x, y)| {
-                        let (l, m) = (&a.lines[x as usize], &b.lines[y as usize]);
-                        l.kind == m.kind && l.cr == m.cr && l.old_no == m.old_no && l.new_no == m.new_no && a.line_text(l) == b.line_text(m)
-                    })
-            })
+            && a.files.iter().zip(&b.files).all(|(f, g)| crate::carried::same_file(a, f, b, g))
             // A binary file's change is in its blobs.
             && self.changes == other.changes
     }
@@ -817,6 +800,42 @@ impl DiffDocument {
         }
     }
 
+    /// Where line `l` of `then`, an earlier read, is, if it says the same: by its number, one that
+    /// is revealed around the hunks.
+    pub fn line_then(&self, then: &DiffDocument, carried: &Carried, l: u32) -> Option<u32> {
+        let of = |d: &DiffDocument, l: u32| d.diff.lines.get(l as usize).map(|x| d.diff.line_text(x).to_owned());
+        let around = || {
+            let f = carried.file(then.file_of_line(l))?;
+            let no = then.diff.lines.get(l as usize)?.new_no;
+            self.line_numbered(f, false, carried.number(&then.diff, &self.diff, f, false, no)?)
+        };
+        carried.line(l).or_else(around).filter(|&now| of(self, now) == of(then, l))
+    }
+
+    /// Takes the colours of the lines that were there from `then`, an earlier read, which has none
+    /// after that. The files that changed since are still to be highlighted: in what they are now.
+    pub fn take_colours(&mut self, then: &mut DiffDocument, carried: &Carried) {
+        let old = std::mem::take(&mut then.highlights);
+        let mut lines = Vec::new();
+        for f in 0..self.unhighlighted.len() {
+            let Some(g) = carried.was(f) else { continue };
+            let done = carried.is_same(f) && !then.unhighlighted[g];
+            if !self.unhighlighted[f] {
+                continue;
+            }
+            self.unhighlighted[f] = !done;
+            lines.extend(carried.lines_of(f).filter(|&(here, _)| done || self.highlights.line(here as usize).is_empty()));
+        }
+        // Those revealed too, though they are still to be highlighted.
+        for r in &then.reveals {
+            let first = self.line_then(then, carried, r.lines.start);
+            let run = first.and_then(|l| self.reveal_of(l)).map(|now| now.lines.end);
+            let there = first.into_iter().flat_map(|l| l..run.unwrap_or(l)).zip(r.lines.clone());
+            lines.extend(there.filter(|&(here, l)| self.diff.line_text(&self.diff.lines[here as usize]) == then.diff.line_text(&then.diff.lines[l as usize])));
+        }
+        self.highlights.take_over(old, lines.into_iter());
+    }
+
     /// Highlights the first `max_lines` lines that show (in display order), here and now:
     /// the first screen, before it is shown. A file cut short stays pending.
     pub fn highlight_head(&mut self, max_lines: u32) {
@@ -827,6 +846,11 @@ impl DiffDocument {
     /// [`highlight::texts_wanted`] names: `read` gives them by path. Files past
     /// [`HEAD_TEXT_BYTES`] of them are highlighted as if there were none, and stay pending.
     pub fn highlight_head_in(&mut self, max_lines: u32, read: impl FnOnce(&[&str]) -> HashMap<String, String>) {
+        self.highlight_first_of(|_| true, max_lines, read);
+    }
+
+    /// The same of the files that `which` says.
+    pub fn highlight_first_of(&mut self, which: impl Fn(usize) -> bool, max_lines: u32, read: impl FnOnce(&[&str]) -> HashMap<String, String>) {
         // Each file that shows, and how many of its lines.
         let mut head = Vec::new();
         let mut left = max_lines;
@@ -835,7 +859,7 @@ impl DiffDocument {
             if left == 0 {
                 break;
             }
-            if self.display(f) != FileDisplay::Lines {
+            if self.display(f) != FileDisplay::Lines || !which(f) {
                 continue;
             }
             let n = highlight::Work::File(f as u32).len(&self.diff).min(left);
@@ -1304,6 +1328,35 @@ mod tests {
         assert_eq!(pairs(&d, 2), [(6, NO_ROW)]);
         d.set_layout(Layout::Unified);
         assert!(!d.split_file(1));
+    }
+
+    /// Read again, what was there keeps its colours; what changed is coloured in what it is now.
+    #[test]
+    fn a_later_read_takes_the_colours_of_the_first() {
+        let file = |name: &str, lines: &str| format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1,2 +1,{} @@\n{lines}", lines.lines().filter(|l| !l.starts_with('-')).count());
+        let read = |src: String| DiffDocument::new(crate::parse::parse(src.as_bytes()).unwrap());
+        let (a, b) = (file("a.rs", " fn one() {}\n+fn two() {}\n fn three() {}\n"), " fn x() {}\n+let s = \"text\";\n fn y() {}\n");
+        let mut then = read(a.clone() + &file("b.rs", b));
+        then.highlight_all();
+        let spans = |d: &DiffDocument, l: usize| d.highlights.line(l).to_vec();
+        let was: Vec<_> = (0..6).map(|l| spans(&then, l)).collect();
+        assert!(was.iter().all(|s| !s.is_empty()));
+        let mut now = read(file("0.rs", " fn first() {}\n+fn second() {}\n") + &a + &file("b.rs", " fn x() {}\n+let s = \"text\";\n+let new = 1;\n fn y() {}\n"));
+        let carried = Carried::between(&then.diff, &now.diff);
+        now.take_colours(&mut then, &carried);
+        assert_eq!((0..9).map(|l| spans(&now, l)).collect::<Vec<_>>(), [vec![vec![], vec![]], was[..5].to_vec(), vec![vec![]], was[5..].to_vec()].concat());
+        assert_eq!(now.unhighlighted, [true, false, true]);
+        // Again and again, only what is used is kept.
+        now.highlight_all();
+        for _ in 0..3_000 {
+            let mut next = read(a.clone() + &file("b.rs", b));
+            let carried = Carried::between(&now.diff, &next.diff);
+            next.take_colours(&mut now, &carried);
+            next.highlight_all();
+            now = next;
+        }
+        assert_eq!((0..6).map(|l| spans(&now, l)).collect::<Vec<_>>(), was);
+        assert!(now.highlights.span_count() < 5_000);
     }
 
     #[test]

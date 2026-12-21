@@ -2,9 +2,9 @@
 //! height, wherever its lines are by now.
 
 use crate::review::Review;
-use dv_core::model::{Diff, FileDiff, LineKind};
+use dv_core::model::LineKind;
 use dv_core::{DiffDocument, RowKind};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Lines from the top of the view on that can hold the place: the first ones may be gone.
 const LINES: usize = 80;
@@ -56,22 +56,6 @@ fn alike_around(a: &[Line], i: usize, b: &[Line], j: usize) -> usize {
     above + below
 }
 
-/// Which file of `old` each one of `new` is: that of the same path, or (renamed since) one
-/// that isn't there any more and comes from the same file.
-pub fn same_files(old: &Diff, new: &Diff) -> Vec<Option<usize>> {
-    let by_path: HashMap<&str, usize> = old.files.iter().enumerate().map(|(i, f)| (f.path(), i)).collect();
-    let mut was: Vec<Option<usize>> = new.files.iter().map(|f| by_path.get(f.path()).copied()).collect();
-    let kept: HashSet<usize> = was.iter().flatten().copied().collect();
-    let from = |f: &FileDiff| f.old_path.clone();
-    let by_origin: HashMap<String, usize> = old.files.iter().enumerate().filter(|(i, _)| !kept.contains(i)).filter_map(|(i, f)| Some((from(f)?, i))).collect();
-    for (w, f) in was.iter_mut().zip(&new.files) {
-        if w.is_none() {
-            *w = from(f).and_then(|p| by_origin.get(&p).copied());
-        }
-    }
-    was
-}
-
 impl Place {
     /// The row of `file` that has the place now, and where it should start.
     fn find(&self, doc: &DiffDocument, file: usize) -> (usize, f32) {
@@ -106,7 +90,8 @@ impl Place {
 impl Review {
     pub(crate) fn place(&self) -> Option<Place> {
         let doc = self.doc.as_ref()?;
-        let (top, under_header) = (self.top_row(), self.nav_y() + self.head_h());
+        // What is written in stays where it is.
+        let (top, under_header) = (self.top_row().max(self.row_written_at().unwrap_or(0)), self.nav_y() + self.head_h());
         let file = doc.rows.get(top)?.file as usize;
         let start = |row: usize| self.layout.top(row) - under_header;
         let mut place = Place { file, y: start(top), lines: Vec::new(), seen: Vec::new() };
@@ -128,6 +113,16 @@ impl Review {
         // line after it is what stays where it was.
         place.y = place.seen[0].1;
         Some(place)
+    }
+
+    /// The row with a text being written under it, in view.
+    fn row_written_at(&self) -> Option<usize> {
+        let c = &self.comments;
+        let (from, to) = (self.nav_y(), self.nav_y() + self.viewport_height());
+        c.drafts.iter().filter_map(|d| c.card_of(d.id)).find_map(|card| {
+            let slot = c.slots.iter().find(|s| s.cards.contains(&card))?;
+            self.card_top(card).filter(|&(top, h)| top < to && top + h > from).map(|_| slot.row as usize)
+        })
     }
 
     /// Scrolls to where `place` is in the document shown now, whose file `file` it is in.

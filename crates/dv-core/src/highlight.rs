@@ -298,6 +298,34 @@ impl Highlights {
         self.take(f, true);
     }
 
+    /// Takes the spans of `old`, those of an earlier read, for the lines `carried` gives: each
+    /// as it is here, and as it was there.
+    pub fn take_over(&mut self, old: Highlights, carried: impl Iterator<Item = (u32, u32)>) {
+        // Its store is the larger one, and stays where it is.
+        let (own, own_ahead) = (std::mem::replace(&mut self.spans, old.spans), std::mem::replace(&mut self.ahead, old.ahead));
+        let (at, at_ahead) = (self.spans.len() as u32, self.ahead.len() as u32);
+        self.spans.extend(own);
+        self.ahead.extend(own_ahead);
+        for l in &mut self.lines {
+            l.0 += if l.0 & AHEAD != 0 { at_ahead } else { at };
+        }
+        for (here, there) in carried {
+            self.lines[here as usize] = old.lines[there as usize];
+        }
+        self.ahead_lines = self.lines.iter().filter(|l| l.0 & AHEAD != 0).count();
+        // What no line has any more isn't kept for good.
+        let used: usize = self.lines.iter().map(|l| l.1 as usize).sum();
+        if self.span_count() > 2 * used + 4_096 {
+            let mut spans = Vec::with_capacity(used);
+            for i in 0..self.lines.len() {
+                let start = spans.len() as u32;
+                spans.extend_from_slice(self.line(i));
+                self.lines[i].0 = start;
+            }
+            (self.spans, self.ahead, self.ahead_lines) = (spans, Vec::new(), 0);
+        }
+    }
+
     fn take(&mut self, f: FileSpans, ahead: bool) {
         let (store, mark) = if ahead { (&mut self.ahead, AHEAD) } else { (&mut self.spans, 0) };
         let mut at = store.len() as u32;

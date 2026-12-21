@@ -437,7 +437,7 @@ impl Review {
         type Load = Box<dyn FnOnce() -> Result<Loaded, String> + Send>;
         let part = |spec: DiffSpec, out: std::sync::Arc<HashSet<String>>| -> Load {
             let repo = self.repo.clone();
-            Box::new(move || crate::review::read_diff(&repo, &spec, &out).map(Loaded::Part).map_err(|e| e.to_string()))
+            Box::new(move || crate::review::read_diff(&repo, &spec, &out, None).map(Loaded::Part).map_err(|e| e.to_string()))
         };
         let load: Load = match sel {
             Selection::All => {

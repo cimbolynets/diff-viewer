@@ -481,6 +481,24 @@ impl Comments {
         self.placed = true;
     }
 
+    /// Where comments and new ones are in a later read of the diff, until they are looked for again:
+    /// `now` says the number that a line of a path on a side has, and the path.
+    pub(crate) fn carry(&mut self, now: impl Fn(Side, &str, u32) -> Option<(u32, String)>) {
+        let shown = self.shown.iter_mut().map(|s| (s.thread.side, &mut s.at));
+        let new = self.drafts.iter_mut().filter_map(|d| if let DraftOn::New { side, at, .. } = &mut d.about.on { Some((*side, at)) } else { None });
+        for (side, at) in shown.chain(new) {
+            let on = |no: u32| now(side, &at.path, no);
+            let moved = match at.place {
+                Some(Place::Lines { start, end, changed }) => on(start).zip(on(end)).map(|((start, _), (end, path))| (Place::Lines { start, end: end.max(start), changed }, path)),
+                Some(Place::Removed { after }) => on(after).map(|(after, path)| (Place::Removed { after }, path)),
+                None => None,
+            };
+            if let Some((place, path)) = moved {
+                (at.place, at.path) = (Some(place), path);
+            }
+        }
+    }
+
     /// Finds the rows the cards go under. Where a file is folded (or hidden by the filter)
     /// its cards aren't shown.
     pub fn place(&mut self, doc: &DiffDocument, view: Selection) {
@@ -826,6 +844,7 @@ impl Review {
                     (changed, found.map(|f| Some((store, f, waiting, delivered))))
                 })
                 .await;
+            crate::pause("read-comments").await;
             // Whatever became of this tab.
             if changes && changed.is_ok() {
                 cx.update(|cx| cx.set_global(Written(by)));
@@ -1676,7 +1695,7 @@ pub fn earlier(messages: &[Message]) -> usize {
 
 impl Comments {
     /// The card draft `id` is in.
-    fn card_of(&self, id: u32) -> Option<CardId> {
+    pub(crate) fn card_of(&self, id: u32) -> Option<CardId> {
         Some(match *self.draft(id)?.on() {
             DraftOn::New { .. } => CardId::Draft(id),
             DraftOn::Reply(t) | DraftOn::Edit { thread: t, .. } => CardId::Thread(t),

@@ -54,6 +54,16 @@ impl TextSelection {
         TextSelection { head, keys: [self.keys[0], row_key(doc, head.row)], ..self }
     }
 
+    /// It in a later read of the diff, where `line` and `file` say what its ends are on now.
+    pub(crate) fn carried(self, line: impl Fn(u32) -> Option<u32>, file: impl Fn(usize) -> Option<usize>) -> Option<TextSelection> {
+        let now = |key: RowKey| match key {
+            RowKey::Line(l) => line(l).map(RowKey::Line),
+            RowKey::Header(f) => file(f as usize).map(|f| RowKey::Header(f as u32)),
+            RowKey::Other => None,
+        };
+        Some(TextSelection { keys: [now(self.keys[0])?, now(self.keys[1])?], ..self })
+    }
+
     /// The ends in document order; the end of whole lines is past the text of the last.
     pub fn ordered(&self) -> (TextPos, TextPos) {
         let down = self.anchor <= self.head;

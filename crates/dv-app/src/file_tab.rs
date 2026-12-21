@@ -6,6 +6,7 @@ use crate::entrance::Arrival;
 use crate::review::{LoadState, Review, ReviewEvent, app_icon};
 use crate::theme::*;
 use crate::ui::{TipExt, icon_button_if};
+use dv_core::carried::Carried;
 use dv_core::{DiffDocument, Target, repo};
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
@@ -272,7 +273,8 @@ impl Review {
                             Some(doc) if this.doc.as_ref().is_none_or(|d| !d.same_patch(&doc)) => {
                                 // Only a tab's first file fades in, not one of another revision.
                                 let shown = matches!(this.state, LoadState::Ready);
-                                this.replace_doc(doc, &Default::default());
+                                let carried = this.doc.as_ref().map(|d| Carried::of(&d.diff, &doc.diff, vec![Some(0)])).unwrap_or_default();
+                                this.replace_doc(doc, &Default::default(), &carried);
                                 if shown {
                                     this.doc_came = Arrival::default();
                                 }

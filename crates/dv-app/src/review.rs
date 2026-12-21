@@ -10,7 +10,9 @@ use crate::palette::{Mode, Palette, PaletteEvent, Source};
 use crate::glass::Glass;
 use crate::theme::*;
 use crate::vlist::Layout;
+use dv_core::carried::Carried;
 use dv_core::compare::{Comparison, Loc, Preset, Subject};
+use dv_core::model::Diff;
 use dv_core::repo::{self, RepoInfo};
 use dv_core::search::{SearchOptions, SearchResult, literal, search};
 use dv_core::tree::{FileTree, TreeRow};
@@ -35,6 +37,8 @@ pub const MAX_MATCHES: usize = 100_000;
 
 /// Lines highlighted while a document loads, so that its first screen shows in color.
 pub const FIRST_SCREEN_LINES: u32 = 150;
+/// And of the files that changed, before a later read is shown.
+const CHANGED_LINES: u32 = 4_000;
 
 /// What a context menu was opened on (paths are relative to the repository).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -425,6 +429,8 @@ pub(crate) struct Read {
     /// What the working tree was on as it was read: another branch can be checked out by then,
     /// the repository not read again yet. `None`: a revision's, or not known.
     pub checkout: Option<dv_core::repo::Head>,
+    /// What became of what was read before it.
+    pub carried: Option<Carried>,
     #[cfg_attr(not(feature = "bench"), allow(dead_code))]
     timings: dv_core::doc::LoadTimings,
 }
@@ -447,23 +453,35 @@ pub struct Stash {
 /// Loads a document with `load`, its first screen highlighted: each hunk from where it is in its
 /// file's new side at `rev` (none: on disk), which git gets ready to read meanwhile.
 pub(crate) fn load_with_head<T, E>(repo: &Repo, rev: Option<&str>, load: impl FnOnce() -> Result<(DiffDocument, T), E>) -> Result<(DiffDocument, T), E> {
+    load_after(repo, rev, None, load).map(|(doc, t, _)| (doc, t))
+}
+
+/// [`load_with_head`]; or, where `then` is what was read before, with the files that changed since
+/// highlighted instead, and what became of the others.
+fn load_after<T, E>(repo: &Repo, rev: Option<&str>, then: Option<&Diff>, load: impl FnOnce() -> Result<(DiffDocument, T), E>) -> Result<(DiffDocument, T, Option<Carried>), E> {
     std::thread::scope(|s| {
         let texts = s.spawn(|| dv_core::snapshot::Texts::open(repo, rev).ok());
         let loaded = load();
         let mut texts = texts.join().expect("git thread panicked");
         loaded.map(|(mut doc, t)| {
-            doc.highlight_head_in(FIRST_SCREEN_LINES, |paths| texts.as_mut().map(|t| t.read(paths)).unwrap_or_default());
+            let read = |paths: &[&str]| texts.as_mut().map(|t| t.read(paths)).unwrap_or_default();
+            let carried = then.map(|then| Carried::between(then, &doc.diff));
+            match &carried {
+                Some(c) => doc.highlight_first_of(|f| !c.is_same(f), CHANGED_LINES, read),
+                None => doc.highlight_head_in(FIRST_SCREEN_LINES, read),
+            }
             // Untracked binary files are told apart in the working tree.
             let untracked = rev.is_none() && doc.diff.files.iter().any(|f| f.binary && f.index.is_none());
             let tree = untracked.then(|| repo.toplevel().ok()).flatten();
             doc.find_changes(tree.as_deref());
-            (doc, t)
+            (doc, t, carried)
         })
     })
 }
 
-/// Reads `spec`'s diff without the files at the paths `out`, its first screen highlighted.
-pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec, out: &HashSet<String>) -> Result<Read, dv_core::doc::LoadError> {
+/// Reads `spec`'s diff without the files at the paths `out`, its first screen highlighted, or what
+/// changed since it was `then`.
+pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec, out: &HashSet<String>, then: Option<&Diff>) -> Result<Read, dv_core::doc::LoadError> {
     let join = "git thread panicked";
     let commit = |rev: &str| repo::resolve(repo, rev).ok().flatten();
     let target = match &spec.target {
@@ -493,12 +511,12 @@ pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec, out: &HashSet<String>) -> 
         let merge_base = s.spawn(|| merge_base(repo, spec));
         // What the working tree is on: another branch can be checked out by now.
         let on = working_tree.then(|| s.spawn(|| repo::head_ref(repo).ok()));
-        let loaded = load_with_head(repo, new_side.as_deref(), || DiffDocument::load_but(repo, spec, out));
+        let loaded = load_after(repo, new_side.as_deref(), then, || DiffDocument::load_but(repo, spec, out));
         let merge_base = merge_base.join().expect(join);
         let checkout = on.and_then(|on| on.join().expect(join)).map(|symref| repo::head_from(symref, target.clone()));
-        let (doc, timings) = loaded?;
+        let (doc, timings, carried) = loaded?;
         let ends = (base.unwrap_or_else(|| spec.base.clone()), target.unwrap_or_default());
-        Ok(Read { doc, old_side: merge_base.clone().unwrap_or_else(|| ends.0.clone()), merge_base, new_side, ends, checkout, timings })
+        Ok(Read { doc, old_side: merge_base.clone().unwrap_or_else(|| ends.0.clone()), merge_base, new_side, ends, checkout, carried, timings })
     })
 }
 
@@ -1153,11 +1171,12 @@ impl Review {
         let (generation, serial, read_no) = (self.generation, self.doc_serial, self.diff_reads);
         let repo = self.repo.clone();
         let around = self.texts_shown();
+        let then = self.doc.as_ref().map(|d| d.diff.clone());
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
-                    let read = read_diff(&repo, &spec, &out)?;
+                    let read = read_diff(&repo, &spec, &out, then.as_deref())?;
                     // The patch doesn't have the lines shown around it.
                     let around = crate::context::read_again(&repo, read.new_side.as_deref(), around);
                     Ok::<_, dv_core::doc::LoadError>((read, around))
@@ -1202,7 +1221,6 @@ impl Review {
                         this.read_on = read.checkout.clone();
                     }
                     this.catch_up_checkout(read.checkout.clone(), cx);
-                    this.finder.refreshed();
                     let moved = if shown == Selection::All {
                         let was = (this.old_side.take(), this.new_side.take());
                         this.sides_read(&read);
@@ -1211,8 +1229,14 @@ impl Review {
                     } else {
                         this.part_read(shown, &read)
                     };
-                    if around.values().any(|(_, same)| !same) || !this.doc.as_ref().is_some_and(|d| d.same_patch(&read.doc)) {
-                        this.replace_doc(read.doc, &around);
+                    let carried = read.carried.unwrap_or_default();
+                    let same = carried.all_same() && this.doc.as_ref().is_some_and(|d| d.changes == read.doc.changes);
+                    let same = same && around.values().all(|(_, same)| *same);
+                    if !same || moved {
+                        this.finder.refreshed();
+                    }
+                    if !same {
+                        this.replace_doc(read.doc, &around, &carried);
                         this.follow_views(cx);
                     } else if moved {
                         this.drop_texts();
@@ -1236,36 +1260,47 @@ impl Review {
         .detach();
     }
 
-    /// Shows `doc`, a newer read of the shown comparison, where the reader is: the same code
-    /// at the same place on screen ([`crate::place`]), the same files folded and cards open,
-    /// the same file alone (one-file mode) and in the find bar, also where it has another name
-    /// now. Lines revealed around the hunks are from the files' `texts` now; the selection goes.
-    pub fn replace_doc(&mut self, doc: DiffDocument, texts: &HashMap<String, (Option<String>, bool)>) {
+    /// Shows `doc`, a newer read of the shown comparison, where the reader is: the same code at the
+    /// same place on screen ([`crate::place`]), in the colours it had; the same files folded and
+    /// cards open, the same file alone (one-file mode), current and in the find bar, also where it
+    /// has another name now; the same text selected, and the same match of a search. Lines revealed
+    /// around the hunks are from the files' `texts` now.
+    pub fn replace_doc(&mut self, doc: DiffDocument, texts: &HashMap<String, (Option<String>, bool)>, carried: &Carried) {
         self.settle_scroll();
-        let place = self.place();
-        let Some(old) = self.doc.as_ref() else { return self.set_doc(doc) };
-        // A file's tab shows that one, whatever it is called in another revision.
-        let was = if self.file.is_some() { vec![Some(0)] } else { crate::place::same_files(&old.diff, &doc.diff) };
-        let states: Vec<Option<(bool, bool)>> = was.iter().map(|w| w.map(|f| (old.is_folded(f), old.is_card_open(f)))).collect();
-        let now = |file: usize| was.iter().position(|w| *w == Some(file));
-        let placed = self.comments.placed;
-        let around = self.revealed();
-        let (view_file, find_file) = (now(self.view_file), self.find.as_ref().and_then(|f| now(f.file)));
+        let (place, around, held) = (self.place(), self.revealed(), self.held_file());
+        self.keep_for_palette();
+        let Some(mut old) = self.doc.take() else { return self.set_doc(doc) };
+        let states: Vec<Option<(bool, bool)>> = (0..doc.diff.files.len()).map(|f| carried.was(f).map(|w| (old.is_folded(w), old.is_card_open(w)))).collect();
+        let (placed, came) = (self.comments.placed, std::mem::take(&mut self.doc_came));
+        let (view_file, find_file) = (carried.file(self.view_file), self.find.as_ref().and_then(|f| carried.file(f.file)));
         let views = std::mem::take(&mut self.views);
         // On its way to the file read, the tree is placed anew.
         let (side, followed) = (self.side_scroll.offset(), self.followed.take().filter(|_| self.tree_glide.take().is_none()));
+        let scroll_x = std::mem::take(&mut self.scroll_x);
+        let (selected, selecting) = (self.text_sel.take(), self.selecting);
+        let (found, found_in_file) = (self.current(), self.find.as_ref().and_then(crate::find::Find::current_match));
         self.set_doc(doc);
+        self.doc_came = came;
         // The panel lists nearly the same.
         self.side_scroll.set_offset(side);
         self.followed = followed;
+        self.scroll_x = scroll_x.into_iter().filter_map(|(f, x)| Some((carried.file(f)?, x))).collect();
         // As they were of the same files: those that change since are unfolded.
         if !views.is_empty() {
-            self.views = was.iter().map(|w| w.and_then(|f| views.get(f).copied()).unwrap_or_default()).collect();
+            self.views = (0..states.len()).map(|f| carried.was(f).and_then(|w| views.get(w).copied()).unwrap_or_default()).collect();
         }
-        self.reveal_again(around, texts, now);
+        self.reveal_again(around, texts, carried);
+        let Some(doc) = self.doc.as_mut() else { return };
+        doc.take_colours(&mut old, carried);
         // Where the comments are is nearly right until they are read again.
         self.comments.placed = placed;
-        let Some(doc) = self.doc.as_mut() else { return };
+        self.comments.carry(|side, path, no| {
+            let base = side == dv_core::comments::Side::Old;
+            let of = |f: &dv_core::model::FileDiff| if base { f.old_path.clone() } else { f.new_path.clone() };
+            let was = old.diff.files.iter().position(|f| of(f).as_deref() == Some(path))?;
+            let f = carried.file(was).filter(|&f| !carried.is_same(f))?;
+            Some((carried.number(&old.diff, &doc.diff, f, base, no)?, of(&doc.diff.files[f])?))
+        });
         doc.set_displays(|f| states[f]);
         if let Some(f) = view_file.filter(|&f| doc.is_shown(f)) {
             self.view_file = f;
@@ -1273,14 +1308,25 @@ impl Review {
         if let (Some(find), Some(f)) = (self.find.as_mut(), find_file) {
             find.file = f;
         }
+        let doc = &*doc;
+        let line = |l: u32| doc.line_then(&old, carried, l);
+        let again = |m: Option<Match>| m.and_then(|m| Some(Match { line: line(m.line)?, ..m }));
+        let (found, found_in_file) = (again(found), again(found_in_file));
+        self.text_sel = selected.and_then(|s| s.carried(line, |f| carried.file(f)));
+        self.selecting = selecting && self.text_sel.is_some();
         self.run_find();
+        if let Some(f) = self.find.as_mut() {
+            f.current = found_in_file.and_then(|m| f.result.matches.iter().position(|x| *x == m));
+        }
+        self.current_match = found.and_then(|m| self.search.matches.iter().position(|x| *x == m));
         self.rows_changed();
         self.keep_marks(self.pending_target.is_some());
         if let Some(place) = place
-            && let Some(file) = now(place.file)
+            && let Some(file) = carried.file(place.file)
         {
             self.go_back_to(&place, file);
         }
+        self.still_at(held.and_then(|f| carried.file(f)));
     }
 
     /// Tries again after a failed read: the repository if it was never read, else the diff.
@@ -1357,7 +1403,7 @@ impl Review {
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(async move { read_diff(&repo, &spec, &HashSet::new()) })
+                .spawn(async move { read_diff(&repo, &spec, &HashSet::new(), None) })
                 .await;
             crate::pause("diff").await;
             this.update(cx, |this, cx| {

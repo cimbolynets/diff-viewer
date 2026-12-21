@@ -20,6 +20,7 @@ mod files;
 mod filter;
 mod fits;
 mod frames;
+mod kept;
 mod keys;
 mod navigation;
 mod refresh;
