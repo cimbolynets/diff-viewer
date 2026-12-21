@@ -1960,8 +1960,9 @@ impl Review {
     /// file, the old one.
     pub fn current_line(&self, file: usize) -> Option<u32> {
         let doc = self.doc.as_ref()?;
-        let from = self.top_row().max(doc.file_rows[file] as usize);
         let deleted = doc.diff.files[file].new_path.is_none();
+        // One not laid out (hidden) is at where its changes start.
+        let from = if doc.is_shown(file) { self.top_row().max(doc.file_rows[file] as usize) } else { doc.rows.len() };
         let in_view = doc.rows[from..]
             .iter()
             .take_while(|r| r.file as usize == file)

@@ -351,3 +351,20 @@ fn a_repository_is_listed_once_whichever_worktree_it_was_opened_in(cx: &mut Test
         }
     });
 }
+
+/// Hidden since it was listed (the settings read again, say): ⌘↵ opens it all the same.
+#[gpui::test]
+fn a_file_hidden_while_the_palette_lists_it_opens_whole(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", "base\n".into(), "base\nfirst\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("a.ts");
+    cx.run_until_parked();
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_files = vec![crate::file_mark::Kind::Code]));
+    cx.run_until_parked();
+    assert!(active(&ws, cx).read_with(cx, |r, _| r.palette.is_some() && r.doc.as_ref().unwrap().order.is_empty()));
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let opened = active(&ws, cx).read_with(cx, |r, _| (r.file.as_ref().map(|f| f.path.clone()), r.doc.is_some()));
+    assert_eq!(opened, (Some("a.ts".to_owned()), true));
+}
