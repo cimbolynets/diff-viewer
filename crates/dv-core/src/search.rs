@@ -106,7 +106,8 @@ pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOp
     while !rest.is_empty() && found <= opts.limit {
         let (files, after) = rest.split_at(some.min(rest.len()));
         (rest, some) = (after, some * 2);
-        let (max, held) = (opts.limit - found, Held::new(opts.limit.saturating_mul(BATCH_HOLDS)));
+        // With nothing left of the limit, files are still searched at once, for whether there is more.
+        let (max, held) = (opts.limit - found, Held::new(opts.limit.saturating_mul(BATCH_HOLDS).max(HELD_STEP)));
         let first: Vec<(u32, Found)> = files.par_iter().map(|&fi| (fi, matches_in(diff, lines(fi), None, re, opts, max, Some(&held)))).collect();
         for (fi, Found { mut matches, cut }) in first {
             if found > opts.limit {
@@ -174,7 +175,7 @@ fn matches_in(diff: &Diff, lines: impl Iterator<Item = u32>, after: Option<Match
     if held.is_some_and(Held::full) {
         return Found { matches: Vec::new(), cut: true };
     }
-    let mut out = Vec::new();
+    let (mut out, mut charged) = (Vec::new(), 0);
     'lines: for li in lines {
         let line = &diff.lines[li as usize];
         let wanted = match line.kind {
@@ -193,14 +194,18 @@ fn matches_in(diff: &Diff, lines: impl Iterator<Item = u32>, after: Option<Match
                 if out.len() > max {
                     break 'lines;
                 }
-                if out.len() % HELD_STEP == 0 && held.is_some_and(|h| h.take(HELD_STEP)) {
-                    return Found { matches: out, cut: true };
+                if out.len() - charged == HELD_STEP {
+                    charged = out.len();
+                    if held.is_some_and(|h| h.take(HELD_STEP)) {
+                        return Found { matches: out, cut: true };
+                    }
                 }
             }
         }
     }
+    // All it holds is charged: also a step ended by the limit.
     if let Some(h) = held {
-        h.take(out.len() % HELD_STEP);
+        h.take(out.len() - charged);
     }
     Found { matches: out, cut: false }
 }
