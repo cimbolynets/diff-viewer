@@ -758,13 +758,20 @@ impl DiffDocument {
     }
 
     /// Takes the highlighting of `work` (as [`highlight::highlight_work`] returned it).
+    /// Work done meanwhile (by a later job, from the same lines) is skipped: its spans are there.
     pub fn apply_highlights(&mut self, work: &[highlight::Work], spans: Vec<highlight::FileSpans>) {
         for (w, s) in work.iter().zip(spans) {
-            match w {
-                highlight::Work::File(f) => self.unhighlighted[*f as usize] = false,
-                run => self.unhighlighted_runs.retain(|r| r != run),
+            let pending = match w {
+                highlight::Work::File(f) => std::mem::replace(&mut self.unhighlighted[*f as usize], false),
+                run => {
+                    let before = self.unhighlighted_runs.len();
+                    self.unhighlighted_runs.retain(|r| r != run);
+                    self.unhighlighted_runs.len() < before
+                }
+            };
+            if pending {
+                self.highlights.apply(s);
             }
-            self.highlights.apply(s);
         }
     }
 
@@ -1250,6 +1257,20 @@ mod tests {
         d.highlight_all();
         assert!(!d.highlight_pending());
         assert!(d.highlight_batch(0, 100).is_empty());
+    }
+
+    /// Highlighted again by a later job while the first one's was on its way: taken once.
+    #[test]
+    fn a_batch_highlighted_twice_is_taken_once() {
+        let src = b"diff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -1 +1 @@\n-let x = 1;\n+let y = 2;\n";
+        let mut d = DiffDocument::new(parse::parse(src).unwrap());
+        let batch = d.highlight_batch(0, 100);
+        let (first, again) = (highlight::highlight_work(&d.diff, &batch), highlight::highlight_work(&d.diff, &batch));
+        d.apply_highlights(&batch, first);
+        let spans = d.highlights.span_count();
+        assert!(spans > 0);
+        d.apply_highlights(&batch, again);
+        assert_eq!(d.highlights.span_count(), spans);
     }
 
     #[test]
