@@ -203,7 +203,7 @@ impl State {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("dv: ignoring {}: {e}", path.display());
-                let _ = std::fs::rename(path, path.with_extension("json.bad"));
+                set_aside(path);
                 State::default()
             }
         }
@@ -367,7 +367,7 @@ impl Settings {
             Ok(serde_json::Value::Object(saved)) => Settings::from_fields(saved),
             Ok(_) | Err(_) => {
                 eprintln!("dv: ignoring {}", path.display());
-                let _ = std::fs::rename(path, path.with_extension("json.bad"));
+                set_aside(path);
                 Settings::default()
             }
         };
@@ -439,9 +439,23 @@ fn read_saved(path: &Path) -> Option<Vec<u8>> {
     }
 }
 
+/// Whether the saved file at `path` is there but couldn't be read: what it holds isn't known.
+pub fn unread(path: &Path) -> bool {
+    UNREAD.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == path)
+}
+
+/// Keeps a saved file that can't be used aside as `<name>.bad`; one that can't be moved there
+/// isn't written over either.
+fn set_aside(path: &Path) {
+    if let Err(e) = std::fs::rename(path, path.with_extension("json.bad")) {
+        eprintln!("dv: can't keep {} aside: {e}", path.display());
+        UNREAD.lock().unwrap_or_else(|e| e.into_inner()).push(path.to_owned());
+    }
+}
+
 /// Writes `bytes` over the saved file at `path`, unless it is there unread.
 fn save_over(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if UNREAD.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == path) {
+    if unread(path) {
         return Err(std::io::Error::other("it couldn't be read, so it isn't written over"));
     }
     write_atomic(path, bytes)
@@ -546,6 +560,27 @@ mod tests {
             // Read again once it can be, it is saved again.
             assert!(!load(&path), "{name}: read");
             assert!(save(&path).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_file_that_cant_be_set_aside_isnt_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["workspace.json", "settings.json"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "{ not json").unwrap();
+            // Where it would go is taken.
+            std::fs::create_dir(path.with_extension("json.bad")).unwrap();
+            std::fs::write(path.with_extension("json.bad").join("x"), "x").unwrap();
+            let saved = if name == "workspace.json" {
+                assert_eq!(State::load(&path), State::default());
+                State::default().save(&path)
+            } else {
+                assert_eq!(Settings::load(&path), Settings::default());
+                Settings::default().save(&path)
+            };
+            assert!(saved.is_err(), "{name}: not written over");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json", "{name}");
         }
     }
 

@@ -323,3 +323,24 @@ fn the_palette_closes_when_a_search_takes_the_keys(cx: &mut TestAppContext) {
     assert!(active(&ws, cx).read_with(cx, |r, _| r.palette.is_none()));
     assert!(diff_has_keys(&ws, cx));
 }
+
+/// Settings that couldn't be read when the app started, read later once they can be (the
+/// editor reads them): they are what is saved when something is changed, not the defaults.
+#[gpui::test]
+fn settings_that_can_be_read_later_are_kept_when_saved(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = commits_repo();
+    let path = repo.path.join(".git/dv-state/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"word_wrap":true,"editor":"true {file}"}"#).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::write(repo.path.join("a.ts"), "base\nedited\n").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    assert!(!cx.update(|_, cx| crate::settings::settings(cx).word_wrap), "the defaults meanwhile");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    active(&ws, cx).update(cx, |r, cx| r.open_in_editor(0, Some(1), cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.smooth_scroll = !s.smooth_scroll));
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!((&saved["word_wrap"], &saved["editor"]), (&serde_json::json!(true), &serde_json::json!("true {file}")));
+}

@@ -42,6 +42,16 @@ pub fn init(cx: &mut App) {
     cx.set_global(s);
 }
 
+/// Reads `settings.json` again (edits by hand count) and applies it, if it could be read: what
+/// is saved later is then what it holds.
+pub fn reread(cx: &mut App) {
+    let on_disk = Settings::load(&path());
+    if !persist::unread(&path()) && on_disk != settings(cx) {
+        apply(&on_disk, cx);
+        cx.set_global(on_disk);
+    }
+}
+
 /// Changes the settings, saves them and applies them everywhere.
 pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     let mut s = settings(cx);
@@ -191,12 +201,7 @@ pub struct SettingsView {
 
 impl SettingsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> SettingsView {
-        // Hand edits to the file count: read it again.
-        let on_disk = Settings::load(&path());
-        if on_disk != settings(cx) {
-            apply(&on_disk, cx);
-            cx.set_global(on_disk);
-        }
+        reread(cx);
         let current = settings(cx).editor.unwrap_or_default();
         let editor = cx.new(|cx| {
             let mut s = InputState::new(window, cx).placeholder("zed {file}:{line}");

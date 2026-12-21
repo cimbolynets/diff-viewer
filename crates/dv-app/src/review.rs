@@ -1924,8 +1924,9 @@ impl Review {
     /// Opens the file at `rel` in the editor, if what is shown is what is on disk.
     fn edit(&mut self, rel: &str, line: Option<u32>, cx: &mut Context<Self>) {
         let Some(path) = self.checkout().map(|root| root.join(rel)) else { return };
-        let settings = crate::persist::Settings::load(&crate::persist::dir().join("settings.json"));
-        if let Err(e) = crate::editor::open(&settings, &path, line.unwrap_or(1)) {
+        // Edits of the file by hand count.
+        crate::settings::reread(cx);
+        if let Err(e) = crate::editor::open(&crate::settings::settings(cx), &path, line.unwrap_or(1)) {
             self.say(format!("Editor: {e}").into(), cx);
         }
     }
