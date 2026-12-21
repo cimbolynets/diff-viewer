@@ -553,3 +553,44 @@ fn steps_dont_wait_for_the_file(cx: &mut TestAppContext) {
     assert_eq!(steps(&ws, cx), (false, false));
     assert_eq!(rows(&ws, cx), ["working tree", "> Target feature", "More docs", "● App two", "Rename", "Docs", "Base feature~4"]);
 }
+
+/// A side without a branch of its name on the remote stays the local one.
+#[gpui::test]
+fn a_side_that_isnt_on_the_remote_doesnt_change_to_it(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    git(&repo.path, &["remote", "add", "origin", "/nowhere"]);
+    git(&repo.path, &["update-ref", "refs/remotes/origin/main", "main"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let spec = TabSpec { path: repo.path.clone(), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.open(spec, None, true, true, window, cx));
+    cx.run_until_parked();
+    let review = active(&ws, cx);
+    let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.cmp.preset, r.cmp.swapped, r.doc.is_some(), matches!(r.state, crate::review::LoadState::Ready)));
+    use dv_core::compare::Preset;
+    let toggle = |cx: &mut VisualTestContext, base: bool| {
+        review.update(cx, |r, cx| r.toggle_loc(base, cx));
+        cx.run_until_parked();
+    };
+    let before = shown(cx);
+    assert_eq!(before, (Preset::RemoteBase, false, true, true));
+    toggle(cx, false);
+    assert_eq!(shown(cx), before, "never pushed");
+    toggle(cx, true);
+    assert_eq!(shown(cx), (Preset::LocalBase, false, true, true));
+    toggle(cx, true);
+    assert_eq!(shown(cx), before);
+    // The other way around, the branch is the base.
+    review.update(cx, |r, cx| r.swap(cx));
+    cx.run_until_parked();
+    let swapped = shown(cx);
+    assert!(swapped.1);
+    toggle(cx, true);
+    assert_eq!(shown(cx), swapped);
+    toggle(cx, false);
+    assert_eq!(shown(cx), (Preset::LocalBase, true, true, true));
+    // Once pushed, it does.
+    git(&repo.path, &["update-ref", "refs/remotes/origin/feature", "feature"]);
+    refresh(&review, cx);
+    toggle(cx, true);
+    review.read_with(cx, |r, _| assert_eq!(r.shown_spec.as_ref().map(|s| s.base.clone()).as_deref(), Some("origin/feature")));
+}

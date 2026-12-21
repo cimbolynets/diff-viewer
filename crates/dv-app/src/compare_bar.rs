@@ -189,6 +189,7 @@ impl Review {
         let loc_toggle = |id: &'static str, loc: Option<Loc>, base: bool| {
             let Some(loc) = loc else { return div().into_any_element() };
             let (bg, fg) = loc_colors(loc);
+            let changes = self.has_loc(base, loc.toggled());
             div()
                 .id(id)
                 .w(px(56.))
@@ -204,9 +205,8 @@ impl Review {
                 .text_color(fg)
                 .text_size(tx(SMALL))
                 .font_weight(FontWeight::SEMIBOLD)
-                .cursor_pointer()
                 .child(loc.label())
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_loc(base, cx)))
+                .when(changes, |d| d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_loc(base, cx))))
                 .into_any_element()
         };
         let op = if explicit {
@@ -297,11 +297,11 @@ impl Review {
             segments()
                 .when(!has_locs, |d| d.opacity(0.4))
                 .child(
-                    segment(eid(if base { "base-local" } else { "target-local" }, 0), "Local", on(Loc::Local), has_locs)
+                    segment(eid(if base { "base-local" } else { "target-local" }, 0), "Local", on(Loc::Local), self.has_loc(base, Loc::Local))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_loc(base, Loc::Local, cx))),
                 )
                 .child(
-                    segment(eid(if base { "base-remote" } else { "target-remote" }, 0), "Remote", on(Loc::Remote), has_locs)
+                    segment(eid(if base { "base-remote" } else { "target-remote" }, 0), "Remote", on(Loc::Remote), self.has_loc(base, Loc::Remote))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_loc(base, Loc::Remote, cx))),
                 )
         };

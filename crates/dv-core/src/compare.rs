@@ -91,18 +91,6 @@ impl Comparison {
         Comparison { include_wip: self.include_wip && preset != Preset::Uncommitted && new.target_loc == Loc::Local, ..new }
     }
 
-    /// Flips the base side as shown (swap applied) between local and remote; the target
-    /// side likewise.
-    pub fn toggle_base_loc(self, ctx: &RefContext) -> Comparison {
-        let loc = self.shown_locs(ctx).0.toggled();
-        self.set_base_loc(ctx, loc)
-    }
-
-    pub fn toggle_target_loc(self, ctx: &RefContext) -> Comparison {
-        let loc = self.shown_locs(ctx).1.toggled();
-        self.set_target_loc(ctx, loc)
-    }
-
     /// Sets the base side as shown (swap applied) to `loc`.
     pub fn set_base_loc(self, ctx: &RefContext, loc: Loc) -> Comparison {
         let (b, t) = self.locs(ctx);
@@ -116,7 +104,7 @@ impl Comparison {
     }
 
     /// Locations of the base and target sides as shown.
-    fn shown_locs(&self, ctx: &RefContext) -> (Loc, Loc) {
+    pub fn shown_locs(&self, ctx: &RefContext) -> (Loc, Loc) {
         let (b, t) = self.locs(ctx);
         if self.swapped { (t, b) } else { (b, t) }
     }
@@ -307,6 +295,16 @@ pub struct Subject {
     pub revs: Revs,
     /// Presets whose refs exist, in bar order.
     pub available: Vec<Preset>,
+    pub has: Has,
+}
+
+/// Which of the refs a comparison is between exist.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Has {
+    pub branch: bool,
+    pub base: bool,
+    pub remote_branch: bool,
+    pub remote_base: bool,
 }
 
 impl Subject {
@@ -373,7 +371,17 @@ impl Subject {
         if remote_base && remote_branch {
             available.push(Preset::RemotePr);
         }
-        Ok(Subject { branch, detached, checked_out, base, remote, upstream, revs, available })
+        let has = Has { branch: has_head, base: local_base.is_some(), remote_branch, remote_base };
+        Ok(Subject { branch, detached, checked_out, base, remote, upstream, revs, available, has })
+    }
+
+    /// Whether the base (else the target) as `cmp` shows it can be the branch at `loc`: both sides
+    /// of what that compares exist. (The other one can become another too, from [`Preset::Upstream`].)
+    pub fn has_side(&self, cmp: Comparison, base: bool, loc: Loc) -> bool {
+        let ctx = self.ref_context();
+        let (base, target) = if base { cmp.set_base_loc(&ctx, loc) } else { cmp.set_target_loc(&ctx, loc) }.locs(&ctx);
+        let at = |loc: Loc, local: bool, remote: bool| if loc == Loc::Local { local } else { remote };
+        at(base, self.has.base, self.has.remote_base) && at(target, self.has.branch, self.has.remote_branch)
     }
 
     pub fn ref_context(&self) -> RefContext<'_> {
@@ -430,6 +438,14 @@ mod tests {
         assert!(!wip.fit(&elsewhere).include_wip && wip.fit(&elsewhere).can_swap());
     }
 
+    fn base_toggled(c: Comparison) -> Comparison {
+        c.set_base_loc(&ctx(), c.shown_locs(&ctx()).0.toggled())
+    }
+
+    fn target_toggled(c: Comparison) -> Comparison {
+        c.set_target_loc(&ctx(), c.shown_locs(&ctx()).1.toggled())
+    }
+
     fn labels(c: Comparison) -> String {
         c.range_label(&ctx())
     }
@@ -451,16 +467,15 @@ mod tests {
 
     #[test]
     fn toggling_sides_maps_to_presets_or_custom() {
-        let c = ctx();
         let local = Comparison::new(Preset::LocalBase);
-        assert_eq!(local.toggle_base_loc(&c).preset, Preset::RemoteBase);
-        assert_eq!(local.toggle_base_loc(&c).toggle_target_loc(&c).preset, Preset::RemotePr);
-        let custom = local.toggle_target_loc(&c);
+        assert_eq!(base_toggled(local).preset, Preset::RemoteBase);
+        assert_eq!(target_toggled(base_toggled(local)).preset, Preset::RemotePr);
+        let custom = target_toggled(local);
         assert_eq!(custom.preset, Preset::Custom);
         assert_eq!(labels(custom), "main...origin/feat/pay");
-        assert_eq!(custom.toggle_target_loc(&c).preset, Preset::LocalBase);
+        assert_eq!(target_toggled(custom).preset, Preset::LocalBase);
         // Upstream's base is remote; flipping it gives the local base.
-        assert_eq!(Comparison::new(Preset::Upstream).toggle_base_loc(&c).preset, Preset::LocalBase);
+        assert_eq!(base_toggled(Comparison::new(Preset::Upstream)).preset, Preset::LocalBase);
     }
 
     #[test]
@@ -490,8 +505,8 @@ mod tests {
         assert_eq!(labels(swapped), "feat/pay...main");
         assert_eq!(labels(swapped.set_base_loc(&c, Loc::Remote)), "origin/feat/pay...main");
         assert_eq!(labels(swapped.set_target_loc(&c, Loc::Remote)), "feat/pay...origin/main");
-        assert_eq!(labels(swapped.toggle_base_loc(&c)), "origin/feat/pay...main");
-        assert_eq!(labels(swapped.toggle_target_loc(&c)), "feat/pay...origin/main");
+        assert_eq!(labels(base_toggled(swapped)), "origin/feat/pay...main");
+        assert_eq!(labels(target_toggled(swapped)), "feat/pay...origin/main");
     }
 
     #[test]
@@ -514,11 +529,37 @@ mod tests {
             upstream: None,
             revs: Revs::short(branch, "main", "origin"),
             available,
+            has: Has::default(),
         };
         // The base branch, checked out in another worktree, with no remote.
         assert_eq!(subject("main", false, vec![Preset::LocalBase]).default_preset(), Some(Preset::LocalBase));
         assert_eq!(subject("main", true, vec![Preset::Uncommitted, Preset::LocalBase]).default_preset(), Some(Preset::Uncommitted));
         assert_eq!(subject("feat", true, vec![Preset::Uncommitted, Preset::LocalBase]).default_preset(), Some(Preset::LocalBase));
+    }
+
+    /// From Upstream, whose base is the branch as pushed, the other side's too.
+    #[test]
+    fn a_side_changes_only_to_a_comparison_there_is() {
+        let subject = |has: Has| Subject {
+            branch: "feat/pay".into(),
+            detached: false,
+            checked_out: true,
+            base: "main".into(),
+            remote: "origin".into(),
+            upstream: None,
+            revs: Revs::short("feat/pay", "main", "origin"),
+            available: Vec::new(),
+            has,
+        };
+        let fork = subject(Has { branch: true, base: true, remote_branch: true, remote_base: false });
+        let up = Comparison::new(Preset::Upstream);
+        assert!(!fork.has_side(up, false, Loc::Remote), "origin/main isn't there");
+        assert!(!fork.has_side(Comparison { swapped: true, ..up }, true, Loc::Remote));
+        assert!(fork.has_side(up, true, Loc::Local), "main..feat/pay");
+        assert!(fork.has_side(Comparison::new(Preset::LocalBase), false, Loc::Remote), "main...origin/feat/pay");
+        assert!(!fork.has_side(Comparison::new(Preset::LocalBase), true, Loc::Remote));
+        let all = subject(Has { branch: true, base: true, remote_branch: true, remote_base: true });
+        assert!(all.has_side(up, false, Loc::Remote) && all.has_side(up, true, Loc::Local));
     }
 
     #[test]

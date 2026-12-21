@@ -14,6 +14,7 @@ fn feat() -> Subject {
         upstream: Some("origin/feat".into()),
         revs: Revs::short("feat", "main", "origin"),
         available: Preset::ALL.to_vec(),
+        has: Default::default(),
     }
 }
 

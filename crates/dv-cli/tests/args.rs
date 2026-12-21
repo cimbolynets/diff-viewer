@@ -243,6 +243,7 @@ fn subject(branch: &str, available: &[Preset]) -> Subject {
         upstream: None,
         revs: dv_core::compare::Revs::short(branch, "main", "origin"),
         available: available.to_vec(),
+        has: Default::default(),
     }
 }
 

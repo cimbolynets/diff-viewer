@@ -1561,13 +1561,17 @@ impl Review {
 
     pub fn toggle_loc(&mut self, base: bool, cx: &mut Context<Self>) {
         let Some(subject) = self.subject.as_ref().filter(|_| self.has_locs()) else { return };
-        let ctx = subject.ref_context();
-        let cmp = if base { self.cmp.toggle_base_loc(&ctx) } else { self.cmp.toggle_target_loc(&ctx) };
-        self.set_comparison(cmp, cx);
+        let shown = self.cmp.shown_locs(&subject.ref_context());
+        self.set_loc(base, if base { shown.0 } else { shown.1 }.toggled(), cx);
+    }
+
+    /// Whether that side can be the branch at `loc`: there is one.
+    pub fn has_loc(&self, base: bool, loc: Loc) -> bool {
+        self.has_locs() && self.subject.as_ref().is_some_and(|s| s.has_side(self.cmp, base, loc))
     }
 
     pub fn set_loc(&mut self, base: bool, loc: Loc, cx: &mut Context<Self>) {
-        let Some(subject) = self.subject.as_ref().filter(|_| self.has_locs()) else { return };
+        let Some(subject) = self.subject.as_ref().filter(|_| self.has_loc(base, loc)) else { return };
         let ctx = subject.ref_context();
         let cmp = if base { self.cmp.set_base_loc(&ctx, loc) } else { self.cmp.set_target_loc(&ctx, loc) };
         self.set_comparison(cmp, cx);
