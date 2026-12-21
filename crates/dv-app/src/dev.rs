@@ -242,20 +242,22 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                     continue;
                 }
                 // `time-type:<text>`: each character as `type` types it, and how long it takes with
-                // the frame that shows it.
+                // what it sets off (a field tells of its change once the key's own update is over:
+                // the search then) and the frame that shows that.
                 if cmd == "time-type" {
                     for ch in arg.chars() {
-                        let took = cx.update(|window, cx| {
-                            let start = std::time::Instant::now();
+                        let start = std::time::Instant::now();
+                        let typed = cx.update(|window, cx| {
                             if let Ok(k) = gpui::Keystroke::parse_with_os(&key_name(ch), gpui::OperatingSystem::Mac) {
                                 window.dispatch_keystroke(k, cx);
                             }
+                        });
+                        let drawn = cx.update(|window, cx| {
                             window.refresh();
                             window.draw(cx).clear(cx);
-                            start.elapsed()
                         });
-                        if let Ok(t) = took {
-                            eprintln!("dv script: key {ch:?} {:.1} ms", t.as_secs_f64() * 1000.);
+                        if typed.is_ok() && drawn.is_ok() {
+                            eprintln!("dv script: key {ch:?} {:.1} ms", start.elapsed().as_secs_f64() * 1000.);
                         }
                         timer(150, cx).await;
                     }
