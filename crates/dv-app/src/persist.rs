@@ -416,8 +416,6 @@ impl Settings {
     }
 }
 
-/// Writes `path` through a temporary file and a rename, so it is never half written. The
-/// temporary name is this process's: two apps saving at once don't mix their writes.
 /// Saved files that are there but couldn't be read: they aren't written over until they are
 /// read, so that what is in them isn't lost.
 static UNREAD: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
@@ -430,7 +428,8 @@ fn read_saved(path: &Path) -> Option<Vec<u8>> {
     unread.retain(|p| p != path);
     match read {
         Ok(bytes) => Some(bytes),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        // A link to what isn't there (on a disk not mounted, say) is kept until it can be read.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !is_link(path) => None,
         Err(e) => {
             eprintln!("dv: can't read {}: {e}", path.display());
             unread.push(path.to_owned());
@@ -461,7 +460,15 @@ fn save_over(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_atomic(path, bytes)
 }
 
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Writes `path` through a temporary file and a rename, so it is never half written. The
+/// temporary name is this process's: two apps saving at once don't mix their writes. A link
+/// stays one: what it points at is written.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let path = if is_link(path) { &std::fs::canonicalize(path)? } else { path };
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
@@ -487,6 +494,24 @@ mod tests {
         assert!(s.word_wrap && !s.navigation.is_on("go") && s.navigation.allowed.is_empty());
         std::fs::write(&path, r#"{"navigation":{"allowed":["/r",{"path":"/other","identity":"123"}]}}"#).unwrap();
         assert_eq!(Settings::load(&path).navigation.allowed, [Allowed { path: "/other".into(), identity: "123".into() }]);
+    }
+
+    #[test]
+    fn a_link_is_written_through_and_one_to_nothing_isnt_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let target = dir.path().join("not-mounted").join("settings.json");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let is_link = || std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink();
+        assert!(Settings::load(&path).save(&path).is_err() && is_link());
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, r#"{"word_wrap":true}"#).unwrap();
+        let mut s = Settings::load(&path);
+        assert!(s.word_wrap);
+        s.scroll_speed = 2.5;
+        s.save(&path).unwrap();
+        assert!(is_link());
+        assert_eq!(Settings::load(&target).scroll_speed, 2.5);
     }
 
     #[test]
