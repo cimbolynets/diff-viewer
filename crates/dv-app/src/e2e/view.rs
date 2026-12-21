@@ -86,6 +86,30 @@ fn a_menu_opens_the_one_of_two_files_at_a_path_it_was_opened_on(cx: &mut TestApp
     }
 }
 
+/// The file it was opened on gone since: it acts on no other at its path.
+#[gpui::test]
+fn a_menu_on_a_file_gone_since_acts_on_no_other_at_its_path(cx: &mut TestAppContext) {
+    use dv_core::tree::TreeRowKind;
+    let repo = Fixture::new(&[("a.ts", "base\n".into(), "base\nfirst\n".into())]);
+    git(&repo.path, &["rm", "-q", "--cached", "a.ts"]);
+    write(&repo, "a.ts", "new content\nat path\n");
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(crate::commits_view::Selection::Wip, cx));
+    cx.run_until_parked();
+    let row = review.read_with(cx, |r, _| {
+        let files = &r.doc.as_ref().unwrap().diff.files;
+        r.tree_rows.iter().position(|row| matches!(row.kind, TreeRowKind::File { file } if files[file].old_path.is_none())).unwrap()
+    });
+    let at = super::explorer::bounds(cx, &format!("tree-row-{row}")).unwrap().center();
+    press(cx, at, MouseButton::Right, 1);
+    std::fs::remove_file(repo.path.join("a.ts")).unwrap();
+    refresh(&review, cx);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    active(&ws, cx).read_with(cx, |r, _| assert!(r.file.is_none() && r.notice.as_ref().is_some_and(|n| n.contains("Not in this diff")), "{:?}", r.notice));
+}
+
 #[gpui::test]
 fn a_menu_acts_on_its_line_wherever_that_is_by_now(cx: &mut TestAppContext) {
     let repo = three();

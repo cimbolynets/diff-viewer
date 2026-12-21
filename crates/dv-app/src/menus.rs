@@ -89,14 +89,17 @@ struct OnFile {
 
 impl Review {
     /// Where the file a menu was opened on is in the diff: a menu can be open while that is read
-    /// again. Found again by its paths, or by the one shown if no other file has it.
+    /// again. Found again by its paths, or, if they weren't known, by the one shown if no other
+    /// file has it: one known by its paths is gone without them (not the other side of its path).
     fn file_now(&mut self, on: &OnFile, cx: &mut Context<Self>) -> Option<usize> {
         let files = &self.doc.as_ref()?.diff.files;
         let at = if self.doc_serial == on.serial {
             Some(on.file).filter(|&f| f < files.len())
         } else {
-            let paths = on.paths.as_ref().and_then(|(o, n)| self.file_by_paths(o.as_deref(), n.as_deref()));
-            paths.or_else(|| crate::review::only((0..files.len()).filter(|&f| files[f].path() == on.path)))
+            match &on.paths {
+                Some((old, new)) => self.file_by_paths(old.as_deref(), new.as_deref()),
+                None => crate::review::only((0..files.len()).filter(|&f| files[f].path() == on.path)),
+            }
         };
         if at.is_none() {
             self.say(format!("Not in this diff any more: {}", on.path).into(), cx);
