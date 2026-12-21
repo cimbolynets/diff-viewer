@@ -2807,3 +2807,38 @@ fn a_place_named_in_full_is_that_file(cx: &mut TestAppContext) {
         });
     }
 }
+
+/// Going to an answer shows the lines it is about with it, when there is room for both, however
+/// much is between them.
+#[gpui::test]
+fn an_answer_gone_to_is_shown_with_its_lines(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (5, 5), "first");
+    leave(&repo, "src/long.ts", Side::New, (40, 46), lines(6, |i| format!("the question goes on, {i}")).trim_end());
+    store(&repo).reply(2, Some("Claude"), "changed as you say\n\nand checked").unwrap();
+    // The lines changed since: the card has what they were.
+    write(&repo, "src/long.ts", &lines(80, |i| if (40..=46).contains(&i) { format!("other {i}") } else { format!("l{i}") }));
+    git(&repo.path, &["commit", "-qam", "Address the comment"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for split in [false, true] {
+        ws.update(cx, |w, cx| w.set_split(split, cx));
+        for from in ["the start", "the end", "its answer alone"] {
+            scroll_to(&review, cx, |r| match from {
+                "the start" => 0.,
+                "the end" => r.max_scroll(),
+                // As far down as it is still in view.
+                _ => r.card_top(CardId::Thread(2)).map(|(top, h)| top + h - 160.).unwrap(),
+            });
+            review.update(cx, |r, _| r.comments.current = None);
+            focus_diff(&review, cx);
+            cx.simulate_keystrokes("shift-m");
+            cx.run_until_parked();
+            assert_in_view(&review, cx, 2, 2);
+            review.read_with(cx, |r, _| {
+                let line = r.layout.top(row_of(r, "src/long.ts", 40)) - r.scroll_y();
+                assert!(line >= r.head_h() && line < r.viewport_height() / 3. + 1., "split: {split}, from {from}: the lines are at {line}");
+            });
+        }
+    }
+}

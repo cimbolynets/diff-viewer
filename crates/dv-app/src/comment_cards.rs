@@ -506,7 +506,17 @@ impl Review {
             }
         }
         let fits = |y: f32| top >= y + self.header_cover_at(y) && top + h + clear <= y + view;
-        if fits(y) {
+        // With the lines it is about, a third down, or higher if its end needs the room.
+        let third = (view - head) / 3.;
+        let with_lines = if matches!(how, Reveal::Go(_)) {
+            let line = self.comments.first_rows.get(&card).map_or(card_top, |&r| self.layout.top(r as usize).max(card_top - view / 3.));
+            let at_top = self.scroll_for_top(line - 10.);
+            let to = self.scroll_for_top(line - third).max(top + h + clear - view);
+            (to <= at_top).then_some((at_top, to))
+        } else {
+            None
+        };
+        if fits(y) && with_lines.is_none_or(|(at_top, _)| y <= at_top) {
             return true;
         }
         match how {
@@ -519,15 +529,10 @@ impl Review {
                 self.glide_to(down.min(up));
             }
             Reveal::Go(_) => {
-                let third = (view - head) / 3.;
-                // Its line too, above it.
-                let line = row.map_or(card_top, |r| self.layout.top(r).max(card_top - view / 3.));
-                let with_line = self.scroll_for_top(line - third).clamp(0., self.max_scroll());
-                // Else what is gone to a third down, higher if its end needs the room; too tall for
-                // the view, from its start.
-                let alone = self.scroll_for_top(top - third).max(top + h + clear - view).min(self.scroll_for_top(top - 10.));
-                let to = if fits(with_line) { with_line } else { alone };
-                self.glide_to(to);
+                // Without room for both, what is gone to alone, likewise; too tall for the view, from
+                // its start.
+                let alone = || self.scroll_for_top(top - third).max(top + h + clear - view).min(self.scroll_for_top(top - 10.));
+                self.glide_to(with_lines.map_or_else(alone, |(_, to)| to));
             }
         }
         true

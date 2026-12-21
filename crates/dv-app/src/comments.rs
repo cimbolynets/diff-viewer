@@ -190,6 +190,8 @@ pub struct Comments {
     pub end_h: f32,
     /// Comments in the diff whose lines aren't visible: they show them.
     pub off_lines: HashSet<CardId>,
+    /// The row of the first line each card in the diff is on.
+    pub first_rows: HashMap<CardId, u32>,
     /// Rows and sides covered by a comment on several lines (sorted).
     bars: Vec<(u32, Side)>,
     /// Open comments per file of the diff.
@@ -478,6 +480,7 @@ impl Comments {
         self.end.clear();
         self.bars.clear();
         self.off_lines.clear();
+        self.first_rows.clear();
         self.open_in.clear();
         self.files.clear();
         self.serial += 1;
@@ -555,7 +558,9 @@ impl Comments {
                     self.off_lines.insert(w.card);
                 }
                 let first = (span.start + 1).min(span.end - 1) as u32;
-                under.entry(at.map_or(first, |r| r.0)).or_default().push(w.card);
+                let under_row = at.map_or(first, |r| r.0);
+                self.first_rows.insert(w.card, rows.iter().find(|r| (start.max(1)..=end).contains(&no(r))).map_or(under_row, |r| r.0));
+                under.entry(under_row).or_default().push(w.card);
                 if w.bar && start < end {
                     self.bars.extend(rows.iter().filter(|r| (start..=end).contains(&no(r))).map(|r| (r.0, w.side)));
                 }
