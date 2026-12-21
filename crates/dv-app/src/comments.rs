@@ -92,6 +92,8 @@ pub struct Kept {
     draft: u32,
     about: About,
     text: String,
+    /// Its file, if that was being read: where its lines are is known once that is.
+    capture: Option<Arc<Capture>>,
 }
 
 /// The cards under a row of the diff.
@@ -282,7 +284,7 @@ impl Comments {
     pub fn kept_text(&self, cx: &gpui::App) -> Vec<Kept> {
         let writing = self.drafts.iter().filter(|d| !d.saving).filter_map(|d| {
             let text = d.input.read(cx).value().to_string();
-            (!text.trim().is_empty()).then(|| Kept { draft: d.id, about: d.about.clone(), text })
+            (!text.trim().is_empty()).then(|| Kept { draft: d.id, about: d.about.clone(), text, capture: d.capture.clone() })
         });
         self.kept.iter().cloned().chain(writing).collect()
     }
@@ -295,6 +297,19 @@ impl Comments {
         // Numbered apart from this tab's own.
         self.next_draft = kept.iter().map(|k| k.draft).max().unwrap_or(0).max(self.next_draft);
         self.kept = kept;
+        self.settle_kept();
+    }
+
+    /// Kept texts whose file was being read: with the code read, once it is.
+    fn settle_kept(&mut self) {
+        for k in &mut self.kept {
+            let Some(read) = k.capture.as_ref().and_then(|c| c.done()) else { continue };
+            if let (Some((code, _)), DraftOn::New { code: none @ None, at, .. }) = (read, &mut k.about.on) {
+                at.written = excerpt(&code.text, code.start, code.end);
+                *none = Some(code);
+            }
+            k.capture = None;
+        }
     }
 
     /// Reads another repository's comments from now on, if there is another one here.
@@ -614,6 +629,7 @@ impl Review {
         if self.file.is_some() {
             return;
         }
+        self.comments.settle_kept();
         let Some(branch) = self.comment_branch() else { return };
         // Unknown while the diff is loading: a change is still made.
         let at = self.versions_shown();
@@ -894,7 +910,7 @@ impl Review {
         let id = self.add_draft(on, "", None, window, cx);
         // The whole file: what the comment's lines are followed from.
         let rev = if side == Side::Old { at.old } else { at.new };
-        let capture = Arc::new(Capture { repo: self.repo.clone(), rev, path, commit, side, start, end, as_shown, shown });
+        let capture = Arc::new(Capture { repo: self.repo.clone(), rev, path, commit, side, start, end, as_shown, shown, read: Default::default() });
         if let Some(d) = self.comments.drafts.iter_mut().find(|d| d.id == id) {
             d.capture = Some(capture.clone());
         }
@@ -913,7 +929,10 @@ impl Review {
                 {
                     at.written = excerpt(&code.text, code.start, code.end);
                     *c = Some(code);
+                    d.capture = None;
                 }
+                // Closed with Esc meanwhile.
+                this.comments.settle_kept();
                 if differs {
                     this.refresh(cx);
                 }
@@ -1130,7 +1149,7 @@ impl Review {
         let d = self.comments.drafts.remove(i);
         let text = d.input.read(cx).value().to_string();
         if !text.trim().is_empty() {
-            self.comments.kept.push(Kept { draft: d.id, about: d.about, text });
+            self.comments.kept.push(Kept { draft: d.id, about: d.about, text, capture: d.capture });
         }
     }
 
@@ -1288,12 +1307,24 @@ struct Capture {
     as_shown: Option<(AsShown, Option<String>, Option<String>)>,
     /// The comment's lines as the diff shows them (1-based number and text).
     shown: Vec<(usize, String)>,
+    /// What [`Capture::read`] found: the file is read once, for all that want it.
+    read: std::sync::OnceLock<Option<(Code, bool)>>,
 }
 
 impl Capture {
     /// The code the comment is on, and whether the file differs from what the diff shows:
-    /// changed or gone since it was read, the comment is on what was.
+    /// changed or gone since it was read, the comment is on what was. Read once; one asking
+    /// while it is read waits for it.
     fn read(&self) -> Option<(Code, bool)> {
+        self.read.get_or_init(|| self.read_now()).clone()
+    }
+
+    /// What was read, once it has been.
+    fn done(&self) -> Option<Option<(Code, bool)>> {
+        self.read.get().cloned()
+    }
+
+    fn read_now(&self) -> Option<(Code, bool)> {
         let text = |rev: Option<&str>, path: &str| {
             let bytes = self.repo.read_file(rev, path).ok().flatten()?;
             Some(String::from_utf8_lossy(&bytes).into_owned())

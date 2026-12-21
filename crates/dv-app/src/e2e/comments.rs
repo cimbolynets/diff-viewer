@@ -204,6 +204,31 @@ fn text_being_written_is_back_in_its_tab_opened_again(cx: &mut TestAppContext) {
     assert_eq!(texts(&review, cx), ["my unfinished text"]);
 }
 
+/// Text closed with Esc before its file was read, then its tab: once the file is read, the text
+/// goes with its line, wherever that is by then.
+#[gpui::test]
+fn text_kept_before_its_file_was_read_goes_with_its_line(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let held = hold("comment");
+    comment_on(&active(&ws, cx), cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("about line 22");
+    cx.simulate_keystrokes("escape cmd-w");
+    cx.run_until_parked();
+    release(held, cx);
+    let path = repo.path.join("src/a.ts");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("inserted\n{text}")).unwrap();
+    cx.simulate_keystrokes("cmd-shift-t");
+    cx.run_until_parked();
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    assert_eq!(texts(&review, cx), [""]);
+    cx.simulate_keystrokes("escape");
+    comment_on(&review, cx, "src/a.ts", Side::New, (23, 23));
+    assert_eq!(texts(&review, cx), ["about line 22"]);
+}
+
 /// A comment saved after its tab was closed is read in the other tabs.
 #[gpui::test]
 fn a_comment_saved_after_its_tab_closed_is_shown_in_the_others(cx: &mut TestAppContext) {
