@@ -540,8 +540,8 @@ pub struct Run {
     pub bg: Option<u32>,
 }
 
-/// Splits `text` into runs: syntax color, word emphasis, search matches, the selection, and the
-/// current match over them all. Every boundary is a char boundary.
+/// Splits `text` into runs: syntax color, word emphasis, search matches (sorted by start), the
+/// selection, and the current match over them all. Every boundary is a char boundary.
 pub fn runs(
     text: &str,
     spans: &[dv_core::highlight::Span],
@@ -552,6 +552,8 @@ pub fn runs(
     selected: Option<std::ops::Range<u32>>,
 ) -> Vec<Run> {
     let n = text.len() as u32;
+    // A long line is shown cut: the matches past what shows have no part in it.
+    let matches = &matches[..matches.partition_point(|m| m.start < n)];
     let mut cuts: Vec<u32> = Vec::with_capacity(spans.len() * 2 + matches.len() * 2 + 4);
     cuts.extend([0, n]);
     for s in spans {
@@ -571,7 +573,7 @@ pub fn runs(
     cuts.dedup();
     cuts.retain(|&c| text.is_char_boundary(c as usize));
     let mut out: Vec<Run> = Vec::with_capacity(cuts.len());
-    let mut si = 0;
+    let (mut si, mut mi) = (0, 0);
     for w in cuts.windows(2) {
         let (s, e) = (w[0], w[1]);
         if s >= e {
@@ -584,7 +586,10 @@ pub fn runs(
             Some(sp) if sp.start <= s && sp.end >= e => syntax(sp.style) << 8 | 0xff,
             _ => FG_CODE.get() << 8 | 0xff,
         };
-        let hit = matches.iter().find(|m| m.start <= s && m.end >= e);
+        while mi < matches.len() && matches[mi].end <= s {
+            mi += 1;
+        }
+        let hit = matches.get(mi).filter(|m| m.start <= s && m.end >= e);
         let is_selected = selected.as_ref().is_some_and(|r| r.start <= s && e <= r.end);
         let bg = match hit {
             Some(m) if current == Some(*m) => {
@@ -910,6 +915,20 @@ mod tests {
         let rs = runs(text, &[], [0, 0], 0, &[m1], Some(m1), Some(4..12));
         assert_eq!((rs[1].fg >> 8, rs[1].bg), (MATCH_CURRENT_FG.get(), Some(MATCH_CURRENT_BG.get())));
         assert_eq!((rs[2].start, rs[2].end, rs[2].bg), (9, 12, Some(SELECT_BG.get())));
+    }
+
+    #[test]
+    fn runs_of_a_cut_line_go_by_the_matches_in_it() {
+        // A minified line's first 1,000 bytes, with matches all along the line.
+        let text = "ab".repeat(500);
+        let all: Vec<Match> = (0..100_000u32).map(|i| Match { line: 0, start: 2 * i, end: 2 * i + 1 }).collect();
+        let shown: Vec<Match> = all.iter().copied().filter(|m| m.start < 1000).collect();
+        let spans = [dv_core::highlight::Span { start: 1, end: 7, style: dv_core::highlight::Style::Keyword }];
+        let rs = runs(&text, &spans, [5, 9], 0x11, &all, Some(all[3]), Some(10..13));
+        assert_eq!(rs, runs(&text, &spans, [5, 9], 0x11, &shown, Some(all[3]), Some(10..13)));
+        assert_eq!((rs[0].start, rs[0].end, rs[0].bg), (0, 1, Some(MATCH_BG.get())));
+        assert_eq!((rs[1].start, rs[1].end, rs[1].bg), (1, 2, None));
+        assert_eq!(rs.last().map(|r| (r.start, r.end, r.bg)), Some((999, 1000, None)));
     }
 
     #[test]
