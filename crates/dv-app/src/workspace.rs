@@ -225,6 +225,8 @@ pub struct Workspace {
     /// The active tab, and how many there were, when the user scrolled the tabs. Until then,
     /// and from the next change on, the active one is kept in view.
     tabs_scrolled: Option<(usize, usize)>,
+    /// The answers in the tabs that aren't shown.
+    pub(crate) behind: crate::unseen::Behind,
     /// Back and forward.
     pub history: crate::history::History,
     /// The tab kept last, which shows it for a moment.
@@ -254,6 +256,7 @@ impl Workspace {
         // Comments written in one tab (closed since, maybe) are read again in the others.
         let written = cx.observe_global::<crate::comments::Written>(|this, cx| {
             let by = cx.global::<crate::comments::Written>().0;
+            this.read_answers(cx);
             for tab in this.tabs.iter().filter(|t| t.entity_id() != by) {
                 tab.update(cx, |r, cx| {
                     r.comments.stale = true;
@@ -311,12 +314,13 @@ impl Workspace {
             focus: cx.focus_handle(),
             tab_scroll: ScrollHandle::new(),
             tabs_scrolled: None,
+            behind: Default::default(),
             history: Default::default(),
             closed: Vec::new(),
             keys: None,
             kept: None,
             shown: None,
-            _subscriptions: vec![activation, bounds, quit, layout, gone, written],
+            _subscriptions: vec![activation, bounds, quit, layout, gone, written, cx.observe_global::<crate::marks::Marks>(|_, cx| cx.notify())],
         };
         for t in &state.tabs {
             let spec = TabSpec::from_state(t);
@@ -498,6 +502,7 @@ impl Workspace {
                 false => {}
             });
         }
+        self.read_answers(cx);
     }
 
     /// Tab `gone` is closed, or another is in its place: what was written in it, being written
@@ -536,6 +541,10 @@ impl Workspace {
             }
         });
         self.prepare_lookups(cx);
+        // At the start, with the repositories, after the first diff.
+        if !self.refresh_pending {
+            self.read_answers(cx);
+        }
         let r = review.read(cx);
         self.active_key = r.feature_key();
         // Behind the open settings, a tab changes without taking the keys from them.
@@ -866,6 +875,7 @@ impl Workspace {
 
     /// Re-reads every repository (branches, worktrees, uncommitted counts) off the UI thread.
     pub fn refresh_repos(&mut self, cx: &mut Context<Self>) {
+        self.read_answers(cx);
         let paths: Vec<PathBuf> = self.repos.iter().map(|r| r.path.clone()).collect();
         self.repo_reads += 1;
         let read = self.repo_reads;
@@ -1157,6 +1167,7 @@ impl Workspace {
             let temporary = r.temporary;
             let just_kept = self.kept == Some(t.entity_id());
             let file = r.file.as_ref().map(|f| f.path.clone());
+            let (waiting, answers) = if on { (0, 0) } else { self.waiting_in(r, cx) };
             let dragged = DraggedTab { ix: i, color, file: file.clone(), project: project.clone(), name: name.clone(), temporary };
             glass::tab(div()
                 .id(crate::diff_pane::eid("tab", i))
@@ -1173,6 +1184,7 @@ impl Workspace {
                 .glass_tab(on)
                 .when(solstice && !on, |d| d.bg(ca(TAB_WASH)).border_color(ca(GLASS_EDGE)))
                 .when(temporary, |d| d.border_dashed().border_color(ca(TEMPORARY_EDGE)).tip("Double-click to keep"))
+                .when(waiting > 0, |d| d.tip(crate::unseen::says_new(answers)))
                 .relative()
                 .overflow_hidden()
                 .cursor_pointer()
@@ -1200,8 +1212,12 @@ impl Workspace {
                 .on_drop(cx.listener(move |this, t: &DraggedTab, _, cx| this.move_tab(t.ix, i, cx)))
                 .children(tab_label(file.as_deref(), color, project, name, on, temporary, repo_text))
                 // Always there (so the tab doesn't change width), visible on the active or
-                // hovered tab.
-                .child(
+                // hovered tab; else the count of its new answers is in its place.
+                .child(div().relative().flex_none().when(waiting > 0, |d| {
+                    let says = if waiting < 100 { waiting.to_string() } else { "99+".to_owned() };
+                    let count = crate::ui::count_box(format!("tab-answers-{i}"), false, says, true, 1);
+                    d.child(div().absolute().inset_0().flex().items_center().justify_center().group_hover(group.clone(), |s| s.invisible()).child(count))
+                }).child(
                     inner_button(crate::diff_pane::eid("tab-close", i), Icon::new(IconName::Close))
                         .text_color(if on { c(FG_DIM) } else { ca(CLEAR) })
                         .group_hover(group, |s| s.text_color(c(FG_DIM)))
@@ -1211,7 +1227,7 @@ impl Workspace {
                             cx.stop_propagation();
                             this.close_tab(i, window, cx);
                         })),
-                )).into_any_element()
+                ))).into_any_element()
         }).collect();
         let fetch_state = self.active_review().map(|r| r.read(cx)).filter(|r| r.info.as_ref().is_some_and(|i| i.remote.is_some())).map(|r| (r.fetch.clone(), r.fetched()));
         let fetch = fetch_state.map(|(f, at)| self.render_fetch_button(&f, at, cx));

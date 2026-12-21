@@ -4,14 +4,19 @@
 //! nothing covers, in the active window.
 //!
 //! Where an answer is shown it is tagged "New", fading out once it is seen; where comments are
-//! counted, the count becomes a counter of those with new answers; the ruler pins them.
+//! counted, the count becomes a counter of those with new answers; the ruler pins them. So does
+//! a tab that isn't shown, in the place of the button that closes it.
 
 use crate::comments::CardId;
 use crate::review::Review;
 use crate::ui::NEW_FADES;
+use crate::workspace::Workspace;
+use dv_core::Repo;
+use dv_core::comments::{Store, Thread};
 use dv_core::doc::FileDisplay;
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// How long answers are on screen, still, to be seen.
@@ -20,6 +25,69 @@ pub const SEEN_AFTER: Duration = Duration::from_millis(650);
 /// What a counter of new answers says when pointed at.
 pub fn says_new(answers: usize) -> String {
     if answers == 1 { "1 new answer".to_owned() } else { format!("{answers} new answers") }
+}
+
+/// The comments of the repositories the tabs are of, for those not shown: they don't read them.
+#[derive(Default)]
+pub struct Behind {
+    /// The repository (its common folder) of each directory a tab is of.
+    repositories: HashMap<PathBuf, PathBuf>,
+    threads: HashMap<PathBuf, Vec<Thread>>,
+    reads: u64,
+}
+
+impl Workspace {
+    /// Reads the comments of the tabs' repositories, for the counts on the tabs behind.
+    pub(crate) fn read_answers(&mut self, cx: &mut Context<Self>) {
+        self.behind.reads += 1;
+        let read = self.behind.reads;
+        let repos: Vec<Repo> = self.tabs.iter().map(|t| t.read(cx)).filter(|r| r.file.is_none()).map(|r| r.repo.clone()).collect();
+        if repos.len() < 2 {
+            return;
+        }
+        let dir = crate::persist::dir();
+        cx.spawn(async move |this, cx| {
+            let behind = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut behind = Behind { reads: read, ..Behind::default() };
+                    let mut found = HashMap::new();
+                    for repo in repos {
+                        if behind.repositories.contains_key(repo.path()) {
+                            continue;
+                        }
+                        let Ok(store) = Store::open(&dir, &repo) else { continue };
+                        let common = store.repository().to_owned();
+                        behind.repositories.insert(repo.path().to_owned(), common.clone());
+                        behind.threads.entry(common.clone()).or_insert_with(|| store.threads().unwrap_or_default());
+                        found.entry(common).or_insert(repo);
+                    }
+                    (behind, found)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let (behind, found) = behind;
+                if this.behind.reads != read {
+                    return;
+                }
+                this.behind = behind;
+                for (common, repo) in found {
+                    crate::marks::read(&common, &repo, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// How many comments of `tab`, one behind, have answers not seen yet, and how many answers.
+    pub(crate) fn waiting_in(&self, tab: &Review, cx: &App) -> (usize, usize) {
+        let common = self.behind.repositories.get(tab.spec_path()).filter(|_| tab.file.is_none());
+        let Some((threads, kept)) = common.and_then(|c| Some((self.behind.threads.get(c)?, crate::marks::of(c, cx)?))) else { return (0, 0) };
+        let own = threads.iter().filter(|t| t.branch == tab.branch_reviewed() || tab.comments.thread(t.id).is_some());
+        own.map(|t| kept.seen.unseen(t).count()).filter(|&n| n > 0).fold((0, 0), |(comments, answers), n| (comments + 1, answers + n))
+    }
 }
 
 impl Review {

@@ -675,3 +675,75 @@ fn with_every_file_hidden_an_answer_at_the_top_of_the_view_is_seen(cx: &mut Test
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
 }
 
+/// What the count of new answers on tab `i` says, if it has one.
+fn on_tab(cx: &mut VisualTestContext, i: usize) -> Option<usize> {
+    cx.debug_bounds(Box::leak(format!("tab-answers-{i}-new").into_boxed_str()))?;
+    (0..100).find(|n| cx.debug_bounds(Box::leak(format!("tab-answers-{i}-says-{n}").into_boxed_str())).is_some())
+}
+
+/// A tab that isn't shown says how many of its comments have new answers, also one not read yet.
+#[gpui::test]
+fn tabs_behind_say_where_answers_wait(cx: &mut TestAppContext) {
+    let (first, second) = (repo(), repo());
+    // The app keeps both in one place.
+    let state = |repo: &Fixture| repo.path.join(".git/dv-state");
+    std::fs::create_dir_all(state(&first)).unwrap();
+    std::os::unix::fs::symlink(state(&first), state(&second)).unwrap();
+    for repo in [&first, &second] {
+        leave(repo, "src/a.ts", Side::New, (22, 22), "why?");
+        leave(repo, "src/b.ts", Side::New, (20, 20), "and this?");
+    }
+    store(&second).reply(1, Some("Claude"), "because").unwrap();
+    let (ws, cx) = open_active(cx, &first.path);
+    let spec = TabSpec { path: second.path.clone(), branch: Some("feature".into()), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.background_tab(spec, window, cx));
+    ws.update(cx, |w, cx| w.refresh_repos(cx));
+    cx.run_until_parked();
+    assert_eq!((on_tab(cx, 0), on_tab(cx, 1)), (None, Some(1)));
+    // It takes the place of the button that closes the tab, which is back with the pointer on it.
+    let count = cx.debug_bounds("tab-answers-1-new").unwrap().center();
+    assert!(cx.debug_bounds("tab-1").unwrap().contains(&count));
+
+    // The one shown counts them itself.
+    store(&first).reply(1, Some("Claude"), "it is needed").unwrap();
+    store(&first).reply(1, Some("Claude"), "for the config").unwrap();
+    store(&first).resolve(2, Some("Claude"), Some("Gone")).unwrap();
+    tell(&ws, cx, &first);
+    assert_eq!((on_tab(cx, 0), on_tab(cx, 1)), (None, Some(1)));
+    // Left before they were seen, it says so; the other one was seen meanwhile.
+    ws.update_in(cx, |w, window, cx| w.activate(1, window, cx));
+    cx.run_until_parked();
+    assert_eq!((on_tab(cx, 0), on_tab(cx, 1)), (Some(2), None));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.see_all(cx));
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    cx.run_until_parked();
+    assert_eq!((on_tab(cx, 0), on_tab(cx, 1)), (None, None));
+
+    // One that comes while another tab is shown, at once; on another branch it isn't this tab's.
+    store(&second).reply(2, Some("Claude"), "done").unwrap();
+    tell(&ws, cx, &second);
+    assert_eq!(on_tab(cx, 1), Some(1));
+    leave_on_main(&second);
+    tell(&ws, cx, &second);
+    assert_eq!(on_tab(cx, 1), Some(1), "of feature, not of main");
+}
+
+/// A comment on `main`, answered.
+fn leave_on_main(repo: &Fixture) {
+    let git = dv_core::Repo::new(&repo.path);
+    let commit = dv_core::repo::resolve(&git, "main").unwrap().unwrap();
+    let new = dv_core::comments::NewThread {
+        branch: "main",
+        commit: &commit,
+        uncommitted: false,
+        path: "src/a.ts",
+        side: Side::New,
+        start: 1,
+        end: 1,
+        text: "on main",
+        content: &git.read_file(Some("main"), "src/a.ts").unwrap().unwrap(),
+    };
+    let id = store(repo).add(&new).unwrap().id;
+    store(repo).reply(id, Some("Claude"), "there").unwrap();
+}
