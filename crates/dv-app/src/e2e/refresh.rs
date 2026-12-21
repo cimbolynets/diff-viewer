@@ -664,6 +664,33 @@ fn a_file_picked_while_the_diff_is_read_again_is_gone_to(cx: &mut TestAppContext
     });
 }
 
+/// A revision confirmed, another one after it, and the first typed again: the answer for the first
+/// doesn't confirm it.
+#[gpui::test]
+fn an_answer_for_a_revision_confirmed_before_doesnt_confirm_it_typed_again(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let before = review.read_with(cx, |r, _| r.spec());
+    review.update_in(cx, |r, window, cx| r.open_ref_picker(crate::ref_picker::PickSide::Base, window, cx));
+    cx.run_until_parked();
+    let first = hold("revision");
+    cx.simulate_input("HEAD~1");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let second = hold("revision");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("HEAD~2");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    // Typed again, not confirmed.
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("HEAD~1");
+    release(first, cx);
+    release(second, cx);
+    review.read_with(cx, |r, _| assert_eq!((r.ref_picker.is_some(), r.spec()), (true, before)));
+}
+
 /// A tab on `feature` with its uncommitted changes.
 fn feature_with_its_changes(repo: &Fixture, cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> Entity<Review> {
     let range = dv_cli::Compare::Range { base: "main".into(), target: None, direct: false };

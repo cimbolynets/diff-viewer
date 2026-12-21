@@ -88,6 +88,8 @@ pub struct RevisionPicker {
     pub scroll: ScrollHandle,
     pub wheel_input: Smooth,
     error: Option<SharedString>,
+    /// Edits and confirmations so far: an answer is for the one it was asked at.
+    edits: u64,
     _sub: Subscription,
 }
 
@@ -121,11 +123,14 @@ impl Review {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Commit, branch or tag"));
         let _sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
+                if let Some(p) = this.revision_picker.as_mut() {
+                    p.edits += 1;
+                }
                 this.list_revisions(cx);
             }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        let picker = RevisionPicker { input, refs: Vec::new(), line: None, items: Vec::new(), selected: 0, scroll: ScrollHandle::new(), wheel_input: Default::default(), error: None, _sub };
+        let picker = RevisionPicker { input, refs: Vec::new(), line: None, items: Vec::new(), selected: 0, scroll: ScrollHandle::new(), wheel_input: Default::default(), error: None, edits: 0, _sub };
         self.revision_picker = Some(picker);
         self.list_revisions(cx);
         let repo = self.repo.clone();
@@ -204,13 +209,15 @@ impl Review {
                 self.pick_revision(FileRef { version, ..file }, window, cx);
             }
             Some(Item::Rev(rev)) => {
-                let (repo, input, typed) = (self.repo.clone(), p.input.clone(), rev.clone());
+                let Some(p) = self.revision_picker.as_mut() else { return };
+                p.edits += 1;
+                let (repo, input, typed, edits) = (self.repo.clone(), p.input.clone(), rev.clone(), p.edits);
                 cx.spawn_in(window, async move |this, cx| {
                     let found = cx.background_executor().spawn(async move { repo::resolve(&repo, &typed) }).await;
                     crate::pause("revision").await;
                     this.update_in(cx, |this, window, cx| match found {
-                        // Closed meanwhile, opened for something else, or typed on.
-                        _ if this.revision_picker.as_ref().is_none_or(|p| p.input != input || p.input.read(cx).value().trim() != rev.trim()) => {}
+                        // Closed meanwhile, opened for something else, typed on or confirmed again.
+                        _ if this.revision_picker.as_ref().is_none_or(|p| p.input != input || p.edits != edits) => {}
                         Ok(Some(sha)) => {
                             // A hash is that of the whole commit.
                             let rev = if sha.starts_with(&rev.to_lowercase()) { sha } else { rev };

@@ -483,6 +483,32 @@ fn lookups_in_a_file_turning_to_another_revision_are_in_the_text_shown(cx: &mut 
     assert_eq!(tab.read_with(cx, |r, _| r.read_rev(&r.version(false).unwrap())), Some(sha(&repo.path, "main")));
 }
 
+/// The same for a file's revision.
+#[gpui::test]
+fn an_answer_for_a_revision_confirmed_before_doesnt_pick_it_typed_again(cx: &mut TestAppContext) {
+    let repo = project();
+    let (ws, cx) = open(cx, &repo.path);
+    let tab = open_file(&ws, cx, "src/app.ts", version(Some("feature")));
+    let before = tab.read_with(cx, |r, _| r.file.clone());
+    tab.update_in(cx, |r, window, cx| r.toggle_revisions(window, cx));
+    cx.run_until_parked();
+    let first = hold("revision");
+    cx.simulate_input("HEAD~1");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let second = hold("revision");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("HEAD~2");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    // Typed again, not confirmed.
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("HEAD~1");
+    release(first, cx);
+    release(second, cx);
+    tab.read_with(cx, |r, _| assert_eq!((r.revision_picker.is_some(), r.file.clone()), (true, before)));
+}
+
 #[gpui::test]
 fn new_commits_are_listed_when_the_repository_is_read_again(cx: &mut TestAppContext) {
     let repo = project();

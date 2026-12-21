@@ -94,6 +94,8 @@ pub struct RefPicker {
     pub scroll: ScrollHandle,
     pub wheel_input: crate::smooth::Smooth,
     pub error: Option<String>,
+    /// Edits and confirmations so far: an answer is for the one it was asked at.
+    edits: u64,
     _sub: Subscription,
 }
 
@@ -109,6 +111,7 @@ impl Review {
                 if let Some(p) = this.ref_picker.as_mut() {
                     p.refilter(&q);
                     p.error = None;
+                    p.edits += 1;
                 }
                 cx.notify();
             }
@@ -124,6 +127,7 @@ impl Review {
             scroll: ScrollHandle::new(),
             wheel_input: Default::default(),
             error: None,
+            edits: 0,
             _sub: sub,
         });
         let repo = self.repo.clone();
@@ -154,6 +158,7 @@ impl Review {
         let Some(p) = self.ref_picker.as_mut() else { return };
         p.input.update(cx, |s, cx| s.set_value(text, window, cx));
         p.refilter(text);
+        p.edits += 1;
         cx.notify();
     }
 
@@ -202,14 +207,16 @@ impl Review {
             }
             Item::Rev(rev) => {
                 // Only a revision git knows: check before loading anything.
-                let (repo, input) = (self.repo.clone(), p.input.clone());
+                let Some(p) = self.ref_picker.as_mut() else { return };
+                p.edits += 1;
+                let (repo, input, edits) = (self.repo.clone(), p.input.clone(), p.edits);
                 cx.spawn_in(window, async move |this, cx| {
                     let check = rev.clone();
                     let found = cx.background_executor().spawn(async move { repo::resolve(&repo, &check) }).await;
                     crate::pause("revision").await;
                     this.update_in(cx, |this, window, cx| match found {
-                        // Closed meanwhile, opened for something else, or typed on.
-                        _ if this.ref_picker.as_ref().is_none_or(|p| p.input != input || p.input.read(cx).value().trim() != rev) => {}
+                        // Closed meanwhile, opened for something else, typed on or confirmed again.
+                        _ if this.ref_picker.as_ref().is_none_or(|p| p.input != input || p.edits != edits) => {}
                         Ok(Some(_)) => this.pick_side(side, Some(rev), window, cx),
                         _ => {
                             if let Some(p) = this.ref_picker.as_mut() {
