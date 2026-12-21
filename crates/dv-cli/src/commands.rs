@@ -126,19 +126,21 @@ fn repo_path(f: &str, root: &Path) -> Result<String, Failure> {
         });
         let rel = p.strip_prefix(root).ok().or_else(|| resolved.as_deref()?.strip_prefix(root).ok());
         return match rel {
-            Some(r) => Ok(as_in_git(&r.to_string_lossy(), root)),
+            Some(r) => Ok(as_in_git(&plain(&r.to_string_lossy()), root)),
             None => Err(Failure::Error(format!("not in the repository: {f}"))),
         };
     }
     if p.components().any(|c| c == std::path::Component::ParentDir) {
         return Err(Failure::Error(format!("not in the repository: {f}")));
     }
-    let mut s = f;
-    while let Some(rest) = s.strip_prefix("./") {
-        s = rest.trim_start_matches('/');
-    }
-    let s = s.trim_end_matches('/');
-    Ok(if s == "." { String::new() } else { as_in_git(s, root) })
+    let s = plain(f);
+    Ok(if s.is_empty() { s } else { as_in_git(&s, root) })
+}
+
+/// Relative path `f` without its `.` and empty components: `./src//a/` is `src/a`, and `.` is
+/// empty.
+fn plain(f: &str) -> String {
+    f.split('/').filter(|c| !c.is_empty() && *c != ".").collect::<Vec<_>>().join("/")
 }
 
 /// `path` spelled as git has it: macOS gives accented names out decomposed, and git keeps them
@@ -535,6 +537,7 @@ pub(crate) fn search(a: &SearchArgs, env: &Env, out: Out) -> Result<(), Failure>
                 end: m.end - part.start as u32,
                 text: &text[part.clone()],
                 cut: part.len() < text.len(),
+                cut_after: part.end < text.len(),
             });
         }
     }
@@ -560,7 +563,7 @@ pub(crate) fn search(a: &SearchArgs, env: &Env, out: Out) -> Result<(), Failure>
         };
         // The part of a long line starts after its beginning if the match is further on in it.
         let before = if m.column > m.start + 1 { "…" } else { "" };
-        let after = if m.cut && (m.text.len() - m.end as usize) >= AROUND_MATCH - 3 { "…" } else { "" };
+        let after = if m.cut_after { "…" } else { "" };
         writeln!(out, "{}:{}:{}: {marker}{before}{}{after}", quote(path), line.unwrap_or(0), m.column, m.text)?;
     }
     Ok(())

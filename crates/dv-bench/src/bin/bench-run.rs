@@ -25,6 +25,8 @@ fn main() {
             "--tiers" => tiers = args.next().expect("--tiers LIST").split(',').map(str::to_owned).collect(),
             s => {
                 let (n, p) = s.split_once('=').expect("NAME=BINARY");
+                // Their reports would be told apart only by it.
+                assert!(builds.iter().all(|(b, _)| b != n), "two builds named {n}");
                 builds.push((n.to_owned(), PathBuf::from(p)));
             }
         }
@@ -34,6 +36,8 @@ fn main() {
     std::fs::create_dir_all(&raw).expect("create output dir");
 
     let mut reports: BTreeMap<(String, String), Vec<Report>> = BTreeMap::new();
+    // Each with the build, tier and run it is of.
+    let mut records: Vec<serde_json::Value> = Vec::new();
     let mut failed = 0;
     for run in 0..runs {
         for tier in &tiers {
@@ -67,6 +71,7 @@ fn main() {
                     }
                     if start.elapsed() > Duration::from_secs(120) {
                         let _ = child.kill();
+                        let _ = child.wait();
                         break None;
                     }
                     std::thread::sleep(Duration::from_millis(50));
@@ -76,6 +81,7 @@ fn main() {
                 match report.filter(|_| status.is_some_and(|s| s.success())) {
                     Some(r) => {
                         eprintln!("ok ({:.1}s)", start.elapsed().as_secs_f64());
+                        records.push(serde_json::json!({ "build": name, "tier": tier, "run": run, "report": &r }));
                         reports.entry((tier.clone(), name.clone())).or_default().push(r);
                     }
                     None => {
@@ -90,8 +96,7 @@ fn main() {
         }
     }
 
-    let all: Vec<&Report> = reports.values().flatten().collect();
-    std::fs::write(out.join("reports.json"), serde_json::to_string_pretty(&all).unwrap()).unwrap();
+    std::fs::write(out.join("reports.json"), serde_json::to_string_pretty(&records).unwrap()).unwrap();
     let md = summary(&reports, &tiers);
     std::fs::write(out.join("summary.md"), &md).unwrap();
     println!("{md}");

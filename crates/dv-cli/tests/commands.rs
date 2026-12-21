@@ -131,6 +131,10 @@ fn diff_text() {
     let abs = r.join("keep.txt");
     let keep = ok(&e, &["diff", "--file", abs.to_str().unwrap()]);
     assert!(keep.starts_with("diff --git a/keep.txt b/keep.txt\n"), "{keep}");
+    // Spelled with `.` and `//` on the way.
+    assert_eq!(ok(&e, &["diff", "--file", "dir with space/./new file.txt"]), UNTRACKED_PATCH);
+    assert_eq!(ok(&e, &["diff", "--file", "dir with space//new file.txt"]), UNTRACKED_PATCH);
+    assert_eq!(ok(&e, &["diff", "--file", &format!("{}/./keep.txt", r.display())]), keep);
 
     let err = fails(&e, &["diff", "--file", "nope.txt"], 1);
     assert!(err.contains("nope.txt"), "{err}");
@@ -254,6 +258,20 @@ fn search_in_a_long_line() {
     assert!(text.starts_with("a.txt:1:3: +é0000e;é0001e;") && text.ends_with("…\n") && text.len() < 300, "{text}");
     let text = ok(&env(&r), &["search", "1999e;"]);
     assert!(text.starts_with("a.txt:1:15995: +…") && text.ends_with("é1999e;\n") && text.len() < 300, "{text}");
+}
+
+/// The end of a long line is marked as left out only when some of it is.
+#[test]
+fn a_long_lines_end_is_marked_only_when_left_out() {
+    let sb = Sandbox::new();
+    let r = sb.init("long-end");
+    write(&r, "a.txt", b"a\n");
+    commit_all(&r, "one", 1_700_000_000);
+    write(&r, "a.txt", format!("{}abc{}\n", "z".repeat(20_000), "x".repeat(200)).as_bytes());
+    let text = ok(&env(&r), &["search", "abc"]);
+    assert!(text.starts_with("a.txt:1:20001: +…") && text.ends_with(&format!("abc{}\n", "x".repeat(200))), "{text}");
+    write(&r, "a.txt", format!("{}abc{}\n", "z".repeat(20_000), "x".repeat(201)).as_bytes());
+    assert!(ok(&env(&r), &["search", "abc"]).ends_with("x…\n"));
 }
 
 #[test]

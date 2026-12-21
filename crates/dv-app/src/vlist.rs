@@ -2,10 +2,11 @@
 
 use std::ops::Range;
 
-/// Row positions: `tops[i]` is the top of row `i`, `tops[len]` the total height.
+/// Row positions: `tops[i]` is the top of row `i`, `tops[len]` the total height. Summed in
+/// f64: in f32, millions of rows lose their heights.
 #[derive(Clone, Debug, Default)]
 pub struct Layout {
-    tops: Vec<f32>,
+    tops: Vec<f64>,
 }
 
 impl Layout {
@@ -15,7 +16,7 @@ impl Layout {
         let mut y = 0.0;
         tops.push(y);
         for h in heights {
-            y += h;
+            y += f64::from(h);
             tops.push(y);
         }
         Layout { tops }
@@ -30,15 +31,15 @@ impl Layout {
     }
 
     pub fn total(&self) -> f32 {
-        self.tops.last().copied().unwrap_or(0.0)
+        self.tops.last().copied().unwrap_or(0.0) as f32
     }
 
     pub fn top(&self, row: usize) -> f32 {
-        self.tops[row.min(self.len())]
+        self.tops[row.min(self.len())] as f32
     }
 
     pub fn height(&self, row: usize) -> f32 {
-        self.tops[row + 1] - self.tops[row]
+        (self.tops[row + 1] - self.tops[row]) as f32
     }
 
     /// Row containing `y` (clamped to the rows that exist).
@@ -46,7 +47,7 @@ impl Layout {
         if self.is_empty() {
             return 0;
         }
-        self.tops.partition_point(|&t| t <= y).saturating_sub(1).min(self.len() - 1)
+        self.tops.partition_point(|&t| t <= f64::from(y)).saturating_sub(1).min(self.len() - 1)
     }
 
     /// Rows intersecting `[y, y + height)`, plus `overdraw` rows on each side.
@@ -119,6 +120,13 @@ mod tests {
         assert_eq!(scroll_top(-760., 1000., 300.), 700., "past the end");
         assert_eq!(scroll_top(40., 1000., 300.), 0., "above the start");
         assert_eq!(scroll_top(-50., 200., 300.), 0., "shorter than the viewport");
+    }
+
+    #[test]
+    fn a_million_rows_keep_their_heights() {
+        let l = Layout::new(std::iter::repeat_n(19.6, 1_000_000));
+        assert!((l.total() - 19_600_000.).abs() <= 2., "{}", l.total());
+        assert!((l.height(999_999) - 19.6).abs() < 0.01, "{}", l.height(999_999));
     }
 
     #[test]

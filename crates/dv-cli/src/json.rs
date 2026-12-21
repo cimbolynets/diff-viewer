@@ -234,6 +234,9 @@ pub struct Match<'a> {
     pub text: &'a str,
     /// Whether `text` is only a part of the line.
     pub cut: bool,
+    /// Whether the line goes on after `text`.
+    #[serde(skip)]
+    pub cut_after: bool,
 }
 
 /// `dv agents --json`, by name.
