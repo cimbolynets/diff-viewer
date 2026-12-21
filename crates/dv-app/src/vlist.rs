@@ -42,12 +42,13 @@ impl Layout {
         (self.tops[row + 1] - self.tops[row]) as f32
     }
 
-    /// Row containing `y` (clamped to the rows that exist).
+    /// Row containing `y` (clamped to the rows that exist). Positions are compared as
+    /// [`Layout::top`] gives them: a row's top is in it.
     pub fn row_at(&self, y: f32) -> usize {
         if self.is_empty() {
             return 0;
         }
-        self.tops.partition_point(|&t| t <= f64::from(y)).saturating_sub(1).min(self.len() - 1)
+        self.tops.partition_point(|&t| t as f32 <= y).saturating_sub(1).min(self.len() - 1)
     }
 
     /// Rows intersecting `[y, y + height)`, plus `overdraw` rows on each side.
@@ -127,6 +128,16 @@ mod tests {
         let l = Layout::new(std::iter::repeat_n(19.6, 1_000_000));
         assert!((l.total() - 19_600_000.).abs() <= 2., "{}", l.total());
         assert!((l.height(999_999) - 19.6).abs() < 0.01, "{}", l.height(999_999));
+    }
+
+    #[test]
+    fn far_down_a_row_starts_where_its_top_is() {
+        for h in [19.6, 23., 26.25] {
+            let l = Layout::new(std::iter::repeat_n(h, 1_200_000));
+            for i in (0..1_200_000).step_by(997).chain(729_440..729_460) {
+                assert_eq!(l.row_at(l.top(i)), i, "row {i} of {h} px");
+            }
+        }
     }
 
     #[test]
