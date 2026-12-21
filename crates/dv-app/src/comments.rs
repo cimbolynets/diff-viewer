@@ -829,7 +829,7 @@ impl Review {
     /// Starts a comment on lines `start..=end` of `file`.
     pub fn comment_on(&mut self, file: usize, side: Side, start: u32, end: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.doc.as_ref().filter(|_| self.file.is_none()) else { return };
-        let (Some(at), Some(_)) = (self.versions_shown(), self.comment_branch()) else { return };
+        let (Some(at), Some(branch)) = (self.versions_shown(), self.comment_branch()) else { return };
         let f = &doc.diff.files[file];
         let Some(path) = (if side == Side::Old { f.old_path.clone() } else { f.new_path.clone() }) else { return };
         // What the diff shows in its place: a file of the working tree can be another by now.
@@ -847,7 +847,8 @@ impl Review {
         let place = Place::Lines { start, end, changed: false };
         let uncommitted = side == Side::New && at.new.is_none();
         let on = DraftOn::New { side, at: Located { path: path.clone(), place: Some(place), written: Vec::new(), now: Vec::new() }, code: None, uncommitted };
-        if let Some(d) = self.comments.drafts.iter().find(|d| same_target(d.on(), &on)) {
+        // One being written for another branch waits for it, hidden.
+        if let Some(d) = self.comments.drafts.iter().find(|d| d.about.branch == branch && same_target(d.on(), &on)) {
             let id = d.id;
             return self.focus_draft(id, window, cx);
         }

@@ -745,6 +745,28 @@ fn unfinished_text_waits_while_something_else_is_compared(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_draft_on_another_branch_leaves_the_line_free(cx: &mut TestAppContext) {
+    let repo = repo();
+    git(&repo.path, &["checkout", "-q", "-b", "other", "main"]);
+    write(&repo, "src/b.ts", &read(&repo, "src/b.ts").replace("b20\n", "other\n"));
+    git(&repo.path, &["commit", "-q", "-am", "other"]);
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/b.ts", Side::New, (20, 20));
+    cx.simulate_input("for feature");
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "other"), cx));
+    cx.run_until_parked();
+    comment_on(&review, cx, "src/b.ts", Side::New, (20, 20));
+    assert!(cx.debug_bounds("composer").is_some(), "a comment on this branch's line");
+    cx.simulate_input("for other");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let saved: Vec<_> = threads(&repo).iter().map(|t| (t.branch.clone(), t.messages[0].text.clone())).collect();
+    assert_eq!(saved, [("other".to_owned(), "for other".to_owned())]);
+}
+
+#[gpui::test]
 fn text_waiting_for_another_branch_leaves_the_line_free(cx: &mut TestAppContext) {
     let repo = repo();
     git(&repo.path, &["checkout", "-q", "-b", "other", "main"]);
