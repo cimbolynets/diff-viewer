@@ -433,12 +433,12 @@ pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec) -> Result<Read, dv_core::d
         Target::WorkingTree => "HEAD",
     };
     // Its refs are read once: they can move while it is. (Git says what is wrong with others.)
-    let (base, target, checkout) = std::thread::scope(|s| {
+    let (base, target) = std::thread::scope(|s| {
         let base = s.spawn(|| commit(&spec.base));
-        let checkout = s.spawn(|| (spec.target == Target::WorkingTree).then(|| repo::read_head(repo).ok()).flatten());
         let target = commit(target);
-        (base.join().expect(join), target, checkout.join().expect(join))
+        (base.join().expect(join), target)
     });
+    let working_tree = spec.target == Target::WorkingTree;
     let mut spec = spec.clone();
     if let (Some(b), Some(t)) = (&base, &target) {
         spec.base = b.clone();
@@ -453,8 +453,11 @@ pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec) -> Result<Read, dv_core::d
     };
     std::thread::scope(|s| {
         let merge_base = s.spawn(|| merge_base(repo, spec));
+        // What the working tree is on: another branch can be checked out by now.
+        let on = working_tree.then(|| s.spawn(|| repo::head_ref(repo).ok()));
         let loaded = load_with_head(repo, new_side.as_deref(), || DiffDocument::load(repo, spec));
         let merge_base = merge_base.join().expect(join);
+        let checkout = on.and_then(|on| on.join().expect(join)).map(|symref| repo::head_from(symref, target.clone()));
         let (doc, timings) = loaded?;
         let ends = (base.unwrap_or_else(|| spec.base.clone()), target.unwrap_or_default());
         Ok(Read { doc, old_side: merge_base.clone().unwrap_or_else(|| ends.0.clone()), merge_base, new_side, ends, checkout, timings })

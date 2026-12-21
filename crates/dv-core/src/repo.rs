@@ -350,16 +350,25 @@ fn parse_worktrees(out: &[u8]) -> Vec<ListedWorktree> {
     list
 }
 
-/// HEAD read directly: also for when the worktree list doesn't show the opened worktree.
-pub fn read_head(repo: &Repo) -> Result<Head, GitError> {
-    let symref = repo.run_allowing(&["symbolic-ref", "-q", "HEAD"], 1)?;
+/// HEAD read directly, for when the worktree list doesn't show the opened worktree.
+fn read_head(repo: &Repo) -> Result<Head, GitError> {
+    let symref = head_ref(repo)?;
     let sha = repo.run_allowing(&["rev-parse", "-q", "--verify", "HEAD"], 1)?;
-    let text = |b: Vec<u8>| lossy(trim_newline(&b));
-    Ok(match (symref.map(text), sha.map(text)) {
+    Ok(head_from(symref, sha.map(|b| lossy(trim_newline(&b)))))
+}
+
+/// The ref HEAD is on (`refs/heads/x`), if it is on one.
+pub fn head_ref(repo: &Repo) -> Result<Option<String>, GitError> {
+    Ok(repo.run_allowing(&["symbolic-ref", "-q", "HEAD"], 1)?.map(|b| lossy(trim_newline(&b))))
+}
+
+/// HEAD, by the ref it is on (if any) and the commit it is at (none: no commits yet).
+pub fn head_from(symref: Option<String>, sha: Option<String>) -> Head {
+    match (symref, sha) {
         (Some(r), Some(_)) => Head::Branch(short_ref(&r)),
         (Some(r), None) => Head::Unborn(short_ref(&r)),
         (None, sha) => Head::Detached(sha.unwrap_or_default()),
-    })
+    }
 }
 
 fn file_name(p: &Path) -> String {
