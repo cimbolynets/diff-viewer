@@ -569,24 +569,27 @@ impl Workspace {
         }
         let root = from.read(cx).root();
         let own = self.tabs.iter().find(|t| t.read(cx).is_tab_of(file, &root, cx)).cloned();
+        // As the diff read it: its branch may have moved on since.
+        let rev = from.read(cx).read_rev(&file.version);
         let tab = own.clone().unwrap_or_else(|| {
             let spec = TabSpec { file: Some(file.clone()), temporary: !keep, last: None, ..TabSpec::from_state(&from.read(cx).tab_state()) };
-            // As the diff read it: its branch may have moved on since.
-            let rev = from.read(cx).read_rev(&file.version);
             let tab = self.make_review(spec, false, window, cx);
             tab.update(cx, |r, cx| {
                 r.start_from(from, cx);
-                r.start_at(rev, cx);
+                r.start_at(rev.clone(), cx);
             });
             tab
         });
         // Two files opened from each other: the first stays the first.
         let circular = from.read(cx).comes_from(&tab, cx);
-        tab.update(cx, |r, _| {
+        tab.update(cx, |r, cx| {
             if r.file.is_some() && tab != *from && !circular {
                 r.opener = Some(from.downgrade());
-                // It may have been read before the diff was.
-                r.stale = own.is_some() && r.started();
+                // One there already may have been read before the diff was, or after.
+                if own.is_some() && r.started() {
+                    r.stale = false;
+                    r.load_file(rev, cx);
+                }
             }
         });
         match own {

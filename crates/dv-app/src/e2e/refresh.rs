@@ -802,6 +802,24 @@ fn a_file_opened_is_as_the_diff_read_it_though_its_branch_moved_on(cx: &mut Test
     active(&ws, cx).read_with(cx, |r, _| assert_eq!(contents(r), "base\nfirst\nsecond\nneedle\n"));
 }
 
+/// Opened again from the diff, in the tab it has: as the diff read it, though its branch moved on.
+#[gpui::test]
+fn a_file_opened_again_is_as_the_diff_read_it_though_its_branch_moved_on(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.open_whole(0, None, true, cx));
+    cx.run_until_parked();
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    cx.run_until_parked();
+    write(&repo, "a.ts", "moved on\n");
+    git(&repo.path, &["commit", "-q", "-am", "later"]);
+    review.update(cx, |r, cx| r.open_whole(0, None, true, cx));
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 2, "the tab it has");
+    active(&ws, cx).read_with(cx, |r, _| assert_eq!(contents(r), "base\nfirst\nsecond\nneedle\n"));
+}
+
 #[gpui::test]
 fn a_file_opened_while_another_comparison_loads_is_of_the_diff_shown(cx: &mut TestAppContext) {
     let repo = commits_repo();
