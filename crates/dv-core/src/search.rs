@@ -108,7 +108,11 @@ pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOp
         (rest, some) = (after, some * 2);
         // With nothing left of the limit, files are still searched at once, for whether there is more.
         let (max, held) = (opts.limit - found, Held::new(opts.limit.saturating_mul(BATCH_HOLDS).max(HELD_STEP)));
-        let search = |&fi: &u32| (fi, matches_in(diff, lines(fi), None, re, opts, max, Some(&held)));
+        // A literal is looked for in a file's text at once, then in the lines that have it.
+        let search = |&fi: &u32| match opts.regex {
+            true => (fi, matches_in(diff, lines(fi), None, re, opts, max, Some(&held))),
+            false => (fi, matches_in(diff, lines_with(diff, lines(fi), re).into_iter(), None, re, opts, max, Some(&held))),
+        };
         // A few small files are searched here: handing them out costs more (a commit, say). A
         // regex can look along the rest of a line from each place in it: less of its text is.
         let bytes = if opts.regex { SERIAL_REGEX_BYTES } else { SERIAL_BYTES };
@@ -133,6 +137,33 @@ pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOp
         }
     }
     result_of(per_file, opts.limit)
+}
+
+/// The lines of `range`, a file's, a literal `re` is in: those a search of the file's text at
+/// once finds it in, as each line alone would. A literal can't go on past a line's end, and a
+/// line a match only touches (one from its marker, say) is looked in again.
+fn lines_with(diff: &Diff, range: std::ops::Range<u32>, re: &regex::Regex) -> Vec<u32> {
+    let mut out = Vec::new();
+    if range.is_empty() {
+        return out;
+    }
+    let from = diff.lines[range.start as usize].text.start;
+    let to = diff.lines[range.end as usize - 1].text.end;
+    let mut at = range.start;
+    for m in re.find_iter(&diff.text[from as usize..to as usize]) {
+        let (start, end) = (from + m.start() as u32, from + m.end() as u32);
+        while at < range.end && diff.lines[at as usize].text.end <= start {
+            at += 1;
+        }
+        let mut li = at;
+        while li < range.end && diff.lines[li as usize].text.start < end {
+            if out.last() != Some(&li) {
+                out.push(li);
+            }
+            li += 1;
+        }
+    }
+    out
 }
 
 /// Files searched before looking at how much was found.
@@ -270,6 +301,23 @@ mod tests {
         assert!(r.for_line(3).is_empty());
         assert_eq!(r.file_of(0).file, 1);
         assert_eq!(r.file_of(4).file, 0);
+    }
+
+    /// A literal looked for in a file's text at once is found as line by line: also where what is
+    /// between the lines (a marker, a hunk's header) has it, and where case makes it longer.
+    #[test]
+    fn a_literal_is_found_as_line_by_line() {
+        let patch = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,4 +1,4 @@ fn x_x()\n x x\n-+x +x\n+x+x\n x\n\\ No newline at end of file\n@@ -9 +9 @@ x\n-Kelvin \u{212A}\n+kelvin k\n";
+        let d = DiffDocument::new(parse(patch.as_bytes()).unwrap());
+        for query in ["x", "+x", " x", "x x", "x\n", "kelvin k", "\u{212A}", "k", "fn", "No newline", "-+", "@@"] {
+            for case_sensitive in [false, true] {
+                for (added, removed, context) in [(true, true, true), (true, false, false), (false, true, true)] {
+                    let opts = SearchOptions { case_sensitive, added, removed, context, ..Default::default() };
+                    let by_line = search(&d, &regex::escape(query), SearchOptions { regex: true, ..opts }).unwrap();
+                    assert_eq!(search(&d, query, opts).unwrap(), by_line, "{query:?} {case_sensitive} {added} {removed} {context}");
+                }
+            }
+        }
     }
 
     #[test]
