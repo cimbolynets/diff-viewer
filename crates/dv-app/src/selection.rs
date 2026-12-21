@@ -366,6 +366,8 @@ impl Review {
             },
         };
         self.text_sel = Some(sel);
+        // The keys are about what is selected now.
+        self.comments.held = None;
         self.selecting = ev.click_count <= 1;
         self.sel_pointer = ev.position;
         cx.notify();
@@ -489,6 +491,7 @@ impl Review {
             TextPos { row: last as u32, offset: len as u32 },
             side,
         ));
+        self.comments.held = None;
         cx.notify();
     }
 

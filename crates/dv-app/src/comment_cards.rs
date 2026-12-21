@@ -13,8 +13,8 @@ use dv_core::comments::{Message, Side};
 use dv_core::follow::{CodeLine, Place};
 use dv_core::when::short as age;
 use gpui::{
-    AnyElement, ClickEvent, Context, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, TextRun, Window, div, font, img, prelude::FluentBuilder, px,
+    AnyElement, ClickEvent, Context, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Pixels,
+    Point, SharedString, StatefulInteractiveElement, Styled, StyledImage, TextRun, Window, div, font, img, prelude::FluentBuilder, px,
 };
 use gpui_component::input::Textarea;
 use gpui_component::{Icon, IconName};
@@ -357,6 +357,38 @@ impl Review {
         after(&c.end).map(|y| (self.layout.total() + self.hidden_message_h() + y + CARD_GAP, h(&card) - CARD_GAP))
     }
 
+    /// Whether comment `id`'s card is on screen, or part of it: once the view is where it goes.
+    pub fn comment_in_view(&self, id: u32) -> bool {
+        matches!(self.comments.reveal, Some((CardId::Thread(to), _)) if to == id) || self.card_at(id, self.nav_y()).is_some()
+    }
+
+    /// Where comment `id`'s card is ([`Self::card_top`]), if part of it is in the view at `y`.
+    fn card_at(&self, id: u32, y: f32) -> Option<(f32, f32)> {
+        let card = CardId::Thread(id);
+        // Those after the diff are drawn with its last file only.
+        if self.comments.end.contains(&card) && self.end_height() == 0. {
+            return None;
+        }
+        let hidden = self.one_file
+            && self.comments.slots.iter().find(|s| s.cards.contains(&card)).zip(self.doc.as_ref()).is_some_and(|(s, d)| d.rows[s.row as usize].file as usize != self.view_file);
+        self.card_top(card).filter(|&(top, h)| !hidden && top < y + self.viewport_height() && top + h > y + self.header_cover_at(y))
+    }
+
+    /// The comment whose card window point `p` is on.
+    pub fn comment_at(&self, p: Point<Pixels>) -> Option<u32> {
+        let b = self.diff_scroll.bounds();
+        let (x, y) = (f32::from(p.x - b.origin.x) - self.row_x0(), f32::from(p.y - b.origin.y));
+        let at = self.scroll_y();
+        if !b.contains(&p) || y < self.header_cover_at(at) {
+            return None;
+        }
+        self.comments.shown.iter().map(|s| s.thread.id).find(|&id| {
+            let card = CardId::Thread(id);
+            let span = self.card_span(self.comments.files.get(&id).copied(), self.comments.side(card));
+            self.card_at(id, at).is_some_and(|(top, h)| (top..top + h).contains(&(y + at)) && (span.x..span.x + span.w).contains(&x))
+        })
+    }
+
     /// Where each message of comment `thread` is in the diff's content, its top and its end, as
     /// [`Self::part_of`] measures them: none while its card is folded or not placed.
     pub(crate) fn message_spans(&self, thread: u32, window: &Window, cx: &Context<Self>) -> Option<Vec<(u32, f32, f32)>> {
@@ -627,6 +659,10 @@ impl Review {
         let off = self.comments.off_lines.contains(&CardId::Thread(id));
         let tag = tag_of(s, in_diff).filter(|_| in_diff);
         let name = if in_diff { "comment" } else { "comment-end" };
+        // The one the keys are about is outlined.
+        let is_held = self.held_comment() == Some(id);
+        let moved = cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| this.let_go_of_comment(ev.position, cx));
+        let held = |d: gpui::Stateful<gpui::Div>| d.when(is_held, |d| d.border_color(c(ACCENT))).on_mouse_move(moved);
         if !self.comments.expanded(s) {
             // Who resolved it, or spoke last.
             let last = &t.messages[t.messages.len() - 1];
@@ -644,6 +680,7 @@ impl Review {
             let pill = tag.filter(|&p| needs(Some(&number), Some(p)) <= at.w);
             let numbered = pill.is_some() || needs(Some(&number), None) <= at.w;
             return card_box(eid(name, id as usize), at, margin, h - 2. * margin)
+                .map(held)
                 .debug_selector(move || format!("comment-{id}"))
                 .rounded(px(glass::ROW_RADIUS))
                 .flex()
@@ -669,7 +706,7 @@ impl Review {
         let margin = ux(MARGIN);
         let lines = if in_diff { snippet_lines(s, off, true) } else { &[] };
         let line = |d: gpui::Div| d.border_color(ca(HAIRLINE)).border_b_1();
-        let mut card = card_box(eid(name, id as usize), at, margin, h - 2. * margin).debug_selector(move || format!("comment-{id}")).flex().flex_col();
+        let mut card = card_box(eid(name, id as usize), at, margin, h - 2. * margin).map(held).debug_selector(move || format!("comment-{id}")).flex().flex_col();
         if has_head(s, in_diff) {
             let resolved = t.resolved.as_ref().map(|r| format!("Resolved by {}", r.agent.as_deref().unwrap_or("you")));
             card = card.child(
@@ -778,6 +815,7 @@ impl Review {
                 let open = t.is_open();
                 let toggle = text_button(eid("comment-toggle", id as usize), if open { "Resolve" } else { "Reopen" })
                     .debug_selector(move || format!("comment-toggle-{id}"))
+                    .tip_keys(if open { "Resolve" } else { "Reopen" }, Some("⇧C"))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| if open { this.resolve_comment(id, cx) } else { this.reopen_comment(id, cx) }));
                 card.child(
                     foot.border_t_1()
@@ -785,6 +823,7 @@ impl Review {
                         .child(
                             text_button(eid("comment-reply", id as usize), "Reply")
                                 .debug_selector(move || format!("comment-reply-{id}"))
+                                .tip_keys("Reply", Some("C"))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.reply_to_comment(id, window, cx))),
                         )
                         .child(toggle)

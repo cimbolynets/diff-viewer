@@ -1046,7 +1046,10 @@ impl Review {
             // Over the diff; past its edges the listeners in `follow` take over.
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| match ev.pressed_button {
                 Some(MouseButton::Left) => this.select_drag(ev.position, cx),
-                _ => this.point(ev.position, ev.modifiers.platform, window, cx),
+                _ => {
+                    this.let_go_of_comment(ev.position, cx);
+                    this.point(ev.position, ev.modifiers.platform, window, cx)
+                }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.select_release(cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {

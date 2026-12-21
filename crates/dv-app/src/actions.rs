@@ -68,6 +68,7 @@ actions!(
         CopyPath,
         CopyRelativePath,
         CommentOnLines,
+        ToggleResolved,
         GoToDefinition,
         FindReferences,
         SearchRepository,
@@ -229,6 +230,7 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("pagedown", PageDown, Some(DIFF)),
         KeyBinding::new("space", PageDown, Some(DIFF_KEYS)),
         KeyBinding::new("c", CommentOnLines, Some(DIFF_KEYS)),
+        KeyBinding::new("shift-c", ToggleResolved, Some(DIFF_KEYS)),
         KeyBinding::new("shift-r", SearchRepository, Some(DIFF_KEYS)),
         KeyBinding::new("f12", GoToDefinition, Some(DIFF)),
         KeyBinding::new("shift-f12", FindReferences, Some(DIFF)),
@@ -277,7 +279,7 @@ mod tests {
             assert!(p.depth_of(&diff).is_some(), "{} works in the diff", k.key());
             assert!(p.depth_of(&field).is_none(), "{} types in a field inside the diff", k.key());
         }
-        assert_eq!(typing_keys, 33, "c d r s ?; shift-r; f j k m n u v space, plain and with shift; alt-z; presets, twice");
+        assert_eq!(typing_keys, 34, "c d r s ?; shift-c shift-r; f j k m n u v space, plain and with shift; alt-z; presets, twice");
     }
 
     /// The bindings of `k`, in the diff.

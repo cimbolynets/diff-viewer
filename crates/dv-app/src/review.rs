@@ -2545,6 +2545,7 @@ impl Review {
             // In a file's own tab no file is a changed one.
             changed: self.doc.as_ref().filter(|_| self.file.is_none()).map(Palette::file_entries).unwrap_or_default(),
             comparison: self.file.is_none(),
+            comment: self.held_comment().is_some(),
             current,
         };
         // Its files are this diff's: another one may have replaced it meanwhile, where they are
@@ -2719,6 +2720,7 @@ impl Review {
             .on_action(cx.listener(|this, _: &PresetUpstream, _, cx| this.pick_preset(Preset::Upstream, cx)))
             .on_action(cx.listener(|this, _: &PresetRemotePr, _, cx| this.pick_preset(Preset::RemotePr, cx)))
             .on_action(cx.listener(|this, _: &CommentOnLines, window, cx| this.comment_on_selection(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleResolved, window, cx| this.toggle_resolved(window, cx)))
             .on_action(cx.listener(|this, _: &NextHunk, _, cx| this.step_hunk(true, cx)))
             .on_action(cx.listener(|this, _: &PrevHunk, _, cx| this.step_hunk(false, cx)))
             .on_action(cx.listener(|this, _: &NextFile, _, cx| this.step_file(true, cx)))

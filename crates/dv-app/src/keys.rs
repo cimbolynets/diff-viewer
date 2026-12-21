@@ -53,7 +53,7 @@ const COLUMNS: [&[Group]; 2] = [
         ),
         (
             "Selection and file",
-            &[("Comment", &["C"]), ("Open in editor", &["⌘E"]), ("Copy path", &["⌥⌘C"]), ("Copy relative path", &["⌥⇧⌘C"])],
+            &[("Comment, reply", &["C"]), ("Resolve, reopen", &["⇧C"]), ("Open in editor", &["⌘E"]), ("Copy path", &["⌥⌘C"]), ("Copy relative path", &["⌥⇧⌘C"])],
         ),
     ],
     &[

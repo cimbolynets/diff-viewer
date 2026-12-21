@@ -55,6 +55,8 @@ pub struct Source {
     pub changed: Vec<FileEntry>,
     /// Opened over a comparison, not a file.
     pub comparison: bool,
+    /// The keys are about a comment.
+    pub comment: bool,
     /// The file that a line is of.
     pub current: Option<(usize, String)>,
 }
@@ -84,6 +86,8 @@ pub enum Command {
     Revision,
     GoToLine,
     NextComment,
+    Reply,
+    ToggleResolved,
     NextUnseen,
     SeeAll,
     FoldFile,
@@ -175,6 +179,8 @@ impl Command {
         Command::Revision,
         Command::GoToLine,
         Command::NextComment,
+        Command::Reply,
+        Command::ToggleResolved,
         Command::CopyPath,
         Command::CopyRelativePath,
     ];
@@ -205,6 +211,8 @@ impl Command {
             Command::Revision => "Go to revision",
             Command::GoToLine => "Go to line",
             Command::NextComment => "Next comment",
+            Command::Reply => "Reply to comment",
+            Command::ToggleResolved => "Resolve or reopen comment",
             Command::FoldFile => "Fold file",
             Command::ToggleViewed => "Toggle file viewed",
             Command::NextUnviewed => "Next file not viewed",
@@ -287,6 +295,8 @@ impl Command {
             Command::Revision => "⌘L",
             Command::GoToLine => "⌃G",
             Command::NextComment => "M",
+            Command::Reply => "C",
+            Command::ToggleResolved => "⇧C",
             Command::FoldFile => "F",
             Command::ToggleViewed => "V",
             Command::NextUnviewed => "⇧V",
@@ -333,6 +343,8 @@ impl Command {
             Command::Revision => window.dispatch_action(Box::new(CompareOptions), cx),
             Command::GoToLine => window.dispatch_action(Box::new(GoToLine), cx),
             Command::NextComment => review.next_comment(true, cx),
+            Command::Reply => review.reply_to_held(window, cx),
+            Command::ToggleResolved => review.toggle_resolved(window, cx),
             Command::FoldFile => review.fold_current(cx),
             Command::ToggleViewed => review.toggle_viewed_current(cx),
             Command::NextUnviewed => review.next_unviewed(cx),
@@ -520,9 +532,9 @@ impl Palette {
     }
 
     fn commands(&self, q: &[char]) -> Vec<Item> {
-        let Source { comparison, current, .. } = &self.source;
+        let Source { comparison, comment, current, .. } = &self.source;
         let fits = |c: &Command| if *comparison { *c != Command::Revision } else { !c.needs_comparison() };
-        let all = Command::ALL.iter().copied().filter(|c| fits(c) && (current.is_some() || !c.needs_file()));
+        let all = Command::ALL.iter().copied().filter(|c| fits(c) && (current.is_some() || !c.needs_file()) && (*comment || !matches!(c, Command::Reply | Command::ToggleResolved)));
         let found = matching(all, q, |cmd, buf| {
             buf.extend(cmd.label().chars());
             fuzzy_from(q, buf, 0)

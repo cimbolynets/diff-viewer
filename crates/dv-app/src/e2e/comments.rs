@@ -2515,3 +2515,295 @@ fn a_link_in_a_message_opens_its_page(cx: &mut TestAppContext) {
     press(cx, more, left, more);
     assert_eq!(cx.opened_url().as_deref(), Some("https://b.example"), "in its second row too");
 }
+
+/// What is being written: a reply to that comment, or a comment on that line of the new side.
+fn writing(review: &Entity<Review>, cx: &mut VisualTestContext) -> Option<(Option<u32>, Option<u32>)> {
+    review.read_with(cx, |r, _| {
+        assert!(r.comments.drafts.len() < 2, "one at a time");
+        r.comments.drafts.first().map(|d| match d.on() {
+            DraftOn::Reply(thread) => (Some(*thread), None),
+            DraftOn::New { at, .. } => match at.place {
+                Some(Place::Lines { end, .. }) => (None, Some(end)),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        })
+    })
+}
+
+/// Moves the pointer to `at`, as a hand does: over what is on the way.
+fn move_to(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+    for by in [20., 10., 0.] {
+        cx.simulate_mouse_move(at + gpui::point(px(by), px(0.)), None, gpui::Modifiers::default());
+    }
+    cx.run_until_parked();
+}
+
+fn on_line(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str, no: u32) -> gpui::Point<gpui::Pixels> {
+    review.read_with(cx, |r, _| {
+        let y = r.layout.top(row_of(r, path, no)) - r.scroll_y() + 5.;
+        r.diff_scroll.bounds().origin + gpui::point(px(r.code_x0(SelSide::Unified) + 40.), px(y))
+    })
+}
+
+/// C and ⇧C are about the comment the pointer is on, open or folded.
+#[gpui::test]
+fn the_keys_answer_and_resolve_the_comment_pointed_at(cx: &mut TestAppContext) {
+    let repo = repo();
+    four(&repo);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let open = |id: u32| threads(&repo).iter().find(|t| t.id == id).unwrap().is_open();
+    for split in [false, true] {
+        ws.update(cx, |w, cx| w.set_split(split, cx));
+        cx.run_until_parked();
+        focus_diff(&review, cx);
+        // An open one, and the resolved one, which is one line.
+        for id in [1, 4] {
+            let at = cx.debug_bounds(Box::leak(format!("comment-{id}").into_boxed_str())).unwrap();
+            move_to(cx, at.origin + gpui::point(px(60.), px(12.)));
+            cx.simulate_keystrokes("c");
+            cx.run_until_parked();
+            assert_eq!(writing(&review, cx), Some((Some(id), None)), "split: {split}");
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert_eq!(writing(&review, cx), None);
+        }
+        let at = cx.debug_bounds("comment-1").unwrap();
+        move_to(cx, at.origin + gpui::point(px(60.), px(12.)));
+        for now in [false, true] {
+            cx.simulate_keystrokes("shift-c");
+            cx.run_until_parked();
+            assert_eq!(open(1), now, "split: {split}");
+        }
+        assert!(!open(4));
+        // Beside a card is no comment's.
+        let line = on_line(&review, cx, "src/a.ts", 22);
+        move_to(cx, line);
+        cx.simulate_keystrokes("shift-c");
+        cx.run_until_parked();
+        assert!(open(1) && review.read_with(cx, |r, _| r.notice.is_some()));
+        cx.simulate_keystrokes("c");
+        cx.run_until_parked();
+        assert_eq!(writing(&review, cx).map(|w| w.0), Some(None));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
+/// Gone to a comment by key or from the list, the keys are about that one, wherever the pointer
+/// was left, until it is moved over the diff.
+#[gpui::test]
+fn the_keys_answer_and_resolve_the_comment_gone_to(cx: &mut TestAppContext) {
+    let repo = repo();
+    four(&repo);
+    store(&repo).reply(1, Some("Claude"), "From the config").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let open = |id: u32| threads(&repo).iter().find(|t| t.id == id).unwrap().is_open();
+    focus_diff(&review, cx);
+    let line = on_line(&review, cx, "src/a.ts", 22);
+    move_to(cx, line);
+    for (keys, id) in [("u", 1), ("m", 2), ("m", 3)] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert_eq!(review.read_with(cx, |r, _| r.comments.current), Some(id), "{keys}");
+        cx.simulate_keystrokes("c");
+        cx.run_until_parked();
+        assert_eq!(writing(&review, cx), Some((Some(id), None)), "{keys}");
+        cx.simulate_input("said");
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        for now in [false, true] {
+            cx.simulate_keystrokes("shift-c");
+            cx.run_until_parked();
+            assert_eq!(open(id), now, "{keys}");
+        }
+    }
+    // At once, the view still on its way there.
+    scroll_to(&review, cx, |_| 0.);
+    cx.simulate_keystrokes("shift-m shift-m m c");
+    cx.run_until_parked();
+    assert_eq!(writing(&review, cx), Some((Some(2), None)));
+    cx.simulate_keystrokes("escape m");
+    cx.run_until_parked();
+    // Out of sight, it is gone back to before it is resolved; C is about the line under the pointer.
+    scroll_to(&review, cx, |_| 0.);
+    assert!(cx.debug_bounds("comment-3").is_none());
+    cx.simulate_keystrokes("c");
+    cx.run_until_parked();
+    assert_eq!(writing(&review, cx).map(|w| w.0), Some(None));
+    cx.simulate_keystrokes("escape shift-c");
+    cx.run_until_parked();
+    assert!(open(3) && cx.debug_bounds("comment-3").is_some());
+    cx.simulate_keystrokes("shift-c");
+    cx.run_until_parked();
+    assert!(!open(3));
+    cx.simulate_keystrokes("shift-c");
+    // From the list.
+    cx.simulate_keystrokes("ctrl-3");
+    cx.run_until_parked();
+    click(cx, "comment-row-1");
+    cx.simulate_keystrokes("c");
+    cx.run_until_parked();
+    assert_eq!(writing(&review, cx), Some((Some(1), None)));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    // Moved, the pointer says what they are about.
+    let line = on_line(&review, cx, "src/a.ts", 22);
+    move_to(cx, line);
+    cx.simulate_keystrokes("shift-c");
+    cx.run_until_parked();
+    assert!(open(1));
+    cx.simulate_keystrokes("c");
+    cx.run_until_parked();
+    assert_eq!(writing(&review, cx), Some((None, Some(22))));
+}
+
+/// The comment gone to comes before text selected earlier; text selected since comes before it.
+#[gpui::test]
+fn c_answers_the_comment_gone_to_though_text_is_selected(cx: &mut TestAppContext) {
+    let repo = repo();
+    four(&repo);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    focus_diff(&review, cx);
+    let word = |cx: &mut VisualTestContext, no: u32| {
+        let at = on_line(&review, cx, "src/a.ts", no) - gpui::point(px(30.), px(0.));
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent { position: at, click_count, button: gpui::MouseButton::Left, ..Default::default() });
+            cx.simulate_event(gpui::MouseUpEvent { position: at, click_count, button: gpui::MouseButton::Left, ..Default::default() });
+        }
+        cx.run_until_parked();
+        assert!(review.read_with(cx, |r, _| r.text_sel.is_some()));
+    };
+    word(cx, 24);
+    cx.simulate_keystrokes("m c");
+    cx.run_until_parked();
+    let id = review.read_with(cx, |r, _| r.comments.current);
+    assert_eq!(writing(&review, cx), Some((id, None)));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(review.read_with(cx, |r, _| r.held_comment()), id);
+    // Not moved, the pointer says nothing: the click does.
+    word(cx, 24);
+    cx.simulate_keystrokes("c");
+    cx.run_until_parked();
+    assert_eq!(writing(&review, cx), Some((None, Some(24))));
+}
+
+/// Scrolled away from the comment gone to, both keys are about the one now under the pointer.
+#[gpui::test]
+fn both_keys_are_about_the_comment_under_the_pointer_once_the_other_is_gone(cx: &mut TestAppContext) {
+    let repo = repo();
+    four(&repo);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    focus_diff(&review, cx);
+    let at = cx.debug_bounds("comment-1").unwrap().origin + gpui::point(px(60.), px(12.));
+    move_to(cx, at);
+    let y = review.read_with(cx, |r, _| r.scroll_y());
+    cx.simulate_keystrokes("m m");
+    cx.run_until_parked();
+    let gone_to = review.read_with(cx, |r, _| r.comments.current);
+    assert_ne!(gone_to, Some(1));
+    scroll_to(&review, cx, |_| y);
+    assert!(!review.read_with(cx, |r, _| r.comment_in_view(gone_to.unwrap())), "off the screen");
+    cx.simulate_keystrokes("shift-c");
+    cx.run_until_parked();
+    assert!(!threads(&repo).iter().find(|t| t.id == 1).unwrap().is_open());
+    assert_eq!(review.read_with(cx, |r, _| r.scroll_y()), y);
+}
+
+/// The comments after the diff are drawn with its last file only: under another one shown alone
+/// the pointer is on none of them.
+#[gpui::test]
+fn a_comment_after_the_diff_isnt_under_another_file(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/b.ts", Side::New, (20, 20), "Why?");
+    git(&repo.path, &["rm", "-q", "src/b.ts", "src/long.ts"]);
+    git(&repo.path, &["commit", "-q", "-m", "drop them"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    ws.update(cx, |w, cx| w.set_one_file(true, cx));
+    cx.run_until_parked();
+    review.update(cx, |r, cx| r.go_to_file(file_index(r, "src/a.ts"), cx));
+    focus_diff(&review, cx);
+    let at = review.read_with(cx, |r, _| {
+        assert_eq!((r.comments.end.len(), r.end_height()), (1, 0.));
+        r.diff_scroll.bounds().origin + gpui::point(px(r.code_x0(SelSide::Unified) + 40.), px(r.layout.total() + 40.))
+    });
+    move_to(cx, at);
+    assert_eq!(review.read_with(cx, |r, _| r.comment_at(at)), None);
+    cx.simulate_keystrokes("shift-c");
+    cx.run_until_parked();
+    assert!(threads(&repo).iter().find(|t| t.id == id).unwrap().is_open());
+}
+
+/// The command answers the comment gone to also where its card isn't drawn: it is gone back to.
+#[gpui::test]
+fn the_reply_command_goes_back_to_the_comment(cx: &mut TestAppContext) {
+    let repo = repo();
+    four(&repo);
+    write(&repo, "src/b.ts", "other\n");
+    git(&repo.path, &["commit", "-q", "-am", "without the lines"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    focus_diff(&review, cx);
+    let folded = |r: &mut Review, cx: &mut gpui::Context<Review>| r.set_all_folded(true, cx);
+    let commit = |r: &mut Review, cx: &mut gpui::Context<Review>| r.select(Selection::Commit(1), cx);
+    for away in [folded as fn(&mut Review, &mut gpui::Context<Review>), commit] {
+        cx.simulate_keystrokes("m");
+        cx.run_until_parked();
+        let id = review.read_with(cx, |r, _| r.held_comment()).unwrap();
+        review.update(cx, away);
+        cx.run_until_parked();
+        review.update_in(cx, |r, window, cx| crate::palette::Command::Reply.run(r, window, cx));
+        cx.run_until_parked();
+        assert_eq!(writing(&review, cx), Some((Some(id), None)));
+        cx.simulate_input("typed");
+        assert_eq!(review.read_with(cx, |r, cx| r.comments.reply_to(id).unwrap().input.read(cx).value().to_string()), "typed");
+        cx.simulate_keystrokes("cmd-a backspace escape");
+        cx.run_until_parked();
+    }
+}
+
+/// A file named in full is that one, whichever changed file is called like it; a name with spaces
+/// is one in code, and so are those with nothing but a sign between them.
+#[gpui::test]
+fn a_place_named_in_full_is_that_file(cx: &mut TestAppContext) {
+    let same = || lines(30, |i| format!("s{i}"));
+    let changed = || (same(), lines(30, |i| if i == 3 { "new".into() } else { format!("s{i}") }));
+    let ((a, b), (c, d), (e, f)) = (changed(), changed(), changed());
+    let repo = Fixture::new(&[("src/a.ts", a, b), ("lib/src/x.ts", c, d), ("src/x.ts", same(), same()), ("docs/My notes.md", e, f), ("Makefile", same(), same())]);
+    let root = repo.path.canonicalize().unwrap();
+    leave(&repo, "src/a.ts", Side::New, (3, 3), "why?");
+    let answer = format!("`src/x.ts:9`, `{}/src/x.ts:9`, lib/src/x.ts:3, `docs/My notes.md:3`, `make -f Makefile:12`, `src/a.ts:3`/`src/x.ts:4`, at 10:30", root.display());
+    store(&repo).reply(1, Some("Claude"), &answer).unwrap();
+    let held = hold("mentions");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let to = |cx: &mut VisualTestContext, path: &str| review.read_with(cx, |r, _| r.mentioned(path));
+    // Until all the files are listed, not the other one.
+    assert_eq!((to(cx, "src/x.ts"), to(cx, "lib/src/x.ts").as_deref()), (None, Some("lib/src/x.ts")));
+    release(held, cx);
+    cx.run_until_parked();
+    assert_eq!(to(cx, "src/x.ts").as_deref(), Some("src/x.ts"));
+    assert_eq!(to(cx, &format!("{}/src/x.ts", root.display())).as_deref(), Some("src/x.ts"));
+    assert_eq!(to(cx, &format!("{}/x.ts", root.display())), None, "from the root it is all of it");
+    let shown = |cx: &mut VisualTestContext, n: usize| cx.debug_bounds(Box::leak(format!("message-link-{n}-0").into_boxed_str())).is_some();
+    let go = |cx: &mut VisualTestContext| {
+        review.update(cx, |r, cx| r.go_to_message(1, 2, cx));
+        cx.run_until_parked();
+    };
+    go(cx);
+    assert!(shown(cx, 6) && !shown(cx, 7), "all but the hour");
+    for (link, path, line) in [(3, "docs/My notes.md", 3), (0, "src/x.ts", 9)] {
+        go(cx);
+        click(cx, Box::leak(format!("message-link-{link}-0").into_boxed_str()));
+        active(&ws, cx).read_with(cx, |r, _| {
+            assert_eq!(r.file.as_ref().map(|f| f.path.as_str()), (path == "src/x.ts").then_some(path));
+            assert!(on_screen(r, row_of(r, path, line)), "{path}");
+        });
+    }
+}

@@ -11,7 +11,7 @@ use dv_core::doc::{FileDisplay, NO_ROW};
 use dv_core::follow::{self, Code, Located, Place, Versions, excerpt};
 use dv_core::model::LineKind;
 use dv_core::{DiffDocument, Repo, RowKind, Target};
-use gpui::{AppContext, Context, Entity, Subscription, Window};
+use gpui::{AppContext, Context, Entity, Pixels, Point, Subscription, Window};
 use gpui_component::input::{InputEvent, TextareaState};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -160,6 +160,9 @@ pub struct Comments {
     pub current: Option<u32>,
     /// The message of it that was gone to.
     pub current_message: Option<u32>,
+    /// That comment while the keys are about it, and where the pointer was first seen since: until
+    /// it is moved over the diff.
+    pub(crate) held: Option<(u32, Option<Point<Pixels>>)>,
     /// Scroll the list to it at the next frame.
     pub show_current: bool,
     /// What the list is searched for.
@@ -251,6 +254,9 @@ impl Write {
 pub fn finish_writes() {
     finish_writes_within(QUIT_WAIT);
 }
+
+/// How far the pointer moves by itself, a hand resting on the mouse.
+const HAND_SHAKE: f64 = 4.;
 
 /// How long quitting waits for comments still being written: a write waits for any other
 /// program writing to the store, and one stuck there would keep the app from quitting. One not
@@ -1057,9 +1063,74 @@ impl Review {
         .detach();
     }
 
-    /// C: comments on the selected lines, else on the line under the pointer.
+    /// The comment gone to, while the keys are about it.
+    pub fn held_comment(&self) -> Option<u32> {
+        self.comments.held.map(|(id, _)| id).filter(|&id| self.comments.thread(id).is_some())
+    }
+
+    /// The pointer is moved to `p`, over the diff: the keys are about what is under it.
+    pub fn let_go_of_comment(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some((_, from)) = &mut self.comments.held else { return };
+        let from = *from.get_or_insert(p);
+        if (p - from).magnitude() > HAND_SHAKE {
+            self.comments.held = None;
+            cx.notify();
+        }
+    }
+
+    /// The comment that C and ⇧C are about: the one gone to, else the one under the pointer. (Out
+    /// of sight, the one gone to is meant where there is no other.)
+    fn comment_meant(&self, window: &Window) -> Option<u32> {
+        let held = self.held_comment();
+        held.filter(|&id| self.comment_in_view(id)).or_else(|| self.comment_at(window.mouse_position())).or(held)
+    }
+
+    /// Goes back to comment `id`, out of sight: to the message of it gone to, or its last.
+    fn back_to_comment(&mut self, id: u32, cx: &mut Context<Self>) {
+        let Some(last) = self.comments.thread(id).and_then(|s| s.thread.messages.last()).map(|m| m.id) else { return };
+        self.go_to_message(id, self.comments.current_message.filter(|_| self.comments.current == Some(id)).unwrap_or(last), cx);
+    }
+
+    /// Answers the comment gone to, gone back to first if it is out of sight: folded away, or not
+    /// in what is shown, there is nothing to write in.
+    pub fn reply_to_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.held_comment() else { return };
+        if !self.comment_in_view(id) {
+            self.back_to_comment(id, cx);
+        }
+        self.reply_to_comment(id, window, cx);
+    }
+
+    /// ⇧C: resolves the comment meant, or reopens it; one out of sight is gone back to first.
+    pub fn toggle_resolved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.comment_meant(window) else {
+            if self.file.is_none() {
+                self.say("Go to a comment to resolve it".into(), cx);
+            }
+            return;
+        };
+        let Some(open) = self.comments.thread(id).map(|s| s.thread.is_open()) else { return };
+        if !self.comment_in_view(id) {
+            self.back_to_comment(id, cx);
+        } else if self.comments.reply_to(id).is_some() {
+            // As its buttons: what is written in it comes first.
+            self.reply_to_comment(id, window, cx);
+        } else if open {
+            self.resolve_comment(id, cx);
+        } else {
+            self.reopen_comment(id, cx);
+        }
+    }
+
+    /// C: answers the comment gone to; else comments on the selected lines, answers the comment
+    /// under the pointer, or comments on the line there.
     pub fn comment_on_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.selected_lines().or_else(|| {
+        let held = self.held_comment().filter(|&id| self.comment_in_view(id));
+        let selected = self.selected_lines().filter(|_| held.is_none());
+        if selected.is_none() && let Some(id) = held.or_else(|| self.comment_at(window.mouse_position())) {
+            return self.reply_to_comment(id, window, cx);
+        }
+        let target = selected.or_else(|| {
             let p = window.mouse_position();
             if !self.diff_scroll.bounds().contains(&p) {
                 return None;
@@ -1523,6 +1594,7 @@ impl Review {
         }
         self.comments.set_expanded(id, true);
         (self.comments.current, self.comments.current_message) = (Some(id), Some(message));
+        self.comments.held = Some((id, None));
         self.comments.reveal = Some((CardId::Thread(id), Reveal::Go(message)));
         if let Some(doc) = &self.doc {
             let file = doc.diff.files.iter().position(|f| if side == Side::Old { f.old_path.as_ref() == Some(&path) } else { f.new_path.as_ref() == Some(&path) });
