@@ -144,6 +144,24 @@ fn lines_shown_around_the_hunks_are_the_current_ones(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_notice_said_again_is_shown_for_its_own_time(cx: &mut TestAppContext) {
+    let repo = worktree_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    let later = |secs: u64, cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_secs(secs));
+        cx.run_until_parked();
+    };
+    review.update(cx, |r, cx| r.say_done("Fetched origin: up to date".into(), cx));
+    later(3, cx);
+    review.update(cx, |r, cx| r.say_done("Fetched origin: up to date".into(), cx));
+    later(3, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("Fetched origin: up to date"), "3 s after it was said again"));
+    later(3, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.notice, None));
+}
+
+#[gpui::test]
 fn a_failed_refresh_says_so_keeps_the_diff_and_recovers(cx: &mut TestAppContext) {
     let repo = worktree_repo();
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));

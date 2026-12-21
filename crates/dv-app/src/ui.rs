@@ -4,8 +4,9 @@ use crate::review::app_icon;
 use crate::glass::{self, Glass};
 use crate::theme::*;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, ElementId, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
+    Animation, AnimationExt, AnyElement, App, AppContext, Context, Div, ElementId, FontWeight, Global, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
+    px,
 };
 use gpui_component::{Icon, IconName};
 use std::time::Duration;
@@ -346,7 +347,9 @@ pub fn uncommitted(files: usize) -> Div {
 
 /// A transient message above the status bar, with a close button: something done (`done`), or
 /// something that went wrong or couldn't be.
-pub fn toast(text: SharedString, done: bool, on_close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> gpui::Div {
+/// A toast of something done, or that went wrong: it rises into place as it appears, so that it
+/// is seen. One with another `key` rises again.
+pub fn toast(text: SharedString, done: bool, key: u64, on_close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
     let (bg, border, icon, tint) = match done {
         true => (POPOVER_BG, ca(POPOVER_EDGE), "circle-check", FG_ADD),
         false => (TOAST_BG, ca(TOAST_BORDER), "triangle-alert", ERROR_FG),
@@ -369,6 +372,23 @@ pub fn toast(text: SharedString, done: bool, on_close: impl Fn(&gpui::ClickEvent
         .child(app_icon(icon).size(px(15.)).flex_none().text_color(c(tint)))
         .child(div().min_w_0().child(text))
         .child(inner_button("toast-close", Icon::new(IconName::Close)).on_click(on_close))
+        .relative()
+        .with_animation(
+            ElementId::NamedInteger("toast".into(), key),
+            Animation::new(Duration::from_millis(TOAST_RISE_MS)).with_easing(overshoot),
+            |toast, t| toast.top(px((1. - t) * TOAST_RISE)).opacity(t.clamp(0., 1.)),
+        )
+}
+
+/// How far a toast rises as it appears, and in how long.
+const TOAST_RISE: f32 = 24.;
+const TOAST_RISE_MS: u64 = 360;
+
+/// Eases out past the end and back: what rises with it settles into place.
+fn overshoot(t: f32) -> f32 {
+    const C: f32 = 1.70158;
+    let u = t - 1.;
+    1. + (C + 1.) * u * u * u + C * u * u
 }
 
 // ---- scrollbars -----------------------------------------------------------------------

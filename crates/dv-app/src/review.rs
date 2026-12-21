@@ -162,6 +162,8 @@ pub struct Review {
     pub notice: Option<SharedString>,
     /// The notice says something was done, not that something went wrong.
     pub notice_done: bool,
+    /// Notices said so far: each new one rises into view.
+    notice_count: u64,
     pub project: SharedString,
     pub branch: SharedString,
     pub info: Option<RepoInfo>,
@@ -552,6 +554,7 @@ impl Review {
             ruler: crate::ruler::Ruler::default(),
             notice: None,
             notice_done: false,
+            notice_count: 0,
             project: title.as_ref().map(|t| SharedString::from(t.project.clone())).unwrap_or_default(),
             branch: title.as_ref().map(|t| SharedString::from(t.branch.clone())).unwrap_or_default(),
             info: None,
@@ -2093,13 +2096,17 @@ impl Review {
     }
 
     fn show_notice(&mut self, notice: SharedString, cx: &mut Context<Self>) {
-        self.notice = Some(notice.clone());
+        self.notice = Some(notice);
+        self.notice_count += 1;
+        let count = self.notice_count;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
             this.update(cx, |this, cx| {
-                // Another one since has its own time.
-                this.notice.take_if(|n| *n == notice);
-                cx.notify();
+                // Another one since, the same words too, has its own time.
+                if this.notice_count == count {
+                    this.notice = None;
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -2787,6 +2794,7 @@ impl Render for Review {
                     div().absolute().bottom(px(STATUS_BAR_H + 14.)).left_0().right_0().flex().justify_center().child(crate::ui::toast(
                         n,
                         self.notice_done,
+                        self.notice_count,
                         cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                             this.notice = None;
                             cx.notify();
