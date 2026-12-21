@@ -324,23 +324,8 @@ impl Comments {
         self.drafts.iter().any(|d| !d.input.read(cx).value().trim().is_empty())
     }
 
-    /// Takes the texts closed with Esc, for the tab that replaces this one.
-    pub fn take_kept(&mut self) -> Vec<Kept> {
-        std::mem::take(&mut self.kept)
-    }
-
     pub fn has_kept(&self) -> bool {
         !self.kept.is_empty()
-    }
-
-    pub fn keep(&mut self, kept: Vec<Kept>) {
-        for mut k in kept {
-            // Numbered apart from this tab's own.
-            self.next_draft += 1;
-            k.draft = self.next_draft;
-            self.kept.retain(|o| o.key != k.key);
-            self.kept.push(k);
-        }
     }
 
     /// Kept texts whose file was being read: with the code read, once it is. The keys of those.
@@ -1292,17 +1277,6 @@ impl Review {
         if let Some(k) = self.comments.kept.last_mut().filter(|k| k.capture.is_none()) {
             lighten(&mut k.about);
         }
-        self.watch_kept(cx);
-    }
-
-    /// Takes the texts another tab kept.
-    pub fn keep_texts(&mut self, kept: Vec<Kept>, cx: &mut Context<Self>) {
-        let me = cx.entity();
-        for k in &kept {
-            crate::drafts::give(k.key, &me, cx);
-        }
-        self.comments.keep(kept);
-        self.settle_kept_texts(cx);
         self.watch_kept(cx);
     }
 

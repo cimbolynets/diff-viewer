@@ -2402,3 +2402,53 @@ fn a_comment_saved_while_a_checkout_is_read_is_saved(cx: &mut TestAppContext) {
     assert_eq!(saved, [("feature".to_owned(), "begun on feature".to_owned())]);
     review.read_with(cx, |r, _| assert!(r.comments.drafts.is_empty()));
 }
+
+/// Text closed with Esc in a tab closed then: the other tabs of its branch have it.
+#[gpui::test]
+fn text_put_away_in_a_tab_closed_since_is_in_the_others(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let first = active(&ws, cx);
+    comment_on(&first, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("mine");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let second = ws.update_in(cx, |w, window, cx| {
+        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state()), true, window, cx);
+        w.tabs.push(tab.clone());
+        w.activate(1, window, cx);
+        tab
+    });
+    cx.run_until_parked();
+    ws.update_in(cx, |w, window, cx| w.close_tab(0, window, cx));
+    cx.run_until_parked();
+    comment_on(&second, cx, "src/a.ts", Side::New, (22, 22));
+    assert_eq!(texts(&second, cx), ["mine"]);
+}
+
+/// Text closed with Esc in a tab that shows another branch in its place: a tab of its own branch
+/// has it.
+#[gpui::test]
+fn text_put_away_in_a_tab_given_another_branch_is_in_a_tab_of_its_own(cx: &mut TestAppContext) {
+    let repo = repo();
+    git(&repo.path, &["branch", "other", "main"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("mine");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let common = review.read_with(cx, |r, _| r.info.as_ref().unwrap().common_dir.clone());
+    let show = |cx: &mut VisualTestContext, branch: &str, new_tab: bool| {
+        let spec = TabSpec { path: repo.path.clone(), branch: Some(branch.into()), ..TabSpec::default() };
+        let key = crate::workspace::FeatureKey { repo: common.clone(), worktree: None, branch: branch.into() };
+        cx.update(|window, cx| ws.update(cx, |w, cx| w.open(spec, Some(key), new_tab, false, window, cx)));
+        cx.run_until_parked();
+        active(&ws, cx)
+    };
+    show(cx, "other", false);
+    ws.read_with(cx, |w, _| assert_eq!(w.tabs.len(), 1, "in its place"));
+    let feature = show(cx, "feature", true);
+    comment_on(&feature, cx, "src/a.ts", Side::New, (22, 22));
+    assert_eq!(texts(&feature, cx), ["mine"]);
+}

@@ -440,24 +440,20 @@ impl Workspace {
             }
         }
         let review = self.make_review(spec, true, window, cx);
-        // A file isn't replaced by a comparison, nor a comment that is being written. Text
-        // closed with Esc goes on to the next tab of its repository.
-        let mut keep = false;
-        if let Some(old) = self.active_review().filter(|_| !new_tab).cloned() {
-            let same = key.as_ref().is_some_and(|k| old.read(cx).info.as_ref().is_some_and(|i| i.common_dir == k.repo));
-            let r = old.read(cx);
-            keep = is_file_tab(&old, cx) || r.comments.writing(cx) || (r.comments.has_kept() && !same);
-            if !keep {
-                let kept = old.update(cx, |r, _| r.comments.take_kept());
-                review.update(cx, |r, cx| r.keep_texts(kept, cx));
+        // A file isn't replaced by a comparison, nor a comment that is being written.
+        let old = self.active_review().filter(|_| !new_tab).cloned();
+        let keep = old.as_ref().is_some_and(|old| is_file_tab(old, cx) || old.read(cx).comments.writing(cx));
+        match old.filter(|_| !keep) {
+            Some(old) => {
+                self.tabs[self.active] = review;
+                old.update(cx, |r, _| r.closed = true);
+                self.offer_texts(&old, cx);
+                self.activate(self.active, window, cx);
             }
-        }
-        if new_tab || self.tabs.is_empty() || keep {
-            self.tabs.push(review);
-            self.activate(self.tabs.len() - 1, window, cx);
-        } else {
-            self.tabs[self.active] = review;
-            self.activate(self.active, window, cx);
+            None => {
+                self.tabs.push(review);
+                self.activate(self.tabs.len() - 1, window, cx);
+            }
         }
     }
 
@@ -500,6 +496,21 @@ impl Workspace {
                 true if ix == self.active => r.refresh(cx),
                 true => r.stale = true,
                 false => {}
+            });
+        }
+    }
+
+    /// Tab `gone` is closed, or another is in its place: what was written in it, being written
+    /// or put away, is the next of its branch's to show.
+    fn offer_texts(&self, gone: &Entity<Review>, cx: &mut Context<Self>) {
+        let c = &gone.read(cx).comments;
+        if !c.writing(cx) && !c.has_kept() {
+            return;
+        }
+        for tab in &self.tabs {
+            tab.update(cx, |r, cx| {
+                r.comments.stale = true;
+                cx.notify();
             });
         }
     }
@@ -557,20 +568,15 @@ impl Workspace {
         if self.shown.as_ref() == Some(&closed) {
             self.shown = None;
         }
-        let offered = closed.read(cx).comments.writing(cx);
         for tab in &self.tabs {
             tab.update(cx, |r, cx| {
                 if r.in_place_of.as_ref() == Some(&closed) {
                     r.in_place_of = None;
                     cx.notify();
                 }
-                // What was being written in it is the next of its branch's to show.
-                if offered {
-                    r.comments.stale = true;
-                    cx.notify();
-                }
             });
         }
+        self.offer_texts(&closed, cx);
         // A file closes onto the tab it was opened from.
         let opener = closed.read(cx).opener.as_ref().and_then(|o| o.upgrade()).filter(|_| ix == self.active);
         if self.tabs.is_empty() {
