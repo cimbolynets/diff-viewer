@@ -587,23 +587,20 @@ fn keeps_to_remotes(refspec: &str) -> bool {
     }
 }
 
-/// When each of `info`'s remotes was last fetched, as far as git keeps it. `FETCH_HEAD` (the
-/// repository's, or this worktree's, whichever is later) is of the last fetch, and names the
-/// remotes it was of by URL. One it doesn't name was fetched when one of its remote-tracking
-/// branches last changed, by a fetch or the clone (their reflogs), if that is known.
+/// When each of `info`'s remotes was last fetched, as far as git keeps it. A `FETCH_HEAD` (the
+/// main worktree's, and this one's) is of the last fetch made there, and names the remotes it
+/// was of by URL. One neither names was fetched when one of its remote-tracking branches last
+/// changed, by a fetch or the clone (their reflogs), if that is known.
 pub fn fetch_times(repo: &Repo, info: &RepoInfo) -> HashMap<String, std::time::SystemTime> {
-    let mut times = HashMap::new();
+    let mut times: HashMap<String, std::time::SystemTime> = HashMap::new();
     let own = repo.git_path(&["--git-path", "FETCH_HEAD"]).ok();
-    let last = [Some(info.common_dir.join("FETCH_HEAD")), own]
-        .into_iter()
-        .flatten()
-        .filter_map(|p| Some((std::fs::metadata(&p).and_then(|m| m.modified()).ok()?, p)))
-        .max_by_key(|(t, _)| *t);
-    if let Some((t, path)) = last {
-        let of = std::fs::read(path).map(|b| fetch_head_urls(&b)).unwrap_or_default();
+    for path in [Some(info.common_dir.join("FETCH_HEAD")), own].into_iter().flatten() {
+        let Ok(t) = std::fs::metadata(&path).and_then(|m| m.modified()) else { continue };
+        let of = std::fs::read(&path).map(|b| fetch_head_urls(&b)).unwrap_or_default();
         for (name, url) in &info.fetch_urls {
             if of.contains(&as_in_fetch_head(url)) {
-                times.insert(name.clone(), t);
+                let known = times.entry(name.clone()).or_insert(t);
+                *known = (*known).max(t);
             }
         }
     }
@@ -676,7 +673,7 @@ fn last_logged(dir: &Path, skip: &[PathBuf]) -> Option<std::time::SystemTime> {
         }
         let t = match entry.file_type() {
             Ok(t) if t.is_dir() => last_logged(&path, skip),
-            Ok(t) if t.is_file() => last_entry_time(&path),
+            Ok(t) if t.is_file() => last_fetch_time(&path),
             _ => None,
         };
         latest = latest.max(t);
@@ -684,12 +681,16 @@ fn last_logged(dir: &Path, skip: &[PathBuf]) -> Option<std::time::SystemTime> {
     latest
 }
 
-/// The time of a reflog's last entry (`<old> <new> <who> <time> <zone>\t<message>`), read from
-/// its end.
-fn last_entry_time(path: &Path) -> Option<std::time::SystemTime> {
+/// The time of a reflog's last entry (`<old> <new> <who> <time> <zone>\t<message>`) made by a
+/// fetch, a pull or the clone (not a push), read from its end.
+fn last_fetch_time(path: &Path) -> Option<std::time::SystemTime> {
     use std::io::{Read, Seek, SeekFrom};
+    let fetched = |line: &&[u8]| {
+        let message = line.splitn(2, |&b| b == b'\t').nth(1).unwrap_or_default();
+        [&b"fetch"[..], b"pull", b"clone"].iter().any(|m| message.starts_with(m))
+    };
     let time = |bytes: &[u8]| -> Option<std::time::SystemTime> {
-        let line = bytes.split(|&b| b == b'\n').rev().find(|l| !l.is_empty())?;
+        let line = bytes.split(|&b| b == b'\n').rev().find(fetched)?;
         let mut fields = line.split(|&b| b == b'\t').next()?.rsplit(|&b| b == b' ');
         let secs: u64 = std::str::from_utf8(fields.nth(1)?).ok()?.parse().ok()?;
         Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
@@ -699,8 +700,10 @@ fn last_entry_time(path: &Path) -> Option<std::time::SystemTime> {
     file.seek(SeekFrom::Start(from)).ok()?;
     let mut tail = Vec::new();
     file.read_to_end(&mut tail).ok()?;
-    // A last entry longer than that is read whole.
-    time(&tail).or_else(|| (from > 0).then(|| std::fs::read(path).ok().and_then(|b| time(&b))).flatten())
+    // Its first line is cut short, unless it is the file's; one not in its end is looked for in
+    // all of it.
+    let whole = if from > 0 { tail.splitn(2, |&b| b == b'\n').nth(1).unwrap_or_default() } else { &tail };
+    time(whole).or_else(|| (from > 0).then(|| std::fs::read(path).ok().and_then(|b| time(&b))).flatten())
 }
 
 fn trim_newline(b: &[u8]) -> &[u8] {

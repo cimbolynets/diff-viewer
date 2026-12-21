@@ -640,3 +640,52 @@ fn counting_changes_downloads_nothing() {
     RepoInfo::load(&part).unwrap();
     assert_eq!(missing(), 1);
 }
+
+/// `FETCH_HEAD`'s time set to `secs`.
+fn fetched_at(fetch_head: &std::path::Path, secs: u64) -> std::time::SystemTime {
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+    std::fs::File::options().write(true).open(fetch_head).unwrap().set_modified(t).unwrap();
+    t
+}
+
+/// A push moves the remote's branches too: it isn't a fetch.
+#[test]
+fn a_push_isnt_a_fetch() {
+    let sb = Sandbox::new();
+    let local = clone_with_local_tag(&sb);
+    let times = || repo::fetch_times(&Repo::new(&local), &RepoInfo::load(&local).unwrap());
+    let cloned = times()["origin"];
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&local)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "push", "-q", "origin", "HEAD:refs/heads/pushed"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_COMMITTER_DATE", "@2100000000 +0000")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(local.join(".git/logs/refs/remotes/origin/pushed").exists());
+    assert_eq!(times()["origin"], cloned);
+}
+
+/// The last fetch of each worktree is known in the others.
+#[test]
+fn a_fetch_in_another_worktree_is_known() {
+    let sb = Sandbox::new();
+    let local = clone_with_local_tag(&sb);
+    let fork = sb.init("fork.git");
+    write(&fork, "b.txt", b"b\n");
+    commit_all(&fork, "fork", 200);
+    git(&local, &["remote", "add", "fork", "../fork.git/"]);
+    git(&local, &["worktree", "add", "-q", "../wt"]);
+    let wt = sb.join("wt");
+    git(&local, &["fetch", "-q", "origin"]);
+    git(&wt, &["fetch", "-q", "fork"]);
+    // Only FETCH_HEAD says when.
+    std::fs::remove_dir_all(local.join(".git/logs/refs/remotes")).unwrap();
+    let origin = fetched_at(&local.join(".git/FETCH_HEAD"), 2_000_000_000);
+    let fork = fetched_at(&local.join(".git/worktrees/wt/FETCH_HEAD"), 2_000_000_100);
+    let times = repo::fetch_times(&Repo::new(&wt), &RepoInfo::load(&wt).unwrap());
+    assert_eq!((times.get("origin"), times.get("fork")), (Some(&origin), Some(&fork)));
+}
