@@ -197,7 +197,12 @@ impl State {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        save_over(path, &serde_json::to_vec_pretty(self)?)
+        let bytes = serde_json::to_vec_pretty(self)?;
+        // Mostly nothing changed.
+        if std::fs::read(path).is_ok_and(|now| now == bytes) {
+            return Ok(());
+        }
+        save_over(path, &bytes)
     }
 
     /// Puts `recent` first, dropping an older entry for the same review.

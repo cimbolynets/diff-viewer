@@ -58,8 +58,10 @@ Presets (⌥1–⌥5) cover the usual comparisons. Click Base or Target (or Cust
 branch, tag or commit; a picked ref makes the comparison Custom. ⌘L has the mode
 (merge-base or direct) and the working-tree option.
 
-Coming back to the app reads the comparison again (other tabs when shown). A diff that
-changed keeps your place: the same line on screen, the same files folded.
+The comparison follows the files, ignored ones aside: it is read again a second after they stop
+changing, or every five seconds while they go on, and when you come back to the app (other tabs
+when shown). A diff that changed keeps your place: the same line on screen, the same files folded,
+the same text selected.
 
 ## Viewed files
 

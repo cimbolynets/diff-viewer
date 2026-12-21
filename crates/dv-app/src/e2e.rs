@@ -22,6 +22,7 @@ mod fits;
 mod frames;
 mod kept;
 mod keys;
+mod live;
 mod navigation;
 mod refresh;
 mod revisions;

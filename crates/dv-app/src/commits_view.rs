@@ -128,6 +128,7 @@ impl Review {
     /// listed stay until then.
     pub fn load_commits(&mut self, spec: &DiffSpec, ends: Option<(String, String)>, cx: &mut Context<Self>) {
         self.commit_reads += 1;
+        self.commits_reading = true;
         let (generation, read) = (self.generation, self.commit_reads);
         let repo = self.repo.clone();
         let base = spec.base.clone();
@@ -138,6 +139,11 @@ impl Review {
         let range_label = format!("{base}{}{target_label}", if spec.merge_base { "..." } else { ".." });
         let (of, rounds) = (self.branch_compared(), self.rounds_of(spec));
         let (store, state_dir) = (self.comments.store.clone(), crate::persist::dir());
+        // Between the same two commits there are the same ones.
+        let known = match &self.commits {
+            CommitsState::Ready(c) => Some((c.base_sha.clone(), c.target_sha.clone(), c.list.clone())),
+            _ => None,
+        };
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -167,18 +173,28 @@ impl Review {
                     };
                     let (list, unpushed, since) = std::thread::scope(|s| {
                         let since = s.spawn(since);
-                        let list = commits::list(&repo, &b, &t).map_err(|e| e.to_string());
+                        let known = known.filter(|(base, target, _)| (base, target) == (&b, &t)).map(|k| k.2);
+                        let list = known.map_or_else(
+                            || {
+                                let mut list = commits::list(&repo, &b, &t).map_err(|e| e.to_string())?;
+                                list.reverse();
+                                Ok(std::sync::Arc::new(list))
+                            },
+                            Ok::<_, String>,
+                        );
                         let unpushed = commits::unpushed(&repo, &b, &t).ok().flatten();
                         (list, unpushed, since.join().expect("git thread panicked"))
                     });
-                    let mut list = list?;
-                    list.reverse();
-                    Ok::<_, String>((list, unpushed, since, b, t))
+                    Ok::<_, String>((list?, unpushed, since, b, t))
                 })
                 .await;
             crate::pause("commits").await;
             this.update(cx, |this, cx| {
-                if this.generation != generation || this.commit_reads != read {
+                if this.commit_reads != read {
+                    return;
+                }
+                this.commits_reading = false;
+                if this.generation != generation {
                     return;
                 }
                 let commits = match loaded {
@@ -186,7 +202,7 @@ impl Review {
                         base_sha,
                         target_sha,
                         range_label,
-                        list: list.into(),
+                        list,
                         unpushed,
                         since,
                         of,
@@ -247,7 +263,7 @@ impl Review {
             // The commit shown isn't one of them any more.
             Some(None) => {
                 let next = self.selection;
-                self.select(Selection::All, cx);
+                self.back_to_all(cx);
                 // Uncommitted changes picked meanwhile are still that.
                 if on_its_way && picked.is_none() {
                     self.select(next, cx);
@@ -306,7 +322,7 @@ impl Review {
             }
             // What was picked meanwhile is still that.
             None if self.selection != self.shown => {}
-            None => self.select(Selection::All, cx),
+            None => self.back_to_all(cx),
         }
     }
 
@@ -431,13 +447,13 @@ impl Review {
         self.select_generation += 1;
         let token = self.select_generation;
         enum Loaded {
-            Commit(DiffDocument),
-            Part(crate::review::Read),
+            Commit(Box<DiffDocument>),
+            Part(Box<crate::review::Read>),
         }
         type Load = Box<dyn FnOnce() -> Result<Loaded, String> + Send>;
         let part = |spec: DiffSpec, out: std::sync::Arc<HashSet<String>>| -> Load {
             let repo = self.repo.clone();
-            Box::new(move || crate::review::read_diff(&repo, &spec, &out, None).map(Loaded::Part).map_err(|e| e.to_string()))
+            Box::new(move || crate::review::read_diff(&repo, &spec, &out, None).map(|r| Loaded::Part(r.into())).map_err(|e| e.to_string()))
         };
         let load: Load = match sel {
             Selection::All => {
@@ -480,7 +496,7 @@ impl Review {
                 let repo = self.repo.clone();
                 Box::new(move || {
                     let loaded = crate::review::load_with_head(&repo, Some(&sha), || DiffDocument::load_commit(&repo, &sha, CONTEXT));
-                    loaded.map(|(d, _)| Loaded::Commit(d)).map_err(|e| e.to_string())
+                    loaded.map(|(d, _)| Loaded::Commit(d.into())).map_err(|e| e.to_string())
                 })
             }
             Selection::Since => {
@@ -516,7 +532,7 @@ impl Review {
                         }
                         this.shown = sel;
                         let doc = match loaded {
-                            Loaded::Commit(doc) => doc,
+                            Loaded::Commit(doc) => *doc,
                             Loaded::Part(read) => {
                                 this.part_read(sel, &read);
                                 this.catch_up_checkout(read.checkout, cx);
@@ -540,6 +556,25 @@ impl Review {
             .ok();
         })
         .detach();
+    }
+
+    /// Shows all changes where the reader is in what is shown, which is no part of them any more.
+    pub(crate) fn back_to_all(&mut self, cx: &mut Context<Self>) {
+        let left = self.place().and_then(|p| Some((self.doc.as_ref()?.diff.files.get(p.file)?.path().to_owned(), p)));
+        self.select(Selection::All, cx);
+        if let Some((path, place)) = left {
+            self.go_to_left(&path, &place);
+            self.left_at = self.diff_reading.then_some((path, place));
+        }
+    }
+
+    /// Goes to a place in another diff, if this one has its file.
+    pub(crate) fn go_to_left(&mut self, path: &str, place: &crate::place::Place) -> bool {
+        let file = self.doc.as_ref().and_then(|d| d.diff.files.iter().position(|f| f.path() == path));
+        if let Some(file) = file {
+            self.go_back_to(place, file);
+        }
+        file.is_some()
     }
 
     /// Scrolls the commits list so `sel`'s row is in view (while the list is shown).

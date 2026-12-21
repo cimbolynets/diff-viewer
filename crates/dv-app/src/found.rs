@@ -490,9 +490,11 @@ impl Review {
 
     /// Takes `list` as what `scope` found, with the current hit of `old`.
     fn put_list(&mut self, mut list: List, old: Option<List>, scope: Scope) {
-        if let Some((hit, old)) = old.and_then(|o| Some((o.hits.get(o.current?)?.clone(), o))) {
-            list.current = list.hits.iter().position(|h| *h == hit);
-            list.stepped = old.stepped;
+        if let Some(old) = old {
+            if let Some(hit) = old.current.and_then(|c| old.hits.get(c)) {
+                list.current = list.hits.iter().position(|h| h == hit);
+                list.stepped = old.stepped;
+            }
         } else if scope == self.scope() && list.current.is_none() {
             self.side_scroll.set_offset(point(px(0.), px(0.)));
         }

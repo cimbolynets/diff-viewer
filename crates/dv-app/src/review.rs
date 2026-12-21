@@ -181,6 +181,13 @@ pub struct Review {
     pub explicit: Option<DiffSpec>,
     /// Uncommitted files in the worktree.
     pub dirty: usize,
+    /// What of the worktree isn't its: ignored, or another repository.
+    pub(crate) left_out: std::sync::Arc<HashSet<PathBuf>>,
+    /// Where the reader was in a part of the changes that is none any more, until all of them are
+    /// read again.
+    pub(crate) left_at: Option<(String, crate::place::Place)>,
+    /// It was read again as files changed: when that fails, nothing is said.
+    pub(crate) quietly: bool,
     /// Short sha of the merge base of the current comparison.
     pub merge_base: Option<SharedString>,
     pub fetch: FetchState,
@@ -384,15 +391,16 @@ pub struct Review {
     pub(crate) filter_input_stale: bool,
     pub(crate) generation: u64,
     /// Bumped with each read of the repository: an older one that ends later is dropped.
-    repo_reads: u64,
+    pub(crate) repo_reads: u64,
     /// The repository is being read.
     reading_repo: bool,
     /// The same for refreshes of the diff shown.
     diff_reads: u64,
     /// The latest of them is on its way.
-    diff_reading: bool,
+    pub(crate) diff_reading: bool,
     /// Bumped by each read of the commits: only the latest counts.
     pub(crate) commit_reads: u64,
+    pub(crate) commits_reading: bool,
     /// Read the diff again once it is loaded: it was asked for meanwhile.
     read_again: bool,
     /// Tells where characters are, for what is under the pointer.
@@ -430,7 +438,7 @@ pub(crate) struct Read {
     /// the repository not read again yet. `None`: a revision's, or not known.
     pub checkout: Option<dv_core::repo::Head>,
     /// What became of what was read before it.
-    pub carried: Option<Carried>,
+    pub carried: Option<Box<Carried>>,
     #[cfg_attr(not(feature = "bench"), allow(dead_code))]
     timings: dv_core::doc::LoadTimings,
 }
@@ -458,14 +466,14 @@ pub(crate) fn load_with_head<T, E>(repo: &Repo, rev: Option<&str>, load: impl Fn
 
 /// [`load_with_head`]; or, where `then` is what was read before, with the files that changed since
 /// highlighted instead, and what became of the others.
-fn load_after<T, E>(repo: &Repo, rev: Option<&str>, then: Option<&Diff>, load: impl FnOnce() -> Result<(DiffDocument, T), E>) -> Result<(DiffDocument, T, Option<Carried>), E> {
+fn load_after<T, E>(repo: &Repo, rev: Option<&str>, then: Option<&Diff>, load: impl FnOnce() -> Result<(DiffDocument, T), E>) -> Result<(DiffDocument, T, Option<Box<Carried>>), E> {
     std::thread::scope(|s| {
         let texts = s.spawn(|| dv_core::snapshot::Texts::open(repo, rev).ok());
         let loaded = load();
         let mut texts = texts.join().expect("git thread panicked");
         loaded.map(|(mut doc, t)| {
             let read = |paths: &[&str]| texts.as_mut().map(|t| t.read(paths)).unwrap_or_default();
-            let carried = then.map(|then| Carried::between(then, &doc.diff));
+            let carried = then.map(|then| Box::new(Carried::between(then, &doc.diff)));
             match &carried {
                 Some(c) => doc.highlight_first_of(|f| !c.is_same(f), CHANGED_LINES, read),
                 None => doc.highlight_head_in(FIRST_SCREEN_LINES, read),
@@ -620,6 +628,9 @@ impl Review {
             cmp: Comparison::new(Preset::Uncommitted),
             explicit,
             dirty: 0,
+            left_out: Default::default(),
+            quietly: false,
+            left_at: None,
             merge_base: None,
             fetch: FetchState::Idle,
             fetch_times: HashMap::new(),
@@ -709,6 +720,7 @@ impl Review {
             diff_reads: 0,
             diff_reading: false,
             commit_reads: 0,
+            commits_reading: false,
             read_again: false,
             text_system: None,
             reading_file: false,
@@ -998,9 +1010,9 @@ impl Review {
                         Some(b) => Subject::for_branch(&info, b)?,
                         None => Subject::detect(&info)?,
                     };
-                    let dirty = repo::status(&info.root).map(|s| s.len()).unwrap_or(0);
+                    let (dirty, left_out) = repo::status_and_left_out(&info.root).map(|(s, out)| (s.len(), out)).unwrap_or_default();
                     let fetched = repo::fetch_times(&Repo::new(&info.root), &info);
-                    Ok::<_, dv_core::GitError>((info, subject, dirty, fetched))
+                    Ok::<_, dv_core::GitError>((info, subject, dirty, left_out, fetched))
                 })
                 .await;
             crate::pause("info").await;
@@ -1010,10 +1022,10 @@ impl Review {
                 }
                 this.reading_repo = false;
                 match loaded {
-                    Ok((info, subject, dirty, fetched)) => {
+                    Ok((info, subject, dirty, left_out, fetched)) => {
                         this.project = info.name.clone().into();
                         this.branch = subject.branch.clone().into();
-                        this.dirty = dirty;
+                        (this.dirty, this.left_out) = (dirty, left_out.into());
                         // One fetched from here is still known once another remote is fetched.
                         for (remote, t) in fetched {
                             let known = this.fetch_times.entry(remote).or_insert(t);
@@ -1110,7 +1122,7 @@ impl Review {
     /// Reads the repository and the comparison again, keeping the reader's place. What could
     /// not be read is tried again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.stale = false;
+        (self.stale, self.quietly) = (false, false);
         if self.started && self.subject.is_some() {
             self.load_repo(false, cx);
         } else if self.started && !self.reading_repo {
@@ -1118,8 +1130,23 @@ impl Review {
         }
     }
 
+    /// Whether something is being read, which reading again would begin anew.
+    pub(crate) fn is_reading(&self) -> bool {
+        let on_its_way = self.selection != self.shown || matches!(self.state, LoadState::Loading);
+        self.reading_repo || self.diff_reading || self.reading_file || self.commits_reading || self.comments.reading || on_its_way
+    }
+
+    /// Whether the reader is in the middle of what another diff would take from them.
+    pub(crate) fn in_hand(&self) -> bool {
+        let picks = self.ref_picker.is_some() || self.revision_picker.is_some();
+        self.selecting || self.glide.is_some() || !self.pending_reveals.is_empty() || picks
+    }
+
     fn not_refreshed(&mut self, why: &str, cx: &mut Context<Self>) {
         let why = why.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+        if self.quietly {
+            return log::info!("not refreshed: {why}");
+        }
         self.say(format!("Not refreshed: {}", why.trim_start_matches("fatal: ")).into(), cx);
     }
 
@@ -1150,7 +1177,7 @@ impl Review {
         let spec = match shown {
             Selection::All => whole.clone(),
             // Committed, or undone: there is nothing left of them to show.
-            Selection::Wip if self.dirty == 0 && self.selection == shown => return self.select(Selection::All, cx),
+            Selection::Wip if self.dirty == 0 && self.selection == shown => return self.back_to_all(cx),
             Selection::Wip => DiffSpec::working_tree("HEAD", false),
             // What changed since the comments is read again once it is known what that is now.
             Selection::Commit(_) | Selection::Since => {
@@ -1268,6 +1295,7 @@ impl Review {
     pub fn replace_doc(&mut self, doc: DiffDocument, texts: &HashMap<String, (Option<String>, bool)>, carried: &Carried) {
         self.settle_scroll();
         let (place, around, held) = (self.place(), self.revealed(), self.held_file());
+        let left = self.left_at.take();
         self.keep_for_palette();
         let Some(mut old) = self.doc.take() else { return self.set_doc(doc) };
         let states: Vec<Option<(bool, bool)>> = (0..doc.diff.files.len()).map(|f| carried.was(f).map(|w| (old.is_folded(w), old.is_card_open(w)))).collect();
@@ -1321,6 +1349,11 @@ impl Review {
         self.current_match = found.and_then(|m| self.search.matches.iter().position(|x| *x == m));
         self.rows_changed();
         self.keep_marks(self.pending_target.is_some());
+        if let Some((path, place)) = left
+            && self.go_to_left(&path, &place)
+        {
+            return;
+        }
         if let Some(place) = place
             && let Some(file) = carried.file(place.file)
         {

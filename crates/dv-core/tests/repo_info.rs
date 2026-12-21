@@ -743,3 +743,23 @@ fn a_rebase_is_still_of_its_branch() {
         git(&r, &["rebase", "--abort"]);
     }
 }
+
+#[test]
+fn what_a_status_leaves_out() {
+    let sb = Sandbox::new();
+    let r = sb.init("proj");
+    write(&r, ".gitignore", b"out/\n*.log\n");
+    write(&r, "out/kept.txt", b"a\n");
+    git(&r, &["add", "-f", "out/kept.txt"]);
+    commit_all(&r, "init", 1);
+    for p in ["out/a.txt", "sub/out/b.txt", "c.log", "new/d.txt"] {
+        write(&r, p, b"x\n");
+    }
+    git(&r, &["worktree", "add", "-q", "wt/inner", "-b", "inner"]);
+    let (entries, out) = repo::status_and_left_out(&r).unwrap();
+    assert_eq!(entries, repo::status(&r).unwrap());
+    // A file of it that is tracked is not left out.
+    let mut out: Vec<_> = out.iter().map(|p| p.strip_prefix(&r).unwrap().to_str().unwrap()).collect();
+    out.sort_unstable();
+    assert_eq!(out, ["c.log", "out/a.txt", "sub/out", "wt/inner"]);
+}

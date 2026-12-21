@@ -43,6 +43,7 @@ mod navigation;
 mod navigation_settings;
 mod no_file;
 mod keys;
+mod live;
 mod logfile;
 mod palette;
 mod patterns;
@@ -65,6 +66,7 @@ mod theme;
 mod themes;
 mod ui;
 mod vlist;
+mod watch;
 mod workspace;
 mod wrap;
 
@@ -260,6 +262,9 @@ fn main() {
             let workspace = cx.new(|cx| Workspace::new(state.clone(), open.clone(), window, cx));
             if !bench {
                 entrance::begin(workspace.clone(), background, window, cx);
+            }
+            if !bench {
+                workspace.update(cx, |ws, cx| ws.watch_disk(window, cx));
             }
             let ws = workspace.clone();
             window

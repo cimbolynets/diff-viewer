@@ -365,7 +365,7 @@ fn read_head(repo: &Repo) -> Result<Head, GitError> {
     Ok(head_from(symref, sha.map(|b| lossy(trim_newline(&b)))))
 }
 
-/// The ref HEAD is on (`refs/heads/x`), if it is on one.
+/// The ref HEAD is on (`refs/heads/x`), if it is on one, or will be once a rebase ends.
 pub fn head_ref(repo: &Repo) -> Result<Option<String>, GitError> {
     if let Some(on) = repo.run_allowing(&["symbolic-ref", "-q", "HEAD"], 1)? {
         return Ok(Some(lossy(trim_newline(&on))));
@@ -429,8 +429,21 @@ pub fn identity(repo: &Repo) -> Option<String> {
 /// containing `worktree`, in git's order (by path). Paths are relative to its root. Where
 /// telling a renamed file takes one that a partial clone doesn't have, it is two entries.
 pub fn status(worktree: &Path) -> Result<Vec<StatusEntry>, GitError> {
+    read_status(worktree, "--ignored=no")
+}
+
+/// [`status`], and what is left out of it: the ignored files, or directories where all is, and
+/// other repositories in the worktree.
+pub fn status_and_left_out(worktree: &Path) -> Result<(Vec<StatusEntry>, HashSet<PathBuf>), GitError> {
+    let (ignored, entries): (Vec<_>, Vec<_>) = read_status(worktree, "--ignored=matching")?.into_iter().partition(|e| e.index == b'!');
+    let others = entries.iter().filter(|e| e.index == b'?' && e.path.ends_with('/'));
+    let left_out = ignored.iter().chain(others).map(|e| worktree.join(&e.path)).collect();
+    Ok((entries, left_out))
+}
+
+fn read_status(worktree: &Path, ignored: &str) -> Result<Vec<StatusEntry>, GitError> {
     let repo = Repo::new(worktree).offline();
-    let read = |renames: &str| repo.run(&["status", "--porcelain=v1", "-z", "--untracked-files=all", renames]);
+    let read = |renames: &str| repo.run(&["status", "--porcelain=v1", "-z", "--untracked-files=all", ignored, renames]);
     let out = read("--renames").or_else(|_| read("--no-renames"))?;
     let mut fields = out.split(|&b| b == 0);
     let mut entries = Vec::new();

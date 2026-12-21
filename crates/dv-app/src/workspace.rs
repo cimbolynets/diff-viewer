@@ -229,6 +229,7 @@ pub struct Workspace {
     pub(crate) behind: crate::unseen::Behind,
     /// Back and forward.
     pub history: crate::history::History,
+    pub(crate) live: crate::live::Live,
     /// The tab kept last, which shows it for a moment.
     pub kept: Option<gpui::EntityId>,
     /// The tab drawn last.
@@ -264,6 +265,8 @@ impl Workspace {
                 });
             }
         });
+        // What changed while it couldn't be seen.
+        let visible = cx.observe_window_visibility(window, |this, _, window, cx| this.read_when_due(window, cx));
         // The digits are elsewhere on some (see `workspace_context`).
         let layout = cx.on_keyboard_layout_change(|cx| cx.refresh_windows());
         // The app quits with its window: nothing would bring one back.
@@ -316,11 +319,12 @@ impl Workspace {
             tabs_scrolled: None,
             behind: Default::default(),
             history: Default::default(),
+            live: Default::default(),
             closed: Vec::new(),
             keys: None,
             kept: None,
             shown: None,
-            _subscriptions: vec![activation, bounds, quit, layout, gone, written, cx.observe_global::<crate::marks::Marks>(|_, cx| cx.notify())],
+            _subscriptions: vec![activation, visible, bounds, quit, layout, gone, written, cx.observe_global::<crate::marks::Marks>(|_, cx| cx.notify())],
         };
         for t in &state.tabs {
             let spec = TabSpec::from_state(t);
@@ -472,11 +476,24 @@ impl Workspace {
     /// Back in the app: the repositories may have changed meanwhile. The tab shown reads
     /// its comparison again now, the others when they are shown.
     pub fn refresh_tabs(&mut self, cx: &mut Context<Self>) {
+        self.refresh_tabs_of(None, cx);
+    }
+
+    /// Those of the worktree `root`, as its files change, or all of them.
+    pub(crate) fn refresh_tabs_of(&mut self, root: Option<&Path>, cx: &mut Context<Self>) {
+        self.disk_read(cx);
+        let refresh = |r: &mut Review, cx: &mut Context<Review>| {
+            r.refresh(cx);
+            r.quietly = root.is_some();
+        };
         for (ix, tab) in self.tabs.iter().enumerate() {
-            tab.update(cx, |r, cx| if ix == self.active { r.refresh(cx) } else { r.stale = true });
+            if root.is_some_and(|root| tab.read(cx).info.as_ref().is_none_or(|i| i.root != root)) {
+                continue;
+            }
+            tab.update(cx, |r, cx| if ix == self.active { refresh(r, cx) } else { r.stale = true });
             // So is the list beside it, which may be in no tab.
             if let Some(list) = tab.read(cx).lists.clone().filter(|l| ix == self.active && !self.tabs.contains(l)) {
-                list.update(cx, |r, cx| r.refresh(cx));
+                list.update(cx, refresh);
             }
         }
     }
@@ -541,6 +558,7 @@ impl Workspace {
             }
         });
         self.prepare_lookups(cx);
+        self.follow_disk(false, cx);
         // At the start, with the repositories, after the first diff.
         if !self.refresh_pending {
             self.read_answers(cx);
@@ -759,14 +777,18 @@ impl Workspace {
         let is_active = self.active_review() == Some(review);
         match ev {
             ReviewEvent::Loaded { first } => {
-                let (info, key) = {
+                let (info, key, dirty) = {
                     let r = review.read(cx);
-                    (r.info.clone(), r.feature_key())
+                    (r.info.clone(), r.feature_key(), r.dirty)
                 };
                 if is_active {
                     self.active_key = key;
+                    self.follow_disk(true, cx);
                 }
                 if let Some(info) = info {
+                    if let Some(r) = self.repos.iter_mut().find(|r| r.is(&info)) {
+                        r.dirty.insert(info.root.clone(), dirty);
+                    }
                     if *first {
                         self.adopt_repo(info, cx);
                     } else if let Some(r) = self.repos.iter_mut().find(|r| r.is(&info) && r.is_news(&info)) {
@@ -786,7 +808,8 @@ impl Workspace {
             }
             ReviewEvent::LayoutChanged => {}
             ReviewEvent::DiffLoaded => {
-                if is_active {
+                // Not again and again as files change: a lookup then reads what it needs.
+                if is_active && !review.read(cx).quietly {
                     self.prepare_lookups(cx);
                 }
                 // Startup: the sidebar's repositories are read once the first diff is up.
