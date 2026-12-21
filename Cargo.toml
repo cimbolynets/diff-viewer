@@ -9,5 +9,9 @@ rust-version = "1.100"
 version = "0.1.0"
 publish = false
 
+# syntect with parsing that can't go round at one place for good (vendor/syntect/Cargo.toml).
+[patch.crates-io]
+syntect = { path = "vendor/syntect" }
+
 [profile.release]
 debug = "line-tables-only"

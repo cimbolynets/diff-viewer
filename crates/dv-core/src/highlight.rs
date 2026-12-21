@@ -524,6 +524,16 @@ pub fn highlight_files(diff: &Diff, files: &[u32]) -> Vec<FileSpans> {
 mod tests {
     use super::*;
 
+    /// A syntax can go round between its rules at one place for good (Svelte's, after a line
+    /// comment in an expression): highlighting goes on past it.
+    #[test]
+    fn a_syntax_that_goes_round_at_a_place_doesnt_hang() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(styled("a.svelte", &["{ // a", "\ta", "\t/* b */", "}"])).ok());
+        let lines = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("highlighted");
+        assert_eq!(lines.len(), 4);
+    }
+
     /// Highlights all of `diff`.
     fn highlight_diff(diff: &Diff) -> Highlights {
         let mut h = Highlights::plain(diff.lines.len());
