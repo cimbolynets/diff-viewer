@@ -343,7 +343,7 @@ impl Review {
         let has_mode = explicit.is_some() || cmp.has_mode();
         let merge_base = explicit.map_or(cmp.merge_base, |e| e.merge_base);
         let can_wip = cmp.can_include_wip(&ctx);
-        let wip_label = if can_wip && self.dirty > 0 { format!("Include ({} files)", self.dirty) } else { "Include".to_owned() };
+        let wip_label = include_label(can_wip, self.dirty);
         let fetch_note = self.fetch_note();
         let base_note = if self.info.as_ref().is_some_and(|i| i.base.is_some()) {
             format!("Base: {} (detected)", subject.base)
@@ -460,5 +460,21 @@ impl Review {
             )
             // Under the options, as far right as they are, in the window.
             .child(anchored().anchor(Anchor::TopRight).position(at.bottom_right() + point(px(0.), px(4.))).snap_to_window_with_margin(px(8.)).child(panel))
+    }
+}
+
+/// What the working tree's checkbox says: with the files it would add, if it can.
+fn include_label(can_wip: bool, dirty: usize) -> String {
+    if can_wip && dirty > 0 { format!("Include ({})", crate::commits_view::plural(dirty, "file", "files")) } else { "Include".to_owned() }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn one_file_of_the_working_tree_is_one_file() {
+        assert_eq!(super::include_label(true, 1), "Include (1 file)");
+        assert_eq!(super::include_label(true, 2), "Include (2 files)");
+        assert_eq!(super::include_label(true, 0), "Include");
+        assert_eq!(super::include_label(false, 3), "Include");
     }
 }

@@ -107,7 +107,7 @@ fn stats(c: &Commit) -> (u64, u64) {
 
 use dv_core::when::short as age;
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", dv_core::doc::fmt_thousands(n as u64), if n == 1 { one } else { many })
 }
 
