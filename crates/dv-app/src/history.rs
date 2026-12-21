@@ -409,7 +409,7 @@ impl Workspace {
     pub fn remember_closed(&mut self, ix: usize, cx: &gpui::App) {
         let r = self.tabs[ix].read(cx);
         let spec = TabSpec::from_state(&r.tab_state());
-        let kept = r.comments.kept_text();
+        let kept = r.comments.kept_text(cx);
         self.closed.push(Closed { at: ix, spec, look: r.look(), opener: r.opener.clone(), has_panel: r.has_panel, lists: r.lists.clone(), kept });
         if self.closed.len() > MOST_CLOSED {
             self.closed.remove(0);

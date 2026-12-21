@@ -273,9 +273,13 @@ impl Comments {
         std::mem::take(&mut self.kept)
     }
 
-    /// The text closed with Esc, for a tab that is being closed.
-    pub fn kept_text(&self) -> Vec<Kept> {
-        self.kept.clone()
+    /// The text not sent, for a tab that is being closed: closed with Esc, and being written.
+    pub fn kept_text(&self, cx: &gpui::App) -> Vec<Kept> {
+        let writing = self.drafts.iter().filter(|d| !d.saving).filter_map(|d| {
+            let text = d.input.read(cx).value().to_string();
+            (!text.trim().is_empty()).then(|| Kept { draft: d.id, about: d.about.clone(), text })
+        });
+        self.kept.iter().cloned().chain(writing).collect()
     }
 
     pub fn has_kept(&self) -> bool {

@@ -190,6 +190,20 @@ fn text_put_away_is_back_in_its_tab_opened_again(cx: &mut TestAppContext) {
     assert_eq!(texts(&review, cx), ["note before closing"]);
 }
 
+/// A comment being written when its tab is closed is back in the tab opened again.
+#[gpui::test]
+fn text_being_written_is_back_in_its_tab_opened_again(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    comment_on(&active(&ws, cx), cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("my unfinished text");
+    cx.simulate_keystrokes("cmd-w cmd-shift-t");
+    cx.run_until_parked();
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    assert_eq!(texts(&review, cx), ["my unfinished text"]);
+}
+
 #[gpui::test]
 fn escape_keeps_the_text_and_cancel_drops_it(cx: &mut TestAppContext) {
     let repo = repo();
