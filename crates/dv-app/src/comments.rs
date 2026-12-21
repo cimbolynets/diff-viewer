@@ -125,6 +125,8 @@ pub struct Comments {
     next_draft: u32,
     /// Back when the comment is opened again.
     kept: Vec<Kept>,
+    /// Their files being read that are waited for, by where each read is: once each.
+    watching: HashSet<usize>,
     /// Resolved comments the user opened.
     opened: HashSet<u32>,
     /// Open ones the user folded.
@@ -1225,19 +1227,26 @@ impl Review {
     /// Kept texts whose file is still being read are placed again once it is: where their lines
     /// are in what is shown by then, before they are found again by line.
     fn watch_kept(&mut self, cx: &mut Context<Self>) {
-        let reading: Vec<Arc<Capture>> = self.comments.kept.iter().filter_map(|k| k.capture.clone()).filter(|c| c.done().is_none()).collect();
+        let c = &mut self.comments;
+        let reading: Vec<Arc<Capture>> =
+            c.kept.iter().filter_map(|k| k.capture.clone()).filter(|r| r.done().is_none() && c.watching.insert(Arc::as_ptr(r) as usize)).collect();
         if reading.is_empty() {
             return;
         }
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
+            let reading = cx
+                .background_executor()
                 .spawn(async move {
-                    for c in &reading {
-                        c.read();
+                    for r in &reading {
+                        r.read();
                     }
+                    reading
                 })
                 .await;
             this.update(cx, |this, cx| {
+                for r in &reading {
+                    this.comments.watching.remove(&(Arc::as_ptr(r) as usize));
+                }
                 this.comments.settle_kept();
                 this.comments.stale = true;
                 cx.notify();
