@@ -1504,7 +1504,8 @@ impl Review {
                 }
                 None => {
                     let t = t.strip_prefix("refs/remotes/").or_else(|| t.strip_prefix("remotes/")).unwrap_or(t);
-                    let of = info.remotes.iter().filter(|r| t.strip_prefix(r.as_str()).is_some_and(|rest| rest.starts_with('/')));
+                    // `fork/x`, or `fork` alone: the remote's default branch.
+                    let of = info.remotes.iter().filter(|r| t == r.as_str() || t.strip_prefix(r.as_str()).is_some_and(|rest| rest.starts_with('/')));
                     if let Some(r) = of.max_by_key(|r| r.len()) {
                         return Some(r.clone());
                     }

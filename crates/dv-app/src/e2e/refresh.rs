@@ -700,18 +700,22 @@ fn the_remote_fetched_is_that_of_what_is_compared(cx: &mut TestAppContext) {
         git(&repo.path, &["remote", "add", remote, "../nowhere"]);
         git(&repo.path, &["update-ref", &format!("refs/remotes/{remote}/feature"), "feature"]);
     }
+    // `fork` alone is its default branch, as git reads it.
+    git(&repo.path, &["symbolic-ref", "refs/remotes/fork/HEAD", "refs/remotes/fork/feature"]);
     let (ws, cx) = open(cx, &repo.path);
-    let range = dv_cli::Compare::Range { base: "main".into(), target: Some("fork/feature".into()), direct: true };
-    let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), compare: range, ..Default::default() };
-    ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
-    cx.run_until_parked();
-    let review = active(&ws, cx);
-    review.update(cx, |r, _| r.fetch = crate::review::FetchState::Idle(Some(std::time::SystemTime::now())));
-    review.read_with(cx, |r, _| {
-        assert_eq!(r.fetch_remote().as_deref(), Some("fork"));
-        let note = r.fetch_note();
-        assert!(note.starts_with("Fetched "), "{note}");
-    });
+    for target in ["fork/feature", "fork"] {
+        let range = dv_cli::Compare::Range { base: "main".into(), target: Some(target.into()), direct: true };
+        let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), compare: range, ..Default::default() };
+        ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
+        cx.run_until_parked();
+        let review = active(&ws, cx);
+        review.update(cx, |r, _| r.fetch = crate::review::FetchState::Idle(Some(std::time::SystemTime::now())));
+        review.read_with(cx, |r, _| {
+            assert_eq!(r.fetch_remote().as_deref(), Some("fork"), "{target}");
+            let note = r.fetch_note();
+            assert!(note.starts_with("Fetched "), "{note}");
+        });
+    }
 }
 
 /// A tab on `feature` with its uncommitted changes.
