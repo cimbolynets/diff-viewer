@@ -14,7 +14,7 @@ use crate::vlist::Layout;
 use dv_core::commits::{self, Commit};
 use dv_core::{DiffDocument, DiffSpec, Target, repo};
 use gpui::{
-    AnyElement, ClickEvent, Context, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, IconName};
@@ -476,8 +476,8 @@ impl Review {
         }
         self.close_filter(window, cx);
         self.set_panel(panel, cx);
-        let comments = panel == Panel::Comments;
-        if comments && self.search_input.focus_handle(cx).is_focused(window) || !comments && self.comment_search_focused(window, cx) {
+        let gone = if panel == Panel::Comments { &self.search_input } else { &self.comments_input };
+        if gpui::Focusable::focus_handle(gone.read(cx), cx).is_focused(window) {
             window.focus(&self.diff_focus, cx);
         }
         crate::ui::set_panels(cx, |p| p.side_open = true);

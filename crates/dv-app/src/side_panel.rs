@@ -164,6 +164,8 @@ pub fn search_field(input: &Entity<InputState>, window: &Window, cx: &App) -> gp
         .glass_field(input.focus_handle(cx).is_focused(window))
         // As in the find bar.
         .on_action(|_: &gpui_component::input::Enter, _, _| {})
+        // The search stays, to go on with in the diff.
+        .on_action(|_: &gpui_component::input::Escape, window, cx| window.dispatch_action(Box::new(crate::actions::FocusDiff), cx))
         .child(
             div().size(px(INNER_H)).flex_none().flex().items_center().justify_center().text_color(c(FG_DIM)).child(Icon::new(IconName::Search).size(px(13.))),
         )

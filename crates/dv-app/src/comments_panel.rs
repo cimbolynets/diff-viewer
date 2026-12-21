@@ -670,8 +670,10 @@ impl Review {
         }
     }
 
-    pub fn comment_search_focused(&self, window: &Window, cx: &Context<Self>) -> bool {
-        self.comments_input.focus_handle(cx).is_focused(window)
+    /// Whether the keys go to a field of the side panel.
+    pub fn types_in_panel(&self, window: &Window, cx: &Context<Self>) -> bool {
+        let search = self.list_beside(cx).map_or_else(|| self.search_input.clone(), |d| d.read(cx).search_input.clone());
+        [&search, &self.search_input, &self.filter_input, &self.comments_input].iter().any(|f| f.focus_handle(cx).is_focused(window))
     }
 }
 

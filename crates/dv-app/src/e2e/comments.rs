@@ -2015,10 +2015,11 @@ fn enter_goes_through_the_comments_found(cx: &mut TestAppContext) {
         assert_eq!(current(cx), Some(id), "{key}");
         assert!(cx.debug_bounds(Box::leak(format!("comment-{id}").into_boxed_str())).is_some(), "shown in the diff");
     }
-    // Esc ends the search; the list is whole again, and the field keeps the keys.
+    // Esc gives the keys to the diff; the list stays as it was searched.
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert_eq!(listed(cx, 4), [1, 2, 3, 4]);
+    assert_eq!(listed(cx, 4), [1, 4]);
+    cx.simulate_keystrokes("ctrl-3 cmd-a");
     cx.simulate_input("#2");
     assert_eq!(listed(cx, 4), [2]);
     click(cx, "clear-comment-search");
@@ -2026,6 +2027,14 @@ fn enter_goes_through_the_comments_found(cx: &mut TestAppContext) {
     // The field goes with its tab: the keys are the diff's.
     cx.simulate_keystrokes("ctrl-3 ctrl-1");
     cx.update(|window, cx| assert!(review.read(cx).diff_focus.is_focused(window)));
+    // One that stays keeps them.
+    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_input("a2");
+    cx.simulate_keystrokes("ctrl-2");
+    cx.simulate_input("0");
+    cx.simulate_keystrokes("ctrl-1");
+    cx.simulate_input("c");
+    review.read_with(cx, |r, cx| assert_eq!((r.search_input.read(cx).value().to_string().as_str(), r.comments.drafts.len()), ("a20c", 0)));
 }
 
 /// Where message `m` of comment `thread` is drawn, and the part of the view the file's header

@@ -1411,14 +1411,19 @@ fn all_changes_catch_up_after_a_commit_was_shown(cx: &mut TestAppContext) {
 // ---- cancelling a search ----------------------------------------------------------------
 
 #[gpui::test]
-fn escape_in_the_search_field_ends_the_search(cx: &mut TestAppContext) {
+fn escape_in_the_search_field_goes_to_the_diff_and_then_ends_the_search(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     cx.simulate_keystrokes("cmd-shift-f");
     cx.simulate_input("assistant");
     cx.simulate_keystrokes("enter");
-    review.read_with(cx, |r, _| assert_eq!(r.search.matches.len(), 4));
+    review.read_with(cx, |r, _| assert_eq!((r.search.matches.len(), r.current_match), (4, Some(0))));
+    // The keys are the diff's again, on the match, and go on from it.
+    cx.simulate_keystrokes("escape");
+    review.read_with(cx, |r, _| assert_eq!((r.query.as_str(), r.current_match), ("assistant", Some(0))));
+    cx.simulate_keystrokes("n");
+    review.read_with(cx, |r, cx| assert_eq!((r.search_input.read(cx).value().as_ref(), r.current_match), ("assistant", Some(1))));
     cx.simulate_keystrokes("escape");
     review.read_with(cx, |r, cx| {
         assert_eq!(r.search_input.read(cx).value(), "");
@@ -1427,6 +1432,65 @@ fn escape_in_the_search_field_ends_the_search(cx: &mut TestAppContext) {
         assert!(!r.showing_results());
         assert!(r.highlights().0.matches.is_empty(), "no highlights left in the diff");
     });
+}
+
+/// The keys never stay with a field that is out of sight, or that there is nothing to do in.
+#[gpui::test]
+fn the_keys_come_back_from_the_fields_of_the_panel(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    comments::leave(&repo, "src/a.ts", dv_core::comments::Side::New, (1, 1), "Why?");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let in_diff = |cx: &mut VisualTestContext| cx.update(|window, cx| review.read(cx).diff_focus.is_focused(window));
+    // Esc in an empty field too, and in the comments' search.
+    for keys in ["cmd-shift-f", "ctrl-3 ctrl-3"] {
+        for leave in ["escape", "cmd-b"] {
+            focus_diff(&review, cx);
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert!(!in_diff(cx), "{keys}: in the field");
+            cx.simulate_keystrokes(leave);
+            cx.run_until_parked();
+            assert!(in_diff(cx), "{keys}, then {leave}");
+        }
+        cx.simulate_keystrokes("cmd-b");
+    }
+    // What is written in a comment stays being written.
+    cx.simulate_keystrokes("ctrl-1");
+    review.update_in(cx, |r, window, cx| r.comment_on(0, dv_core::comments::Side::New, 1, 1, window, cx));
+    cx.run_until_parked();
+    assert!(!in_diff(cx));
+    cx.simulate_keystrokes("cmd-b");
+    cx.run_until_parked();
+    assert!(!in_diff(cx), "still in the comment");
+}
+
+/// A press of the right button leaves the keys where the left one does.
+#[gpui::test]
+fn a_right_click_leaves_the_keys_to_the_diff(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    comments::leave(&repo, "src/a.ts", dv_core::comments::Side::New, (1, 1), "Why?");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("ctrl-3");
+    cx.run_until_parked();
+    for at in ["comment-row-1", "presets"] {
+        focus_diff(&review, cx);
+        let at_ = cx.debug_bounds(Box::leak(at.to_owned().into_boxed_str())).unwrap_or_else(|| panic!("no {at}")).center();
+        cx.simulate_mouse_down(at_, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(at_, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| review.read(cx).diff_focus.is_focused(window)), "on {at}");
+    }
+    // A field keeps them.
+    cx.simulate_keystrokes("ctrl-3");
+    cx.run_until_parked();
+    let at = cx.debug_bounds("comment-row-1").unwrap();
+    let field = gpui::point(at.center().x - px(40.), px(114.));
+    cx.simulate_mouse_down(field, gpui::MouseButton::Right, gpui::Modifiers::default());
+    cx.simulate_mouse_up(field, gpui::MouseButton::Right, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.update(|window, cx| review.update(cx, |r, cx| r.comment_search_focused(window, cx))));
 }
 
 #[gpui::test]

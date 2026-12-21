@@ -1031,8 +1031,12 @@ impl Workspace {
     }
 
     /// Shows or hides the Files/Commits panel of every tab.
-    pub fn toggle_side_panel(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_side_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::ui::set_panels(cx, |p| p.side_open = !p.side_open);
+        // Not left with a field that is out of sight.
+        if !crate::ui::panels(cx).side_open && self.active_review().cloned().is_some_and(|r| r.update(cx, |r, cx| r.types_in_panel(window, cx))) {
+            self.focus_active(window, cx);
+        }
         self.save(cx);
         cx.notify();
     }
@@ -1431,6 +1435,12 @@ impl Render for Workspace {
                 .child(crate::sidebar::embed(self.sidebar.clone().into(), cx))
                 .child(self.render_empty(cx)),
         };
+        let keys_to_diff = |this: &mut Workspace, _: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Workspace>| {
+            if !window.default_prevented() && let Some(r) = this.active_review() {
+                window.focus(&r.read(cx).diff_focus.clone(), cx);
+                window.prevent_default();
+            }
+        };
         div()
             .id("workspace")
             .track_focus(&self.focus)
@@ -1458,7 +1468,7 @@ impl Render for Workspace {
             .on_action(|_: &ToggleWrap, _, cx| crate::settings::update(cx, |s| s.word_wrap = !s.word_wrap))
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| if this.shows_comparison(cx) { this.set_split(!this.split, cx) }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
-            .on_action(cx.listener(|this, _: &ToggleSidePanel, _, cx| this.toggle_side_panel(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidePanel, window, cx| this.toggle_side_panel(window, cx)))
             .on_action(cx.listener(|this, _: &AddRepository, window, cx| this.prompt_add_repo(window, cx)))
             // Wherever the keys go: ⌘ is about what is under the pointer.
             .on_modifiers_changed(cx.listener(|this, ev: &gpui::ModifiersChangedEvent, window, cx| {
@@ -1487,19 +1497,8 @@ impl Render for Workspace {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            if window.default_prevented() {
-                                return;
-                            }
-                            if let Some(r) = this.active_review() {
-                                let focus = r.read(cx).diff_focus.clone();
-                                window.focus(&focus, cx);
-                                window.prevent_default();
-                            }
-                        }),
-                    )
+                    .on_mouse_down(MouseButton::Left, cx.listener(keys_to_diff))
+                    .on_mouse_down(MouseButton::Right, cx.listener(keys_to_diff))
                     .child(self.render_title_bar(window, cx))
                     .child(body),
             )

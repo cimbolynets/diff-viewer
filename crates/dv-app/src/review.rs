@@ -520,11 +520,11 @@ impl Review {
     /// A review of `spec`; reading starts now when `load`, else on [`Review::ensure_loaded`].
     pub fn new(spec: TabSpec, load: bool, sidebar: AnyView, window: &mut Window, cx: &mut Context<Self>) -> Review {
         let searched = if spec.file.is_some() { "Search repository" } else { "Search diff" };
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(searched).clean_on_escape());
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(searched));
         // A file opened in its own tab is shown, whatever it is.
         let hidden = if spec.file.is_none() { crate::settings::settings(cx).hidden_files } else { Vec::new() };
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("*.ts  !legacy"));
-        let comments_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search comments").clean_on_escape());
+        let comments_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search comments"));
         let subs = vec![
             cx.subscribe_in(&search_input, window, Self::on_search_input),
             cx.subscribe_in(&comments_input, window, Self::on_comment_search),
