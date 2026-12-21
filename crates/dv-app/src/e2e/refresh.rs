@@ -579,6 +579,28 @@ fn a_comparison_asked_for_after_a_file_is_what_is_shown(cx: &mut TestAppContext)
     });
 }
 
+/// A preset picked after a file was asked for is what is shown, though the file isn't in it.
+#[gpui::test]
+fn a_preset_picked_after_a_file_was_asked_for_is_what_is_shown(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let held = hold("diff");
+    active(&ws, cx).update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "main"), cx));
+    cx.run_until_parked();
+    let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), file: Some("a.ts".into()), line: Some(2), ..Default::default() };
+    ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
+    cx.run_until_parked();
+    let second = hold("diff");
+    cx.simulate_keystrokes("alt-1");
+    cx.run_until_parked();
+    release(second, cx);
+    release(held, cx);
+    active(&ws, cx).read_with(cx, |r, _| {
+        assert_eq!(r.loaded_spec, Some(DiffSpec::working_tree("HEAD", false)));
+        assert!(r.pending_target.is_none());
+    });
+}
+
 /// A file asked for without a comparison, in a tab whose comparison can't be read: it is looked
 /// for in the default one.
 #[gpui::test]

@@ -784,7 +784,7 @@ impl Review {
             if std::mem::take(&mut self.pending_default)
                 && let Some(preset) = self.default_elsewhere()
             {
-                return self.set_comparison(Comparison::new(preset), cx);
+                return self.compare(Comparison::new(preset), cx);
             }
             self.pending_target = None;
             return;
@@ -806,7 +806,7 @@ impl Review {
                 && let Some(preset) = self.default_elsewhere()
             {
                 // Looked for again once that diff is there.
-                return self.set_comparison(Comparison::new(preset), cx);
+                return self.compare(Comparison::new(preset), cx);
             }
             self.pending_default = false;
             let gone = format!("Not in this diff: {path}");
@@ -1406,7 +1406,15 @@ impl Review {
 
     // ---- comparison ------------------------------------------------------------------
 
+    /// Compares `cmp`, as picked: a file asked for before (from the command line) goes with the
+    /// comparison it was asked of.
     pub fn set_comparison(&mut self, cmp: Comparison, cx: &mut Context<Self>) {
+        (self.pending_target, self.pending_default) = (None, false);
+        self.compare(cmp, cx);
+    }
+
+    /// [`Review::set_comparison`], keeping a file asked for: it is looked for in that one.
+    fn compare(&mut self, cmp: Comparison, cx: &mut Context<Self>) {
         let cmp = match &self.subject {
             Some(s) => cmp.fit(&s.ref_context()),
             None => cmp,
