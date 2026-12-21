@@ -374,6 +374,20 @@ impl Settings {
         s.clamped()
     }
 
+    /// What is saved now, read again while the app runs: `None` while it can't be used (an
+    /// edit by hand not finished, say) or isn't there, when the settings stay as they are. One
+    /// that can't be used is left where it is, and isn't written over until it can be.
+    pub fn read_again(path: &Path) -> Option<Settings> {
+        let bytes = read_saved(path)?;
+        match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(serde_json::Value::Object(saved)) => Some(Settings::from_fields(saved).clamped()),
+            Ok(_) | Err(_) => {
+                UNREAD.lock().unwrap_or_else(|e| e.into_inner()).push(path.to_owned());
+                None
+            }
+        }
+    }
+
     /// The defaults, with each of `saved`'s fields that has the right type.
     fn from_fields(saved: serde_json::Map<String, serde_json::Value>) -> Settings {
         let serde_json::Value::Object(mut merged) = serde_json::to_value(Settings::default()).unwrap_or_default() else {
@@ -443,13 +457,28 @@ pub fn unread(path: &Path) -> bool {
     UNREAD.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == path)
 }
 
-/// Keeps a saved file that can't be used aside as `<name>.bad`; one that can't be moved there
-/// isn't written over either.
+/// Keeps a saved file that can't be used aside as `<name>.bad`, beside any set aside before. A
+/// link stays as it is (what it links to may be shared with other machines), as does a file
+/// that can't be moved: neither is written over until it can be read.
 fn set_aside(path: &Path) {
-    if let Err(e) = std::fs::rename(path, path.with_extension("json.bad")) {
-        eprintln!("dv: can't keep {} aside: {e}", path.display());
+    let moved = !is_link(path) && aside(path).inspect_err(|e| eprintln!("dv: can't keep {} aside: {e}", path.display())).is_ok();
+    if !moved {
         UNREAD.lock().unwrap_or_else(|e| e.into_inner()).push(path.to_owned());
     }
+}
+
+/// Moves `path` to the first of `<name>.bad`, `<name>.bad.2`, … that isn't taken.
+fn aside(path: &Path) -> std::io::Result<()> {
+    for n in 1..100 {
+        let to = if n == 1 { path.with_extension("json.bad") } else { path.with_extension(format!("json.bad.{n}")) };
+        // Unlike a rename, a link fails where the name is taken: nothing is replaced.
+        match std::fs::hard_link(path, &to) {
+            Ok(()) => return std::fs::remove_file(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("too many set aside already"))
 }
 
 /// Writes `bytes` over the saved file at `path`, unless it is there unread.
@@ -494,6 +523,33 @@ mod tests {
         assert!(s.word_wrap && !s.navigation.is_on("go") && s.navigation.allowed.is_empty());
         std::fs::write(&path, r#"{"navigation":{"allowed":["/r",{"path":"/other","identity":"123"}]}}"#).unwrap();
         assert_eq!(Settings::load(&path).navigation.allowed, [Allowed { path: "/other".into(), identity: "123".into() }]);
+    }
+
+    /// One set aside before stays as it was: the next is set aside beside it.
+    #[test]
+    fn a_file_set_aside_doesnt_replace_one_set_aside_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(path.with_extension("json.bad"), "recovery data").unwrap();
+        std::fs::write(&path, "{broken").unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+        assert_eq!(std::fs::read_to_string(path.with_extension("json.bad")).unwrap(), "recovery data");
+        let kept: Vec<String> = std::fs::read_dir(dir.path()).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+        assert!(kept.contains(&"{broken".to_owned()) && !path.exists(), "{kept:?}");
+    }
+
+    /// A link (to settings shared between machines, say) stays one: what it links to is kept as
+    /// it is until it can be read.
+    #[test]
+    fn a_link_to_a_file_that_cant_be_read_stays_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(dir.path().join("shared.json"), "{broken").unwrap();
+        std::os::unix::fs::symlink("shared.json", &path).unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+        assert!(Settings::default().save(&path).is_err());
+        assert!(is_link(&path));
+        assert_eq!(std::fs::read_to_string(dir.path().join("shared.json")).unwrap(), "{broken");
     }
 
     #[test]
@@ -590,13 +646,13 @@ mod tests {
 
     #[test]
     fn a_file_that_cant_be_set_aside_isnt_written_over() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         for name in ["workspace.json", "settings.json"] {
             let path = dir.path().join(name);
             std::fs::write(&path, "{ not json").unwrap();
-            // Where it would go is taken.
-            std::fs::create_dir(path.with_extension("json.bad")).unwrap();
-            std::fs::write(path.with_extension("json.bad").join("x"), "x").unwrap();
+            // Nothing can be moved in its folder.
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
             let saved = if name == "workspace.json" {
                 assert_eq!(State::load(&path), State::default());
                 State::default().save(&path)
@@ -604,7 +660,8 @@ mod tests {
                 assert_eq!(Settings::load(&path), Settings::default());
                 Settings::default().save(&path)
             };
-            assert!(saved.is_err(), "{name}: not written over");
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(saved.is_err_and(|e| e.to_string().contains("isn't written over")), "{name}: not written over");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json", "{name}");
         }
     }

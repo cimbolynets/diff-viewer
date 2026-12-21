@@ -42,30 +42,38 @@ pub fn init(cx: &mut App) {
     cx.set_global(s);
 }
 
-/// Reads `settings.json` again (edits by hand count) and applies it, if it could be read: what
-/// is saved later is then what it holds.
+/// Reads `settings.json` again (edits by hand count) and takes what it holds, if it can be
+/// used: while it can't (an edit not finished, say), the settings stay as they are.
 pub fn reread(cx: &mut App) {
-    let on_disk = Settings::load(&path());
-    if !persist::unread(&path()) && on_disk != settings(cx) {
-        apply(&on_disk, cx);
-        cx.set_global(on_disk);
+    if let Some(on_disk) = Settings::read_again(&path())
+        && on_disk != settings(cx)
+    {
+        take(on_disk, cx);
     }
 }
 
-/// Changes the settings, saves them and applies them everywhere.
+/// Changes the settings, saves them and applies them everywhere: the change is made to what is
+/// saved now (edited by hand since, say), not saved over it.
 pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
+    reread(cx);
     let mut s = settings(cx);
     f(&mut s);
     let s = s.clamped();
     if s == settings(cx) {
         return;
     }
+    if let Err(e) = s.save(&path()) {
+        eprintln!("dv: can't save {}: {e}", path().display());
+    }
+    take(s, cx);
+}
+
+/// Makes `s` the settings, applied everywhere: what navigation was doing that it may not any
+/// more stops.
+fn take(s: Settings, cx: &mut App) {
     if settings(cx).navigation.allows_more_than(&s.navigation) {
         let stop = dv_navigation::cancel();
         cx.background_executor().spawn(async move { stop() }).detach();
-    }
-    if let Err(e) = s.save(&path()) {
-        eprintln!("dv: can't save {}: {e}", path().display());
     }
     apply(&s, cx);
     cx.set_global(s);

@@ -344,3 +344,52 @@ fn settings_that_can_be_read_later_are_kept_when_saved(cx: &mut TestAppContext) 
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!((&saved["word_wrap"], &saved["editor"]), (&serde_json::json!(true), &serde_json::json!("true {file}")));
 }
+
+/// Read again while an edit by hand doesn't parse yet: the settings stay as they were, and the
+/// file as it is, also when something is changed meanwhile.
+#[gpui::test]
+fn settings_that_dont_parse_when_read_again_are_left_alone(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let path = repo.path.join(".git/dv-state/settings.json");
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.editor = Some("my-editor".into())));
+    std::fs::write(&path, "{not finished").unwrap();
+    cx.update(|_, cx| {
+        crate::settings::reread(cx);
+        assert_eq!(crate::settings::settings(cx).editor.as_deref(), Some("my-editor"));
+        crate::settings::update(cx, |s| s.word_wrap = !s.word_wrap);
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{not finished");
+}
+
+/// Edited by hand (or a link pointed at other settings) since they were read: a change in the
+/// app is made to what is saved now, not saved over it.
+#[gpui::test]
+fn a_change_is_made_to_the_settings_saved_now(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let path = repo.path.join(".git/dv-state/settings.json");
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.editor = Some("before".into())));
+    std::fs::write(&path, r#"{"editor":"by hand"}"#).unwrap();
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.word_wrap = true));
+    let saved = crate::persist::Settings::load(&path);
+    assert_eq!((saved.editor.as_deref(), saved.word_wrap), (Some("by hand"), true));
+}
+
+/// A language turned off by hand: what was asked of its server stops once that is read, as
+/// when it is turned off in the settings.
+#[gpui::test]
+fn navigation_turned_off_by_hand_stops_when_read(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let path = repo.path.join(".git/dv-state/settings.json");
+    cx.update(|_, cx| {
+        let mut s = crate::settings::settings(cx);
+        s.navigation.turn("go", false);
+        s.save(&path).unwrap();
+        let before = dv_navigation::Generation::current();
+        crate::settings::reread(cx);
+        assert!(!crate::settings::settings(cx).navigation.is_on("go"));
+        assert!(before != dv_navigation::Generation::current(), "what was asked before still goes on");
+    });
+}
