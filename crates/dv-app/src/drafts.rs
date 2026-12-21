@@ -1,7 +1,8 @@
 //! The texts of comments not sent yet, kept on disk as they change ([`dv_core::drafts`]): a
 //! thread of their own writes them, the last version of each, so that typing never waits for
 //! the disk. Each is shown in one tab at a time: the one that holds it. The app's other records
-//! of the review are written in turn with them ([`write_in_turn`]), and waited for alike.
+//! of the review are written in turn by a thread of their own ([`write_in_turn`]), as one may
+//! wait for git, and waited for alike.
 
 use crate::review::Review;
 use dv_core::drafts::{Drafts, Record, Target};
@@ -26,11 +27,23 @@ enum Job {
     Write(PathBuf, Box<dyn Fn() + Send>),
 }
 
-fn send(job: Job) {
-    static JOBS: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
-    let jobs = JOBS.get_or_init(|| {
+/// What a thread writes: the texts, or the other records, so that neither holds the other up.
+#[derive(Clone, Copy)]
+enum Lane {
+    Texts,
+    Records,
+}
+
+fn send(lane: Lane, job: Job) {
+    static TEXTS: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
+    static RECORDS: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
+    let (jobs, name) = match lane {
+        Lane::Texts => (&TEXTS, "drafts"),
+        Lane::Records => (&RECORDS, "records"),
+    };
+    let jobs = jobs.get_or_init(|| {
         let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new().name("drafts".into()).spawn(move || write(rx)).expect("a thread for drafts");
+        std::thread::Builder::new().name(name.into()).spawn(move || write(rx)).expect("a thread for writing");
         Mutex::new(tx)
     });
     jobs.lock().unwrap_or_else(|e| e.into_inner()).send(job).ok();
@@ -54,13 +67,13 @@ pub fn put_in(dir: PathBuf, r: Record, files: Copies) {
     if let Some(g) = gone().as_mut() {
         g.remove(&r.key);
     }
-    send(Job::Put(dir, r, files));
+    send(Lane::Texts, Job::Put(dir, r, files));
 }
 
 /// Forgets text `key`, in the app's folder `dir` (from any thread).
 pub fn remove_in(dir: PathBuf, key: u64) {
     gone().get_or_insert_default().insert(key);
-    send(Job::Remove(dir, key));
+    send(Lane::Texts, Job::Remove(dir, key));
 }
 
 pub fn remove(key: u64) {
@@ -86,7 +99,7 @@ pub fn begin_read(key: u64) {
 /// be: a text kept without it, its tab closed meanwhile, is kept with it.
 pub fn end_read(dir: PathBuf, key: u64, file: Option<(String, Arc<str>)>) {
     if let Some((name, text)) = file {
-        send(Job::Read(dir, key, name, text));
+        send(Lane::Texts, Job::Read(dir, key, name, text));
     }
     if let Some(r) = reading_now().as_mut() {
         r.remove(&key);
@@ -97,30 +110,40 @@ pub fn reading(key: u64) -> bool {
     reading_now().as_ref().is_some_and(|r| r.contains(&key))
 }
 
-/// Has `write` write the record at `path` in turn with the texts: of those asked for at once,
-/// the last.
+/// Has `write` write the record at `path` in turn, by the records' thread: of those asked for at
+/// once, the last.
 pub fn write_in_turn(path: PathBuf, write: impl Fn() + Send + 'static) {
-    send(Job::Write(path, Box::new(write)));
+    send(Lane::Records, Job::Write(path, Box::new(write)));
 }
 
-/// Waits until what was asked for is written, a while at most: whether it is.
+/// Waits until all that was asked for is written, a while at most: whether it is.
+#[cfg(test)]
 pub fn flush() -> bool {
-    flush_within(Duration::from_secs(2))
+    flush_within(Duration::from_secs(2), &[Lane::Texts, Lane::Records])
+}
+
+/// [`flush`] of the texts alone.
+pub fn flush_texts() -> bool {
+    flush_within(Duration::from_secs(2), &[Lane::Texts])
 }
 
 /// [`flush`] as the app quits: however often it is asked for then, it waits half a second in all.
 pub fn flush_at_quit() {
     static BY: OnceLock<Instant> = OnceLock::new();
     let by = *BY.get_or_init(|| Instant::now() + Duration::from_millis(500));
-    flush_within(by.saturating_duration_since(Instant::now()));
+    flush_within(by.saturating_duration_since(Instant::now()), &[Lane::Texts, Lane::Records]);
 }
 
-fn flush_within(wait: Duration) -> bool {
+fn flush_within(wait: Duration, lanes: &[Lane]) -> bool {
+    let by = Instant::now() + wait;
     let (tx, rx) = mpsc::channel();
-    send(Job::Done(Box::new(move || {
-        tx.send(()).ok();
-    })));
-    rx.recv_timeout(wait).is_ok()
+    for &lane in lanes {
+        let tx = tx.clone();
+        send(lane, Job::Done(Box::new(move || {
+            tx.send(()).ok();
+        })));
+    }
+    lanes.iter().all(|_| rx.recv_timeout(by.saturating_duration_since(Instant::now())).is_ok())
 }
 
 fn write(rx: mpsc::Receiver<Job>) {
@@ -270,6 +293,27 @@ mod tests {
         }
         drop(tx);
         write(rx);
+    }
+
+    /// A record slow to write (the first of a repository looks for its first commit) holds no
+    /// text up: the app may quit before it is written.
+    #[test]
+    fn a_record_slow_to_write_holds_no_text_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().to_owned();
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        write_in_turn(at.join("slow"), move || {
+            held.lock().unwrap().recv_timeout(Duration::from_secs(5)).ok();
+        });
+        put_in(at.clone(), record(1, "typed", None), Vec::new());
+        let by = Instant::now() + Duration::from_secs(2);
+        while Drafts::new(&at).get(1).is_none() && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let kept = Drafts::new(&at).get(1).map(|r| r.text);
+        release.send(()).ok();
+        assert_eq!(kept.as_deref(), Some("typed"));
     }
 
     /// Of the writes of one record asked for at once, the last is made; one asked for before a

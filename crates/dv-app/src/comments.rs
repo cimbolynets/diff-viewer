@@ -758,7 +758,7 @@ impl Review {
                     drop(drafts);
                     // The texts kept for the branch that no tab shows, as last written, and which
                     // of those sent are saved: none while what was asked for isn't written yet.
-                    let waiting: Vec<Waiting> = match crate::drafts::flush() {
+                    let waiting: Vec<Waiting> = match crate::drafts::flush_texts() {
                         true => kept_dir
                             .of(store.repository(), &branch)
                             .into_iter()
