@@ -262,6 +262,8 @@ pub struct Review {
     /// Another tab is shown: what changes the layout of every tab waits for this one to be
     /// shown again ([`Review::come_into_sight`]).
     pub(crate) hidden: bool,
+    /// Closed: a comment it was saving that can't be is the window's to tell of.
+    pub(crate) closed: bool,
     /// The ⌘F bar.
     pub find: Option<crate::find::Find>,
     /// Picking a base or target ref.
@@ -569,6 +571,7 @@ impl Review {
             laid_out_for: None,
             diff_laid_out_for: None,
             hidden: false,
+            closed: false,
             find: None,
             ref_picker: None,
             revisions: None,

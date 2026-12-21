@@ -1070,6 +1070,33 @@ fn an_edit_begun_before_another_one_doesnt_replace_it_unasked(cx: &mut TestAppCo
     assert!(texts(&review, cx).is_empty());
 }
 
+/// An edit sent as its tab closed that another one overtook: its text isn't lost.
+#[gpui::test]
+fn an_edit_that_couldnt_be_saved_once_its_tab_closed_isnt_lost(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "original");
+    let (ws, cx) = open(cx, &repo.path);
+    let first = active(&ws, cx);
+    let second = ws.update_in(cx, |w, window, cx| {
+        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state()), true, window, cx);
+        w.tabs.push(tab.clone());
+        w.activate(1, window, cx);
+        tab
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| second.update(cx, |r, cx| r.edit_message(1, 1, window, cx)));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("intended revision");
+    let held = hold("write");
+    cx.simulate_keystrokes("cmd-enter cmd-w");
+    cx.run_until_parked();
+    store(&repo).edit(1, 1, "original", "concurrent edit").unwrap();
+    release(held, cx);
+    assert_eq!(threads(&repo)[0].messages[0].text, "concurrent edit");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("intended revision"));
+    first.read_with(cx, |r, _| assert!(r.notice.as_ref().is_some_and(|n| n.contains("concurrent edit")), "{:?}", r.notice));
+}
+
 #[gpui::test]
 fn what_was_sent_is_what_is_saved(cx: &mut TestAppContext) {
     let repo = repo();

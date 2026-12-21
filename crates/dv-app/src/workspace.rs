@@ -252,6 +252,12 @@ impl Workspace {
         });
         let bounds = cx.observe_window_bounds(window, |this, window, _| this.window = Some(window_state(window)));
         // Comments written in one tab (closed since, maybe) are read again in the others.
+        let unsaved = cx.observe_global::<crate::comments::Unsaved>(|this, cx| {
+            let why = cx.global::<crate::comments::Unsaved>().0.clone();
+            if let Some(r) = this.active_review().cloned() {
+                r.update(cx, |r, cx| r.say(why, cx));
+            }
+        });
         let written = cx.observe_global::<crate::comments::Written>(|this, cx| {
             let by = cx.global::<crate::comments::Written>().0;
             for tab in this.tabs.iter().filter(|t| t.entity_id() != by) {
@@ -306,7 +312,7 @@ impl Workspace {
             keys: None,
             kept: None,
             shown: None,
-            _subscriptions: vec![activation, bounds, quit, layout, written],
+            _subscriptions: vec![activation, bounds, quit, layout, written, unsaved],
         };
         for t in &state.tabs {
             let spec = TabSpec::from_state(t);
@@ -532,6 +538,7 @@ impl Workspace {
         }
         self.remember_closed(ix, cx);
         let closed = self.tabs.remove(ix);
+        closed.update(cx, |r, _| r.closed = true);
         self.hand_over(&closed, cx);
         // Not shown any more, nor in another's place.
         if self.shown.as_ref() == Some(&closed) {

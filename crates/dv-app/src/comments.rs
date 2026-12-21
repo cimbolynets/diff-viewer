@@ -255,7 +255,13 @@ pub struct Written(pub gpui::EntityId);
 
 impl gpui::Global for Written {}
 
+/// A comment of a tab closed since that couldn't be saved: why, for the window to say.
+pub struct Unsaved(pub gpui::SharedString);
+
+impl gpui::Global for Unsaved {}
+
 /// The draft a change saves, with its text then.
+#[derive(Clone)]
 struct Saving {
     draft: u32,
     text: String,
@@ -704,7 +710,13 @@ impl Review {
             if changes && changed.is_ok() {
                 cx.update(|cx| cx.set_global(Written(by)));
             }
-            this.update(cx, |this, cx| {
+            let lost = saving.clone().flatten().filter(|_| changed.is_err());
+            let why = match &changed {
+                Err(CommentError::Changed(now)) => format!("changed meanwhile to “{}”", now.lines().next().unwrap_or_default()),
+                Err(e) => e.to_string(),
+                Ok(_) => String::new(),
+            };
+            let open = this.update(cx, |this, cx| {
                 if let Some(s) = saving.flatten() {
                     this.draft_saved(s, &changed, cx);
                 }
@@ -725,8 +737,18 @@ impl Review {
                     this.show_comments(found, cx);
                 }
                 cx.notify();
-            })
-            .ok();
+                !this.closed
+            });
+            // Its tab closed meanwhile: what wasn't saved goes to the clipboard, and the window
+            // says so.
+            if !open.unwrap_or(false)
+                && let Some(s) = lost
+            {
+                cx.update(|cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(s.text));
+                    cx.set_global(Unsaved(format!("Not saved, copied to the clipboard: {why}").into()));
+                });
+            }
         })
         .detach();
     }
