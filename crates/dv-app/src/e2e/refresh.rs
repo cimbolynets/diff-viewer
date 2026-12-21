@@ -961,6 +961,26 @@ fn a_fetch_in_one_tab_is_known_in_the_others(cx: &mut TestAppContext) {
     second.read_with(cx, |r, _| assert_eq!(r.fetch_note(), "origin fetched just now"));
 }
 
+/// A remote's branch compared with a local one, or the working tree: Fetch fetches that remote.
+#[gpui::test]
+fn the_remote_fetched_is_that_of_a_base_it_has(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    for remote in ["origin", "fork"] {
+        git(&repo.path, &["remote", "add", remote, &format!("../nowhere-{remote}")]);
+        git(&repo.path, &["update-ref", &format!("refs/remotes/{remote}/main"), "main"]);
+    }
+    git(&repo.path, &["branch", "-q", "-u", "origin/main", "feature"]);
+    let (ws, cx) = open(cx, &repo.path);
+    for target in [None, Some("feature")] {
+        let range = dv_cli::Compare::Range { base: "fork/main".into(), target: target.map(Into::into), direct: false };
+        let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), compare: range, ..Default::default() };
+        ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
+        cx.run_until_parked();
+        let review = active(&ws, cx);
+        review.read_with(cx, |r, _| assert_eq!(r.fetch_remote().as_deref(), Some("fork"), "{target:?}"));
+    }
+}
+
 /// A tab on `feature` with its uncommitted changes.
 fn feature_with_its_changes(repo: &Fixture, cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> Entity<Review> {
     let range = dv_cli::Compare::Range { base: "main".into(), target: None, direct: false };

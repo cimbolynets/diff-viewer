@@ -1560,27 +1560,23 @@ impl Review {
         cx.notify();
     }
 
-    /// The remote Fetch fetches: that of an explicit target (a remote's `fork/x`, or the
-    /// remote of the branch it names), else the branch reviewed's.
+    /// The remote Fetch fetches: of explicit refs, that of a remote's branch compared (the
+    /// target's, else the base's), else that of the branch the target names; else the branch
+    /// reviewed's.
     pub(crate) fn fetch_remote(&self) -> Option<String> {
         let info = self.info.as_ref()?;
-        if let Some(Target::Rev(t)) = self.explicit.as_ref().map(|e| &e.target) {
-            // As git reads the name: a branch called that comes first.
-            let name = t.strip_prefix("refs/heads/").or_else(|| t.strip_prefix("heads/")).unwrap_or(t);
-            match info.branches.iter().find(|b| b.name == name || b.rev == *t) {
-                Some(b) => {
-                    if let Some(r) = b.upstream_remote.clone().filter(|r| info.remotes.contains(r)) {
-                        return Some(r);
-                    }
-                }
-                None => {
-                    let t = t.strip_prefix("refs/remotes/").or_else(|| t.strip_prefix("remotes/")).unwrap_or(t);
-                    // `fork/x`, or `fork` alone: the remote's default branch.
-                    let of = info.remotes.iter().filter(|r| t == r.as_str() || t.strip_prefix(r.as_str()).is_some_and(|rest| rest.starts_with('/')));
-                    if let Some(r) = of.max_by_key(|r| r.len()) {
-                        return Some(r.clone());
-                    }
-                }
+        if let Some(e) = &self.explicit {
+            let target = match &e.target {
+                Target::Rev(t) => Some(t.as_str()),
+                Target::WorkingTree => None,
+            };
+            if let Some(r) = target.and_then(|t| remote_of(info, t)).or_else(|| remote_of(info, &e.base)) {
+                return Some(r);
+            }
+            if let Some(b) = target.and_then(|t| local_branch(info, t))
+                && let Some(r) = b.upstream_remote.clone().filter(|r| info.remotes.contains(r))
+            {
+                return Some(r);
             }
         }
         self.subject.as_ref().map(|s| s.remote.clone()).or_else(|| info.remote.clone())
@@ -2826,6 +2822,22 @@ fn fetch_result(remote: &str, f: repo::Fetched) -> String {
         true => format!("Fetched {remote}: nothing new"),
         false => format!("Fetched {remote}: {}", parts.join(", ")),
     }
+}
+
+/// The local branch `rev` names, as git reads the name: before a remote's of that name.
+fn local_branch<'a>(info: &'a RepoInfo, rev: &str) -> Option<&'a dv_core::repo::Branch> {
+    let name = rev.strip_prefix("refs/heads/").or_else(|| rev.strip_prefix("heads/")).unwrap_or(rev);
+    info.branches.iter().find(|b| b.name == name || b.rev == rev)
+}
+
+/// The remote whose branch `rev` names: `fork/x`, or `fork` alone (its default branch).
+fn remote_of(info: &RepoInfo, rev: &str) -> Option<String> {
+    if local_branch(info, rev).is_some() {
+        return None;
+    }
+    let t = rev.strip_prefix("refs/remotes/").or_else(|| rev.strip_prefix("remotes/")).unwrap_or(rev);
+    let of = info.remotes.iter().filter(|r| t == r.as_str() || t.strip_prefix(r.as_str()).is_some_and(|rest| rest.starts_with('/')));
+    of.max_by_key(|r| r.len()).cloned()
 }
 
 /// The merge base `spec` compares from, if it does.
