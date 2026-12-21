@@ -41,6 +41,7 @@ mod navigation;
 mod navigation_settings;
 mod no_file;
 mod keys;
+mod logfile;
 mod palette;
 mod patterns;
 mod persist;
@@ -101,6 +102,10 @@ fn main() {
         }
     };
     let foreground = std::env::args_os().any(|a| a == "--foreground");
+    // Started where its errors would be lost: they are kept.
+    if !bench {
+        logfile::to_file(&persist::dir());
+    }
 
     // Later `dv` calls reach this app through its socket.
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<dv_cli::ipc::Request>();
