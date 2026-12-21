@@ -270,6 +270,13 @@ impl Workspace {
         });
         // The digits are elsewhere on some (see `workspace_context`).
         let layout = cx.on_keyboard_layout_change(|cx| cx.refresh_windows());
+        // Gone with its window, the app still running: as if its tabs were closed.
+        let (this, id) = (cx.weak_entity(), window.window_handle().window_id());
+        let gone = cx.on_window_closed(move |cx, closed| {
+            if closed == id {
+                this.update(cx, |w, cx| w.window_closed(cx)).ok();
+            }
+        });
         let quit = cx.on_app_quit(|this, cx| {
             this.save(cx);
             crate::comments::finish_writes();
@@ -314,7 +321,7 @@ impl Workspace {
             kept: None,
             shown: None,
             notice: None,
-            _subscriptions: vec![activation, bounds, quit, layout, written, unsaved],
+            _subscriptions: vec![activation, bounds, quit, layout, gone, written, unsaved],
         };
         for t in &state.tabs {
             let spec = TabSpec::from_state(t);
@@ -532,6 +539,15 @@ impl Workspace {
         self.hold_shown(cx);
         self.save(cx);
         cx.notify();
+    }
+
+    /// Its window is gone: what is shown in its tabs can't be seen any more, so what can't be
+    /// saved is copied, as when they are closed.
+    fn window_closed(&mut self, cx: &mut Context<Self>) {
+        self.save(cx);
+        for tab in &self.tabs {
+            tab.update(cx, |r, _| r.closed = true);
+        }
     }
 
     pub fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {

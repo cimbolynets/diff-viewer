@@ -1212,6 +1212,30 @@ fn every_edit_that_couldnt_be_saved_after_the_last_tab_closed_is_kept(cx: &mut T
     assert!(notice.as_ref().is_some_and(|n| n.starts_with("2 comments not saved")), "{notice:?}");
 }
 
+/// The window gone, the app still running (and something holding its tabs): an edit that then
+/// can't be saved is kept, as when its tab is closed.
+#[gpui::test]
+fn an_edit_that_couldnt_be_saved_after_the_window_closed_is_kept(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "original");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.update(|window, cx| review.update(cx, |r, cx| r.edit_message(1, 1, window, cx)));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("intended");
+    let held = hold("write");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    store(&repo).edit(1, 1, "original", "concurrent").unwrap();
+    held.send(()).unwrap();
+    cx.run_until_parked();
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+    assert!(copied.contains("intended"), "{copied:?}");
+    drop(ws);
+}
+
 #[gpui::test]
 fn what_was_sent_is_what_is_saved(cx: &mut TestAppContext) {
     let repo = repo();
