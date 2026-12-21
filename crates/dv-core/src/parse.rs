@@ -125,7 +125,7 @@ fn handle_header_line(
     new_no: &mut u32,
     max: usize,
 ) -> Result<(), ParseError> {
-    let line = String::from_utf8_lossy(raw);
+    let line = text_of(raw);
     if let Some(rest) = line.strip_prefix("diff --git ") {
         if let Some(f) = file.take() {
             diff.files.push(finish_file(f));
@@ -210,9 +210,18 @@ fn handle_header_line(
     Ok(())
 }
 
+/// `bytes` as text: as they are when UTF-8 (the usual case, checked fastest that way), else with
+/// each byte that isn't as `�`.
+fn text_of(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => std::borrow::Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(bytes),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_line(diff: &mut Diff, f: &mut FileDiff, kind: LineKind, old_no: u32, new_no: u32, body: &[u8], cr: bool, max: usize) -> Result<(), ParseError> {
-    let text = String::from_utf8_lossy(body);
+    let text = text_of(body);
     if !has_room(diff, text.len(), 1, max) {
         return Err(ParseError::TooLarge);
     }
