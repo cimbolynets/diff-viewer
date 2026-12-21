@@ -368,23 +368,24 @@ pub fn uncommitted(files: usize) -> Div {
 }
 
 /// A transient message above the status bar, with a close button: something done (`done`), or
-/// something that went wrong or couldn't be.
-/// A toast of something done, or that went wrong: it rises into place as it appears, so that it
-/// is seen. One with another `key` rises again.
-pub fn toast(text: SharedString, done: bool, key: u64, on_close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
+/// something that went wrong or couldn't be. Round as the tabs are. It rises into place as it
+/// appears, so that it is seen, and sinks away as it goes (`leaving`); one with another `key`
+/// rises again.
+pub fn toast(text: SharedString, done: bool, key: u64, leaving: bool, on_close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
     let (bg, border, icon, tint) = match done {
         true => (POPOVER_BG, ca(POPOVER_EDGE), "circle-check", FG_ADD),
         false => (TOAST_BG, ca(TOAST_BORDER), "triangle-alert", ERROR_FG),
     };
-    div()
+    let toast = div()
+        .debug_selector(|| "toast".into())
         .flex()
         .items_center()
         .gap(px(10.))
         .max_w(px(640.))
-        .pl(px(12.))
+        .pl(px(14.))
         .pr(px(6.))
         .py(px(6.))
-        .rounded(px(glass::SURFACE_RADIUS))
+        .rounded_full()
         .border_1()
         .border_color(border)
         .bg(c(bg))
@@ -393,18 +394,30 @@ pub fn toast(text: SharedString, done: bool, key: u64, on_close: impl Fn(&gpui::
         .text_color(c(FG))
         .child(app_icon(icon).size(px(15.)).flex_none().text_color(c(tint)))
         .child(div().min_w_0().child(text))
-        .child(inner_button("toast-close", Icon::new(IconName::Close)).on_click(on_close))
-        .relative()
+        .child(inner_button("toast-close", Icon::new(IconName::Close)).debug_selector(|| "toast-close".into()).on_click(on_close))
+        .relative();
+    if leaving {
+        return toast
+            .with_animation(
+                ElementId::NamedInteger("toast-leaves".into(), key),
+                Animation::new(TOAST_LEAVES).with_easing(|t| t * t),
+                |toast, t| toast.top(px(t * TOAST_RISE / 2.)).opacity(1. - t),
+            )
+            .into_any_element();
+    }
+    toast
         .with_animation(
             ElementId::NamedInteger("toast".into(), key),
             Animation::new(Duration::from_millis(TOAST_RISE_MS)).with_easing(overshoot),
             |toast, t| toast.top(px((1. - t) * TOAST_RISE)).opacity(t.clamp(0., 1.)),
         )
+        .into_any_element()
 }
 
-/// How far a toast rises as it appears, and in how long.
+/// How far a toast rises as it appears, and in how long; how long it takes to go.
 const TOAST_RISE: f32 = 24.;
 const TOAST_RISE_MS: u64 = 360;
+pub const TOAST_LEAVES: Duration = Duration::from_millis(220);
 
 /// Eases out past the end and back: what rises with it settles into place.
 fn overshoot(t: f32) -> f32 {

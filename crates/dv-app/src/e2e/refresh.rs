@@ -161,6 +161,38 @@ fn a_notice_said_again_is_shown_for_its_own_time(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert_eq!(r.notice, None));
 }
 
+/// A notice that goes, in its time or closed, sinks out of view: drawn a moment more, then gone.
+#[gpui::test]
+fn a_notice_that_goes_sinks_out_of_view_first(cx: &mut TestAppContext) {
+    let repo = worktree_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    let later = |wait: std::time::Duration, cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(wait);
+        cx.run_until_parked();
+    };
+    review.update(cx, |r, cx| r.say_done("Fetched origin: up to date".into(), cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("toast").is_some());
+    later(std::time::Duration::from_secs(5), cx);
+    review.read_with(cx, |r, _| assert_eq!(r.notice, None));
+    assert!(cx.debug_bounds("toast").is_some(), "going");
+    later(crate::ui::TOAST_LEAVES, cx);
+    assert!(cx.debug_bounds("toast").is_none());
+
+    review.update(cx, |r, cx| r.say("Not in this diff: a.ts".into(), cx));
+    cx.run_until_parked();
+    click(cx, "toast-close");
+    review.read_with(cx, |r, _| assert_eq!(r.notice, None));
+    assert!(cx.debug_bounds("toast").is_some(), "going");
+    // Another said meanwhile is shown at once, alone.
+    review.update(cx, |r, cx| r.say("Not in this diff: b.ts".into(), cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("Not in this diff: b.ts")));
+    later(crate::ui::TOAST_LEAVES, cx);
+    assert!(cx.debug_bounds("toast").is_some(), "the new one stays");
+}
+
 #[gpui::test]
 fn a_failed_refresh_says_so_keeps_the_diff_and_recovers(cx: &mut TestAppContext) {
     let repo = worktree_repo();

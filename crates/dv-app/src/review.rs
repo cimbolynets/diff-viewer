@@ -165,6 +165,9 @@ pub struct Review {
     pub notice_done: bool,
     /// Notices said so far: each new one rises into view.
     notice_count: u64,
+    /// The notice going away, as it was (what it said, whether done, its count): it sinks out
+    /// of view.
+    notice_leaving: Option<(SharedString, bool, u64)>,
     pub project: SharedString,
     pub branch: SharedString,
     pub info: Option<RepoInfo>,
@@ -584,6 +587,7 @@ impl Review {
             notice: None,
             notice_done: false,
             notice_count: 0,
+            notice_leaving: None,
             project: title.as_ref().map(|t| SharedString::from(t.project.clone())).unwrap_or_default(),
             branch: title.as_ref().map(|t| SharedString::from(t.branch.clone())).unwrap_or_default(),
             info: None,
@@ -2140,6 +2144,7 @@ impl Review {
 
     fn show_notice(&mut self, notice: SharedString, cx: &mut Context<Self>) {
         self.notice = Some(notice);
+        self.notice_leaving = None;
         self.notice_count += 1;
         let count = self.notice_count;
         cx.spawn(async move |this, cx| {
@@ -2147,7 +2152,25 @@ impl Review {
             this.update(cx, |this, cx| {
                 // Another one since, the same words too, has its own time.
                 if this.notice_count == count {
-                    this.notice = None;
+                    this.dismiss_notice(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Lets the notice go: it sinks out of view, then is gone.
+    fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        let Some(notice) = self.notice.take() else { return };
+        let count = self.notice_count;
+        self.notice_leaving = Some((notice, self.notice_done, count));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::ui::TOAST_LEAVES).await;
+            this.update(cx, |this, cx| {
+                if this.notice_leaving.as_ref().is_some_and(|l| l.2 == count) {
+                    this.notice_leaving = None;
                     cx.notify();
                 }
             })
@@ -2837,19 +2860,23 @@ impl Render for Review {
         self.register_actions(root, cx)
             .child(body)
             .child(self.render_status_bar())
-            .when_some(self.notice.clone(), |el, n| {
-                el.child(
-                    div().absolute().bottom(px(STATUS_BAR_H + 14.)).left_0().right_0().flex().justify_center().child(crate::ui::toast(
-                        n,
-                        self.notice_done,
-                        self.notice_count,
-                        cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                            this.notice = None;
-                            cx.notify();
-                        }),
-                    )),
-                )
-            })
+            .when_some(
+                self.notice
+                    .clone()
+                    .map(|n| (n, self.notice_done, self.notice_count, false))
+                    .or_else(|| self.notice_leaving.clone().map(|(n, done, count)| (n, done, count, true))),
+                |el, (n, done, count, leaving)| {
+                    el.child(
+                        div().absolute().bottom(px(STATUS_BAR_H + 14.)).left_0().right_0().flex().justify_center().child(crate::ui::toast(
+                            n,
+                            done,
+                            count,
+                            leaving,
+                            cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.dismiss_notice(cx)),
+                        )),
+                    )
+                },
+            )
             .when(self.compare_open, |el| el.child(self.render_compare_popover(cx)))
             .children(self.render_filter_menu(cx))
             .children(self.render_revisions(window, cx))
