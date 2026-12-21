@@ -68,6 +68,24 @@ fn a_deleted_file_opens_from_the_palette_as_it_was(cx: &mut TestAppContext) {
     assert_eq!(text(&ws, cx), ["legacy"]);
 }
 
+/// Listed while it wasn't changed, deleted since and read again: it opens as it was, not as the
+/// working tree's, which has no such file.
+#[gpui::test]
+fn a_file_deleted_while_the_palette_lists_it_opens_as_it_was(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", "a\n".into(), "b\n".into()), ("old.ts", "kept\n".into(), "kept\n".into())]);
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("old");
+    cx.run_until_parked();
+    std::fs::remove_file(repo.path.join("old.ts")).unwrap();
+    refresh(&active(&ws, cx), cx);
+    assert!(active(&ws, cx).read_with(cx, |r, _| r.palette.is_some()), "the palette is open");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "old.ts".into()], 1));
+    assert_eq!(text(&ws, cx), ["kept"]);
+}
+
 #[gpui::test]
 fn the_headers_icon_opens_the_whole_file_where_it_was_read(cx: &mut TestAppContext) {
     let repo = shop();

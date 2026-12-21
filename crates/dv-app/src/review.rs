@@ -2368,11 +2368,12 @@ impl Review {
                         this.open_whole(f, None, true, cx)
                     }
                 }
-                PaletteEvent::NewTab(path, None) => {
-                    if let Some(version) = version.clone() {
-                        cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: None, keep: true });
-                    }
-                }
+                PaletteEvent::NewTab(path, None) => match (this.changed_at(path), version.clone()) {
+                    // Changed since it was listed.
+                    (Some(f), _) => this.open_whole(f, None, true, cx),
+                    (None, Some(version)) => cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: None, keep: true }),
+                    (None, None) => {}
+                },
                 // Changed, but hidden.
                 PaletteEvent::Other(path) if this.file.is_none() && this.doc.as_ref().is_some_and(|d| d.diff.files.iter().any(|f| f.path() == path)) => {
                     this.show_file(path.clone(), None, cx)
@@ -2392,6 +2393,15 @@ impl Review {
         input.update(cx, |s, cx| s.focus(window, cx));
         self.palette = Some(palette);
         cx.notify();
+    }
+
+    /// The file of the diff shown at `path`: one there now, else the one deleted from it.
+    fn changed_at(&self, path: &str) -> Option<usize> {
+        let files = &self.doc.as_ref().filter(|_| self.file.is_none())?.diff.files;
+        files.iter().position(|f| f.new_path.as_deref() == Some(path)).or_else(|| {
+            let mut gone = files.iter().enumerate().filter_map(|(i, f)| (f.new_path.is_none() && f.old_path.as_deref() == Some(path)).then_some(i));
+            gone.next().filter(|_| gone.next().is_none())
+        })
     }
 
     // ---- actions ---------------------------------------------------------------------
