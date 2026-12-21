@@ -333,12 +333,15 @@ impl Repo {
             .par_iter()
             .zip(attrs.par_iter())
             .map(|(p, attr)| {
-                let full = top.path().join(OsStr::from_bytes(p));
                 let own = || untracked_patch(top.path(), p, attr.diff, big).unwrap_or_default();
-                // A symlink is the path it holds: nothing to convert, and what it points at isn't opened.
-                let link = full.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
-                // A filter of binary files (Git LFS) takes a while, and says nothing here.
-                let converted = !link && (attr.converted || (attr.filtered && !starts_binary(&full)));
+                // Only one git would convert is looked at here: `untracked_patch` reads the rest.
+                let converted = (attr.converted || attr.filtered) && {
+                    let full = top.path().join(OsStr::from_bytes(p));
+                    // A symlink is the path it holds: nothing to convert, and what it points at isn't opened.
+                    let link = full.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
+                    // A filter of binary files (Git LFS) takes a while, and says nothing here.
+                    !link && (attr.converted || !starts_binary(&full))
+                };
                 if converted { top.converted_patch(p).unwrap_or_else(|_| own()) } else { own() }
             })
             .collect();
