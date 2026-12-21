@@ -357,7 +357,17 @@ impl Review {
         if self.scope() != Scope::Repository {
             return;
         }
-        let Some(version) = self.version(false) else { return };
+        let Some(version) = self.version(false) else {
+            // Nothing to search: what was found, or is on its way, is of what was there before.
+            if self.finder.searched.take().is_some() || self.finder.repository.is_some() {
+                self.finder.cancel_step();
+                self.finder.searches += 1;
+                self.finder.wanted.store(false, Relaxed);
+                self.finder.repository = None;
+                cx.notify();
+            }
+            return;
+        };
         let o = self.search_opts;
         let rev = self.read_rev(&version);
         let serial = (self.doc_serial, if rev.is_none() { self.finder.refreshes } else { 0 });

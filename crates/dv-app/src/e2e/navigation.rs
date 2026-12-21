@@ -543,6 +543,25 @@ fn the_repository_is_searched_again_when_its_files_changed(cx: &mut TestAppConte
     assert_eq!(listed(&diff, cx), ["d.ts:1"], "an untracked file too");
 }
 
+/// Of a comparison that couldn't be read, the repository search has nothing to show: not what it
+/// found before.
+#[gpui::test]
+fn a_repository_search_without_a_diff_shows_nothing_found_before(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    diff.update_in(cx, |r, window, cx| r.search_repository_for(Some("second".into()), window, cx));
+    wait(cx, 200);
+    assert_eq!(listed(&diff, cx).len(), 1);
+    diff.update(cx, |r, cx| r.load_doc(DiffSpec::direct("main", "no-such-branch"), cx));
+    cx.run_until_parked();
+    assert!(diff.read_with(cx, |r, _| matches!(r.state, crate::review::LoadState::Failed(_))));
+    diff.update_in(cx, |r, window, cx| r.search_repository_for(Some("notfound".into()), window, cx));
+    wait(cx, 200);
+    assert!(diff.read_with(cx, |r, _| r.found().is_none()));
+    assert_eq!(diff.read_with(cx, |r, _| r.found_summary()), "");
+}
+
 #[gpui::test]
 fn a_file_on_its_own_searches_the_repository(cx: &mut TestAppContext) {
     let repo = clients();
