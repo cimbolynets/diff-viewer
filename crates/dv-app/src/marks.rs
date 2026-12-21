@@ -48,9 +48,9 @@ pub fn read(common: &Path, repo: &Repo, cx: &mut App) {
             .background_executor()
             .spawn(async move {
                 let store = Store::open(&dir, &repo)?;
-                let mut viewed: Viewed = store.read_own(VIEWED_FILE)?;
+                let mut viewed: Viewed = own(&store, VIEWED_FILE);
                 viewed.forget_before(dv_core::comments::now() - KEPT_FOR);
-                let seen: Seen = store.read_own(SEEN_FILE)?;
+                let seen: Seen = own(&store, SEEN_FILE);
                 Ok::<_, dv_core::comments::CommentError>((Arc::new(store), viewed, seen))
             })
             .await;
@@ -68,6 +68,15 @@ pub fn read(common: &Path, repo: &Repo, cx: &mut App) {
         })
     })
     .detach();
+}
+
+/// Record `name` of `store`. The app's own, of no other version: one that can't be read is begun
+/// again, and written over at the next change.
+fn own<T: serde::de::DeserializeOwned + Default>(store: &Store, name: &str) -> T {
+    store.read_own(name).unwrap_or_else(|e| {
+        eprintln!("dv: {name} begun again: {e}");
+        T::default()
+    })
 }
 
 /// Changes the viewed marks of `common`, then writes them.

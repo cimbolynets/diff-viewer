@@ -79,6 +79,23 @@ fn marks_with_head_are_of_the_commit_it_was(cx: &mut TestAppContext) {
     assert_eq!(review.read_with(cx, |r, _| r.viewed_key()), Some(format!("main...{head}")));
 }
 
+/// What can't be read of them (of another version, say) is begun again, and kept from the next
+/// mark on.
+#[gpui::test]
+fn marks_that_cant_be_read_are_begun_again(cx: &mut TestAppContext) {
+    let repo = repo();
+    let store = Store::open(&repo.path.join(".git/dv-state"), &Repo::new(&repo.path)).unwrap();
+    for name in [VIEWED_FILE, dv_core::marks::SEEN_FILE] {
+        store.write_own(name, &"of another version").unwrap();
+    }
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("v");
+    review.read_with(cx, |r, _| assert_eq!(views(r), [View::Yes, View::No, View::No]));
+    assert_eq!(kept(&repo).comparisons["main...feature"].files.len(), 1);
+}
+
 #[gpui::test]
 fn shift_v_goes_to_the_next_file_not_viewed(cx: &mut TestAppContext) {
     let repo = repo();
