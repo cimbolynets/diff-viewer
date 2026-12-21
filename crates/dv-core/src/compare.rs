@@ -330,7 +330,8 @@ impl Subject {
         let base = info.base.clone().unwrap_or_else(|| "main".to_owned());
         let tracked = info.branches.iter().find(|b| b.name == branch);
         // The remote it is pushed to, whatever the branch checked out here is pushed to.
-        let its_own = tracked.and_then(|b| b.upstream.as_deref()).and_then(|up| {
+        let its_own = tracked.and_then(|b| b.upstream_remote.as_ref()).filter(|r| info.remotes.contains(r)).or_else(|| {
+            let up = tracked?.upstream.as_deref()?;
             let of = info.remotes.iter().filter(|r| up.strip_prefix(r.as_str()).is_some_and(|rest| rest.starts_with('/')));
             of.max_by_key(|r| r.len())
         });

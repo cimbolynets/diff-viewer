@@ -41,6 +41,8 @@ pub struct Branch {
     pub time: i64,
     /// Short name of the configured upstream, e.g. `origin/feat/x`.
     pub upstream: Option<String>,
+    /// The remote of the upstream, as git has it (its short name can be `remotes/…`).
+    pub upstream_remote: Option<String>,
     /// The upstream is configured but its ref no longer exists.
     pub upstream_gone: bool,
     pub ahead_upstream: u32,
@@ -266,6 +268,7 @@ impl Refs {
                     sha: sha.clone(),
                     time: time.parse().unwrap_or(0),
                     upstream: (!upstream.is_empty()).then(|| upstream.clone()),
+                    upstream_remote: (!upstream_remote.is_empty()).then(|| upstream_remote.clone()),
                     upstream_gone: track == "gone",
                     ahead_upstream,
                     behind_upstream,

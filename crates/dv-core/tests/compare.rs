@@ -119,6 +119,19 @@ fn a_tag_or_branch_of_the_same_name_is_not_mistaken_for_a_side() {
     assert_eq!(at(&tag.name), git(&c, &["rev-parse", "refs/heads/main"]));
 }
 
+/// Its remote is git's for it, also with a local branch named like its upstream.
+#[test]
+fn a_branchs_remote_is_its_own_beside_a_branch_named_like_its_upstream() {
+    let sb = Sandbox::new();
+    let c = feature_clone(&sb);
+    git(&c, &["remote", "add", "fork", "../origin.git"]);
+    git(&c, &["fetch", "-q", "fork"]);
+    git(&c, &["branch", "-q", "--set-upstream-to", "fork/feat", "feat"]);
+    git(&c, &["branch", "-q", "fork/feat", "main"]);
+    git(&c, &["checkout", "-q", "main"]);
+    assert_eq!(Subject::for_branch(&RepoInfo::load(&c).unwrap(), "feat").unwrap().remote, "fork");
+}
+
 /// Its remote is the one it is pushed to, from whichever worktree it is looked at.
 #[test]
 fn a_branchs_remote_is_its_own() {

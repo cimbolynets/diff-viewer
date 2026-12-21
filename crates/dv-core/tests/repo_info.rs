@@ -33,6 +33,7 @@ fn fresh_repo_with_one_commit() {
             sha,
             time: 1_700_000_000,
             upstream: None,
+            upstream_remote: None,
             upstream_gone: false,
             ahead_upstream: 0,
             behind_upstream: 0,

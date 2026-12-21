@@ -1486,11 +1486,52 @@ impl Review {
         cx.notify();
     }
 
+    /// The remote Fetch fetches: that of an explicit target (a remote's `fork/x`, or the
+    /// remote of the branch it names), else the branch reviewed's.
+    pub(crate) fn fetch_remote(&self) -> Option<String> {
+        let info = self.info.as_ref()?;
+        if let Some(Target::Rev(t)) = self.explicit.as_ref().map(|e| &e.target) {
+            // As git reads the name: a branch called that comes first.
+            let name = t.strip_prefix("refs/heads/").or_else(|| t.strip_prefix("heads/")).unwrap_or(t);
+            match info.branches.iter().find(|b| b.name == name || b.rev == *t) {
+                Some(b) => {
+                    if let Some(r) = b.upstream_remote.clone().filter(|r| info.remotes.contains(r)) {
+                        return Some(r);
+                    }
+                }
+                None => {
+                    let t = t.strip_prefix("refs/remotes/").or_else(|| t.strip_prefix("remotes/")).unwrap_or(t);
+                    let of = info.remotes.iter().filter(|r| t.strip_prefix(r.as_str()).is_some_and(|rest| rest.starts_with('/')));
+                    if let Some(r) = of.max_by_key(|r| r.len()) {
+                        return Some(r.clone());
+                    }
+                }
+            }
+        }
+        self.subject.as_ref().map(|s| s.remote.clone()).or_else(|| info.remote.clone())
+    }
+
+    /// What the fetch control says. When the repository was fetched isn't put down to one
+    /// remote of several: git doesn't say which it was.
+    pub(crate) fn fetch_note(&self) -> String {
+        let remote = self.fetch_remote().filter(|_| self.info.as_ref().is_some_and(|i| i.remotes.len() == 1));
+        match (&self.fetch, remote) {
+            (FetchState::Running(remote), _) => format!("Fetching {remote}…"),
+            (FetchState::Failed(e), _) => format!("Fetch failed: {e}"),
+            (FetchState::Idle(Some(t)), Some(remote)) => format!("{remote} fetched {}", dv_core::when::ago(*t)),
+            (FetchState::Idle(Some(t)), None) => format!("Fetched {}", dv_core::when::ago(*t)),
+            (FetchState::Idle(None), Some(remote)) => format!("{remote} never fetched"),
+            (FetchState::Idle(None), None) => "Never fetched".to_owned(),
+        }
+    }
+
     /// `git fetch` of the remote the branch reviewed is on, then a fresh look at the refs and
     /// the diff.
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
-        let Some(info) = self.info.as_ref().filter(|i| i.remote.is_some()) else { return };
-        let Some(remote) = self.subject.as_ref().map(|s| s.remote.clone()).or_else(|| info.remote.clone()) else { return };
+        if !self.info.as_ref().is_some_and(|i| i.remote.is_some()) {
+            return;
+        }
+        let Some(remote) = self.fetch_remote() else { return };
         if matches!(self.fetch, FetchState::Running(_)) {
             return;
         }

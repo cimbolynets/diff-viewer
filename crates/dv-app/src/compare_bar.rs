@@ -3,7 +3,7 @@
 
 use crate::diff_pane::eid;
 use crate::ref_picker::PickSide;
-use crate::review::{FetchState, Review, app_icon, kbd};
+use crate::review::{Review, app_icon, kbd};
 use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::ui::{CONTROL_H, TAG_RADIUS, TipExt, button, heading, icon_button, icon_button_if, segment, segments, text_button, uncommitted};
@@ -344,12 +344,7 @@ impl Review {
         let merge_base = explicit.map_or(cmp.merge_base, |e| e.merge_base);
         let can_wip = cmp.can_include_wip(&ctx);
         let wip_label = if can_wip && self.dirty > 0 { format!("Include ({} files)", self.dirty) } else { "Include".to_owned() };
-        let fetch_note = match &self.fetch {
-            FetchState::Running(remote) => format!("Fetching {remote}…"),
-            FetchState::Failed(e) => format!("Fetch failed: {e}"),
-            FetchState::Idle(Some(t)) => format!("{} fetched {}", ctx.remote, dv_core::when::ago(*t)),
-            FetchState::Idle(None) => format!("{} never fetched", ctx.remote),
-        };
+        let fetch_note = self.fetch_note();
         let base_note = if self.info.as_ref().is_some_and(|i| i.base.is_some()) {
             format!("Base: {} (detected)", subject.base)
         } else {
