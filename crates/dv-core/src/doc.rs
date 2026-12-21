@@ -722,10 +722,12 @@ impl DiffDocument {
         let mut batch: Vec<highlight::Work> = Vec::new();
         let mut total = 0u32;
         let add = |w: highlight::Work, total: &mut u32, batch: &mut Vec<highlight::Work>| {
-            if !batch.is_empty() && *total >= max_lines {
+            // Past the budget only on its own: a big file doesn't hold up what comes before it.
+            let n = w.len(&self.diff);
+            if !batch.is_empty() && total.saturating_add(n) > max_lines {
                 return false;
             }
-            *total += w.len(&self.diff);
+            *total = total.saturating_add(n);
             batch.push(w);
             true
         };
@@ -824,7 +826,7 @@ impl DiffDocument {
             if n == highlight::Work::File(f as u32).len(&self.diff) && !later {
                 self.apply_highlights(&[highlight::Work::File(f as u32)], vec![spans]);
             } else {
-                self.highlights.apply(spans);
+                self.highlights.apply_ahead(spans);
             }
         }
     }
@@ -1298,18 +1300,29 @@ mod tests {
         assert_eq!(d.highlight_batch(1, 100), run, "then on its own");
     }
 
-    /// A file whose first lines were highlighted ahead, then all of it: one set of spans is kept.
+    /// A file whose first lines were highlighted ahead, then all of it (another file first, or
+    /// not): one set of spans is kept.
     #[test]
     fn a_file_highlighted_ahead_then_whole_keeps_one_set_of_spans() {
-        let added: String = (0..160).map(|i| format!("+let v{i} = {i};\n")).collect();
-        let src = format!("diff --git a/a.ts b/a.ts\nnew file mode 100644\n--- /dev/null\n+++ b/a.ts\n@@ -0,0 +1,160 @@\n{added}");
-        let mut d = DiffDocument::new(parse::parse(src.as_bytes()).unwrap());
-        d.highlight_head(150);
-        assert!(d.highlight_pending(), "cut short");
-        d.highlight_all();
-        let used: usize = (0..d.diff.lines.len()).map(|l| d.highlights.line(l).len()).sum();
-        assert!(used > 0);
-        assert_eq!(d.highlights.span_count(), used);
+        let file = |name: &str| {
+            let added: String = (0..160).map(|i| format!("+let v{i} = {i};\n")).collect();
+            format!("diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,160 @@\n{added}")
+        };
+        let src = file("a.ts") + &file("b.ts");
+        for near in [0, 1] {
+            let mut d = DiffDocument::new(parse::parse(src.as_bytes()).unwrap());
+            d.highlight_head(150);
+            assert!(!d.highlights.line(0).is_empty(), "the first screen is highlighted");
+            assert!(d.highlight_pending(), "cut short");
+            while d.highlight_pending() {
+                let batch = d.highlight_batch(near, 160);
+                let spans = highlight::highlight_work(&d.diff, &batch);
+                d.apply_highlights(&batch, spans);
+            }
+            let used: usize = (0..d.diff.lines.len()).map(|l| d.highlights.line(l).len()).sum();
+            assert!(used > 0);
+            assert_eq!(d.highlights.span_count(), used, "near {near}");
+        }
     }
 
     #[test]

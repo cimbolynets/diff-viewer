@@ -242,20 +242,30 @@ impl Side {
 #[derive(Clone, Debug, Default)]
 pub struct Highlights {
     spans: Vec<Span>,
-    /// Per line: where its spans start in `spans`, and how many there are.
+    /// Spans of lines highlighted ahead of the rest of their file (the first screen), kept apart
+    /// until the whole file is: then they go.
+    ahead: Vec<Span>,
+    /// Per line: where its spans start in `spans` (in `ahead` with [`AHEAD`] set), and how many
+    /// there are.
     lines: Vec<(u32, u32)>,
+    /// Lines whose spans are in `ahead`.
+    ahead_lines: usize,
 }
+
+/// A line's start in [`Highlights::ahead`].
+const AHEAD: u32 = 1 << 31;
 
 impl Highlights {
     /// `n` lines, all plain until highlighted.
     pub fn plain(n: usize) -> Highlights {
-        Highlights { spans: Vec::new(), lines: vec![(0, 0); n] }
+        Highlights { lines: vec![(0, 0); n], ..Highlights::default() }
     }
 
     /// Spans of line `i`.
     pub fn line(&self, i: usize) -> &[Span] {
         let (s, n) = self.lines[i];
-        &self.spans[s as usize..(s + n) as usize]
+        let (spans, s) = if s & AHEAD != 0 { (&self.ahead, s & !AHEAD) } else { (&self.spans, s) };
+        &spans[s as usize..(s + n) as usize]
     }
 
     /// Number of lines.
@@ -265,7 +275,7 @@ impl Highlights {
 
     /// Number of spans stored.
     pub fn span_count(&self) -> usize {
-        self.spans.len()
+        self.spans.len() + self.ahead.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -277,25 +287,34 @@ impl Highlights {
         self.lines.resize(self.lines.len() + n, (0, 0));
     }
 
-    /// Takes a file's highlighting (its lines' old spans are dropped from use; taken out when
-    /// they are the last ones taken, as those of its first lines highlighted ahead are).
+    /// Takes a file's highlighting (its lines' old spans are dropped from use).
     pub fn apply(&mut self, f: FileSpans) {
-        let replaced = self.lines.get(f.first_line as usize..).unwrap_or_default().iter().take(f.counts.len()).filter(|l| l.1 > 0);
-        if let Some(from) = replaced.clone().map(|l| l.0).min()
-            && replaced.clone().map(|l| l.1 as usize).sum::<usize>() == self.spans.len() - from as usize
-        {
-            for l in self.lines.iter_mut().skip(f.first_line as usize).take(f.counts.len()) {
-                *l = (0, 0);
-            }
-            self.spans.truncate(from as usize);
-        }
-        let mut at = self.spans.len() as u32;
-        self.spans.extend(f.spans);
+        self.take(f, false);
+    }
+
+    /// [`Highlights::apply`] for lines highlighted ahead of the rest of their file: their spans
+    /// go once no line has them, as when the whole file is highlighted.
+    pub fn apply_ahead(&mut self, f: FileSpans) {
+        self.take(f, true);
+    }
+
+    fn take(&mut self, f: FileSpans, ahead: bool) {
+        let (store, mark) = if ahead { (&mut self.ahead, AHEAD) } else { (&mut self.spans, 0) };
+        let mut at = store.len() as u32;
+        store.extend(f.spans);
         for (k, n) in f.counts.into_iter().enumerate() {
             if let Some(l) = self.lines.get_mut(f.first_line as usize + k) {
-                *l = (at, n);
+                match (l.0 & AHEAD != 0, ahead) {
+                    (false, true) => self.ahead_lines += 1,
+                    (true, false) => self.ahead_lines -= 1,
+                    _ => {}
+                }
+                *l = (at | mark, n);
             }
             at += n;
+        }
+        if self.ahead_lines == 0 {
+            self.ahead = Vec::new();
         }
     }
 }
