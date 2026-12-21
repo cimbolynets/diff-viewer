@@ -80,47 +80,66 @@ fn own<T: serde::de::DeserializeOwned + Default>(store: &Store, name: &str) -> T
     })
 }
 
-/// Changes the viewed marks of `common`, then writes them.
+/// Changes the viewed marks of `common`, once read: its tabs hear of it, and they are written.
 pub fn change_viewed(common: &Path, cx: &mut App, change: impl FnOnce(&mut Viewed)) {
-    let Some(write) = change_kept(common, cx, |k| {
-        change(&mut k.viewed);
-        let (store, viewed) = (k.store.clone()?, k.viewed.clone());
-        Some(writer(store, VIEWED_FILE, viewed))
-    }) else {
+    if of(common, cx).is_none() {
         return;
-    };
-    write(common, VIEWED_FILE);
+    }
+    let changed = cx.update_global::<Marks, _>(|marks, _| {
+        let kept = marks.0.get_mut(common)?;
+        change(&mut kept.viewed);
+        Some((kept.store.clone()?, kept.viewed.clone()))
+    });
+    if let Some((store, viewed)) = changed {
+        write(common, store, VIEWED_FILE, viewed);
+    }
 }
 
-/// Changes how far the answers of `common` are seen; written if that changed anything.
+/// Changes how far the answers of `common` are seen, once read: if that changes anything, its
+/// tabs hear of it and it is written.
 pub fn change_seen(common: &Path, cx: &mut App, change: impl FnOnce(&mut Seen) -> bool) {
-    let Some(write) = change_kept(common, cx, |k| {
-        if !change(&mut k.seen) {
-            return None;
-        }
-        let (store, seen) = (k.store.clone()?, k.seen.clone());
-        Some(writer(store, SEEN_FILE, seen))
-    }) else {
+    let Some(kept) = of(common, cx) else { return };
+    let (mut seen, store) = (kept.seen.clone(), kept.store.clone());
+    if !change(&mut seen) {
         return;
-    };
-    write(common, SEEN_FILE);
-}
-
-type Write = Box<dyn FnOnce(&Path, &str)>;
-
-/// `change` of what is kept of `common`, once read: its tabs hear of it.
-fn change_kept(common: &Path, cx: &mut App, change: impl FnOnce(&mut Kept) -> Option<Write>) -> Option<Write> {
-    of(common, cx)?;
-    cx.update_global::<Marks, _>(|marks, _| marks.0.get_mut(common).and_then(change))
+    }
+    cx.update_global::<Marks, _>(|marks, _| {
+        if let Some(kept) = marks.0.get_mut(common) {
+            kept.seen = seen.clone();
+        }
+    });
+    if let Some(store) = store {
+        write(common, store, SEEN_FILE, seen);
+    }
 }
 
 /// Writes `value` as record `name` of `store`, in turn.
-fn writer<T: serde::Serialize + Send + Sync + 'static>(store: Arc<Store>, name: &'static str, value: T) -> Write {
-    Box::new(move |common: &Path, file: &str| {
-        crate::drafts::write_in_turn(common.join(file), move || {
-            if let Err(e) = store.write_own(name, &value) {
-                eprintln!("dv: can't keep {name}: {e}");
-            }
-        })
+fn write<T: serde::Serialize + Send + Sync + 'static>(common: &Path, store: Arc<Store>, name: &'static str, value: T) {
+    crate::drafts::write_in_turn(common.join(name), move || {
+        if let Err(e) = store.write_own(name, &value) {
+            eprintln!("dv: can't keep {name}: {e}");
+        }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// A change that changes nothing (the comments read again, none gone, say) tells no tab.
+    #[gpui::test]
+    fn a_change_of_nothing_seen_tells_no_tab(cx: &mut gpui::TestAppContext) {
+        let common = PathBuf::from("/r/.git");
+        cx.update(|cx| cx.set_global(Marks(HashMap::from([(common.clone(), Kept { read: true, ..Kept::default() })]))));
+        let heard = Rc::new(Cell::new(0));
+        let h = heard.clone();
+        cx.update(|cx| cx.observe_global::<Marks>(move |_| h.set(h.get() + 1)).detach());
+        cx.update(|cx| change_seen(&common, cx, |_| false));
+        assert_eq!(heard.get(), 0);
+        cx.update(|cx| change_seen(&common, cx, |s| s.see(1, 2)));
+        assert_eq!(heard.get(), 1);
+        assert!(cx.update(|cx| of(&common, cx).is_some_and(|k| k.seen.comments.get(&1) == Some(&2))));
+    }
 }
