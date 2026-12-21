@@ -16,18 +16,25 @@ const MOST: usize = 200;
 /// Closed tabs remembered.
 const MOST_CLOSED: usize = 20;
 
-/// What was read in a tab: the line at the top of the view.
+/// What was read in a tab: what of the comparison, and the line at the top of the view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
     shown: Selection,
     /// The commit shown: the list may be another one by then.
     commit: Option<String>,
+    /// The line at the top, if one was in view.
+    at: Option<LookAt>,
+    landed: Option<Spot>,
+}
+
+/// A line read, and where it was on screen.
+#[derive(Clone, Debug, PartialEq)]
+struct LookAt {
     path: String,
     base: bool,
     line: u32,
     /// Where the line starts, from the top of the view.
     y: f32,
-    landed: Option<Spot>,
 }
 
 /// A tab, and what was read in it.
@@ -93,23 +100,23 @@ impl Review {
     }
 
     pub fn look(&self) -> Option<Look> {
-        let doc = self.doc.as_ref().filter(|d| !d.rows.is_empty())?;
-        let top = self.top_row();
-        let (row, line) = doc.rows[top..].iter().enumerate().filter(|(_, r)| r.kind == RowKind::Line).find_map(|(i, r)| {
-            let l = if r.right != NO_ROW { r.right } else { r.index };
-            Some((top + i, doc.diff.lines.get(l as usize)?))
-        })?;
-        let base = line.new_no == 0;
-        let file = &doc.diff.files[doc.rows[row].file as usize];
-        Some(Look {
-            shown: self.shown,
-            commit: self.commit_of(self.shown),
-            path: if base { file.old_path.clone() } else { file.new_path.clone() }?,
-            base,
-            line: if base { line.old_no } else { line.new_no },
-            y: self.layout.top(row) - self.nav_y(),
-            landed: self.nav.landed.clone(),
-        })
+        let doc = self.doc.as_ref()?;
+        let at = || {
+            let top = self.top_row();
+            let (row, line) = doc.rows.get(top..)?.iter().enumerate().filter(|(_, r)| r.kind == RowKind::Line).find_map(|(i, r)| {
+                let l = if r.right != NO_ROW { r.right } else { r.index };
+                Some((top + i, doc.diff.lines.get(l as usize)?))
+            })?;
+            let base = line.new_no == 0;
+            let file = &doc.diff.files[doc.rows[row].file as usize];
+            Some(LookAt {
+                path: if base { file.old_path.clone() } else { file.new_path.clone() }?,
+                base,
+                line: if base { line.old_no } else { line.new_no },
+                y: self.layout.top(row) - self.nav_y(),
+            })
+        };
+        Some(Look { shown: self.shown, commit: self.commit_of(self.shown), at: at(), landed: self.nav.landed.clone() })
     }
 
     /// Shows what was read then, once it is there.
@@ -126,10 +133,14 @@ impl Review {
         self.apply_pending_look(cx);
     }
 
-    /// The commits were read: one that is to be looked at again can be shown.
+    /// The commits were read: one that is to be looked at again can be shown, and so can the
+    /// uncommitted changes while there are any.
     pub fn look_into_commit(&mut self, cx: &mut Context<Self>) {
-        let shown = self.shown;
-        if let Some(look) = self.pending_look.take_if(|l| l.commit.is_some() && l.shown != shown) {
+        if !matches!(self.commits, CommitsState::Ready(_)) {
+            return;
+        }
+        let (shown, wip) = (self.shown, self.wip_listed());
+        if let Some(look) = self.pending_look.take_if(|l| l.shown != shown && (l.commit.is_some() || l.shown == Selection::Wip && wip)) {
             self.look_again(look, cx);
         }
     }
@@ -140,6 +151,7 @@ impl Review {
         let Some(look) = self.pending_look.take_if(|l| ready && l.shown == self.shown) else { return };
         self.point_away(cx);
         self.nav.landed = look.landed.filter(|spot| self.row_of_spot(spot).is_some());
+        let Some(look) = look.at else { return cx.notify() };
         let Some(file) = self.file_of(&look.path, look.base) else { return };
         self.show_hidden(&[file], cx);
         match self.line_numbered(file, look.base, look.line) {

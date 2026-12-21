@@ -66,6 +66,46 @@ fn a_closed_tab_opens_on_the_commit_it_showed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_closed_tab_opens_on_the_uncommitted_changes_it_showed(cx: &mut TestAppContext) {
+    use crate::commits_view::Selection;
+    let repo = search_repo();
+    std::fs::write(repo.path.join("src/a.ts"), "uncommitted\n").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    active(&ws, cx).update(cx, |r, cx| r.select(Selection::Wip, cx));
+    cx.run_until_parked();
+    assert_eq!(active(&ws, cx).read_with(cx, |r, _| r.shown), Selection::Wip);
+    cx.simulate_keystrokes("cmd-w cmd-shift-t");
+    cx.run_until_parked();
+    assert_eq!(active(&ws, cx).read_with(cx, |r, _| r.shown), Selection::Wip);
+}
+
+#[gpui::test]
+fn a_closed_tab_opens_on_its_commit_with_no_line_in_view(cx: &mut TestAppContext) {
+    use crate::commits_view::{CommitsState, Selection};
+    let repo = search_repo();
+    std::fs::write(repo.path.join("src/d.ts"), "d\n").unwrap();
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "second"]);
+    git(&repo.path, &["rm", "-q", "src/d.ts"]);
+    git(&repo.path, &["commit", "-q", "-m", "third"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| {
+        let CommitsState::Ready(c) = &r.commits else { panic!("commits") };
+        let third = c.list.iter().position(|c| c.subject == "third").unwrap();
+        r.select(Selection::Commit(third), cx)
+    });
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| active(&ws, cx).read_with(cx, |r, _| r.shown);
+    let was = shown(cx);
+    assert!(matches!(was, Selection::Commit(_)));
+    review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().rows.iter().all(|row| row.kind != dv_core::RowKind::Line), "no line in view"));
+    cx.simulate_keystrokes("cmd-w cmd-shift-t");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), was);
+}
+
+#[gpui::test]
 fn the_look_of_the_diff_by_keys(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);

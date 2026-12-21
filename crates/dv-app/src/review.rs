@@ -927,6 +927,8 @@ impl Review {
                                 // Already loading (or showing) this diff; the dirty count is new.
                                 this.branch_shown = this.branch_compared();
                                 this.commit_rows_changed();
+                                // The uncommitted changes looked at can be listed by now.
+                                this.look_into_commit(cx);
                                 this.comments.stale = true;
                                 this.apply_pending_target(cx);
                             } else if matches!(this.state, LoadState::Failed(_)) {

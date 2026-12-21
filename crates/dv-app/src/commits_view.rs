@@ -233,9 +233,14 @@ impl Review {
         self.rerun_commit_search(cx);
     }
 
+    /// Whether the uncommitted changes are listed with the commits.
+    pub fn wip_listed(&self) -> bool {
+        self.loaded_spec.as_ref().is_some_and(|s| s.target == Target::WorkingTree) && self.dirty > 0
+    }
+
     /// Rebuilds the commits list's rows.
     pub fn commit_rows_changed(&mut self) {
-        let wip = self.loaded_spec.as_ref().is_some_and(|s| s.target == Target::WorkingTree) && self.dirty > 0;
+        let wip = self.wip_listed();
         let CommitsState::Ready(c) = &mut self.commits else { return };
         c.wip = wip;
         let mut rows = Vec::new();
