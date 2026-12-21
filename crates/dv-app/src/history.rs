@@ -77,6 +77,8 @@ pub struct Closed {
     opener: Option<WeakEntity<Review>>,
     has_panel: bool,
     lists: Option<Entity<Review>>,
+    /// Text closed with Esc in it.
+    kept: Vec<crate::comments::Kept>,
 }
 
 #[derive(Default)]
@@ -403,7 +405,8 @@ impl Workspace {
     pub fn remember_closed(&mut self, ix: usize, cx: &gpui::App) {
         let r = self.tabs[ix].read(cx);
         let spec = TabSpec::from_state(&r.tab_state());
-        self.closed.push(Closed { at: ix, spec, look: r.look(), opener: r.opener.clone(), has_panel: r.has_panel, lists: r.lists.clone() });
+        let kept = r.comments.kept_text();
+        self.closed.push(Closed { at: ix, spec, look: r.look(), opener: r.opener.clone(), has_panel: r.has_panel, lists: r.lists.clone(), kept });
         if self.closed.len() > MOST_CLOSED {
             self.closed.remove(0);
         }
@@ -411,7 +414,7 @@ impl Workspace {
 
     /// ⇧⌘T: opens the tab closed last, where it was, with what was read in it.
     pub fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Closed { at, mut spec, look, opener, has_panel, lists }) = self.closed.pop() else { return };
+        let Some(Closed { at, mut spec, look, opener, has_panel, lists, kept }) = self.closed.pop() else { return };
         self.leave(cx);
         let open = |t: &Entity<Review>| spec.file.as_ref().is_some_and(|f| t.read(cx).is_tab_of(f, &spec.path, cx));
         if let Some(ix) = self.tabs.iter().position(open) {
@@ -422,6 +425,7 @@ impl Workspace {
         let tab = self.make_review(spec, false, window, cx);
         tab.update(cx, |r, cx| {
             (r.opener, r.has_panel, r.lists, r.pending_look) = (opener, has_panel, lists, look);
+            r.comments.keep(kept);
             r.ensure_loaded(cx);
         });
         let at = at.min(self.tabs.len());

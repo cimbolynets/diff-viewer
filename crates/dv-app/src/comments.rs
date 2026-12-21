@@ -257,6 +257,11 @@ impl Comments {
         std::mem::take(&mut self.kept)
     }
 
+    /// The text closed with Esc, for a tab that is being closed.
+    pub fn kept_text(&self) -> Vec<Kept> {
+        self.kept.clone()
+    }
+
     pub fn has_kept(&self) -> bool {
         !self.kept.is_empty()
     }
