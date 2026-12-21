@@ -79,6 +79,32 @@ fn a_closed_tab_opens_on_the_uncommitted_changes_it_showed(cx: &mut TestAppConte
     assert_eq!(active(&ws, cx).read_with(cx, |r, _| r.shown), Selection::Wip);
 }
 
+/// Uncommitted changes gone by the time a closed tab opens again: it shows all of the changes,
+/// and stays so when there are other uncommitted changes later.
+#[gpui::test]
+fn a_closed_tab_on_uncommitted_changes_gone_since_stays_on_all(cx: &mut TestAppContext) {
+    use crate::commits_view::Selection;
+    let repo = search_repo();
+    std::fs::write(repo.path.join("src/a.ts"), "uncommitted\n").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    active(&ws, cx).update(cx, |r, cx| r.select(Selection::Wip, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-w");
+    git(&repo.path, &["checkout", "-q", "--", "src/a.ts"]);
+    cx.simulate_keystrokes("cmd-shift-t");
+    cx.run_until_parked();
+    let review = active(&ws, cx);
+    let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.shown);
+    assert_eq!(shown(cx), Selection::All);
+    std::fs::write(repo.path.join("src/other.ts"), "other\n").unwrap();
+    refresh(&review, cx);
+    std::fs::write(repo.path.join("src/later.ts"), "later\n").unwrap();
+    git(&repo.path, &["add", "src/later.ts"]);
+    git(&repo.path, &["commit", "-q", "-m", "later"]);
+    refresh(&review, cx);
+    assert_eq!(shown(cx), Selection::All);
+}
+
 #[gpui::test]
 fn a_closed_tab_opens_on_its_commit_with_no_line_in_view(cx: &mut TestAppContext) {
     use crate::commits_view::{CommitsState, Selection};

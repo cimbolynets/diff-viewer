@@ -142,6 +142,10 @@ impl Review {
             return;
         }
         let (shown, wip) = (self.shown, self.wip_listed());
+        // Uncommitted changes there are none of, once that is known: not those of later.
+        if !wip && self.subject.is_some() {
+            self.pending_look.take_if(|l| l.shown == Selection::Wip && shown != Selection::Wip);
+        }
         if let Some(look) = self.pending_look.take_if(|l| l.shown != shown && (l.commit.is_some() || l.shown == Selection::Wip && wip)) {
             self.look_again(look, cx);
         }
