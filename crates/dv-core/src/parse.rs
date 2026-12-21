@@ -65,25 +65,29 @@ fn parse_within(input: &[u8], max: usize) -> Result<Diff, ParseError> {
                     continue;
                 }
             };
+            // More lines than the header has room for: past what a line number holds.
+            let next = |no: u32| no.checked_add(1).ok_or(ParseError::BadHunkHeader { line: idx + 1 });
             let (o, n) = match kind {
                 LineKind::Context => {
                     old_left = old_left.saturating_sub(1);
                     new_left = new_left.saturating_sub(1);
-                    old_no += 1;
-                    new_no += 1;
-                    (old_no - 1, new_no - 1)
+                    let at = (old_no, new_no);
+                    (old_no, new_no) = (next(old_no)?, next(new_no)?);
+                    at
                 }
                 LineKind::Removed => {
                     old_left = old_left.saturating_sub(1);
-                    old_no += 1;
+                    let at = (old_no, 0);
+                    old_no = next(old_no)?;
                     f.deletions += 1;
-                    (old_no - 1, 0)
+                    at
                 }
                 LineKind::Added => {
                     new_left = new_left.saturating_sub(1);
-                    new_no += 1;
+                    let at = (0, new_no);
+                    new_no = next(new_no)?;
                     f.additions += 1;
-                    (0, new_no - 1)
+                    at
                 }
                 LineKind::NoNewline => (0, 0),
             };
@@ -253,11 +257,13 @@ fn parse_hunk_header(rest: &str) -> Option<(HunkRanges, &str)> {
     Some(((a, b, c, d), section))
 }
 
+/// A hunk's start and count: lines past what a line number holds aren't.
 fn parse_range(s: &str) -> Option<(u32, u32)> {
-    match s.split_once(',') {
-        Some((a, b)) => Some((a.parse().ok()?, b.parse().ok()?)),
-        None => Some((s.parse().ok()?, 1)),
-    }
+    let (start, count): (u32, u32) = match s.split_once(',') {
+        Some((a, b)) => (a.parse().ok()?, b.parse().ok()?),
+        None => (s.parse().ok()?, 1),
+    };
+    start.checked_add(count).map(|_| (start, count))
 }
 
 /// Path from a `---`/`+++` line: `/dev/null`, `a/path`, or a quoted `"a/pa\"th"`.
@@ -355,6 +361,15 @@ pub fn unquote(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_numbers_past_a_u32_are_malformed() {
+        let head = "diff --git a/a b/a\n--- a/a\n+++ b/a\n";
+        for hunk in ["@@ -4294967295,1 +4294967295,1 @@\n-old\n+new\n", "@@ -4294967294,1 +1,3 @@\n a\n-b\n+c\n"] {
+            assert!(matches!(parse(format!("{head}{hunk}").as_bytes()), Err(ParseError::BadHunkHeader { .. })), "{hunk}");
+        }
+        assert!(parse(format!("{head}@@ -4294967294,1 +4294967294,1 @@\n-old\n+new\n").as_bytes()).is_ok());
+    }
 
     fn texts(d: &Diff) -> Vec<(LineKind, u32, u32, String)> {
         d.lines.iter().map(|l| (l.kind, l.old_no, l.new_no, d.line_text(l).to_owned())).collect()

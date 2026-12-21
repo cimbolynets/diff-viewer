@@ -1050,7 +1050,12 @@ fn old_after(h: &Hunk) -> i64 {
 /// Lines in `text`: a last line without a newline counts; the empty rest after a final newline doesn't.
 fn count_lines(text: &str) -> u32 {
     let newlines = text.bytes().filter(|&b| b == b'\n').count();
-    (newlines + usize::from(!text.is_empty() && !text.ends_with('\n'))) as u32
+    lines_counted(newlines, !text.is_empty() && !text.ends_with('\n'))
+}
+
+/// Past what a `u32` holds, as many as it does: no more are shown.
+fn lines_counted(newlines: usize, unterminated: bool) -> u32 {
+    u32::try_from(newlines + usize::from(unterminated)).unwrap_or(u32::MAX)
 }
 
 /// `1234567` → `1,234,567`.
@@ -1069,6 +1074,13 @@ pub fn fmt_thousands(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_count_of_lines_past_a_u32_is_all_a_u32_holds() {
+        assert_eq!(lines_counted(1 << 32, false), u32::MAX);
+        assert_eq!(lines_counted(u32::MAX as usize, true), u32::MAX);
+        assert_eq!(lines_counted(2, true), 3);
+    }
 
     const SRC: &[u8] = b"diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@ fn\n const a = 1;\n-let b = 'x';\n+let b = 'y';\ndiff --git a/pnpm-lock.yaml b/pnpm-lock.yaml\n--- a/pnpm-lock.yaml\n+++ b/pnpm-lock.yaml\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n";
 
