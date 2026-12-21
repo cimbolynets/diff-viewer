@@ -640,7 +640,7 @@ impl Review {
             Some(((file.map_or(u32::MAX, |f| doc.position[f]), line, s.thread.id), file, s.thread.messages.last()?.id))
         }).collect();
         if found.is_empty() {
-            return self.say("No open comments".into(), cx);
+            return self.say_done("No open comments".into(), cx);
         }
         found.sort_unstable();
         let top = |&((_, _, id), file, _): &((u32, u32, u32), Option<usize>, u32)| {

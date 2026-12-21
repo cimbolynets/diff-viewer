@@ -275,7 +275,7 @@ impl Review {
                 self.comments.show_current = true;
                 self.jump_to_message(id, message, cx);
             }
-            None => self.say("No new answers".into(), cx),
+            None => self.say_done("No new answers".into(), cx),
         }
     }
 }

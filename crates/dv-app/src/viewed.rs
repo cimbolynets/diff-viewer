@@ -168,7 +168,10 @@ impl Review {
         let next = (0..order.len()).map(|i| order[(from + i) % order.len()] as usize).find(|&f| self.view(f) != View::Yes);
         match next {
             Some(file) => self.go_to_file(file, cx),
-            None => self.say("All files viewed".into(), cx),
+            None => {
+                let hidden = doc.diff.files.len() - order.len();
+                self.say_done(if hidden == 0 { "All files viewed".into() } else { format!("All files viewed · {hidden} hidden").into() }, cx)
+            }
         }
     }
 
