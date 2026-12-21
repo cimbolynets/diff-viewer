@@ -324,6 +324,44 @@ fn another_branchs_working_tree_isnt_commented_on_as_this_ones(cx: &mut TestAppC
     assert_eq!(write(cx), [("other.ts".to_owned(), "main".to_owned(), true)]);
 }
 
+/// A comment on line 2, closed with Esc (or its tab closed) before its file was read, then a
+/// line comes above it.
+fn closed_before_read(cx: &mut TestAppContext, close_tab: bool) -> (Fixture, Entity<Review>, VisualTestContext) {
+    let repo = Fixture::new(&[("a.ts", "zero\n".into(), "zero\nfirst\n".into())]);
+    let (ws, mut cx) = open(cx, &repo.path);
+    let cx = &mut cx;
+    let held = hold("capture");
+    comment_on(&active(&ws, cx), cx, "a.ts", Side::New, (2, 2));
+    cx.simulate_input("about first");
+    cx.simulate_keystrokes(if close_tab { "cmd-w" } else { "escape" });
+    cx.run_until_parked();
+    write(&repo, "a.ts", "zero\ninserted\nfirst\n");
+    git(&repo.path, &["commit", "-q", "-am", "moved"]);
+    if close_tab {
+        cx.simulate_keystrokes("cmd-shift-t");
+        cx.run_until_parked();
+    } else {
+        refresh(&active(&ws, cx), cx);
+    }
+    release(held, cx);
+    let review = active(&ws, cx);
+    (repo, review, cx.clone())
+}
+
+/// Its text is back where that line went, not on the line that came in its place.
+#[gpui::test]
+fn text_closed_before_its_file_was_read_follows_its_line(cx: &mut TestAppContext) {
+    for close_tab in [false, true] {
+        let (_repo, review, mut cx) = closed_before_read(cx, close_tab);
+        let cx = &mut cx;
+        comment_on(&review, cx, "a.ts", Side::New, (2, 2));
+        assert_eq!(texts(&review, cx), [""], "closed: {close_tab}");
+        cx.simulate_keystrokes("escape");
+        comment_on(&review, cx, "a.ts", Side::New, (3, 3));
+        assert_eq!(texts(&review, cx), ["about first"], "closed: {close_tab}");
+    }
+}
+
 #[gpui::test]
 fn escape_keeps_the_text_and_cancel_drops_it(cx: &mut TestAppContext) {
     let repo = repo();

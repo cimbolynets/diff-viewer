@@ -447,7 +447,7 @@ impl Workspace {
             keep = is_file_tab(&old, cx) || r.comments.writing(cx) || (r.comments.has_kept() && !same);
             if !keep {
                 let kept = old.update(cx, |r, _| r.comments.take_kept());
-                review.update(cx, |r, _| r.comments.keep(kept));
+                review.update(cx, |r, cx| r.keep_texts(kept, cx));
             }
         }
         if new_tab || self.tabs.is_empty() || keep {

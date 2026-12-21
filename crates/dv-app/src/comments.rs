@@ -976,6 +976,7 @@ impl Review {
             d.capture = Some(capture.clone());
         }
         cx.spawn(async move |this, cx| {
+            crate::pause("capture").await;
             let code = cx.background_executor().spawn(async move { capture.read() }).await;
             crate::pause("comment").await;
             this.update(cx, |this, cx| {
@@ -1211,7 +1212,39 @@ impl Review {
         let text = d.input.read(cx).value().to_string();
         if !text.trim().is_empty() {
             self.comments.kept.push(Kept { draft: d.id, about: d.about, text, capture: d.capture });
+            self.watch_kept(cx);
         }
+    }
+
+    /// Takes the texts another tab kept.
+    pub fn keep_texts(&mut self, kept: Vec<Kept>, cx: &mut Context<Self>) {
+        self.comments.keep(kept);
+        self.watch_kept(cx);
+    }
+
+    /// Kept texts whose file is still being read are placed again once it is: where their lines
+    /// are in what is shown by then, before they are found again by line.
+    fn watch_kept(&mut self, cx: &mut Context<Self>) {
+        let reading: Vec<Arc<Capture>> = self.comments.kept.iter().filter_map(|k| k.capture.clone()).filter(|c| c.done().is_none()).collect();
+        if reading.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    for c in &reading {
+                        c.read();
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.comments.settle_kept();
+                this.comments.stale = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     // ---- the cards' buttons ----------------------------------------------------------

@@ -435,7 +435,7 @@ impl Workspace {
         let tab = self.make_review(spec, false, window, cx);
         tab.update(cx, |r, cx| {
             (r.opener, r.has_panel, r.lists, r.pending_look) = (opener, has_panel, lists, look);
-            r.comments.keep(kept);
+            r.keep_texts(kept, cx);
             r.ensure_loaded(cx);
         });
         let at = at.min(self.tabs.len());
