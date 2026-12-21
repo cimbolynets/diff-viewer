@@ -126,6 +126,8 @@ pub fn line_rows(doc: &DiffDocument, r: &dv_core::doc::Row, w: Wrap<'_>) -> usiz
         .filter(|&l| l != NO_ROW)
         .map(|l| match w.line_cols.get(l as usize) {
             Some(&n) if n as usize <= cols => 1,
+            // Git's word on the last line is drawn in one.
+            _ if doc.diff.lines[l as usize].kind == LineKind::NoNewline => 1,
             Some(_) => crate::wrap::long_rows(&shown_text(doc, l as usize), cols),
             None => crate::wrap::rows(&shown_text(doc, l as usize), cols),
         })
@@ -137,6 +139,15 @@ pub fn line_rows(doc: &DiffDocument, r: &dv_core::doc::Row, w: Wrap<'_>) -> usiz
 pub fn shown_text(doc: &DiffDocument, line: usize) -> std::borrow::Cow<'_, str> {
     let text = doc.display_text(line);
     end_note(doc, line).map_or(text.into(), |note| (text.to_owned() + &note).into())
+}
+
+/// Where the rows of line `line` after the first start when it is wrapped at `cols`, in its text
+/// with tabs expanded: broken with what is said at its end.
+pub fn line_breaks(doc: &DiffDocument, line: usize, cols: usize) -> Vec<usize> {
+    let end = expand_tabs(doc.display_text(line)).0.len();
+    let mut cuts = crate::wrap::breaks(&expand_tabs(&shown_text(doc, line)).0, cols);
+    cuts.retain(|&at| at <= end);
+    cuts
 }
 
 /// What stands for the rest of a line that is cut, or for a line ending that others don't have.
@@ -1299,13 +1310,14 @@ impl Review {
             starts.extend(cuts.iter().copied());
             starts.push(shown.len());
             let rows = crate::wrap::split_runs(&runs, &cuts);
+            let hang = view.cols.map_or(0, |cols| crate::wrap::hang(&shown, cols)) as f32 * m.char_w;
             div()
                 .flex()
                 .flex_col()
                 .children(rows.into_iter().enumerate().map(|(k, rr)| {
                     let piece = SharedString::from(shown[starts[k]..starts[k + 1]].to_owned());
                     let runs: Vec<TextRun> = rr.into_iter().map(|(len, r)| TextRun { len, ..r }).collect();
-                    first_line().child(StyledText::new(piece).with_runs(runs))
+                    first_line().when(k > 0, |d| d.pl(px(hang))).child(StyledText::new(piece).with_runs(runs))
                 }))
                 .into_any_element()
         };

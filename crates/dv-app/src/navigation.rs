@@ -1183,8 +1183,13 @@ impl Review {
         let at = |o: usize| crate::diff_pane::expanded_offset(text, map.as_deref(), o);
         let (start, end) = (at(range.start), at(range.end));
         let x0 = self.code_x0(if doc.split_file(file) { side } else { SelSide::Unified });
-        let mut cuts = vec![0];
-        cuts.extend(self.file_wrap_cols(file).map(|cols| crate::wrap::breaks(&shown, cols)).unwrap_or_default());
+        let (mut cuts, mut hang) = (vec![0], 0.);
+        if let Some(cols) = self.file_wrap_cols(file)
+            && let Some(line) = crate::selection::side_line(doc, row, side)
+        {
+            cuts.extend(crate::diff_pane::line_breaks(doc, line as usize, cols));
+            hang = crate::wrap::hang(&shown, cols) as f32 * m.char_w;
+        }
         cuts.push(shown.len());
         let mut out = Vec::new();
         for (k, part) in cuts.windows(2).enumerate() {
@@ -1194,7 +1199,8 @@ impl Review {
             }
             let (from, to) = (self.width_of(&shown[part[0]..s]), self.width_of(&shown[part[0]..e]));
             let x = self.file_x(file);
-            let (left, right) = ((from - x).max(0.), (to - x).min(self.code_width(file)));
+            let into = if k > 0 { hang } else { 0. };
+            let (left, right) = ((from - x).max(0.) + into, (to - x + into).min(self.code_width(file)));
             out.push(Box { x: x0 + left, y: self.layout.top(row) + k as f32 * m.line_h, w: right - left });
         }
         out.retain(|b| b.w > 0.);

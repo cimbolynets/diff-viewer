@@ -2362,9 +2362,9 @@ impl Review {
         let part = self.doc.as_ref().and_then(|doc| {
             let cols = self.file_wrap_cols(doc.rows[row].file as usize)?;
             let line = doc.display_text(m.line as usize);
-            let (text, map) = diff_pane::expand_tabs(line);
+            let (_, map) = diff_pane::expand_tabs(line);
             let at = diff_pane::expanded_offset(line, map.as_deref(), m.start as usize);
-            let k = crate::wrap::breaks(&text, cols).iter().filter(|&&b| b <= at).count();
+            let k = diff_pane::line_breaks(doc, m.line as usize, cols).iter().filter(|&&b| b <= at).count();
             Some((k as f32 * metrics().line_h, metrics().line_h))
         });
         self.reveal_in_row(row, part);

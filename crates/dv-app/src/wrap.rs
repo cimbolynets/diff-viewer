@@ -5,11 +5,33 @@ use unicode_width::UnicodeWidthChar;
 
 /// Byte offsets in `text` (tabs already expanded) where each row after the first starts,
 /// wrapping at `cols` columns: after a space or punctuation when there is one in the
-/// row's second half, else exactly at `cols`.
+/// row's second half, else exactly at `cols`. Those rows are [`hang`] columns in. Of the line's
+/// own indentation see [`starts_under`].
 pub fn breaks(text: &str, cols: usize) -> Vec<usize> {
     let mut out = Vec::new();
-    cut(text.char_indices().map(|(i, c)| (i, char_cols(c), breaks_after(c))), cols.max(1), |at| out.push(at));
+    cut(text, cols.max(1), |at| out.push(at));
     out
+}
+
+/// Columns from the left where the rows of `text` after the first start: under its own first
+/// character, at most half of `cols` in.
+pub fn hang(text: &str, cols: usize) -> usize {
+    text.chars().take_while(|c| c.is_whitespace()).map(char_cols).sum::<usize>().min(cols / 2)
+}
+
+/// The bytes `text` is indented by, and whether its code starts in the row under that: only if its
+/// first word is whole there.
+fn starts_under(text: &str, cols: usize) -> (usize, bool) {
+    let indent = text.len() - text.trim_start().len();
+    let room = cols - hang(text, cols);
+    let mut first = 0;
+    for c in text[indent..].chars() {
+        first += char_cols(c);
+        if first > room || breaks_after(c) {
+            break;
+        }
+    }
+    (indent, first <= room)
 }
 
 /// Columns `c` is drawn in: none for an accent on its own, two for wide ones (Chinese, emoji).
@@ -21,25 +43,28 @@ pub fn char_cols(c: char) -> usize {
     }
 }
 
-/// Wraps a text given, per character, as its offset, the columns it takes and whether a row may
-/// end after it: calls `row` with where each row after the first starts.
-fn cut(chars: impl Iterator<Item = (usize, usize, bool)>, cols: usize, mut row: impl FnMut(usize)) {
-    // In columns: where the row starts, and where it may end (and the offset of that).
-    let (mut start, mut at) = (0, 0);
+/// Calls `row` with where each row of `text` after the first starts.
+fn cut(text: &str, cols: usize, mut row: impl FnMut(usize)) {
+    // In columns: where the row starts, how many it has, and where it may end (and the offset
+    // of that).
+    let (mut start, mut at, mut room) = (0, 0, cols);
     let mut end = (0, 0);
     let mut after_end = false;
-    for (offset, w, can_break) in chars {
-        if std::mem::take(&mut after_end) {
+    let (indent, under) = starts_under(text, cols);
+    for (offset, c) in text.char_indices() {
+        let w = char_cols(c);
+        if std::mem::take(&mut after_end) && (under || offset > indent) {
             end = (at, offset);
         }
-        if at + w > start + cols && at > start {
+        if at + w > start + room && at > start && offset >= indent {
             // It doesn't fit: cut at the last opportunity in the row's second half.
-            let (next, from) = if end.0 > start + cols / 2 { end } else { (at, offset) };
+            let (next, from) = if end.0 > start + room / 2 { end } else { (at, offset) };
             start = next;
+            room = cols - hang(text, cols);
             row(from);
         }
         at += w;
-        after_end = can_break;
+        after_end = breaks_after(c);
     }
 }
 
@@ -76,18 +101,20 @@ fn count_rows(text: &str, cols: usize) -> usize {
     let mut rows = 1;
     // Most code is ASCII: classify bytes by table instead of decoding characters.
     if text.is_ascii() {
-        let (mut start, mut end) = (0, 0);
+        let (mut start, mut end, mut room) = (0, 0, cols);
+        let (indent, under) = starts_under(text, cols);
         for (k, b) in text.bytes().enumerate() {
-            if k == start + cols {
-                start = if end > start + cols / 2 { end } else { k };
+            if k >= start + room && k >= indent {
+                start = if end > start + room / 2 { end } else { k };
+                room = cols - hang(text, cols);
                 rows += 1;
             }
-            if ASCII_BREAKS[b as usize] {
+            if ASCII_BREAKS[b as usize] && (under || k >= indent) {
                 end = k + 1;
             }
         }
     } else {
-        cut(text.char_indices().map(|(i, c)| (i, char_cols(c), breaks_after(c))), cols, |_| rows += 1);
+        cut(text, cols, |_| rows += 1);
     }
     rows
 }
@@ -171,6 +198,30 @@ mod tests {
     }
 
     #[test]
+    fn rows_after_the_first_have_the_lines_indentation() {
+        let line = "    call(first, second, third)";
+        assert_eq!(hang(line, 20), 4);
+        assert_eq!(wrapped(line, 20), ["    call(first, ", "second, third)"]);
+        assert_eq!(wrapped(line, 16), ["    call(first, ", "second, ", "third)"], "12 columns of 16");
+        assert_eq!(hang("                deep", 20), 10, "half the row stays");
+        assert_eq!(hang("\tx", 20), 4);
+    }
+
+    /// The first row isn't left empty beside its number, unless that keeps a word whole.
+    #[test]
+    fn a_deeply_indented_line_starts_in_its_first_row() {
+        let deep = |n: usize, code: &str| " ".repeat(n) + code;
+        let line = deep(16, "reconciliation_report(a, b)");
+        assert_eq!(wrapped(&line, 28), [&deep(16, "reconciliati"), "on_report(a, ", "b)"]);
+        let line = deep(24, "return x;");
+        assert_eq!(wrapped(&line, 28), [&deep(24, ""), "return x;"]);
+        // Indented by more than there is: under it, from half the row on.
+        let line = deep(40, "value");
+        assert_eq!(wrapped(&line, 28), [&deep(40, ""), "value"]);
+        assert_eq!(rows(&deep(60, ""), 28), 1, "nothing to see in more rows");
+    }
+
+    #[test]
     fn rows_count_characters_and_expanded_tabs() {
         assert_eq!(rows("ééééé", 2), 3, "characters, not bytes");
         assert_eq!(wrapped("ééééé", 2), ["éé", "éé", "é"]);
@@ -210,6 +261,12 @@ mod tests {
             "fn main() { println!(\"{}\", some_long_identifier_name + another_one); }",
             "x.y.z.w,  a  b    c(d)[e]{f}/g-h:i=j&k|l>m+n",
             "ééé ééé ééééé é",
+            "        indented(like, this, one, over_and_over)",
+            "    ééé(ééé, ééééé) é",
+            "                                        ",
+            "                reconciliation_report(a, b)",
+            "                        return value;",
+            "\u{3000}\u{3000}\u{3000}\u{3000}\u{3000}ééé_ééé_ééé(é)",
         ];
         for t in texts {
             for cols in 1..60 {

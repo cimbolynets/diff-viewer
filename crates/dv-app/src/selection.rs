@@ -279,14 +279,17 @@ impl Review {
                     let m = metrics();
                     let file = r.file as usize;
                     let x0 = self.code_x0(if doc.split_file(file) { side } else { SelSide::Unified });
-                    let x = (lx - x0).max(0.) + self.file_x(file);
+                    let mut x = (lx - x0).max(0.) + self.file_x(file);
                     let (shown, map) = crate::diff_pane::expand_tabs(text);
                     // Of a wrapped line, the row of it under the pointer.
                     let mut part = 0..shown.len();
                     if let Some(cols) = self.file_wrap_cols(file) {
-                        let cuts = crate::wrap::breaks(&shown, cols);
+                        let cuts = side_line(doc, row, side).map_or_else(Vec::new, |l| crate::diff_pane::line_breaks(doc, l as usize, cols));
                         let k = (((y - self.layout.top(row)) / m.line_h).floor().max(0.) as usize).min(cuts.len());
                         part = if k == 0 { 0 } else { cuts[k - 1] }..cuts.get(k).copied().unwrap_or(shown.len());
+                        if k > 0 {
+                            x = (x - crate::wrap::hang(&shown, cols) as f32 * m.char_w).max(0.);
+                        }
                     }
                     let piece = &shown[part.clone()];
                     match &self.text_system {
