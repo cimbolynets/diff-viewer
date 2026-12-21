@@ -1210,6 +1210,12 @@ impl Review {
         cx.notify();
     }
 
+    /// The one file of the diff shown with these old and new paths, if no other has them.
+    pub(crate) fn file_by_paths(&self, old: Option<&str>, new: Option<&str>) -> Option<usize> {
+        let files = &self.doc.as_ref()?.diff.files;
+        only((0..files.len()).filter(|&f| (files[f].old_path.as_deref(), files[f].new_path.as_deref()) == (old, new)))
+    }
+
     /// Loads `spec`'s diff on a background thread, then the commits in its range.
     pub fn load_doc(&mut self, spec: DiffSpec, cx: &mut Context<Self>) {
         self.hold_what_is_shown();
@@ -2251,8 +2257,10 @@ impl Review {
             comparison: self.file.is_none(),
             current,
         };
-        // Its files are this diff's: another one may have replaced it meanwhile.
+        // Its files are this diff's: another one may have replaced it meanwhile, where they are
+        // found again by their paths.
         let serial = self.doc_serial;
+        let paths: Vec<_> = self.doc.as_ref().map(|d| d.diff.files.iter().map(|f| (f.old_path.clone(), f.new_path.clone())).collect()).unwrap_or_default();
         let palette = cx.new(|cx| Palette::new(source, mode, window, cx));
         cx.subscribe_in(&palette, window, move |this, _, ev: &PaletteEvent, window, cx| {
             this.palette = None;
@@ -2260,19 +2268,37 @@ impl Review {
             // command can focus something else).
             window.focus(&this.diff_focus, cx);
             let same_diff = this.doc_serial == serial;
-            match ev {
-                PaletteEvent::File(f) if same_diff => {
-                    cx.emit(ReviewEvent::Jump(this.look()));
-                    this.go_to_file(*f, cx)
+            // File `f` of the diff it was opened on, in the one shown.
+            let now = |this: &mut Review, f: usize, cx: &mut Context<Review>| {
+                let (old, new) = paths.get(f)?;
+                let at = if same_diff { Some(f) } else { this.file_by_paths(old.as_deref(), new.as_deref()) };
+                if at.is_none() {
+                    let path = new.as_ref().or(old.as_ref()).cloned().unwrap_or_default();
+                    this.say(format!("Not in this diff any more: {path}").into(), cx);
                 }
-                PaletteEvent::Line(file, line) if same_diff => {
-                    cx.emit(ReviewEvent::Jump(this.look()));
-                    this.go_to_line(*file, *line, cx)
+                at
+            };
+            match ev {
+                PaletteEvent::File(f) => {
+                    if let Some(f) = now(this, *f, cx) {
+                        cx.emit(ReviewEvent::Jump(this.look()));
+                        this.go_to_file(f, cx)
+                    }
+                }
+                PaletteEvent::Line(file, line) => {
+                    if let Some(file) = now(this, *file, cx) {
+                        cx.emit(ReviewEvent::Jump(this.look()));
+                        this.go_to_line(file, *line, cx)
+                    }
                 }
                 PaletteEvent::OpenInEditor(path) => this.edit(path, None, cx),
                 // As the header's button opens it: a deleted one as it was.
-                PaletteEvent::NewTab(_, Some(f)) if same_diff => this.open_whole(*f, None, true, cx),
-                PaletteEvent::NewTab(path, _) => {
+                PaletteEvent::NewTab(_, Some(f)) => {
+                    if let Some(f) = now(this, *f, cx) {
+                        this.open_whole(f, None, true, cx)
+                    }
+                }
+                PaletteEvent::NewTab(path, None) => {
                     if let Some(version) = version.clone() {
                         cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: None, keep: true });
                     }
@@ -2636,5 +2662,13 @@ pub fn step(current: Option<usize>, forward: bool, n: usize) -> usize {
         None => n - 1,
         Some(i) if forward => (i + 1) % n,
         Some(i) => (i + n - 1) % n,
+    }
+}
+
+/// The one item of `it`, if it has no other.
+pub(crate) fn only(mut it: impl Iterator<Item = usize>) -> Option<usize> {
+    match (it.next(), it.next()) {
+        (Some(f), None) => Some(f),
+        _ => None,
     }
 }

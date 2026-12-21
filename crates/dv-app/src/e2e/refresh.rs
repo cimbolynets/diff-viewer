@@ -621,6 +621,49 @@ fn a_refresh_that_comes_once_all_is_shown_again_is_shown(cx: &mut TestAppContext
     });
 }
 
+/// A deleted file picked to open in a tab of its own, once the diff was read again meanwhile: as it
+/// was.
+#[gpui::test]
+fn a_deleted_file_picked_while_the_diff_is_read_again_opens_as_it_was(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", "base\n".into(), "base\nfirst\n".into()), ("legacy.ts", "legacy\n".into(), "legacy\n".into())]);
+    git(&repo.path, &["rm", "-q", "legacy.ts"]);
+    git(&repo.path, &["commit", "-q", "-m", "drop legacy"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("legacy");
+    cx.run_until_parked();
+    write(&repo, "a.ts", "base\nfirst\nmore\n");
+    git(&repo.path, &["commit", "-q", "-am", "more"]);
+    refresh(&review, cx);
+    assert!(review.read_with(cx, |r, _| r.palette.is_some()));
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let tab = active(&ws, cx);
+    tab.read_with(cx, |r, _| assert_eq!((r.file.as_ref().map(|f| f.path.as_str()), contents(r).as_str()), (Some("legacy.ts"), "legacy\n")));
+}
+
+/// A file picked while the diff is read again is gone to in the one read.
+#[gpui::test]
+fn a_file_picked_while_the_diff_is_read_again_is_gone_to(cx: &mut TestAppContext) {
+    let files = ["a.ts", "b.ts", "c.ts"].map(|n| (n, format!("{n}\n"), format!("{n}\nchanged\n")));
+    let repo = Fixture::new(&files);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("c.ts");
+    cx.run_until_parked();
+    write(&repo, "b.ts", "b.ts\nchanged\nmore\n");
+    git(&repo.path, &["commit", "-q", "-am", "more"]);
+    refresh(&review, cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let at = r.current_file().map(|f| r.doc.as_ref().unwrap().diff.files[f].path().to_owned());
+        assert_eq!(at.as_deref(), Some("c.ts"));
+    });
+}
+
 /// A tab on `feature` with its uncommitted changes.
 fn feature_with_its_changes(repo: &Fixture, cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> Entity<Review> {
     let range = dv_cli::Compare::Range { base: "main".into(), target: None, direct: false };

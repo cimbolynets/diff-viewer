@@ -77,14 +77,6 @@ struct Lines {
     text: Vec<(u32, String)>,
 }
 
-/// The one item of `it`, if it has no other.
-fn only(mut it: impl Iterator<Item = usize>) -> Option<usize> {
-    match (it.next(), it.next()) {
-        (Some(f), None) => Some(f),
-        _ => None,
-    }
-}
-
 /// The file a menu was opened on.
 #[derive(Clone)]
 struct OnFile {
@@ -103,9 +95,8 @@ impl Review {
         let at = if self.doc_serial == on.serial {
             Some(on.file).filter(|&f| f < files.len())
         } else {
-            let paths = on.paths.as_ref().map(|(o, n)| (o.as_deref(), n.as_deref()));
-            only((0..files.len()).filter(|&f| Some((files[f].old_path.as_deref(), files[f].new_path.as_deref())) == paths))
-                .or_else(|| only((0..files.len()).filter(|&f| files[f].path() == on.path)))
+            let paths = on.paths.as_ref().and_then(|(o, n)| self.file_by_paths(o.as_deref(), n.as_deref()));
+            paths.or_else(|| crate::review::only((0..files.len()).filter(|&f| files[f].path() == on.path)))
         };
         if at.is_none() {
             self.say(format!("Not in this diff any more: {}", on.path).into(), cx);
