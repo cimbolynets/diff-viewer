@@ -951,13 +951,14 @@ impl DiffDocument {
 
     /// Text of file `file`'s card, e.g. `Lockfile · 1,234 lines`.
     pub fn card_label(&self, file: usize) -> String {
+        let lines = |n: u64| if n == 1 { "1 line".to_owned() } else { format!("{} lines", fmt_thousands(n)) };
         let f = &self.diff.files[file];
         match self.cards[file] {
             Some(Card::Binary) => "Binary".to_owned(),
-            Some(Card::Lockfile) => format!("Lockfile · {} lines", fmt_thousands((f.additions + f.deletions) as u64)),
-            Some(Card::Generated) => format!("Generated · {} lines", fmt_thousands((f.additions + f.deletions) as u64)),
-            Some(Card::Deleted) => format!("Deleted · {} lines", fmt_thousands(f.deletions as u64)),
-            Some(Card::Large) => format!("Large · {} lines", fmt_thousands((f.additions + f.deletions) as u64)),
+            Some(Card::Lockfile) => format!("Lockfile · {}", lines((f.additions + f.deletions) as u64)),
+            Some(Card::Generated) => format!("Generated · {}", lines((f.additions + f.deletions) as u64)),
+            Some(Card::Deleted) => format!("Deleted · {}", lines(f.deletions as u64)),
+            Some(Card::Large) => format!("Large · {}", lines((f.additions + f.deletions) as u64)),
             Some(Card::NoContent) => match (&f.old_mode, &f.new_mode) {
                 (Some(a), Some(b)) if a != b => format!("Mode {a} → {b}"),
                 _ => "No content changes".to_owned(),
@@ -1170,6 +1171,13 @@ mod tests {
         assert_eq!(d.hunk_label(&d.rows[1]), "@@ -1,2 +1,2 @@");
         assert_eq!(d.row_text(&d.rows[1]), "fn");
         assert_eq!(d.rows.iter().filter(|r| r.kind == RowKind::Line).count(), 3);
+    }
+
+    #[test]
+    fn a_card_of_one_line_says_one_line() {
+        let patch = b"diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml\n--- a/pnpm-lock.yaml\n+++ b/pnpm-lock.yaml\n@@ -1 +1,2 @@\n a\n+b\n";
+        let d = DiffDocument::new(parse::parse(patch).unwrap());
+        assert_eq!(d.card_label(0), "Lockfile · 1 line");
     }
 
     const MIXED: &[u8] = b"diff --git a/z.ts b/z.ts\n--- a/z.ts\n+++ b/z.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/src/gone.ts b/src/gone.ts\ndeleted file mode 100644\n--- a/src/gone.ts\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\ndiff --git a/src/api/generated/schema.ts b/src/api/generated/schema.ts\n--- a/src/api/generated/schema.ts\n+++ b/src/api/generated/schema.ts\n@@ -1 +1 @@\n-p\n+q\n";

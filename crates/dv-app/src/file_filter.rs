@@ -90,6 +90,17 @@ impl Totals {
         let (files, short) = ways.into_iter().nth(way).expect("one of them");
         Said { files, short, cut: way > 0 }
     }
+
+    /// All of it, for when what is said was cut: as it is said with room for all.
+    fn tip(&self) -> String {
+        let noun = if self.all == 1 { "file" } else { "files" };
+        let files = match self.shown == self.all {
+            true => format!("{} {noun}", thousands(self.all as u64)),
+            false => format!("{} of {} {noun}", thousands(self.shown as u64), thousands(self.all as u64)),
+        };
+        let lines = [("+", self.adds), ("−", self.dels)].into_iter().filter(|p| p.1 > 0).map(|(sign, n)| format!("  {sign}{}", thousands(n)));
+        std::iter::once(files).chain(lines).collect()
+    }
 }
 
 fn thousands(n: u64) -> String {
@@ -292,7 +303,8 @@ impl Review {
             doc.order.iter().map(|&f| &doc.diff.files[f as usize]).fold((0, 0), |(a, d), f| (a + f.additions as u64, d + f.deletions as u64))
         };
         let room = crate::ui::panels(cx).side_w - crate::glass::GAP - 2. - 2. * PANEL_TEXT;
-        let said = Totals { shown, all, adds, dels }.in_room(room, |text, mono, size| {
+        let totals = Totals { shown, all, adds, dels };
+        let said = totals.in_room(room, |text, mono, size| {
             let font = if mono { gpui::font(MONO_FONT) } else { gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(UI_FONT) } };
             f32::from(crate::ui::text_width(text.to_owned(), font, tx(size), window))
         });
@@ -318,7 +330,7 @@ impl Review {
                     )
                     .child(crate::diff_pane::counts_as(adds, dels, if said.short { in_thousands } else { thousands }).debug_selector(|| "totals-said".into()))
                     // What was left out.
-                    .when(said.cut, |d| d.tip(format!("{} of {} files  +{}  −{}", thousands(shown as u64), thousands(all as u64), thousands(adds), thousands(dels)))),
+                    .when(said.cut, |d| d.tip(totals.tip())),
             );
         Some(row.into_any_element())
     }
@@ -424,6 +436,10 @@ mod tests {
         assert_eq!(said(31.), (None, true, true));
         let one = Totals { shown: 1, all: 1, adds: 3, dels: 0 };
         assert_eq!(one.in_room(100., width), Said { files: some("file"), short: false, cut: false });
+        // What was cut, said whole.
+        assert_eq!(t.tip(), "1,024 of 1,361 files  +55,789  −1,828");
+        assert_eq!(one.tip(), "1 file  +3");
+        assert_eq!(Totals { shown: 0, all: 1, adds: 0, dels: 0 }.tip(), "0 of 1 file");
         assert_eq!([0, 999, 1_000, 1_828, 55_789, 999_949, 999_950, 2_000_000].map(in_thousands), ["0", "999", "1k", "1.8k", "55.8k", "999.9k", "1M", "2M"]);
     }
 }
