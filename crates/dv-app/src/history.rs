@@ -19,7 +19,7 @@ const MOST_CLOSED: usize = 20;
 /// What was read in a tab: what of the comparison, and the line at the top of the view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
-    shown: Selection,
+    pub(crate) shown: Selection,
     /// The commit shown: the list may be another one by then.
     commit: Option<String>,
     /// The line at the top, if one was in view.
@@ -130,6 +130,10 @@ impl Review {
         }
         if look.shown != self.shown {
             self.select(look.shown, cx);
+            // There is no such thing to show now, as the commits read say.
+            if self.selection != look.shown && matches!(self.commits, CommitsState::Ready(_)) {
+                return;
+            }
         }
         self.pending_look = Some(look);
         self.apply_pending_look(cx);
@@ -154,7 +158,9 @@ impl Review {
     pub fn apply_pending_look(&mut self, cx: &mut Context<Self>) {
         let drawn = f32::from(self.diff_scroll.bounds().size.height) > 0.;
         let ready = self.doc.is_some() && drawn && !self.reading_file && matches!(self.state, crate::review::LoadState::Ready);
-        let Some(look) = self.pending_look.take_if(|l| ready && l.shown == self.shown) else { return };
+        // The same commit: the list can have another at its place by now.
+        let commit = self.commit_of(self.shown);
+        let Some(look) = self.pending_look.take_if(|l| ready && l.shown == self.shown && (l.commit.is_none() || l.commit == commit)) else { return };
         self.point_away(cx);
         self.nav.landed = look.landed.filter(|spot| self.row_of_spot(spot).is_some());
         let Some(look) = look.at else { return cx.notify() };

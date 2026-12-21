@@ -260,7 +260,7 @@ impl Review {
     /// Compares exactly `spec` (the Custom state), as picked: what was asked for before goes, as
     /// with [`Review::set_comparison`].
     pub fn set_explicit(&mut self, spec: DiffSpec, cx: &mut Context<Self>) {
-        (self.pending_target, self.pending_default, self.initial) = (None, false, None);
+        (self.pending_target, self.pending_default, self.initial, self.pending_look) = (None, false, None, None);
         if self.explicit.as_ref() != Some(&spec) {
             self.explicit = Some(spec);
             self.reload(cx);

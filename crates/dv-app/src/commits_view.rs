@@ -304,6 +304,9 @@ impl Review {
     }
 
     pub fn select(&mut self, sel: Selection, cx: &mut Context<Self>) {
+        // Asked for after what was to be looked at again (gone back to, or in a tab opened
+        // again): that goes.
+        self.pending_look.take_if(|l| l.shown != sel);
         if sel == self.selection {
             return;
         }

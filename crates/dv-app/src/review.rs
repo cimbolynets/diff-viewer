@@ -1426,7 +1426,7 @@ impl Review {
     /// Compares `cmp`, as picked: what was asked for before (a file from the command line, or a
     /// comparison waiting for the repository to be read) goes.
     pub fn set_comparison(&mut self, cmp: Comparison, cx: &mut Context<Self>) {
-        (self.pending_target, self.pending_default, self.initial) = (None, false, None);
+        (self.pending_target, self.pending_default, self.initial, self.pending_look) = (None, false, None, None);
         self.compare(cmp, cx);
     }
 

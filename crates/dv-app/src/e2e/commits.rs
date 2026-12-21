@@ -180,3 +180,56 @@ fn uncommitted_changes_have_a_way_back_without_commits_too(cx: &mut TestAppConte
     click(cx, "commit-back");
     assert_eq!(shown(&review, cx).1, Selection::All);
 }
+
+/// Back to uncommitted changes there are none of now: nothing is shown, and nothing later, once
+/// there are some again.
+#[gpui::test]
+fn back_to_uncommitted_changes_gone_since_isnt_taken_later(cx: &mut TestAppContext) {
+    let repo = history(3);
+    std::fs::write(repo.path.join("src/f2.ts"), "edited\n").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("ctrl-2");
+    click(cx, "commit-row-1");
+    assert_eq!(shown(&review, cx).1, Selection::Wip);
+    click(cx, "commit-back");
+    assert_eq!(shown(&review, cx).1, Selection::All);
+    git(&repo.path, &["checkout", "-q", "--", "src/f2.ts"]);
+    review.update(cx, |r, cx| r.refresh(cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert_eq!(shown(&review, cx).1, Selection::All);
+    std::fs::write(repo.path.join("src/f3.ts"), "edited\n").unwrap();
+    std::fs::write(repo.path.join("src/later.ts"), "later\n").unwrap();
+    git(&repo.path, &["add", "src/later.ts"]);
+    git(&repo.path, &["commit", "-q", "-m", "later"]);
+    review.update(cx, |r, cx| r.refresh(cx));
+    cx.run_until_parked();
+    assert_eq!(review.read_with(cx, |r, _| (r.shown, r.selection)), (Selection::All, Selection::All));
+}
+
+/// A tab opened again on a commit, and a file asked for in all of the changes before its
+/// commits are listed: all of the changes stay, at that file.
+#[gpui::test]
+fn a_file_asked_for_in_a_tab_opened_again_on_a_commit_is_shown_in_all_of_the_changes(cx: &mut TestAppContext) {
+    let repo = history(3);
+    let (ws, cx) = open(cx, &repo.path);
+    cx.simulate_keystrokes("ctrl-2");
+    click(cx, "commit-row-2");
+    assert!(matches!(shown(&active(&ws, cx), cx).1, Selection::Commit(_)));
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    let held = hold("commits");
+    cx.simulate_keystrokes("cmd-shift-t");
+    cx.run_until_parked();
+    let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), file: Some("src/f3.ts".into()), line: Some(2), ..Default::default() };
+    ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
+    cx.run_until_parked();
+    release(held, cx);
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!((r.shown, r.selection), (Selection::All, Selection::All));
+        assert!(r.pending_target.is_none());
+    });
+}
