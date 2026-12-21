@@ -2341,7 +2341,7 @@ impl Review {
         // Its files are this diff's: another one may have replaced it meanwhile, where they are
         // found again by their paths.
         let serial = self.doc_serial;
-        let paths: Vec<_> = self.doc.as_ref().map(|d| d.diff.files.iter().map(|f| (f.old_path.clone(), f.new_path.clone())).collect()).unwrap_or_default();
+        let diff = self.doc.as_ref().map(|d| d.diff.clone());
         let palette = cx.new(|cx| Palette::new(source, mode, window, cx));
         cx.subscribe_in(&palette, window, move |this, _, ev: &PaletteEvent, window, cx| {
             this.palette = None;
@@ -2351,10 +2351,11 @@ impl Review {
             let same_diff = this.doc_serial == serial;
             // File `f` of the diff it was opened on, in the one shown.
             let now = |this: &mut Review, f: usize, cx: &mut Context<Review>| {
-                let (old, new) = paths.get(f)?;
-                let at = if same_diff { Some(f) } else { this.file_by_paths(old.as_deref(), new.as_deref()) };
+                let file = diff.as_ref()?.files.get(f)?;
+                let (old, new) = (file.old_path.as_deref(), file.new_path.as_deref());
+                let at = if same_diff { Some(f) } else { this.file_by_paths(old, new) };
                 if at.is_none() {
-                    let path = new.as_ref().or(old.as_ref()).cloned().unwrap_or_default();
+                    let path = new.or(old).unwrap_or_default();
                     this.say(format!("Not in this diff any more: {path}").into(), cx);
                 }
                 at
