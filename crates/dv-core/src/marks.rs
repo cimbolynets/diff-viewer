@@ -98,14 +98,15 @@ impl Viewed {
             .collect()
     }
 
-    /// Marks the file of `old` and `new` viewed in comparison `key` with `change`, or (none)
-    /// not, at `now`.
-    pub fn set(&mut self, key: &str, old: Option<&str>, new: Option<&str>, change: Option<&str>, now: i64) {
+    /// Marks files viewed in comparison `key`, at `now`: each of an old and a new path with its
+    /// change, or (none) not.
+    pub fn set(&mut self, key: &str, files: &[(Option<&str>, Option<&str>, Option<&str>)], now: i64) {
         let marks = self.comparisons.entry(key.to_owned()).or_default();
-        marks.files.retain(|m| (m.old.as_deref(), m.new.as_deref()) != (old, new));
-        if let Some(change) = change {
-            marks.files.push(Mark { old: old.map(str::to_owned), new: new.map(str::to_owned), change: change.to_owned() });
-        }
+        let set: HashSet<_> = files.iter().map(|&(old, new, _)| (old, new)).collect();
+        marks.files.retain(|m| !set.contains(&(m.old.as_deref(), m.new.as_deref())));
+        marks.files.extend(files.iter().filter_map(|&(old, new, change)| {
+            Some(Mark { old: old.map(str::to_owned), new: new.map(str::to_owned), change: change?.to_owned() })
+        }));
         marks.marked = now;
         if marks.files.is_empty() {
             self.comparisons.remove(key);
@@ -223,18 +224,18 @@ mod tests {
     fn a_mark_is_of_a_files_change_in_its_comparison() {
         let mut v = Viewed::default();
         let files = |change: &'static str| [(Some("a.rs"), Some("a.rs"), change), (None, Some("a.rs"), "x"), (Some("b.rs"), None, "y")].into_iter();
-        v.set("main...f", Some("a.rs"), Some("a.rs"), Some("1"), 100);
+        v.set("main...f", &[(Some("a.rs"), Some("a.rs"), Some("1"))], 100);
         assert_eq!(v.of("main...f", files("1")), [View::Yes, View::No, View::No]);
         assert_eq!(v.of("main...f", files("2")), [View::Changed, View::No, View::No]);
         assert_eq!(v.of("main..f", files("1")), [View::No; 3], "another comparison");
         // Marked again, it is of the change it has now; unmarked, it is no more.
-        v.set("main...f", Some("a.rs"), Some("a.rs"), Some("2"), 200);
+        v.set("main...f", &[(Some("a.rs"), Some("a.rs"), Some("2"))], 200);
         assert_eq!(v.of("main...f", files("2"))[0], View::Yes);
-        v.set("main...f", Some("a.rs"), Some("a.rs"), None, 300);
+        v.set("main...f", &[(Some("a.rs"), Some("a.rs"), None)], 300);
         assert_eq!(v, Viewed::default(), "a comparison without marks goes");
         // Those nothing was marked in for long go.
-        v.set("old", None, Some("a.rs"), Some("1"), 100);
-        v.set("new", None, Some("a.rs"), Some("1"), 500);
+        v.set("old", &[(None, Some("a.rs"), Some("1"))], 100);
+        v.set("new", &[(None, Some("a.rs"), Some("1"))], 500);
         v.forget_before(200);
         assert_eq!(v.comparisons.keys().collect::<Vec<_>>(), ["new"]);
     }
@@ -244,7 +245,7 @@ mod tests {
     fn a_comparison_shown_is_kept_as_long_as_one_marked_in() {
         const DAY: i64 = 24 * 60 * 60;
         let mut v = Viewed::default();
-        v.set("shown", None, Some("a.rs"), Some("1"), 100);
+        v.set("shown", &[(None, Some("a.rs"), Some("1"))], 100);
         assert!(!v.shown("shown", 100 + DAY / 2), "the same day");
         assert!(v.shown("shown", 100 + 2 * DAY));
         assert!(!v.shown("other", 100 + 2 * DAY), "nothing marked in it");

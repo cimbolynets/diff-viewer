@@ -5,6 +5,7 @@ use crate::actions::*;
 use crate::file_tab::Version;
 use crate::review::{MenuTarget, Review};
 use dv_core::comments::Side;
+use dv_core::marks::View;
 use gpui::{
     Action, AnyElement, App, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
@@ -129,6 +130,10 @@ impl Review {
     }
 }
 
+fn says_mark(viewed: bool) -> &'static str {
+    if viewed { "Mark Viewed" } else { "Mark Not Viewed" }
+}
+
 /// What a menu item does to the review.
 type ItemFn = Box<dyn Fn(&mut Review, &mut Context<Review>)>;
 
@@ -210,7 +215,17 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                     }
                 }
                 if r.file.is_none() && r.doc.as_ref().is_some_and(|d| !d.diff.files[file].binary) {
-                    menu = menu.item(item("Open Whole File", None, on_file(|this, file, line, cx| this.open_file(file, line, cx)))).separator();
+                    menu = menu.item(item("Open Whole File", None, on_file(|this, file, line, cx| this.open_file(file, line, cx))));
+                    menu = if in_diff { menu.separator() } else { menu };
+                }
+                // In the diff its header has the box.
+                if !in_diff && r.file.is_none() {
+                    if r.views_known() {
+                        let mark: fn(&mut Review, usize, Option<u32>, &mut Context<Review>) =
+                            if r.view(file) == View::Yes { |this, file, _, cx| this.mark_viewed(&[file], false, cx) } else { |this, file, _, cx| this.mark_viewed(&[file], true, cx) };
+                        menu = menu.item(item(says_mark(r.view(file) != View::Yes), Some(Box::new(ToggleViewed)), on_file(mark)));
+                    }
+                    menu = menu.separator();
                 }
                 menu = path_items(menu, path.clone());
                 if r.editor_path(file).is_some() {
@@ -220,7 +235,16 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                 }
                 menu
             }
-            MenuTarget::Dir { path } | MenuTarget::Listed { path } => path_items(menu, path),
+            MenuTarget::Dir { path } => {
+                let files = r.files_in(&path);
+                if files.is_empty() || !r.views_known() {
+                    return path_items(menu, path);
+                }
+                let (dir, mark) = (path.clone(), files.iter().any(|&f| r.view(f) != View::Yes));
+                let menu = menu.item(item(says_mark(mark), None, Box::new(move |this, cx| this.mark_viewed(&this.files_in(&dir), mark, cx)))).separator();
+                path_items(menu, path)
+            }
+            MenuTarget::Listed { path } => path_items(menu, path),
             MenuTarget::Commit(i) => {
                 let Some((sha, subject)) = r.commit_text(i) else { return menu };
                 let version = Version::of(sha.clone(), &sha, false);

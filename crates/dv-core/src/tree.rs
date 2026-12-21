@@ -33,6 +33,15 @@ pub struct TreeRow {
     pub additions: u64,
     pub deletions: u64,
     pub file_count: u64,
+    /// Where its files (or it) start among all of the tree's: a folder's are one after another.
+    pub first: u64,
+}
+
+impl TreeRow {
+    /// Its files' places among all of the tree's, in its order.
+    pub fn files(&self) -> Range<usize> {
+        self.first as usize..(self.first + self.file_count) as usize
+    }
 }
 
 impl FileTree {
@@ -65,7 +74,7 @@ impl FileTree {
     /// Visible rows. Folders are open unless their path is in `collapsed`.
     pub fn rows(&self, diff: &Diff, collapsed: &HashSet<String>) -> Vec<TreeRow> {
         let mut out = Vec::new();
-        walk(&self.root, "", 0, diff, collapsed, &mut out);
+        walk(&self.root, "", (0, 0), diff, collapsed, &mut out);
         out
     }
 
@@ -98,7 +107,8 @@ fn dirs(dir: &Dir, prefix: &str, out: &mut Vec<String>) {
     }
 }
 
-fn walk(dir: &Dir, prefix: &str, depth: u32, diff: &Diff, collapsed: &HashSet<String>, out: &mut Vec<TreeRow>) {
+/// The rows of `dir`, `depth` deep, whose files start at `first`.
+fn walk(dir: &Dir, prefix: &str, (depth, mut first): (u32, u64), diff: &Diff, collapsed: &HashSet<String>, out: &mut Vec<TreeRow>) {
     for (name, child) in &dir.dirs {
         let mut label = name.clone();
         let mut path = join(prefix, name);
@@ -118,10 +128,12 @@ fn walk(dir: &Dir, prefix: &str, depth: u32, diff: &Diff, collapsed: &HashSet<St
             additions: node.additions,
             deletions: node.deletions,
             file_count: node.file_count,
+            first,
         });
         if open {
-            walk(node, &path, depth + 1, diff, collapsed, out);
+            walk(node, &path, (depth + 1, first), diff, collapsed, out);
         }
+        first += node.file_count;
     }
     for i in sorted_files(dir, diff) {
         let f = &diff.files[i];
@@ -133,7 +145,9 @@ fn walk(dir: &Dir, prefix: &str, depth: u32, diff: &Diff, collapsed: &HashSet<St
             additions: f.additions as u64,
             deletions: f.deletions as u64,
             file_count: 1,
+            first,
         });
+        first += 1;
     }
 }
 
@@ -189,7 +203,7 @@ impl PathTree {
 
     /// The rows of the folder whose files are `files`, their paths being in it after `at` bytes.
     fn walk(&self, files: Range<usize>, at: usize, depth: u32, open: &HashSet<String>, out: &mut Vec<TreeRow>) {
-        let row = |label: &str, kind, n: usize| TreeRow { depth, label: label.to_owned(), kind, additions: 0, deletions: 0, file_count: n as u64 };
+        let row = |label: &str, kind, files: Range<usize>| TreeRow { depth, label: label.to_owned(), kind, additions: 0, deletions: 0, file_count: files.len() as u64, first: files.start as u64 };
         let (mut dirs, mut own) = (Vec::new(), Vec::new());
         let mut i = files.start;
         while i < files.end {
@@ -215,12 +229,12 @@ impl PathTree {
             }
             let path = &self.paths[files.start][..to - 1];
             let is_open = open.contains(path);
-            out.push(row(&path[at..], TreeRowKind::Dir { path: path.to_owned(), open: is_open }, files.len()));
+            out.push(row(&path[at..], TreeRowKind::Dir { path: path.to_owned(), open: is_open }, files.clone()));
             if is_open {
                 self.walk(files, to, depth + 1, open, out);
             }
         }
-        out.extend(own.into_iter().map(|file| row(&self.paths[file][at..], TreeRowKind::File { file }, 1)));
+        out.extend(own.into_iter().map(|file| row(&self.paths[file][at..], TreeRowKind::File { file }, file..file + 1)));
     }
 
     /// The folder that file `i` is in under the one its path is in after `at` bytes, with its slash.
@@ -286,6 +300,31 @@ mod tests {
         let TreeRowKind::File { file } = x.kind else { panic!("a file") };
         assert_eq!(t.path(file), "src/a/deep/x.ts");
         assert_eq!((PathTree::default().rows(&open).len(), folders_of("README.md").count()), (0, 0));
+    }
+
+    /// Whatever is collapsed, and of the files shown only.
+    #[test]
+    fn a_folder_knows_its_files() {
+        let paths = ["a/b/c.ts", "a/b.ts", "a-1/x/y/z.ts", "a.ts", "B/q.ts", "a/b/d/e.ts", "z", "a/b/hidden.ts"];
+        let patch: String = paths.map(|p| format!("diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-a\n+b\n")).concat();
+        let d = parse(patch.as_bytes()).unwrap();
+        let t = FileTree::build_with(&d, |f| f != 7);
+        let order = t.file_order(&d);
+        let of = |r: &TreeRow| order[r.files()].iter().map(|&f| paths[f]).collect::<Vec<_>>();
+        for collapsed in [vec![], vec!["a/b"], vec!["a", "B"]] {
+            for r in t.rows(&d, &collapsed.iter().map(|c| (*c).to_owned()).collect()) {
+                match &r.kind {
+                    TreeRowKind::File { file } => assert_eq!(of(&r), [paths[*file]]),
+                    TreeRowKind::Dir { path, .. } => {
+                        let mut under: Vec<_> = paths[..7].iter().copied().filter(|p| p.starts_with(&format!("{path}/"))).collect();
+                        let mut has = of(&r);
+                        under.sort_unstable();
+                        has.sort_unstable();
+                        assert_eq!(has, under, "{path}, {collapsed:?} collapsed");
+                    }
+                }
+            }
+        }
     }
 
     /// The same files, all open: the rows of both trees.

@@ -360,3 +360,70 @@ fn a_file_the_layout_takes_out_of_view_isnt_marked(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("v");
     review.read_with(cx, |r, _| assert_eq!(views(r), [View::No, View::No, View::Yes, View::No]));
 }
+
+/// A folder's files are marked from its menu, as many as the tree has: not those the filter hides.
+#[gpui::test]
+fn a_folder_is_marked_from_its_menu(cx: &mut TestAppContext) {
+    let text = |name: &str, changed: bool| lines(30, |i| if i == 10 && changed { format!("{name} changed") } else { format!("{name}{i}") });
+    let repo = Fixture::new(&["lib/z.ts", "src/app/a.ts", "src/app/deep/b.ts", "src/app/skip.css", "src/application.ts"].map(|p| (p, text(p, false), text(p, true))));
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update_in(cx, |r, window, cx| r.set_filter_for_script("!*.css", window, cx));
+    cx.run_until_parked();
+    // The folder's row, by its path, and those faded as viewed.
+    let row = |cx: &mut VisualTestContext, dir: &str| {
+        let ix = review.read_with(cx, |r, _| r.tree_rows.iter().position(|t| matches!(&t.kind, dv_core::tree::TreeRowKind::Dir { path, .. } if path == dir)).unwrap());
+        format!("tree-row-{ix}")
+    };
+    let viewed = |cx: &mut VisualTestContext| {
+        review.read_with(cx, |r, _| {
+            let files = &r.doc.as_ref().unwrap().diff.files;
+            let marked: Vec<String> = (0..files.len()).filter(|&f| r.view(f) == View::Yes).map(|f| files[f].path().to_owned()).collect();
+            let rows: Vec<String> = r.tree_rows.iter().filter(|t| matches!(t.kind, dv_core::tree::TreeRowKind::Dir { .. }) && r.row_viewed(t)).map(|t| t.label.clone()).collect();
+            (marked.join(" "), rows.join(" "))
+        })
+    };
+    let app = row(cx, "src/app");
+    super::explorer::pick(cx, &app, 1);
+    assert_eq!(viewed(cx), ("src/app/a.ts src/app/deep/b.ts".into(), "app deep".into()));
+    review.read_with(cx, |r, _| assert!(folded(r, "src/app/a.ts") && folded(r, "src/app/deep/b.ts") && !folded(r, "src/application.ts")));
+    // With one of them left, the rest is marked; with none, they aren't any more.
+    review.update(cx, |r, cx| r.toggle_viewed(file_index(r, "src/app/a.ts"), cx));
+    cx.run_until_parked();
+    assert_eq!(viewed(cx), ("src/app/deep/b.ts".into(), "deep".into()));
+    for (n, now) in [(0, "src/app/a.ts src/app/deep/b.ts"), (1, "")] {
+        let app = row(cx, "src/app");
+        super::explorer::pick(cx, &app, 1);
+        assert_eq!(viewed(cx).0, now, "time {n}");
+    }
+    // So is a file, after opening it whole.
+    let lib = review.read_with(cx, |r, _| r.tree_rows.iter().position(|t| t.label == "z.ts").unwrap());
+    for now in ["lib/z.ts", ""] {
+        super::explorer::pick(cx, &format!("tree-row-{lib}"), 2);
+        assert_eq!(viewed(cx).0, now);
+    }
+    // Collapsed, it does the same.
+    review.update(cx, |r, cx| r.toggle_dir("src/app", cx));
+    cx.run_until_parked();
+    let app = row(cx, "src/app");
+    super::explorer::pick(cx, &app, 1);
+    assert_eq!(viewed(cx), ("src/app/a.ts src/app/deep/b.ts".into(), "app".into()));
+}
+
+/// What is read stays where it is as files over it fold.
+#[gpui::test]
+fn marking_a_folder_keeps_what_is_read_in_place(cx: &mut TestAppContext) {
+    let text = |name: &str, changed: bool| lines(60, |i| if i % 7 == 0 && changed { format!("{name} changed {i}") } else { format!("{name}{i}") });
+    let repo = Fixture::new(&["a/one.ts", "a/two.ts", "b/three.ts"].map(|p| (p, text(p, false), text(p, true))));
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let place = |r: &Review| r.layout.top(row_of(r, "b/three.ts", 35)) - r.scroll_y();
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "b/three.ts", 35)) - 200.);
+    let was = review.read_with(cx, |r, _| place(r));
+    review.update(cx, |r, cx| r.mark_viewed(&r.files_in("a"), true, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert!(folded(r, "a/one.ts") && folded(r, "a/two.ts"));
+        assert_eq!(place(r), was);
+    });
+}

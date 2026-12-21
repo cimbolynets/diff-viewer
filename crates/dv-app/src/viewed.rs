@@ -6,6 +6,7 @@ use crate::review::Review;
 use dv_core::git::DiffSpec;
 use dv_core::Target;
 use dv_core::marks::View;
+use dv_core::tree::TreeRow;
 use gpui::{App, Context};
 use std::path::Path;
 
@@ -139,13 +140,42 @@ impl Review {
 
     /// Marks file `file` viewed, or not any more.
     pub fn toggle_viewed(&mut self, file: usize, cx: &mut Context<Self>) {
-        let (Some(common), Some(key), Some(doc)) = (self.common_dir().map(Path::to_owned), self.viewed_key(), self.doc.as_ref()) else { return };
-        let (Some(f), Some(change)) = (doc.diff.files.get(file), doc.changes.get(file)) else { return };
-        let mark = (self.view(file) != View::Yes).then(|| change.clone());
-        let (old, new) = (f.old_path.clone(), f.new_path.clone());
-        crate::marks::change_viewed(&common, cx, |v| v.set(&key, old.as_deref(), new.as_deref(), mark.as_deref(), dv_core::comments::now()));
+        self.set_viewed(&[file], self.view(file) != View::Yes, cx);
         // Folded now, not once the other tabs hear of it.
         self.follow_views_of(Some(file), cx);
+    }
+
+    /// Marks `files` viewed, or not, from their list: the code read stays where it is.
+    pub fn mark_viewed(&mut self, files: &[usize], viewed: bool, cx: &mut Context<Self>) {
+        self.set_viewed(files, viewed, cx);
+        self.follow_views(cx);
+    }
+
+    fn set_viewed(&self, files: &[usize], viewed: bool, cx: &mut Context<Self>) {
+        let (Some(common), Some(key), Some(doc)) = (self.common_dir().map(Path::to_owned), self.viewed_key(), self.doc.as_ref()) else { return };
+        let marks: Vec<_> = files
+            .iter()
+            .filter_map(|&f| {
+                let (file, change) = (doc.diff.files.get(f)?, doc.changes.get(f)?);
+                Some((file.old_path.as_deref(), file.new_path.as_deref(), viewed.then_some(change.as_str())))
+            })
+            .collect();
+        if !marks.is_empty() {
+            crate::marks::change_viewed(&common, cx, |v| v.set(&key, &marks, dv_core::comments::now()));
+        }
+    }
+
+    /// The files that the tree has in folder `dir`: not those the filter hides.
+    pub(crate) fn files_in(&self, dir: &str) -> Vec<usize> {
+        let Some(doc) = &self.doc else { return Vec::new() };
+        let inside = |f: usize| doc.diff.files[f].path().strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'));
+        doc.order.iter().map(|&f| f as usize).filter(|&f| inside(f)).collect()
+    }
+
+    /// Whether all files of a row of the tree are viewed.
+    pub(crate) fn row_viewed(&self, row: &TreeRow) -> bool {
+        let files = self.doc.as_ref().and_then(|d| d.order.get(row.files()));
+        files.is_some_and(|files| !files.is_empty() && files.iter().all(|&f| self.view(f as usize) == View::Yes))
     }
 
     /// Unmarks every file of the comparison shown.

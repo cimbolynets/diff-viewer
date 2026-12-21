@@ -125,7 +125,8 @@ pub fn sticky_dirs(rows: &[dv_core::tree::TreeRow], y: f32, row_h: f32, max: usi
 }
 
 /// A folder's row in the tree: chevron, name, counts.
-pub fn dir_row(id: gpui::ElementId, r: &dv_core::tree::TreeRow, open: bool) -> gpui::Stateful<gpui::Div> {
+/// A folder of a tree; `viewed`: all its files are, and it is faded as they are.
+pub fn dir_row(id: gpui::ElementId, r: &dv_core::tree::TreeRow, open: bool, viewed: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .size_full()
@@ -140,8 +141,8 @@ pub fn dir_row(id: gpui::ElementId, r: &dv_core::tree::TreeRow, open: bool) -> g
         .cursor_pointer()
         .text_color(c(FG_FOLDER))
         .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(12.)).text_color(c(FG_DIM)))
-        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(r.label.clone()))
-        .child(counts(r.additions, r.deletions))
+        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().when(viewed, |d| d.opacity(VIEWED_FADE)).child(r.label.clone()))
+        .child(div().flex_none().when(viewed, |d| d.opacity(VIEWED_FADE)).child(counts(r.additions, r.deletions)))
 }
 
 pub fn tree_layout(n: usize) -> Layout {
@@ -429,7 +430,7 @@ impl Review {
                 let TreeRowKind::Dir { path, open } = &r.kind else { return div().into_any_element() };
                 // Pushed up, the innermost slides under its parent: clipped there.
                 let push = if k == n - 1 { push } else { 0. };
-                let row = dir_row(eid("tree-pinned", ix), r, *open)
+                let row = dir_row(eid("tree-pinned", ix), r, *open, self.row_viewed(r))
                     .hover(|s| s.bg(ca(HOVER)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         // The folder's own row where its pinned copy was: its first rows below.
@@ -519,7 +520,7 @@ impl Review {
             let el = match &r.kind {
                 TreeRowKind::Dir { path, open } => {
                     let path = path.clone();
-                    dir_row(eid("tree", ix), r, *open)
+                    dir_row(eid("tree", ix), r, *open, self.row_viewed(r))
                         .debug_selector(move || format!("tree-row-{ix}"))
                         .hover(|s| s.bg(ca(HOVER)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_dir(&path, cx)))
@@ -727,7 +728,7 @@ mod tests {
 
     fn row(depth: u32, dir: bool) -> TreeRow {
         let kind = if dir { TreeRowKind::Dir { path: String::new(), open: true } } else { TreeRowKind::File { file: 0 } };
-        TreeRow { depth, label: String::new(), kind, additions: 0, deletions: 0, file_count: 0 }
+        TreeRow { depth, label: String::new(), kind, additions: 0, deletions: 0, file_count: 0, first: 0 }
     }
 
     /// a/ (0) › b/ (1) › x.ts (2), y.ts (3); a/c.ts (4); d/ (5) › z.ts (6); rows 10 high.

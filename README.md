@@ -67,8 +67,8 @@ Tick Viewed in a file's header, or press V, and the file folds; ⇧V goes to the
 viewed, and the tree ticks it instead of its icon. A mark is of the file's change in the comparison
 shown: new commits or a rebase that leave the change as it was keep it, and once it changed the
 header says so. A commit shown alone, uncommitted changes, and each round of what changed since
-your comments, have marks of their own. ⇧⌘P has
-Clear viewed marks.
+your comments, have marks of their own. Right-click a folder in the tree to mark all it lists; it
+fades once all of them are viewed. ⇧⌘P has Clear viewed marks.
 
 ## Search and filter
 

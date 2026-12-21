@@ -549,7 +549,7 @@ fn the_review_kept_beside_the_comments_is_none_of_them() {
     let store = f.store();
     assert_eq!(store.read_own::<Viewed>(VIEWED_FILE).unwrap(), Viewed::default(), "no folder yet");
     let mut viewed = Viewed::default();
-    viewed.set("main...feature", None, Some("src/total.rs"), Some("abc"), 100);
+    viewed.set("main...feature", &[(None, Some("src/total.rs"), Some("abc"))], 100);
     store.write_own(VIEWED_FILE, &viewed).unwrap();
     let a = f.comment_on("src/total.rs", 4, 4);
     let mut seen = Seen::default();
