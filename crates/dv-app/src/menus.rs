@@ -77,12 +77,38 @@ struct Lines {
     text: Vec<(u32, String)>,
 }
 
+/// The one item of `it`, if it has no other.
+fn only(mut it: impl Iterator<Item = usize>) -> Option<usize> {
+    match (it.next(), it.next()) {
+        (Some(f), None) => Some(f),
+        _ => None,
+    }
+}
+
+/// The file a menu was opened on.
+#[derive(Clone)]
+struct OnFile {
+    serial: u64,
+    file: usize,
+    /// Its old and new paths, if known when the menu opened.
+    paths: Option<(Option<String>, Option<String>)>,
+    path: String,
+}
+
 impl Review {
-    /// Where `path` is in the diff: a menu can be open while that is read again.
-    fn file_now(&mut self, path: &str, cx: &mut Context<Self>) -> Option<usize> {
-        let at = self.doc.as_ref()?.diff.files.iter().position(|f| f.path() == path);
+    /// Where the file a menu was opened on is in the diff: a menu can be open while that is read
+    /// again. Found again by its paths, or by the one shown if no other file has it.
+    fn file_now(&mut self, on: &OnFile, cx: &mut Context<Self>) -> Option<usize> {
+        let files = &self.doc.as_ref()?.diff.files;
+        let at = if self.doc_serial == on.serial {
+            Some(on.file).filter(|&f| f < files.len())
+        } else {
+            let paths = on.paths.as_ref().map(|(o, n)| (o.as_deref(), n.as_deref()));
+            only((0..files.len()).filter(|&f| Some((files[f].old_path.as_deref(), files[f].new_path.as_deref())) == paths))
+                .or_else(|| only((0..files.len()).filter(|&f| files[f].path() == on.path)))
+        };
         if at.is_none() {
-            self.say(format!("Not in this diff any more: {path}").into(), cx);
+            self.say(format!("Not in this diff any more: {}", on.path).into(), cx);
         }
         at
     }
@@ -132,13 +158,15 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                 .item(item("Copy Relative Path", Some(Box::new(CopyRelativePath)), Box::new(move |_, cx| copy(rel.clone(), cx))))
         };
         match target {
-            MenuTarget::File { path, file, line } => {
+            MenuTarget::File { path, file, line, serial } => {
                 let mut menu = menu;
-                // Files are found again by their path when an item is picked.
-                let on_file = |path: &str, f: fn(&mut Review, usize, Option<u32>, &mut Context<Review>)| -> ItemFn {
-                    let path = path.to_owned();
+                // Files are found again when an item is picked: the diff may have been read again.
+                let paths = r.doc.as_ref().filter(|_| r.doc_serial == serial).and_then(|d| d.diff.files.get(file)).map(|f| (f.old_path.clone(), f.new_path.clone()));
+                let on = OnFile { serial, file, paths, path: path.clone() };
+                let on_file = |f: fn(&mut Review, usize, Option<u32>, &mut Context<Review>)| -> ItemFn {
+                    let on = on.clone();
                     Box::new(move |this, cx| {
-                        if let Some(file) = this.file_now(&path, cx) {
+                        if let Some(file) = this.file_now(&on, cx) {
                             f(this, file, line, cx);
                         }
                     })
@@ -147,7 +175,7 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                     let has_sel = r.text_sel.is_some_and(|s| !s.is_empty());
                     menu = menu
                         .item(item("Copy", Some(Box::new(CopySelection)), Box::new(|this, cx| this.copy_selection(cx))).disabled(!has_sel))
-                        .item(item("Select All", Some(Box::new(SelectAllInFile)), on_file(&path, |this, file, _, cx| this.select_file_at(file, cx))))
+                        .item(item("Select All", Some(Box::new(SelectAllInFile)), on_file(|this, file, _, cx| this.select_file_at(file, cx))))
                         .separator();
                     let name = r.menu_name.clone();
                     let text = r.selected_in_line().map(|s| s.text).or_else(|| name.as_ref().map(|n| n.symbol().to_owned()));
@@ -188,13 +216,13 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                     }
                 }
                 if r.file.is_none() && r.doc.as_ref().is_some_and(|d| !d.diff.files[file].binary) {
-                    menu = menu.item(item("Open Whole File", None, on_file(&path, |this, file, line, cx| this.open_file(file, line, cx)))).separator();
+                    menu = menu.item(item("Open Whole File", None, on_file(|this, file, line, cx| this.open_file(file, line, cx)))).separator();
                 }
                 menu = path_items(menu, path.clone());
                 if r.editor_path(file).is_some() {
                     menu = menu
                         .separator()
-                        .item(item("Open in Editor", Some(Box::new(OpenInEditor)), on_file(&path, |this, file, line, cx| this.open_in_editor(file, line, cx))));
+                        .item(item("Open in Editor", Some(Box::new(OpenInEditor)), on_file(|this, file, line, cx| this.open_in_editor(file, line, cx))));
                 }
                 menu
             }

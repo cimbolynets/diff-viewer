@@ -55,6 +55,37 @@ fn an_open_menu_never_acts_on_another_file(cx: &mut TestAppContext) {
     }
 }
 
+/// A path both deleted and added: the menu opens the one it was opened on, also once the diff is
+/// read again.
+#[gpui::test]
+fn a_menu_opens_the_one_of_two_files_at_a_path_it_was_opened_on(cx: &mut TestAppContext) {
+    use dv_core::tree::TreeRowKind;
+    for (added, again) in [(true, false), (false, false), (true, true)] {
+        let repo = Fixture::new(&[("a.ts", "base\n".into(), "base\nfirst\n".into())]);
+        git(&repo.path, &["rm", "-q", "--cached", "a.ts"]);
+        write(&repo, "a.ts", "new content\nat path\n");
+        let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+        let review = active(&ws, cx);
+        review.update(cx, |r, cx| r.select(crate::commits_view::Selection::Wip, cx));
+        cx.run_until_parked();
+        assert_eq!(review.read_with(cx, |r, _| r.shown), crate::commits_view::Selection::Wip);
+        let row = review.read_with(cx, |r, _| {
+            let files = &r.doc.as_ref().unwrap().diff.files;
+            r.tree_rows.iter().position(|row| matches!(row.kind, TreeRowKind::File { file } if files[file].old_path.is_none() == added)).unwrap()
+        });
+        let at = super::explorer::bounds(cx, &format!("tree-row-{row}")).unwrap().center();
+        press(cx, at, MouseButton::Right, 1);
+        if again {
+            write(&repo, "b.ts", "other\n");
+            refresh(&review, cx);
+        }
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        let text = if added { "new content\nat path\n" } else { "base\nfirst\n" };
+        active(&ws, cx).read_with(cx, |r, _| assert_eq!((r.file.is_some(), contents(r).as_str()), (true, text), "added {added}, again {again}"));
+    }
+}
+
 #[gpui::test]
 fn a_menu_acts_on_its_line_wherever_that_is_by_now(cx: &mut TestAppContext) {
     let repo = three();

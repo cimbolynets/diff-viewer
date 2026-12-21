@@ -454,7 +454,7 @@ impl Review {
     fn render_tree(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let pinned = self.render_pinned_dirs(&self.tree_rows, &self.tree_layout, cx);
         let Some(doc) = &self.doc else { return div().into_any_element() };
-        let current = self.current_file();
+        let (current, serial) = (self.current_file(), self.doc_serial);
         let rows = |ix: usize| -> AnyElement {
             let r = &self.tree_rows[ix];
             let pad = 8. + r.depth as f32 * 14.;
@@ -472,7 +472,7 @@ impl Review {
                 .cursor_pointer();
             let target = match &r.kind {
                 TreeRowKind::Dir { path, .. } => MenuTarget::Dir { path: path.to_string() },
-                TreeRowKind::File { file } => MenuTarget::File { path: doc.diff.files[*file].path().to_owned(), file: *file, line: None },
+                TreeRowKind::File { file } => MenuTarget::File { path: doc.diff.files[*file].path().to_owned(), file: *file, line: None, serial },
             };
             let el = match &r.kind {
                 TreeRowKind::Dir { path, open } => {
@@ -547,7 +547,7 @@ impl Review {
         let rows = |ix: usize| -> AnyElement {
             let slot = self.result_headers.partition_point(|&h| (h as usize) <= ix) - 1;
             let file = self.search.files[slot].file as usize;
-            let target = MenuTarget::File { path: doc.diff.files[file].path().to_owned(), file, line: None };
+            let target = MenuTarget::File { path: doc.diff.files[file].path().to_owned(), file, line: None, serial: self.doc_serial };
             crate::menus::menu_row(row_el(ix), target, cx)
         };
         self.with_list_menu(self.side_list(&self.results_layout, rows, cx), cx).into_any_element()

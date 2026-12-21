@@ -39,8 +39,9 @@ pub const FIRST_SCREEN_LINES: u32 = 150;
 /// What a context menu was opened on (paths are relative to the repository).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuTarget {
-    /// A changed file, and the line of the new file (or the deleted one) under the pointer.
-    File { path: String, file: usize, line: Option<u32> },
+    /// A changed file, and the line of the new file (or the deleted one) under the pointer; of
+    /// the diff with this serial.
+    File { path: String, file: usize, line: Option<u32>, serial: u64 },
     /// A folder in the file tree.
     Dir { path: String },
     /// A file of the version beside which the explorer is.

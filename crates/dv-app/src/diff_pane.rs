@@ -437,7 +437,7 @@ impl Review {
             let n = if doc.diff.files[file].new_path.is_none() { l.old_no } else { l.new_no };
             (n > 0).then_some(n)
         });
-        Some(crate::review::MenuTarget::File { path: doc.diff.files[file].path().to_owned(), file, line })
+        Some(crate::review::MenuTarget::File { path: doc.diff.files[file].path().to_owned(), file, line, serial: self.doc_serial })
     }
 
     /// Scrolls `line`'s file sideways so its text `start..end` (byte offsets) is in view.
