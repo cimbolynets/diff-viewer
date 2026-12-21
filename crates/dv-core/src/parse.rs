@@ -266,13 +266,14 @@ fn parse_hunk_header(rest: &str) -> Option<(HunkRanges, &str)> {
     Some(((a, b, c, d), section))
 }
 
-/// A hunk's start and count: lines past what a line number holds aren't.
+/// A hunk's start and count: lines past what a line number holds aren't. The line after an
+/// empty side is `start + 1`.
 fn parse_range(s: &str) -> Option<(u32, u32)> {
     let (start, count): (u32, u32) = match s.split_once(',') {
         Some((a, b)) => (a.parse().ok()?, b.parse().ok()?),
         None => (s.parse().ok()?, 1),
     };
-    start.checked_add(count).map(|_| (start, count))
+    start.checked_add(count.max(1)).map(|_| (start, count))
 }
 
 /// Path from a `---`/`+++` line: `/dev/null`, `a/path`, or a quoted `"a/pa\"th"`.
@@ -374,7 +375,8 @@ mod tests {
     #[test]
     fn line_numbers_past_a_u32_are_malformed() {
         let head = "diff --git a/a b/a\n--- a/a\n+++ b/a\n";
-        for hunk in ["@@ -4294967295,1 +4294967295,1 @@\n-old\n+new\n", "@@ -4294967294,1 +1,3 @@\n a\n-b\n+c\n"] {
+        let empty_sides = ["@@ -4294967295,0 +1 @@\n+x\n", "@@ -1 +4294967295,0 @@\n-x\n"];
+        for hunk in ["@@ -4294967295,1 +4294967295,1 @@\n-old\n+new\n", "@@ -4294967294,1 +1,3 @@\n a\n-b\n+c\n"].into_iter().chain(empty_sides) {
             assert!(matches!(parse(format!("{head}{hunk}").as_bytes()), Err(ParseError::BadHunkHeader { .. })), "{hunk}");
         }
         assert!(parse(format!("{head}@@ -4294967294,1 +4294967294,1 @@\n-old\n+new\n").as_bytes()).is_ok());

@@ -667,7 +667,7 @@ impl DiffDocument {
         if n == 0 {
             return 0;
         }
-        let (first, last) = if trailing { (lo, lo + n - 1) } else { (hi + 1 - n, hi) };
+        let (first, last) = if trailing { (lo, lo + (n - 1)) } else { (hi - (n - 1), hi) };
         if last > total {
             return 0;
         }

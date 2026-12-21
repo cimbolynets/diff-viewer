@@ -28,7 +28,7 @@ pub enum FileText {
 
 impl FileText {
     fn of(text: &str) -> FileText {
-        FileText::Read { lines: text.lines().count() as u32, mark: mark(text) }
+        FileText::Read { lines: u32::try_from(text.lines().count()).unwrap_or(u32::MAX), mark: mark(text) }
     }
 }
 
@@ -315,7 +315,7 @@ impl Review {
     /// Shows new-side line `no` of `file`, hidden until now, with [`AROUND`] more beyond it, and
     /// goes there.
     fn reveal_line_no(&mut self, file: usize, no: u32, text: &str, cx: &mut Context<Self>) {
-        if let Some((gap, hidden)) = self.hidden_around(file, no, text.lines().count() as u32) {
+        if let Some((gap, hidden)) = self.hidden_around(file, no, u32::try_from(text.lines().count()).unwrap_or(u32::MAX)) {
             // From the hunk it is next to on.
             let last = self.doc.as_ref().is_some_and(|d| gap == d.diff.files[file].hunks.len());
             let reach = if last { no - hidden.start() } else { hidden.end() - no };
