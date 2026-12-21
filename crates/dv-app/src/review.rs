@@ -135,6 +135,9 @@ pub struct Review {
     /// The comparison the document shown is of (or the one kept for All changes): `loaded_spec`
     /// is ahead of it while another loads.
     pub shown_spec: Option<DiffSpec>,
+    /// What the diff shown is while another comparison loads in its place: the list it was
+    /// picked from is gone by then.
+    pub(crate) shown_before: Option<crate::file_tab::ShownBefore>,
     /// Repository of the saved title, until the repository is read.
     pub title_repo: Option<PathBuf>,
     /// Comparison asked for when the tab was opened, applied once the repository is read.
@@ -487,6 +490,7 @@ impl Review {
             last_spec: spec.last.clone(),
             loaded_spec: None,
             shown_spec: None,
+            shown_before: None,
             repo: Repo::new(spec.path.clone()),
             branch_override: spec.branch.clone(),
             initial: spec.comparison,
@@ -1207,6 +1211,7 @@ impl Review {
 
     /// Loads `spec`'s diff on a background thread, then the commits in its range.
     pub fn load_doc(&mut self, spec: DiffSpec, cx: &mut Context<Self>) {
+        self.hold_what_is_shown();
         self.loaded_spec = Some(spec.clone());
         self.generation += 1;
         let generation = self.generation;

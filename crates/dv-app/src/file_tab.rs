@@ -78,6 +78,14 @@ pub fn tab_glyph(path: &str) -> AnyElement {
     }
 }
 
+/// [`Review::shown_before`]: of the doc with this serial.
+#[derive(Clone)]
+pub(crate) struct ShownBefore {
+    serial: u64,
+    sel: Selection,
+    sides: [Option<Version>; 2],
+}
+
 impl Review {
     /// The version on the new (or, `base`, the old) side of what is shown.
     pub fn version(&self, base: bool) -> Option<Version> {
@@ -85,7 +93,23 @@ impl Review {
             // Of the text shown, while the next one is read.
             return Some(self.shown_file.as_ref().unwrap_or(f).version.clone());
         }
-        self.version_of(self.shown, base)
+        match self.before() {
+            Some(b) => b.sides[base as usize].clone(),
+            None => self.version_of(self.shown, base),
+        }
+    }
+
+    /// Keeps what the diff shown is, as another comparison is loaded in its place.
+    pub(crate) fn hold_what_is_shown(&mut self) {
+        if self.doc.is_some() && self.before().is_none() {
+            let sides = [self.version_of(self.shown, false), self.version_of(self.shown, true)];
+            self.shown_before = Some(ShownBefore { serial: self.doc_serial, sel: self.shown, sides });
+        }
+    }
+
+    /// Held for the diff still shown.
+    fn before(&self) -> Option<&ShownBefore> {
+        self.shown_before.as_ref().filter(|b| self.doc.is_some() && b.serial == self.doc_serial)
     }
 
     /// The version of what `sel` shows of the diff: of all changes, a commit, or the uncommitted ones.
@@ -114,7 +138,7 @@ impl Review {
     /// What to read `version` from: the commit it was when it was read, if known.
     pub fn read_rev(&self, version: &Version) -> Option<String> {
         match &self.new_side {
-            Some(side) if self.version(false).is_some_and(|v| v.rev == version.rev) && (self.file.is_some() || self.shown == Selection::All) => side.clone(),
+            Some(side) if self.version(false).is_some_and(|v| v.rev == version.rev) && (self.file.is_some() || self.before().map_or(self.shown, |b| b.sel) == Selection::All) => side.clone(),
             _ => version.rev.clone(),
         }
     }

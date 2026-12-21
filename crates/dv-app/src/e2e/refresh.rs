@@ -820,6 +820,24 @@ fn a_file_opened_again_is_as_the_diff_read_it_though_its_branch_moved_on(cx: &mu
     active(&ws, cx).read_with(cx, |r, _| assert_eq!(contents(r), "base\nfirst\nsecond\nneedle\n"));
 }
 
+/// A file of a commit shown, opened while another comparison loads: of that commit.
+#[gpui::test]
+fn a_file_opened_from_a_commit_while_another_comparison_loads_is_of_that_commit(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    cx.run_until_parked();
+    let held = hold("diff");
+    review.update(cx, |r, cx| {
+        r.load_doc(DiffSpec::direct("main", "main"), cx);
+        r.open_file(0, None, cx);
+    });
+    cx.run_until_parked();
+    active(&ws, cx).read_with(cx, |r, _| assert_eq!(contents(r), "base\nfirst\n"));
+    release(held, cx);
+}
+
 #[gpui::test]
 fn a_file_opened_while_another_comparison_loads_is_of_the_diff_shown(cx: &mut TestAppContext) {
     let repo = commits_repo();
