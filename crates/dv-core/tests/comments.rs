@@ -70,6 +70,17 @@ fn lines(start: u32, end: u32, changed: bool) -> Option<Place> {
 }
 
 #[test]
+fn comments_on_one_copy_of_a_file_share_its_text() {
+    let f = Fixture::new();
+    let (a, b) = (f.comment_on("src/total.rs", 4, 4), f.comment_on("src/total.rs", 7, 7));
+    assert_eq!(a.saved, b.saved);
+    let store = f.store();
+    let (one, two) = (Code::of(&store, &a).unwrap(), Code::of(&store, &b).unwrap());
+    assert_eq!(&*one.text, FILE);
+    assert!(std::sync::Arc::ptr_eq(&one.text, &two.text), "one copy in memory");
+}
+
+#[test]
 fn a_comment_follows_its_line() {
     let f = Fixture::new();
     let t = f.comment();

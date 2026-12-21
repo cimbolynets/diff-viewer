@@ -44,11 +44,10 @@ pub struct Code {
 impl Code {
     pub fn of(store: &Store, t: &Thread) -> Result<Code, CommentError> {
         // Without its copy (removed by hand), what was said is still there.
-        let text = match store.saved(t) {
-            Err(CommentError::File(e)) if e.source.kind() == std::io::ErrorKind::NotFound => String::new(),
+        let text = match store.saved_text(t) {
+            Err(CommentError::File(e)) if e.source.kind() == std::io::ErrorKind::NotFound => Arc::from(""),
             r => r?,
         };
-        let text = text.into();
         Ok(Code { commit: t.commit.clone(), path: t.path.clone(), side: t.side, start: t.start, end: t.end, text })
     }
 }

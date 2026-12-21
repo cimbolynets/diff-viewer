@@ -12,9 +12,9 @@ use crate::git::{GitError, Repo};
 use crate::repo::{RepoInfo, directory_identity};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::{fs, io};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -163,6 +163,8 @@ pub struct Store {
     repo: Repo,
     common_dir: PathBuf,
     dir: OnceLock<PathBuf>,
+    /// The saved files read, by name: one copy of each while a comment holds it.
+    texts: Mutex<HashMap<String, Weak<str>>>,
 }
 
 impl Store {
@@ -170,7 +172,7 @@ impl Store {
     pub fn open(state_dir: &Path, repo: &Repo) -> Result<Store> {
         let common = repo.git_path(&["--git-common-dir"])?;
         let common_dir = common.canonicalize().unwrap_or(common);
-        Ok(Store { all: state_dir.join("comments"), repo: repo.clone(), common_dir, dir: OnceLock::new() })
+        Ok(Store { all: state_dir.join("comments"), repo: repo.clone(), common_dir, dir: OnceLock::new(), texts: Mutex::default() })
     }
 
     /// The repository these are of, as [`Store::open`] finds it: the same for all its worktrees.
@@ -313,6 +315,18 @@ impl Store {
         let path = dir.join(SAVED_DIR).join(&t.saved);
         let bytes = fs::read(&path).map_err(io_at(&path))?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// [`Store::saved`], shared: the comments on one copy of a file hold one text.
+    pub fn saved_text(&self, t: &Thread) -> Result<Arc<str>> {
+        let mut texts = self.texts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(text) = texts.get(&t.saved).and_then(Weak::upgrade) {
+            return Ok(text);
+        }
+        let text: Arc<str> = self.saved(t)?.into();
+        texts.retain(|_, w| w.strong_count() > 0);
+        texts.insert(t.saved.clone(), Arc::downgrade(&text));
+        Ok(text)
     }
 
     /// Adds the user's comment.
