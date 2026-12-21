@@ -96,6 +96,84 @@ fn marks_that_cant_be_read_are_begun_again(cx: &mut TestAppContext) {
     assert_eq!(kept(&repo).comparisons["main...feature"].files.len(), 1);
 }
 
+/// Marked while another comparison loads, a file is of the commit still shown.
+#[gpui::test]
+fn a_file_marked_while_another_comparison_loads_is_of_what_is_shown(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let commit = review.read_with(cx, |r, _| {
+        let crate::commits_view::CommitsState::Ready(c) = &r.commits else { panic!("no commits") };
+        c.list.iter().position(|c| c.subject == "change b").unwrap()
+    });
+    review.update(cx, |r, cx| r.select(Selection::Commit(commit), cx));
+    cx.run_until_parked();
+    let key = review.read_with(cx, |r, _| r.viewed_key()).unwrap();
+    let held = hold("diff");
+    review.update(cx, |r, cx| {
+        r.load_doc(DiffSpec::direct("main", "main"), cx);
+        r.toggle_viewed(0, cx);
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(views(r), [View::Yes]));
+    release(held, cx);
+    assert_eq!(kept(&repo).comparisons.keys().collect::<Vec<_>>(), [&key]);
+}
+
+/// Until the marks are read, no file can be marked: none would be kept.
+#[gpui::test]
+fn files_can_be_marked_once_the_marks_are_read(cx: &mut TestAppContext) {
+    let repo = repo();
+    let held = hold("marks");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.viewed_shown(), None));
+    assert!(cx.debug_bounds("viewed-0").is_none());
+    release(held, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.viewed_shown(), Some(0)));
+    assert!(cx.debug_bounds("viewed-0").is_some());
+}
+
+/// A file changed since it was viewed unfolds as the diff is read again where it is: the code
+/// read stays where it is on screen.
+#[gpui::test]
+fn a_viewed_file_that_changes_unfolds_where_it_is(cx: &mut TestAppContext) {
+    let tall = |name: &str, changed: bool| lines(120, |i| if changed { format!("{name} changed {i}") } else { format!("{name}{i}") });
+    let repo = Fixture::new(&[("a.ts", tall("a", false), tall("a", true)), ("b.ts", tall("b", false), tall("b", true))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let a = review.read_with(cx, |r, _| file_index(r, "a.ts"));
+    review.update(cx, |r, cx| r.toggle_viewed(a, cx));
+    cx.run_until_parked();
+    let line_y = |r: &Review| r.layout.top(row_of(r, "b.ts", 60)) - r.scroll_y();
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "b.ts", 60)) - r.head_h() - 100.);
+    let before = review.read_with(cx, |r, _| line_y(r));
+    std::fs::write(repo.path.join("a.ts"), tall("a again", true)).unwrap();
+    git(&repo.path, &["commit", "-q", "-am", "a again"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.view(a), View::Changed);
+        assert!(!folded(r, "a.ts"));
+        assert!((line_y(r) - before).abs() < 0.5, "b.ts's line stays where it was: {} then {}", before, line_y(r));
+    });
+}
+
+/// The uncommitted changes are one comparison, in a tab of their own or a commits list's row.
+#[gpui::test]
+fn the_uncommitted_changes_have_one_set_of_marks(cx: &mut TestAppContext) {
+    let repo = repo();
+    std::fs::write(repo.path.join("src/a.ts"), "uncommitted\n").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let alone = active(&ws, cx).read_with(cx, |r, _| r.viewed_key()).unwrap();
+    let spec = TabSpec { path: repo.path.clone(), explicit: Some(DiffSpec::working_tree("main", false)), ..TabSpec::default() };
+    cx.update(|window, cx| ws.update(cx, |w, cx| w.open(spec, None, true, true, window, cx)));
+    cx.run_until_parked();
+    let branch = active(&ws, cx);
+    branch.update(cx, |r, cx| r.select(Selection::Wip, cx));
+    cx.run_until_parked();
+    assert_eq!(branch.read_with(cx, |r, _| r.viewed_key()), Some(alone));
+}
+
 #[gpui::test]
 fn shift_v_goes_to_the_next_file_not_viewed(cx: &mut TestAppContext) {
     let repo = repo();

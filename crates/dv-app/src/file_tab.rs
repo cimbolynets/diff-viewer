@@ -84,6 +84,8 @@ pub(crate) struct ShownBefore {
     sel: Selection,
     sides: [Option<Version>; 2],
     new_read: Option<Option<String>>,
+    /// What its files are marked viewed in.
+    pub(crate) viewed: Option<String>,
 }
 
 impl ShownBefore {
@@ -115,7 +117,8 @@ impl Review {
         if self.doc.is_some() && self.before().is_none() {
             let sides = [self.version_of(self.shown, false), self.version_of(self.shown, true)];
             let new_read = self.new_side_of_shown();
-            self.shown_before = Some(ShownBefore { serial: self.doc_serial, sel: self.shown, sides, new_read });
+            let viewed = self.viewed_key();
+            self.shown_before = Some(ShownBefore { serial: self.doc_serial, sel: self.shown, sides, new_read, viewed });
         }
     }
 

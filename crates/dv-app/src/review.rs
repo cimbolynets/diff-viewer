@@ -2004,7 +2004,7 @@ impl Review {
     }
 
     /// Scrolls `file`'s header to the top (as far as it goes), if the file is shown.
-    pub(crate) fn file_to_top(&mut self, file: usize, cx: &mut Context<Self>) -> bool {
+    fn file_to_top(&mut self, file: usize, cx: &mut Context<Self>) -> bool {
         let Some(doc) = self.doc.as_ref().filter(|d| d.is_shown(file)) else { return false };
         let row = doc.file_rows[file] as usize;
         self.pending_line = None;

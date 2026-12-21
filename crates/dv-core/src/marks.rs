@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub const VIEWED_FILE: &str = "viewed.json";
 /// The file [`Seen`] is kept in.
 pub const SEEN_FILE: &str = "seen.json";
+/// How often a comparison shown is noted so ([`Viewed::shown`]): a day, in seconds.
+pub const SHOWN_EVERY: i64 = 24 * 60 * 60;
 
 /// A file's change as a viewed mark knows it: its paths, status and modes, and its hunks, each
 /// with its heading (the code it is in), its length and its lines with their kinds and line
@@ -54,7 +56,7 @@ pub struct Viewed {
     pub comparisons: BTreeMap<String, Marks>,
 }
 
-/// The files marked viewed in a comparison, and when one last was.
+/// The files marked viewed in a comparison, and when one last was, or it was last shown.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Marks {
     /// Unix seconds.
@@ -110,7 +112,19 @@ impl Viewed {
         }
     }
 
-    /// Forgets the comparisons nothing was marked in since `before` (Unix seconds).
+    /// Notes that comparison `key` is shown at `now`: its marks are kept as long as if one was
+    /// made then. Once every [`SHOWN_EVERY`], not to write them each time: whether it was noted.
+    pub fn shown(&mut self, key: &str, now: i64) -> bool {
+        match self.comparisons.get_mut(key) {
+            Some(m) if m.marked < now - SHOWN_EVERY => {
+                m.marked = now;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Forgets the comparisons neither marked in nor shown since `before` (Unix seconds).
     pub fn forget_before(&mut self, before: i64) {
         self.comparisons.retain(|_, m| m.marked >= before);
     }
@@ -223,6 +237,19 @@ mod tests {
         v.set("new", None, Some("a.rs"), Some("1"), 500);
         v.forget_before(200);
         assert_eq!(v.comparisons.keys().collect::<Vec<_>>(), ["new"]);
+    }
+
+    /// A comparison shown is kept as long as one marked in: its time is of the day it was last shown.
+    #[test]
+    fn a_comparison_shown_is_kept_as_long_as_one_marked_in() {
+        const DAY: i64 = 24 * 60 * 60;
+        let mut v = Viewed::default();
+        v.set("shown", None, Some("a.rs"), Some("1"), 100);
+        assert!(!v.shown("shown", 100 + DAY / 2), "the same day");
+        assert!(v.shown("shown", 100 + 2 * DAY));
+        assert!(!v.shown("other", 100 + 2 * DAY), "nothing marked in it");
+        v.forget_before(100 + DAY);
+        assert!(v.comparisons.contains_key("shown"));
     }
 
     fn thread(messages: &[(u32, Option<&str>)]) -> Thread {

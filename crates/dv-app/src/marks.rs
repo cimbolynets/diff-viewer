@@ -54,6 +54,7 @@ pub fn read(common: &Path, repo: &Repo, cx: &mut App) {
                 Ok::<_, dv_core::comments::CommentError>((Arc::new(store), viewed, seen))
             })
             .await;
+        crate::pause("marks").await;
         cx.update(|cx| {
             cx.update_global::<Marks, _>(|marks, _| {
                 let Some(kept) = marks.0.get_mut(&common) else { return };

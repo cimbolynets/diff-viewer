@@ -17,13 +17,18 @@ fn moves(name: &str) -> bool {
 impl Review {
     /// The comparison viewed marks are kept by: the one shown, by its names (a new commit or a
     /// rebase keeps its marks) but for those that move with the checkout, which are the commits
-    /// they were; one of its commits; or the uncommitted changes of a worktree, on a commit.
-    /// None in a file's own tab, and while what is shown isn't known.
+    /// they were; one of its commits; or the uncommitted changes of a worktree, on a commit,
+    /// however they are shown. That of the diff still shown while another loads; none in a
+    /// file's own tab, and while what is shown isn't known.
     pub(crate) fn viewed_key(&self) -> Option<String> {
         if self.file.is_some() {
             return None;
         }
+        if let Some(before) = self.before() {
+            return before.viewed.clone();
+        }
         let worktree = || self.info.as_ref().map(|i| i.root.display().to_string());
+        let uncommitted = |on: &str| Some(format!("uncommitted on {on} in {}", worktree()?));
         match self.shown {
             Selection::All => {
                 let spec = self.shown_spec.as_ref()?;
@@ -33,6 +38,7 @@ impl Review {
                         let target = if moves(t) { self.target_commit.clone()? } else { t.clone() };
                         DiffSpec { base, target: Target::Rev(target), ..spec.clone() }.range()
                     }
+                    Target::WorkingTree if matches!(spec.base.as_str(), "HEAD" | "@") => uncommitted(&base)?,
                     Target::WorkingTree => format!("{} in {}", DiffSpec { base, ..spec.clone() }.range(), worktree()?),
                 })
             }
@@ -40,7 +46,7 @@ impl Review {
                 let CommitsState::Ready(c) = &self.commits else { return None };
                 Some(format!("commit {}", c.list.get(i)?.sha))
             }
-            Selection::Wip => Some(format!("uncommitted on {} in {}", self.wip_side.as_ref()?, worktree()?)),
+            Selection::Wip => uncommitted(self.wip_side.as_ref()?),
         }
     }
 
@@ -69,8 +75,29 @@ impl Review {
         self.views.get(file).copied().unwrap_or_default()
     }
 
-    /// Follows the marks: a file viewed since is folded, one that isn't any more unfolded.
+    /// Whether how the files are marked is known: until then none can be marked.
+    pub(crate) fn views_known(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| !d.diff.files.is_empty() && self.views.len() == d.diff.files.len())
+    }
+
+    /// Follows the marks: a file viewed since is folded, one that isn't any more unfolded, and
+    /// the code read stays where it is on screen.
     pub(crate) fn follow_views(&mut self, cx: &mut Context<Self>) {
+        self.follow_views_of(None, cx);
+    }
+
+    /// [`Self::follow_views`], with file `own` just marked or unmarked by the reader: its header
+    /// stays where it is instead, as F keeps it.
+    fn follow_views_of(&mut self, own: Option<usize>, cx: &mut Context<Self>) {
+        // Its marks are kept while it is shown: noted once a day.
+        let now = dv_core::comments::now();
+        if let (Some(common), Some(key)) = (self.common_dir().map(Path::to_owned), self.viewed_key())
+            && crate::marks::of(&common, cx).and_then(|k| k.viewed.comparisons.get(&key)).is_some_and(|m| m.marked < now - dv_core::marks::SHOWN_EVERY)
+        {
+            crate::marks::change_viewed(&common, cx, |v| {
+                v.shown(&key, now);
+            });
+        }
         let views = self.views_of(cx);
         if views == self.views {
             return;
@@ -85,20 +112,20 @@ impl Review {
             .collect();
         match turned[..] {
             [] => {}
-            // One, as F folds it: its header stays where it is.
-            [(file, _)] => self.toggle_fold(file, cx),
+            [(file, _)] if Some(file) == own => self.toggle_fold(file, cx),
             _ => {
-                let at = self.current_file();
                 let mut states: Vec<Option<(bool, bool)>> = vec![None; doc.diff.files.len()];
                 for &(f, fold) in &turned {
                     states[f] = Some((fold, doc.is_card_open(f)));
                 }
+                self.settle_scroll();
+                let place = self.place();
                 if let Some(doc) = self.doc.as_mut() {
                     doc.set_displays(|f| states[f]);
                 }
                 self.rows_changed();
-                if let Some(f) = at {
-                    self.file_to_top(f, cx);
+                if let Some(place) = place {
+                    self.go_back_to(&place, place.file);
                 }
             }
         }
@@ -113,7 +140,7 @@ impl Review {
         let (old, new) = (f.old_path.clone(), f.new_path.clone());
         crate::marks::change_viewed(&common, cx, |v| v.set(&key, old.as_deref(), new.as_deref(), mark.as_deref(), dv_core::comments::now()));
         // Folded now, not once the other tabs hear of it.
-        self.follow_views(cx);
+        self.follow_views_of(Some(file), cx);
     }
 
     /// Unmarks every file of the comparison shown.
@@ -145,9 +172,9 @@ impl Review {
         }
     }
 
-    /// How many of the files shown are viewed, where files are marked.
+    /// How many of the files shown are viewed, once that is known.
     pub(crate) fn viewed_shown(&self) -> Option<usize> {
-        let doc = self.doc.as_ref().filter(|d| !d.changes.is_empty() && self.viewed_key().is_some())?;
+        let doc = self.doc.as_ref().filter(|_| self.views_known())?;
         Some(doc.order.iter().filter(|&&f| self.view(f as usize) == View::Yes).count())
     }
 }

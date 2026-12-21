@@ -1322,7 +1322,7 @@ impl Review {
         };
         let folded = doc.display(file) == FileDisplay::Folded;
         let generated = doc.cards[file].is_some_and(|c| c.is_generated());
-        let (marks, view) = (self.viewed_key().is_some() && !doc.changes.is_empty(), self.view(file));
+        let (marks, view) = (self.views_known(), self.view(file));
         // A narrow diff keeps its room for the path: the box says what it is when pointed at.
         let says_viewed = self.row_w() >= ux(VIEWED_SAID_FROM);
         let renamed_from = f.old_path.as_deref().filter(|o| *o != path && f.new_path.is_some());
