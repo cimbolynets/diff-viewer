@@ -270,11 +270,12 @@ impl Workspace {
         });
         // The digits are elsewhere on some (see `workspace_context`).
         let layout = cx.on_keyboard_layout_change(|cx| cx.refresh_windows());
-        // Gone with its window, the app still running: as if its tabs were closed.
+        // The app quits with its window: nothing would bring one back.
         let (this, id) = (cx.weak_entity(), window.window_handle().window_id());
         let gone = cx.on_window_closed(move |cx, closed| {
             if closed == id {
                 this.update(cx, |w, cx| w.window_closed(cx)).ok();
+                cx.quit();
             }
         });
         let quit = cx.on_app_quit(|this, cx| {
