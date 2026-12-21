@@ -902,6 +902,14 @@ impl Review {
         let (Some(at), Some(branch)) = (self.versions_shown(), self.comment_branch()) else { return };
         let f = &doc.diff.files[file];
         let Some(path) = (if side == Side::Old { f.old_path.clone() } else { f.new_path.clone() }) else { return };
+        let place = Place::Lines { start, end, changed: false };
+        let uncommitted = side == Side::New && at.new.is_none();
+        let on = DraftOn::New { side, at: Located { path: path.clone(), place: Some(place), written: Vec::new(), now: Vec::new() }, code: None, uncommitted };
+        // One being written for another branch waits for it, hidden.
+        if let Some(d) = self.comments.drafts.iter().find(|d| d.about.branch == branch && same_target(d.on(), &on)) {
+            let id = d.id;
+            return self.focus_draft(id, window, cx);
+        }
         // What the diff shows in its place: a file of the working tree can be another by now.
         let shown: Vec<(usize, String)> = file_span(doc, file)
             .filter(|&r| doc.rows[r].kind == RowKind::Line)
@@ -914,14 +922,6 @@ impl Review {
             })
             .collect();
         let as_shown = (side == Side::New && at.new.is_none()).then(|| (AsShown::of(doc, file), f.old_path.clone(), at.old.clone()));
-        let place = Place::Lines { start, end, changed: false };
-        let uncommitted = side == Side::New && at.new.is_none();
-        let on = DraftOn::New { side, at: Located { path: path.clone(), place: Some(place), written: Vec::new(), now: Vec::new() }, code: None, uncommitted };
-        // One being written for another branch waits for it, hidden.
-        if let Some(d) = self.comments.drafts.iter().find(|d| d.about.branch == branch && same_target(d.on(), &on)) {
-            let id = d.id;
-            return self.focus_draft(id, window, cx);
-        }
         // Of uncommitted changes: the last one before them.
         let commit = match (&at.new, self.shown) {
             (Some(c), _) => Some(c.clone()),
