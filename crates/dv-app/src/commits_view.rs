@@ -407,7 +407,7 @@ impl Review {
                     }
                     Err(e) => {
                         this.selection = this.shown;
-                        this.notice = Some(e.into());
+                        (this.notice, this.notice_done) = (Some(e.into()), false);
                     }
                 }
                 cx.notify();

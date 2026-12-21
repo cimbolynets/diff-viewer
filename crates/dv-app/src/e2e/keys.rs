@@ -260,7 +260,7 @@ fn cmd_r_fetches_or_finds_references(cx: &mut TestAppContext) {
     git(&repo.path, &["remote", "add", "origin", "/nowhere/at/all"]);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let fetched = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| !matches!(r.fetch, crate::review::FetchState::Idle(_)));
+    let fetched = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| !matches!(r.fetch, crate::review::FetchState::Idle));
     assert!(!fetched(cx));
     cx.simulate_keystrokes("cmd-r");
     cx.run_until_parked();

@@ -228,7 +228,7 @@ impl Review {
                         // Read again next time.
                         this.patches_loading = None;
                         this.all_hits = Some(AllHits::failed(token));
-                        this.notice = Some(e.into());
+                        (this.notice, this.notice_done) = (Some(e.into()), false);
                     }
                 }
                 this.side_scroll.set_offset(gpui::point(px(0.), px(0.)));

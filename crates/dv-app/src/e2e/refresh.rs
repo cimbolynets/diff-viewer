@@ -838,17 +838,22 @@ fn an_answer_for_a_revision_confirmed_before_doesnt_confirm_it_typed_again(cx: &
     review.read_with(cx, |r, _| assert_eq!((r.ref_picker.is_some(), r.spec()), (true, before)));
 }
 
-/// Fetch is of the remote of what is compared, and when the repository was fetched isn't put down
-/// to one remote of several: git doesn't say which it was.
+/// Fetch is of the remote of what is compared, and the note says when that remote was fetched,
+/// of several too: `FETCH_HEAD` names those of the last fetch.
 #[gpui::test]
 fn the_remote_fetched_is_that_of_what_is_compared(cx: &mut TestAppContext) {
     let repo = commits_repo();
     for remote in ["origin", "fork"] {
-        git(&repo.path, &["remote", "add", remote, "../nowhere"]);
+        git(&repo.path, &["remote", "add", remote, &format!("../nowhere-{remote}")]);
         git(&repo.path, &["update-ref", &format!("refs/remotes/{remote}/feature"), "feature"]);
     }
     // `fork` alone is its default branch, as git reads it.
     git(&repo.path, &["symbolic-ref", "refs/remotes/fork/HEAD", "refs/remotes/fork/feature"]);
+    // Fetched last two days ago, from fork.
+    let fetch_head = repo.path.join(".git/FETCH_HEAD");
+    std::fs::write(&fetch_head, "0000000000000000000000000000000000000000\t\tbranch 'feature' of ../nowhere-fork\n").unwrap();
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400 + 600);
+    std::fs::File::options().write(true).open(&fetch_head).unwrap().set_modified(then).unwrap();
     let (ws, cx) = open(cx, &repo.path);
     for target in ["fork/feature", "fork"] {
         let range = dv_cli::Compare::Range { base: "main".into(), target: Some(target.into()), direct: true };
@@ -856,13 +861,34 @@ fn the_remote_fetched_is_that_of_what_is_compared(cx: &mut TestAppContext) {
         ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
         cx.run_until_parked();
         let review = active(&ws, cx);
-        review.update(cx, |r, _| r.fetch = crate::review::FetchState::Idle(Some(std::time::SystemTime::now())));
         review.read_with(cx, |r, _| {
             assert_eq!(r.fetch_remote().as_deref(), Some("fork"), "{target}");
-            let note = r.fetch_note();
-            assert!(note.starts_with("Fetched "), "{note}");
+            assert_eq!(r.fetch_note(), "fork fetched 2 days ago");
         });
     }
+}
+
+/// A fetch says what it changed in the remote's branches.
+#[gpui::test]
+fn a_fetch_says_what_it_changed(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    git(&repo.path, &["remote", "add", "origin", &repo.path.display().to_string()]);
+    for b in ["gone", "moved"] {
+        git(&repo.path, &["branch", b, "main"]);
+    }
+    git(&repo.path, &["fetch", "-q", "origin"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let fetch = |cx: &mut VisualTestContext| {
+        review.update(cx, |r, cx| r.fetch(cx));
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| (r.notice.clone().unwrap_or_default().to_string(), r.fetch_note()))
+    };
+    assert_eq!(fetch(cx), ("Fetched origin: nothing new".to_owned(), "origin fetched just now".to_owned()));
+    git(&repo.path, &["branch", "-D", "gone"]);
+    git(&repo.path, &["branch", "-f", "moved", "feature"]);
+    git(&repo.path, &["branch", "new", "main"]);
+    assert_eq!(fetch(cx).0, "Fetched origin: 1 updated, 1 new, 1 pruned");
 }
 
 /// A tab on `feature` with its uncommitted changes.

@@ -831,7 +831,7 @@ impl Review {
                 _ => return,
             };
             if matches!(about.on, DraftOn::New { .. }) && current.is_some_and(|b| b != about.branch) {
-                self.say(format!("Saved on {}", about.branch).into(), cx);
+                self.say_done(format!("Saved on {}", about.branch).into(), cx);
             }
         } else {
             // Typing went on: what was added changes the message.

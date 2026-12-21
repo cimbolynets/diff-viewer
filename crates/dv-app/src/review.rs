@@ -118,8 +118,7 @@ pub enum LoadState {
 
 #[derive(Clone)]
 pub enum FetchState {
-    /// When the remote was last fetched, if known.
-    Idle(Option<SystemTime>),
+    Idle,
     /// Fetching that remote.
     Running(SharedString),
     Failed(SharedString),
@@ -161,6 +160,8 @@ pub struct Review {
     pub ruler: crate::ruler::Ruler,
     /// A short message in the status bar (e.g. the editor failed to start).
     pub notice: Option<SharedString>,
+    /// The notice says something was done, not that something went wrong.
+    pub notice_done: bool,
     pub project: SharedString,
     pub branch: SharedString,
     pub info: Option<RepoInfo>,
@@ -173,6 +174,9 @@ pub struct Review {
     /// Short sha of the merge base of the current comparison.
     pub merge_base: Option<SharedString>,
     pub fetch: FetchState,
+    /// When each remote was last fetched, the latest known ([`repo::fetch_times`], and the
+    /// fetches made here).
+    fetch_times: HashMap<String, SystemTime>,
     pub compare_open: bool,
     pub state: LoadState,
     pub doc: Option<DiffDocument>,
@@ -547,6 +551,7 @@ impl Review {
             view_file: 0,
             ruler: crate::ruler::Ruler::default(),
             notice: None,
+            notice_done: false,
             project: title.as_ref().map(|t| SharedString::from(t.project.clone())).unwrap_or_default(),
             branch: title.as_ref().map(|t| SharedString::from(t.branch.clone())).unwrap_or_default(),
             info: None,
@@ -555,7 +560,8 @@ impl Review {
             explicit,
             dirty: 0,
             merge_base: None,
-            fetch: FetchState::Idle(None),
+            fetch: FetchState::Idle,
+            fetch_times: HashMap::new(),
             compare_open: false,
             state: LoadState::Loading,
             doc: None,
@@ -722,9 +728,7 @@ impl Review {
         if r.repo.path() == self.repo.path() && r.branch_override == self.branch_override && self.subject.is_none() {
             (self.project, self.branch, self.dirty) = (r.project.clone(), r.branch.clone(), r.dirty);
             (self.info, self.subject) = (r.info.clone(), r.subject.clone());
-            if let FetchState::Idle(t) = r.fetch {
-                self.fetch = FetchState::Idle(t);
-            }
+            self.fetch_times = r.fetch_times.clone();
         }
         self.follow_revisions_of(from, cx);
     }
@@ -932,7 +936,7 @@ impl Review {
                         None => Subject::detect(&info)?,
                     };
                     let dirty = repo::status(&info.root).map(|s| s.len()).unwrap_or(0);
-                    let fetched = repo::fetched_at(&Repo::new(&info.root));
+                    let fetched = repo::fetch_times(&Repo::new(&info.root), &info);
                     Ok::<_, dv_core::GitError>((info, subject, dirty, fetched))
                 })
                 .await;
@@ -947,8 +951,10 @@ impl Review {
                         this.project = info.name.clone().into();
                         this.branch = subject.branch.clone().into();
                         this.dirty = dirty;
-                        if let FetchState::Idle(_) = this.fetch {
-                            this.fetch = FetchState::Idle(fetched);
+                        // One fetched from here is still known once another remote is fetched.
+                        for (remote, t) in fetched {
+                            let known = this.fetch_times.entry(remote).or_insert(t);
+                            *known = (*known).max(t);
                         }
                         // With nothing to compare a branch with, the base it lacks is shown.
                         let nothing = if subject.checked_out { Preset::Uncommitted } else { Preset::LocalBase };
@@ -1586,17 +1592,19 @@ impl Review {
         }
     }
 
-    /// What the fetch control says. When the repository was fetched isn't put down to one
-    /// remote of several: git doesn't say which it was.
+    /// When the remote Fetch fetches was last fetched, if known.
+    pub(crate) fn fetched(&self) -> Option<SystemTime> {
+        self.fetch_times.get(&self.fetch_remote()?).copied()
+    }
+
+    /// What the fetch control says.
     pub(crate) fn fetch_note(&self) -> String {
-        let remote = self.fetch_remote().filter(|_| self.info.as_ref().is_some_and(|i| i.remotes.len() == 1));
-        match (&self.fetch, remote) {
-            (FetchState::Running(remote), _) => format!("Fetching {remote}…"),
-            (FetchState::Failed(e), _) => format!("Fetch failed: {e}"),
-            (FetchState::Idle(Some(t)), Some(remote)) => format!("{remote} fetched {}", dv_core::when::ago(*t)),
-            (FetchState::Idle(Some(t)), None) => format!("Fetched {}", dv_core::when::ago(*t)),
-            (FetchState::Idle(None), Some(remote)) => format!("{remote} never fetched"),
-            (FetchState::Idle(None), None) => "Never fetched".to_owned(),
+        match (&self.fetch, self.fetch_remote(), self.fetched()) {
+            (FetchState::Running(remote), ..) => format!("Fetching {remote}…"),
+            (FetchState::Failed(e), ..) => format!("Fetch failed: {e}"),
+            (FetchState::Idle, Some(remote), Some(t)) => format!("{remote} fetched {}", dv_core::when::ago(t)),
+            (FetchState::Idle, Some(remote), None) => format!("{remote} never fetched"),
+            (FetchState::Idle, None, _) => "Never fetched".to_owned(),
         }
     }
 
@@ -1613,16 +1621,26 @@ impl Review {
         self.fetch = FetchState::Running(remote.clone().into());
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
-            let done = cx.background_executor().spawn(async move { repo::fetch(&repo, &remote) }).await;
+            let done = {
+                let remote = remote.clone();
+                cx.background_executor().spawn(async move { repo::fetch(&repo, &remote) }).await
+            };
             this.update(cx, |this, cx| {
                 this.fetch = match done {
-                    // The real time arrives with the reload below (FETCH_HEAD).
-                    Ok(()) => FetchState::Idle(Some(SystemTime::now())),
+                    Ok(fetched) => {
+                        // FETCH_HEAD's time comes with the reload below.
+                        this.fetch_times.insert(remote.clone(), SystemTime::now());
+                        this.say_done(fetch_result(&remote, fetched).into(), cx);
+                        FetchState::Idle
+                    }
                     Err(dv_core::GitError::Failed { stderr, .. }) => {
                         FetchState::Failed(stderr.lines().last().unwrap_or("").to_owned().into())
                     }
                     Err(e) => FetchState::Failed(e.to_string().into()),
                 };
+                if let FetchState::Failed(e) = &this.fetch {
+                    this.say(format!("Fetch failed: {e}").into(), cx);
+                }
                 this.load_repo(false, cx);
                 cx.emit(ReviewEvent::Fetched);
                 cx.notify();
@@ -2062,8 +2080,19 @@ impl Review {
         }
     }
 
-    /// Shows `notice` for a few seconds.
+    /// Shows `notice`, of something that went wrong or couldn't be done, for a few seconds.
     pub fn say(&mut self, notice: SharedString, cx: &mut Context<Self>) {
+        self.notice_done = false;
+        self.show_notice(notice, cx);
+    }
+
+    /// Shows `notice`, of something done, for a few seconds.
+    pub fn say_done(&mut self, notice: SharedString, cx: &mut Context<Self>) {
+        self.notice_done = true;
+        self.show_notice(notice, cx);
+    }
+
+    fn show_notice(&mut self, notice: SharedString, cx: &mut Context<Self>) {
         self.notice = Some(notice.clone());
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
@@ -2756,6 +2785,7 @@ impl Render for Review {
                 el.child(
                     div().absolute().bottom(px(STATUS_BAR_H + 14.)).left_0().right_0().flex().justify_center().child(crate::ui::toast(
                         n,
+                        self.notice_done,
                         cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                             this.notice = None;
                             cx.notify();
@@ -2768,6 +2798,19 @@ impl Render for Review {
             .children(self.render_revisions(window, cx))
             .when_some(self.palette.clone(), |el, p| el.child(p))
             .into_any_element()
+    }
+}
+
+/// What a fetch of `remote` changed, said once it is done.
+fn fetch_result(remote: &str, f: repo::Fetched) -> String {
+    let parts: Vec<String> = [(f.updated, "updated"), (f.new, "new"), (f.pruned, "pruned")]
+        .into_iter()
+        .filter(|&(n, _)| n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+    match parts.is_empty() {
+        true => format!("Fetched {remote}: nothing new"),
+        false => format!("Fetched {remote}: {}", parts.join(", ")),
     }
 }
 

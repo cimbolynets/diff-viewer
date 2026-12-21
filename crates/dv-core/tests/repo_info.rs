@@ -185,10 +185,11 @@ fn ahead_behind_fetch_and_gone_upstream() {
     git(&up, &["branch", "-q", "-D", "topic"]);
 
     let repo = Repo::new(&c);
-    assert_eq!(repo::fetched_at(&repo), None, "never fetched");
-    repo::fetch(&repo, "origin").unwrap();
-    assert!(repo::fetched_at(&repo).is_some());
-    assert_eq!(repo::fetched_at(&Repo::new(c.join("sub-does-not-matter"))), None, "not a repository");
+    let cloned = repo::fetch_times(&repo, &RepoInfo::load(&c).unwrap());
+    assert!(cloned.contains_key("origin"), "fetched with the clone");
+    assert_eq!(repo::fetch(&repo, "origin").unwrap(), repo::Fetched { new: 0, updated: 1, pruned: 1 });
+    assert!(repo::fetch_times(&repo, &RepoInfo::load(&c).unwrap())["origin"] >= cloned["origin"]);
+    assert_eq!(repo::fetch(&repo, "origin").unwrap(), repo::Fetched::default(), "nothing new");
     assert_eq!(repo::resolve(&repo, "origin/topic").unwrap(), None, "pruned");
 
     let info = RepoInfo::load(&c).unwrap();
@@ -410,6 +411,48 @@ fn refs_are_listed_newest_first_without_remote_heads() {
     assert_eq!(refs[0], RefEntry { name: "feature".into(), kind: RefKind::Local, time: 1_700_000_500, commit: new });
 }
 
+/// With several remotes, each has the time of its own last fetch: `FETCH_HEAD` names the
+/// remotes of the last one by URL, as git writes them there; the others have the time their
+/// branches last changed, if known.
+#[test]
+fn each_remote_has_the_time_of_its_own_last_fetch() {
+    let sb = Sandbox::new();
+    let local = clone_with_local_tag(&sb);
+    let fork = sb.init("fork.git");
+    write(&fork, "b.txt", b"b\n");
+    commit_all(&fork, "fork", 200);
+    git(&local, &["remote", "add", "fork", "../fork.git/"]);
+    // The same repository as origin, by another name.
+    git(&local, &["config", &format!("url.{}/.insteadOf", sb.path.display()), "HERE:"]);
+    git(&local, &["remote", "add", "alias", "HERE:remote"]);
+    let info = RepoInfo::load(&local).unwrap();
+    assert_eq!(info.remotes, ["alias", "fork", "origin"]);
+    assert!(info.fetch_urls.contains(&("alias".to_owned(), sb.join("remote").display().to_string())), "{:?}", info.fetch_urls);
+    let repo = Repo::new(&local);
+    let times = || repo::fetch_times(&repo, &info);
+    let fetch_head = local.join(".git/FETCH_HEAD");
+    let at = |secs: u64| {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        std::fs::File::options().write(true).open(&fetch_head).unwrap().set_modified(t).unwrap();
+        t
+    };
+    let cloned = times()["origin"];
+    assert!(!times().contains_key("fork"), "never fetched");
+
+    git(&local, &["fetch", "-q", "fork"]);
+    let t = at(2_000_000_000);
+    assert_eq!((times()["fork"], times()["origin"]), (t, cloned));
+
+    git(&local, &["fetch", "-q", "--all"]);
+    let t = at(2_000_000_100);
+    assert_eq!([times()["alias"], times()["fork"], times()["origin"]], [t; 3]);
+
+    git(&local, &["fetch", "-q", "alias"]);
+    let t = at(2_000_000_200);
+    assert_eq!((times()["alias"], times()["origin"]), (t, t), "one URL");
+    assert!(times()["fork"] < t, "its branch's reflog");
+}
+
 /// A clone of a one-commit repository, with a tag only the clone has.
 fn clone_with_local_tag(sb: &Sandbox) -> std::path::PathBuf {
     let remote = sb.init("remote");
@@ -436,9 +479,12 @@ fn a_fetch_from_a_linked_worktree_counts_as_fetched() {
     let local = clone_with_local_tag(&sb);
     git(&local, &["worktree", "add", "-q", "../wt"]);
     let wt = sb.join("wt");
-    assert!(repo::fetched_at(&Repo::new(&wt)).is_none());
+    // Only FETCH_HEAD says when.
+    std::fs::remove_dir_all(local.join(".git/logs/refs/remotes")).unwrap();
+    let times = || repo::fetch_times(&Repo::new(&wt), &RepoInfo::load(&wt).unwrap());
+    assert!(times().is_empty());
     repo::fetch(&Repo::new(&wt), "origin").unwrap();
-    assert!(repo::fetched_at(&Repo::new(&wt)).is_some());
+    assert!(times().contains_key("origin"));
 }
 
 #[test]
@@ -483,9 +529,11 @@ fn a_path_with_a_line_break() {
     let info = RepoInfo::load(&r).unwrap();
     assert_eq!((info.root.as_path(), info.main_root.as_path()), (r.as_path(), r.as_path()));
     assert_eq!(Repo::new(&r).read_file(None, "a.txt").unwrap().as_deref(), Some(&b"a\n"[..]));
-    assert!(repo::fetched_at(&Repo::new(&r)).is_none());
-    write(&r, ".git/FETCH_HEAD", b"");
-    assert!(repo::fetched_at(&Repo::new(&r)).is_some());
+    git(&r, &["remote", "add", "origin", "https://example.com/x.git"]);
+    let times = || repo::fetch_times(&Repo::new(&r), &RepoInfo::load(&r).unwrap());
+    assert!(times().is_empty());
+    write(&r, ".git/FETCH_HEAD", b"0000000000000000000000000000000000000000\t\tbranch 'main' of https://example.com/x\n");
+    assert!(times().contains_key("origin"));
 }
 
 #[test]

@@ -344,8 +344,13 @@ pub fn uncommitted(files: usize) -> Div {
         .child(files.to_string())
 }
 
-/// A transient message above the status bar, with a close button.
-pub fn toast(text: SharedString, on_close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> gpui::Div {
+/// A transient message above the status bar, with a close button: something done (`done`), or
+/// something that went wrong or couldn't be.
+pub fn toast(text: SharedString, done: bool, on_close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> gpui::Div {
+    let (bg, border, icon, tint) = match done {
+        true => (POPOVER_BG, ca(POPOVER_EDGE), "circle-check", FG_ADD),
+        false => (TOAST_BG, ca(TOAST_BORDER), "triangle-alert", ERROR_FG),
+    };
     div()
         .flex()
         .items_center()
@@ -356,12 +361,12 @@ pub fn toast(text: SharedString, on_close: impl Fn(&gpui::ClickEvent, &mut Windo
         .py(px(6.))
         .rounded(px(glass::SURFACE_RADIUS))
         .border_1()
-        .border_color(ca(TOAST_BORDER))
-        .bg(c(TOAST_BG))
+        .border_color(border)
+        .bg(c(bg))
         .shadow(glass::card_shadow())
         .text_size(tx(TEXT))
         .text_color(c(FG))
-        .child(app_icon("triangle-alert").size(px(15.)).flex_none().text_color(c(ERROR_FG)))
+        .child(app_icon(icon).size(px(15.)).flex_none().text_color(c(tint)))
         .child(div().min_w_0().child(text))
         .child(inner_button("toast-close", Icon::new(IconName::Close)).on_click(on_close))
 }

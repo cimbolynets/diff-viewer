@@ -1190,8 +1190,8 @@ impl Workspace {
                         })),
                 )).into_any_element()
         }).collect();
-        let fetch_state = self.active_review().map(|r| r.read(cx)).filter(|r| r.info.as_ref().is_some_and(|i| i.remote.is_some())).map(|r| r.fetch.clone());
-        let fetch = fetch_state.map(|f| self.render_fetch_button(&f, cx));
+        let fetch_state = self.active_review().map(|r| r.read(cx)).filter(|r| r.info.as_ref().is_some_and(|i| i.remote.is_some())).map(|r| (r.fetch.clone(), r.fetched()));
+        let fetch = fetch_state.map(|(f, at)| self.render_fetch_button(&f, at, cx));
         div()
             .id("title-bar")
             .h(px(TITLE_BAR_H))
@@ -1321,12 +1321,12 @@ impl Workspace {
             )
     }
 
-    fn render_fetch_button(&self, fetch: &FetchState, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let (label, note): (&str, String) = match fetch {
-            FetchState::Running(_) => ("Fetching", String::new()),
-            FetchState::Failed(_) => ("Fetch", "failed".to_owned()),
-            FetchState::Idle(Some(t)) => ("Fetch", dv_core::when::short(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))),
-            FetchState::Idle(None) => ("Fetch", String::new()),
+    fn render_fetch_button(&self, fetch: &FetchState, at: Option<std::time::SystemTime>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (label, note): (&str, String) = match (fetch, at) {
+            (FetchState::Running(_), _) => ("Fetching", String::new()),
+            (FetchState::Failed(_), _) => ("Fetch", "failed".to_owned()),
+            (FetchState::Idle, Some(t)) => ("Fetch", dv_core::when::short(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))),
+            (FetchState::Idle, None) => ("Fetch", String::new()),
         };
         let failed = matches!(fetch, FetchState::Failed(_));
         glass::capsule(button("fetch")
@@ -1496,6 +1496,7 @@ impl Render for Workspace {
             .when_some(self.notice.clone().filter(|_| self.tabs.is_empty()), |d, n| {
                 d.child(div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(crate::ui::toast(
                     n,
+                    false,
                     cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.notice = None;
                         cx.notify();

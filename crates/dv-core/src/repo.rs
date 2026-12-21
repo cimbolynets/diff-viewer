@@ -73,6 +73,8 @@ pub struct RepoInfo {
     pub head: Head,
     /// Sorted by name.
     pub remotes: Vec<String>,
+    /// The URL each remote is fetched from, as git uses it (`insteadOf` applied).
+    pub fetch_urls: Vec<(String, String)>,
     /// The remote to compare with: the current branch's upstream remote, else `origin`,
     /// else the first remote.
     pub remote: Option<String>,
@@ -122,7 +124,7 @@ impl RepoInfo {
                 Ok::<_, GitError>((repo.git_path(&["--git-dir"])?, common))
             });
             let worktrees = s.spawn(|| repo.run(&["worktree", "list", "--porcelain", "-z"]));
-            let remotes = s.spawn(|| repo.run(&["remote"]));
+            let remotes = s.spawn(|| repo.run(&["remote", "-v"]));
             let refs = repo.run(&refs_args);
             let join = "git thread panicked";
             (root.join().expect(join), git_dirs.join().expect(join), worktrees.join().expect(join), remotes.join().expect(join), refs)
@@ -148,7 +150,7 @@ impl RepoInfo {
                 }
             }
         }
-        let remotes: Vec<String> = remotes?.split(|&b| b == b'\n').filter(|l| !l.is_empty()).map(lossy).collect();
+        let (remotes, fetch_urls) = parse_remotes(&remotes?);
         let Refs { mut branches, upstream_remote, remote_heads, remote_refs } = Refs::parse(&refs?);
 
         let remote = upstream_remote
@@ -204,7 +206,7 @@ impl RepoInfo {
             })
             .collect();
         let identity = directory_identity(&common_dir);
-        Ok(RepoInfo { root, linked, main_root, common_dir, identity, name, head, remotes, remote, base, branches, worktrees })
+        Ok(RepoInfo { root, linked, main_root, common_dir, identity, name, head, remotes, fetch_urls, remote, base, branches, worktrees })
     }
 
     /// The ref to compare branches with, in full: the local base branch if it exists, else
@@ -500,14 +502,40 @@ pub fn list_refs(repo: &Repo) -> Result<Vec<RefEntry>, GitError> {
     Ok(refs)
 }
 
+/// `git remote -v`: the remotes, sorted by name as git lists them, and the URL each is fetched
+/// from (a remote without one has none).
+fn parse_remotes(out: &[u8]) -> (Vec<String>, Vec<(String, String)>) {
+    let (mut names, mut urls) = (Vec::<String>::new(), Vec::new());
+    for line in out.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+        let line = lossy(line);
+        // A remote's name has no tab; what follows is `URL (fetch)` (a partial clone's filter
+        // after it), `URL (push)`, or nothing.
+        let (name, about) = line.split_once('\t').unwrap_or((&line, ""));
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+        if let Some(end) = about.rfind(" (fetch)") {
+            urls.push((name.to_owned(), about[..end].to_owned()));
+        }
+    }
+    (names, urls)
+}
+
+/// What a fetch changed in the remote-tracking branches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fetched {
+    pub new: usize,
+    pub updated: usize,
+    pub pruned: usize,
+}
+
 /// `git fetch --prune <remote>`: the only operation here that writes to the repository.
 /// It updates `remote`'s remote-tracking refs (removing those deleted on the remote) and,
 /// as git does by default, adds tags that point into the fetched history and writes
-/// `FETCH_HEAD` (whose time [`fetched_at`] reports). It leaves the index, working tree,
-/// local branches and tags alone (even with `fetch.pruneTags`, or a remote set up to fetch
-/// into them) and skips automatic maintenance and submodules. Never prompts for credentials
-/// (fails instead).
-pub fn fetch(repo: &Repo, remote: &str) -> Result<(), GitError> {
+/// `FETCH_HEAD` (see [`fetch_times`]). It leaves the index, working tree, local branches and
+/// tags alone (even with `fetch.pruneTags`, or a remote set up to fetch into them) and skips
+/// automatic maintenance and submodules. Never prompts for credentials (fails instead).
+pub fn fetch(repo: &Repo, remote: &str) -> Result<Fetched, GitError> {
     let key = format!("remote.{remote}.fetch");
     let configured = repo.run_allowing(&["config", "-z", "--get-all", &key], 1)?.unwrap_or_default();
     let refspecs: Vec<String> = configured.split(|&b| b == 0).filter(|r| !r.is_empty()).map(lossy).collect();
@@ -522,8 +550,31 @@ pub fn fetch(repo: &Repo, remote: &str) -> Result<(), GitError> {
         args.extend(["--refmap=", "--end-of-options", remote]);
         args.extend(tracking);
     }
+    let before = remote_tracking(repo)?;
     repo.run(&args)?;
-    Ok(())
+    let after = remote_tracking(repo)?;
+    let mut fetched = Fetched { pruned: before.keys().filter(|r| !after.contains_key(*r)).count(), ..Fetched::default() };
+    for (r, id) in &after {
+        match before.get(r) {
+            None => fetched.new += 1,
+            Some(was) if was != id => fetched.updated += 1,
+            Some(_) => {}
+        }
+    }
+    Ok(fetched)
+}
+
+/// The remote-tracking branches and their commits (a remote's `HEAD` left out).
+fn remote_tracking(repo: &Repo) -> Result<HashMap<Vec<u8>, Vec<u8>>, GitError> {
+    let out = repo.run(&["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "refs/remotes/"])?;
+    Ok(out
+        .split(|&b| b == b'\n')
+        .filter_map(|l| {
+            let mut f = l.split(|&b| b == 0);
+            let (name, id, symref) = (f.next()?, f.next()?, f.next()?);
+            symref.is_empty().then(|| (name.to_vec(), id.to_vec()))
+        })
+        .collect())
 }
 
 /// Whether what `refspec` fetches is written to `refs/remotes/`, or to no ref at all.
@@ -536,12 +587,120 @@ fn keeps_to_remotes(refspec: &str) -> bool {
     }
 }
 
-/// When the repository was last fetched: the time of `FETCH_HEAD`, the main worktree's or
-/// this one's (each worktree has its own), whichever is later.
-pub fn fetched_at(repo: &Repo) -> Option<std::time::SystemTime> {
-    let common = repo.git_path(&["--git-common-dir"]).ok()?.join("FETCH_HEAD");
+/// When each of `info`'s remotes was last fetched, as far as git keeps it. `FETCH_HEAD` (the
+/// repository's, or this worktree's, whichever is later) is of the last fetch, and names the
+/// remotes it was of by URL. One it doesn't name was fetched when one of its remote-tracking
+/// branches last changed, by a fetch or the clone (their reflogs), if that is known.
+pub fn fetch_times(repo: &Repo, info: &RepoInfo) -> HashMap<String, std::time::SystemTime> {
+    let mut times = HashMap::new();
     let own = repo.git_path(&["--git-path", "FETCH_HEAD"]).ok();
-    [Some(common), own].into_iter().flatten().filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).max()
+    let last = [Some(info.common_dir.join("FETCH_HEAD")), own]
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((std::fs::metadata(&p).and_then(|m| m.modified()).ok()?, p)))
+        .max_by_key(|(t, _)| *t);
+    if let Some((t, path)) = last {
+        let of = std::fs::read(path).map(|b| fetch_head_urls(&b)).unwrap_or_default();
+        for (name, url) in &info.fetch_urls {
+            if of.contains(&as_in_fetch_head(url)) {
+                times.insert(name.clone(), t);
+            }
+        }
+    }
+    let logs = info.common_dir.join("logs/refs/remotes");
+    for name in &info.remotes {
+        if times.contains_key(name) {
+            continue;
+        }
+        // Not those of a remote whose name goes on from this one's (`fork` and `fork/b`).
+        let others: Vec<PathBuf> = info.remotes.iter().filter(|r| r.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with('/'))).map(|r| logs.join(r)).collect();
+        if let Some(t) = last_logged(&logs.join(name), &others) {
+            times.insert(name.clone(), t);
+        }
+    }
+    times
+}
+
+/// The URLs a `FETCH_HEAD` says its refs were fetched from.
+fn fetch_head_urls(fetch_head: &[u8]) -> HashSet<String> {
+    fetch_head
+        .split(|&b| b == b'\n')
+        .filter_map(|l| {
+            // `<id>\t<not-for-merge or nothing>\t<branch 'x' of >URL`, just the URL for a HEAD.
+            let what = lossy(l.splitn(3, |&b| b == b'\t').nth(2)?);
+            Some(what.split_once("' of ").map_or(what.clone(), |(_, url)| url.to_owned()))
+        })
+        .collect()
+}
+
+/// `url` as git writes it in `FETCH_HEAD`: without a user and password, a `.git` at its end or
+/// slashes after that.
+pub(crate) fn as_in_fetch_head(url: &str) -> String {
+    let anonymous = anonymized(url);
+    let mut u = anonymous.trim_end_matches('/');
+    if u.len() > 5 && u.ends_with(".git") {
+        u = &u[..u.len() - 4];
+    }
+    u.to_owned()
+}
+
+/// git's `transport_anonymize_url`.
+fn anonymized(url: &str) -> String {
+    let local = match (url.find(':'), url.find('/')) {
+        (None, _) => true,
+        (Some(colon), Some(slash)) => slash < colon,
+        (Some(_), None) => false,
+    };
+    let Some(at) = url.find('@').filter(|_| !local) else { return url.to_owned() };
+    let after = &url[at + 1..];
+    match url.find("://") {
+        None if !after.contains(':') => url.to_owned(),
+        None => after.to_owned(),
+        Some(scheme) => {
+            let reasonable = url[..scheme].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+            // An @ after the first slash is the path's.
+            let in_path = url[scheme + 3..].find('/').is_some_and(|s| scheme + 3 + s < at);
+            if !reasonable || in_path { url.to_owned() } else { format!("{}{after}", &url[..scheme + 3]) }
+        }
+    }
+}
+
+/// When the reflogs under `dir` (not under `skip`) were last added to: the time of their last
+/// entries, the latest of them.
+fn last_logged(dir: &Path, skip: &[PathBuf]) -> Option<std::time::SystemTime> {
+    let mut latest = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if skip.contains(&path) {
+            continue;
+        }
+        let t = match entry.file_type() {
+            Ok(t) if t.is_dir() => last_logged(&path, skip),
+            Ok(t) if t.is_file() => last_entry_time(&path),
+            _ => None,
+        };
+        latest = latest.max(t);
+    }
+    latest
+}
+
+/// The time of a reflog's last entry (`<old> <new> <who> <time> <zone>\t<message>`), read from
+/// its end.
+fn last_entry_time(path: &Path) -> Option<std::time::SystemTime> {
+    use std::io::{Read, Seek, SeekFrom};
+    let time = |bytes: &[u8]| -> Option<std::time::SystemTime> {
+        let line = bytes.split(|&b| b == b'\n').rev().find(|l| !l.is_empty())?;
+        let mut fields = line.split(|&b| b == b'\t').next()?.rsplit(|&b| b == b' ');
+        let secs: u64 = std::str::from_utf8(fields.nth(1)?).ok()?.parse().ok()?;
+        Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+    };
+    let mut file = std::fs::File::open(path).ok()?;
+    let from = file.metadata().ok()?.len().saturating_sub(4096);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    // A last entry longer than that is read whole.
+    time(&tail).or_else(|| (from > 0).then(|| std::fs::read(path).ok().and_then(|b| time(&b))).flatten())
 }
 
 fn trim_newline(b: &[u8]) -> &[u8] {
@@ -554,4 +713,33 @@ fn lossy(b: &[u8]) -> String {
 
 fn path_from(b: &[u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(b))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_url_as_git_writes_it_in_fetch_head() {
+        for (url, written) in [
+            ("git@github.com:a/b.git", "github.com:a/b"),
+            ("https://user:secret@github.com/a/b.git/", "https://github.com/a/b"),
+            ("ssh://git@host:22/a/b", "ssh://host:22/a/b"),
+            ("https://host/a@b/c.git", "https://host/a@b/c"),
+            ("../fork.git/", "../fork"),
+            ("/srv/repo", "/srv/repo"),
+            ("file:///srv/x.git", "file:///srv/x"),
+            ("host:a/b", "host:a/b"),
+            ("a.git", "a.git"),
+            ("ab.git", "ab"),
+        ] {
+            assert_eq!(super::as_in_fetch_head(url), written, "{url}");
+        }
+    }
+
+    #[test]
+    fn remotes_with_their_fetch_urls() {
+        let out = b"fork\t../fork.git/ (fetch)\nfork\t../fork.git/ (push)\nnone\t\norigin\thttps://h/x (fetch) [blob:none]\norigin\thttps://h/x (push)\n";
+        let (names, urls) = super::parse_remotes(out);
+        assert_eq!(names, ["fork", "none", "origin"]);
+        assert_eq!(urls, [("fork".to_owned(), "../fork.git/".to_owned()), ("origin".to_owned(), "https://h/x".to_owned())]);
+    }
 }

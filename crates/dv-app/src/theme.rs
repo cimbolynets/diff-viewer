@@ -776,6 +776,7 @@ mod tests {
             check("hunk header", HUNK_FG, HUNK_BG.get(), 4.5);
             check("white on the accent", ON_ACCENT, ACCENT.get(), 3.);
             check("error", ERROR_FG, TOAST_BG.get(), 4.5);
+            check("done", FG_ADD, POPOVER_BG.get(), 3.);
             for (what, text, wash) in [("active", FG_ACTIVE, ACTIVE_SCOPE), ("local", LOCAL_FG, LOCAL_BG), ("remote", REMOTE_FG, REMOTE_BG)] {
                 check(what, text, over(wash.get(), panel), 4.5);
             }
