@@ -232,6 +232,9 @@ impl Painter {
             }
             Pattern::Aurora => {
                 let sky = stars(mix(c[0], c[1], smooth(0.1, 1., y)), c[5], c[5], x, y, e, 0.6);
+                // Dim the green behind additions and let the light trail off more gradually.
+                let fade = smooth(0.14, 0.26, y);
+                let green = mix(c[2], c[3], 0.61 * fade);
                 // A curtain whose foot sweeps from the bottom left up into the top bar.
                 let curtain = |col: Lab, low: f32, high: f32, to: f32, seed: f32, strength: f32| {
                     let sweep = smooth(to, -0.1, x + 0.10 * (noise(x * 5. + seed, seed) - 0.5));
@@ -240,9 +243,10 @@ impl Painter {
                     let sway = x + 0.03 * noise(y * 3. + seed, 4.);
                     let ray = 0.35 + 1.3 * noise(sway * 30. + seed, seed * 2.) * (0.4 + noise(sway * 8. + seed, 9.));
                     let tall = (0.05 + 0.50 * foot) * ray;
-                    let body = if up > 0. { (-up / tall).exp() } else { (up / 0.012).exp() };
-                    let hue = mix(mix(c[2], c[3], smooth(0., 0.35, up / foot.max(0.05))), c[4], smooth(0.3, 0.95, up / foot.max(0.05)));
-                    mix(col, hue, (body * strength * (0.5 + 0.9 * noise(x * 3.5 + seed, 17.))).min(0.8))
+                    let body = if up > 0. { (-up / tall).exp() } else { (up / (0.012 + 0.105 * fade)).exp() };
+                    let hue = mix(mix(green, c[3], smooth(0., 0.35, up / foot.max(0.05))), c[4], smooth(0.3, 0.95, up / foot.max(0.05)));
+                    let intensity = (body * strength * (0.5 + 0.9 * noise(x * 3.5 + seed, 17.))).min(0.8);
+                    mix(col, hue, intensity * (1. - 0.62 * fade))
                 };
                 curtain(curtain(sky, 0.62, 0.045, 0.55, 4., 0.55), 1.05, 0.085, 0.85, 31., 0.75)
             }
@@ -312,6 +316,14 @@ impl Painter {
             }
             Pattern::Lanterns => {
                 let mut col = mix(c[0], c[1], smooth(-0.2, 1.1, y + 0.3 * (noise(x * 2., 4.) - 0.5)));
+                // Below the bar the strings give way to pools of amber light.
+                let fade = smooth(0.14, 0.21, y);
+                let amber = glow(x, y, 0.12, 0.29, 0.24) + 0.85 * glow(x, y, 0.46, 0.66, 0.22);
+                let dusk = mix(col, c[2], 0.235 * amber);
+                let dusk = mix(dusk, c[3], 0.19 * glow(x, y, 0.05, 0.78, 0.25) + 0.14 * glow(x, y, 0.55, 0.24, 0.22));
+                if fade == 1. {
+                    return dusk;
+                }
                 // Strings of lights: long ones on the left, short ones along the top.
                 let s = 0.040;
                 for i in (x / s).floor() as i32 - 1..=(x / s).floor() as i32 + 1 {
@@ -347,7 +359,7 @@ impl Painter {
                     let cap = smooth(0.36 + e / r, 0.36 - e / r, dx.abs()) * smooth(0.09 + e / r, 0.09 - e / r, (dy.abs() - 0.97).abs());
                     col = mix(col, c[0], cap);
                 }
-                col
+                mix(col, dusk, fade)
             }
             Pattern::Abyss => {
                 let deep = mix(c[1], c[0], smooth(-0.1, 0.95, y + 0.2 * smooth(0.2, 1.4, x) + 0.15 * (noise(x * 2., y * 2.) - 0.5)));
@@ -400,17 +412,19 @@ impl Painter {
                 mix(c[0], col, left.max(smooth(0.31, 0.1, y)))
             }
             Pattern::Prism => {
-                // Sloping panes of coloured glass, with light caught along one bevel.
+                // The sharp bevels in the bar soften into broad, muted panes below.
+                let fade = smooth(0.14, 0.24, y);
                 let mut col = c[0];
                 for (offset, slope, width, tint) in [
                     (0.06, 0.46, 0.38, c[1]), (0.44, -0.75, 0.27, c[2]), (0.26, -0.36, 0.17, c[3]),
                     (0.94, -0.94, 0.36, c[1]), (1.17, -1.65, 0.18, c[3]), (1.34, -1.32, 0.27, c[2]),
                 ] {
                     let d = x - offset - slope * y;
-                    let pane = smooth(-e, e, d) * smooth(width, 0., d);
-                    let rim = (-d.abs() / 0.007).exp();
-                    col = mix(col, tint, 0.72 * pane + 0.24 * rim);
-                    col = mix(col, c[4], 0.38 * smooth(0.001 + e, 0., d.abs()));
+                    let edge = e + 0.16 * fade;
+                    let pane = smooth(-edge, edge, d) * smooth(width, 0., d);
+                    let rim = (-d.abs() / 0.007).exp() * (1. - fade);
+                    col = mix(col, tint, (0.72 - 0.43 * fade) * pane + 0.24 * rim);
+                    col = mix(col, c[4], 0.38 * (1. - fade) * smooth(0.001 + e, 0., d.abs()));
                 }
                 mix(c[0], col, smooth(0.67, 0.18, x).max(smooth(0.24, 0.04, y)))
             }
