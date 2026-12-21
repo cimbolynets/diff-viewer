@@ -2158,7 +2158,9 @@ impl Review {
                     this.go_to_line(*file, *line, cx)
                 }
                 PaletteEvent::OpenInEditor(path) => this.edit(path, None, cx),
-                PaletteEvent::NewTab(path) => {
+                // As the header's button opens it: a deleted one as it was.
+                PaletteEvent::NewTab(_, Some(f)) if same_diff => this.open_whole(*f, None, true, cx),
+                PaletteEvent::NewTab(path, _) => {
                     if let Some(version) = version.clone() {
                         cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: None, keep: true });
                     }

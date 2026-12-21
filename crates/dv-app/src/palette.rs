@@ -342,8 +342,8 @@ pub enum PaletteEvent {
     File(usize),
     /// Another file of the version.
     Other(String),
-    /// A file, whole in a tab that stays.
-    NewTab(String),
+    /// A file, whole in a tab that stays; of the changed ones, which.
+    NewTab(String, Option<usize>),
     OpenInEditor(String),
     /// Of the file that was current when it opened.
     Line(usize, u32),
@@ -519,9 +519,10 @@ impl Palette {
             _ => None,
         };
         let ev = match self.items.get(self.selected) {
-            Some(Item::File { .. } | Item::Other { .. }) if how != How::Here => {
+            Some(item @ (Item::File { .. } | Item::Other { .. })) if how != How::Here => {
                 let path = path.expect("a file's").clone();
-                if how == How::NewTab { PaletteEvent::NewTab(path) } else { PaletteEvent::OpenInEditor(path) }
+                let changed = if let Item::File { entry, .. } = item { Some(self.source.changed[*entry].file) } else { None };
+                if how == How::NewTab { PaletteEvent::NewTab(path, changed) } else { PaletteEvent::OpenInEditor(path) }
             }
             Some(Item::File { entry, .. }) => PaletteEvent::File(self.source.changed[*entry].file),
             Some(Item::Other { path, .. }) => PaletteEvent::Other(self.others[*path].clone()),

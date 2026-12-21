@@ -54,6 +54,21 @@ fn open_path(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str, li
 }
 
 #[gpui::test]
+fn a_deleted_file_opens_from_the_palette_as_it_was(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", "a\n".into(), "b\n".into()), ("legacy.ts", "legacy\n".into(), "legacy\n".into())]);
+    git(&repo.path, &["rm", "-q", "legacy.ts"]);
+    git(&repo.path, &["commit", "-q", "-m", "no legacy"]);
+    let (ws, cx) = open(cx, &repo.path);
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("legacy");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "legacy.ts".into()], 1));
+    assert_eq!(text(&ws, cx), ["legacy"]);
+}
+
+#[gpui::test]
 fn the_headers_icon_opens_the_whole_file_where_it_was_read(cx: &mut TestAppContext) {
     let repo = shop();
     let (ws, cx) = open(cx, &repo.path);

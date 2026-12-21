@@ -121,11 +121,16 @@ impl Review {
     /// Opens `file` of the diff whole, in a tab of its own, at `line` (or where it is read now).
     /// A deleted one as it was.
     pub fn open_file(&mut self, file: usize, line: Option<u32>, cx: &mut Context<Self>) {
+        self.open_whole(file, line, false, cx);
+    }
+
+    /// [`Review::open_file`]; with `keep`, in a tab that stays.
+    pub fn open_whole(&mut self, file: usize, line: Option<u32>, keep: bool, cx: &mut Context<Self>) {
         let Some(f) = self.doc.as_ref().and_then(|d| d.diff.files.get(file)) else { return };
         let (path, deleted) = (f.path().to_owned(), f.new_path.is_none());
         let line = line.or_else(|| self.current_line(file)).filter(|&n| n > 0);
         let Some(version) = self.version(deleted) else { return };
-        cx.emit(ReviewEvent::OpenFile { file: FileRef { path, version }, line, keep: false });
+        cx.emit(ReviewEvent::OpenFile { file: FileRef { path, version }, line, keep });
     }
 
     /// ⇧⌘E: the files of what is shown, in a tab that has none of them open. Beside a file, where
