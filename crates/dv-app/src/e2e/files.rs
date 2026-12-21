@@ -86,6 +86,32 @@ fn a_file_deleted_while_the_palette_lists_it_opens_as_it_was(cx: &mut TestAppCon
     assert_eq!(text(&ws, cx), ["kept"]);
 }
 
+/// Lines shown while the palette is open are added to the diff in place: it doesn't hold it.
+#[gpui::test]
+fn lines_shown_while_the_palette_is_open_dont_copy_the_diff(cx: &mut TestAppContext) {
+    let text = |a: &str, b: &str| lines(30, |i| match i {
+        5 => a.to_owned(),
+        25 => b.to_owned(),
+        _ => format!("line {i}"),
+    });
+    let repo = Fixture::new(&[("a.ts", text("old", "old"), text("new", "new"))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let diff = |cx: &mut gpui::VisualTestContext| review.read_with(cx, |r, _| {
+        let d = &r.doc.as_ref().unwrap().diff;
+        (std::sync::Arc::as_ptr(d) as usize, d.lines.len())
+    });
+    let (at, before) = diff(cx);
+    cx.simulate_keystrokes("cmd-p");
+    cx.run_until_parked();
+    review.update(cx, |r, cx| r.expand(file_index(r, "a.ts"), 1, true, cx));
+    cx.run_until_parked();
+    assert!(review.read_with(cx, |r, _| r.palette.is_some()), "the palette is open");
+    let (now, after) = diff(cx);
+    assert!(after > before, "lines were shown");
+    assert_eq!(now, at, "the same diff, not a copy");
+}
+
 #[gpui::test]
 fn the_headers_icon_opens_the_whole_file_where_it_was_read(cx: &mut TestAppContext) {
     let repo = shop();

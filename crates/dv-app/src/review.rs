@@ -305,6 +305,9 @@ pub struct Review {
     pub side_scroll: ScrollHandle,
     pub diff_focus: FocusHandle,
     pub palette: Option<Entity<Palette>>,
+    /// The diff the open palette was opened on, once another took its place (by the serial it
+    /// had): its files are found again by their paths.
+    palette_diff: Option<(u64, std::sync::Arc<dv_core::model::Diff>)>,
     /// The tab whose place this one took, which it looks like until it has come.
     pub in_place_of: Option<Entity<Review>>,
     /// The file last gone to, the scroll position that left the view at, and where its
@@ -607,6 +610,7 @@ impl Review {
             side_scroll: ScrollHandle::new(),
             diff_focus,
             palette: None,
+            palette_diff: None,
             in_place_of: None,
             nav_file: None,
             flash: None,
@@ -1329,7 +1333,16 @@ impl Review {
         self.target_commit = Some(read.ends.1.clone());
     }
 
+    /// Keeps the diff shown, on its way out, for an open palette that lists its files. Kept
+    /// from the start, it would be copied when lines are shown meanwhile.
+    pub(crate) fn keep_for_palette(&mut self) {
+        if self.palette.is_some() && self.palette_diff.is_none() {
+            self.palette_diff = self.doc.as_ref().map(|d| (self.doc_serial, d.diff.clone()));
+        }
+    }
+
     pub(crate) fn set_doc(&mut self, mut doc: DiffDocument) {
+        self.keep_for_palette();
         doc.set_layout(if self.split { DocLayout::Split } else { DocLayout::Unified });
         let keep = crate::file_filter::apply(&self.filter, &mut doc);
         let tree = FileTree::build_with(&doc.diff, |f| keep[f]);
@@ -2339,9 +2352,9 @@ impl Review {
             current,
         };
         // Its files are this diff's: another one may have replaced it meanwhile, where they are
-        // found again by their paths.
+        // found again by their paths (`keep_for_palette`).
         let serial = self.doc_serial;
-        let diff = self.doc.as_ref().map(|d| d.diff.clone());
+        self.palette_diff = None;
         let palette = cx.new(|cx| Palette::new(source, mode, window, cx));
         cx.subscribe_in(&palette, window, move |this, _, ev: &PaletteEvent, window, cx| {
             this.palette = None;
@@ -2349,11 +2362,15 @@ impl Review {
             // command can focus something else).
             window.focus(&this.diff_focus, cx);
             let same_diff = this.doc_serial == serial;
+            let was = this.palette_diff.take().filter(|(s, _)| *s == serial);
             // File `f` of the diff it was opened on, in the one shown.
             let now = |this: &mut Review, f: usize, cx: &mut Context<Review>| {
-                let file = diff.as_ref()?.files.get(f)?;
+                if same_diff {
+                    return this.doc.as_ref()?.diff.files.get(f).map(|_| f);
+                }
+                let file = was.as_ref()?.1.files.get(f)?;
                 let (old, new) = (file.old_path.as_deref(), file.new_path.as_deref());
-                let at = if same_diff { Some(f) } else { this.file_by_paths(old, new) };
+                let at = this.file_by_paths(old, new);
                 if at.is_none() {
                     let path = new.or(old).unwrap_or_default();
                     this.say(format!("Not in this diff any more: {path}").into(), cx);

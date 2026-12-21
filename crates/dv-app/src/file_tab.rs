@@ -272,6 +272,7 @@ impl Review {
                                     this.doc_came = Arrival::now();
                                 }
                                 this.state = LoadState::Ready;
+                                this.keep_for_palette();
                                 this.doc = None;
                                 this.nav.landed = None;
                             }

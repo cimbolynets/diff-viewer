@@ -388,6 +388,7 @@ impl Review {
                             let (place, cards, view_file) = (this.place(), this.comments.cards(), Some(this.view_file));
                             let texts = std::mem::take(&mut this.file_texts);
                             let side = (this.panel, if this.lists_shown() { f32::from(this.side_scroll.offset().y) } else { 0. });
+                            this.keep_for_palette();
                             this.stash = this.doc.take().map(|doc| Stash { doc, place, cards, view_file, texts, side });
                         }
                         if this.lists_shown() {

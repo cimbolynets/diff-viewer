@@ -16,6 +16,30 @@ fn history(n: usize) -> Fixture {
     repo
 }
 
+/// A file picked in the palette opened on all of the changes, once a commit took their place: the
+/// commit's, found by its path.
+#[gpui::test]
+fn a_file_picked_in_the_palette_once_a_commit_is_shown_is_the_commits(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&["a.ts", "b.ts", "c.ts"].map(|n| (n, format!("{n}\n"), format!("{n}\nchanged\n"))));
+    std::fs::write(repo.path.join("a.ts"), "a.ts\nchanged\nagain\n").unwrap();
+    std::fs::write(repo.path.join("c.ts"), "c.ts\nchanged\nagain\n").unwrap();
+    git(&repo.path, &["commit", "-q", "-am", "again"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("c.ts");
+    cx.run_until_parked();
+    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!((r.palette.is_some(), r.shown, files_listed(r).len()), (true, Selection::Commit(1), 2)));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let at = r.current_file().map(|f| r.doc.as_ref().unwrap().diff.files[f].path().to_owned());
+        assert_eq!(at.as_deref(), Some("c.ts"));
+    });
+}
+
 fn has(cx: &mut VisualTestContext, name: &'static str) -> bool {
     cx.debug_bounds(name).is_some()
 }
