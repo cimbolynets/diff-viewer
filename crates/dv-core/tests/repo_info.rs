@@ -187,7 +187,7 @@ fn ahead_behind_fetch_and_gone_upstream() {
     let repo = Repo::new(&c);
     let cloned = repo::fetch_times(&repo, &RepoInfo::load(&c).unwrap());
     assert!(cloned.contains_key("origin"), "fetched with the clone");
-    assert_eq!(repo::fetch(&repo, "origin").unwrap(), repo::Fetched { new: 0, updated: 1, pruned: 1 });
+    assert_eq!(repo::fetch(&repo, "origin").unwrap(), repo::Fetched { new: 0, updated: 1, pruned: 1, tags: 0 });
     assert!(repo::fetch_times(&repo, &RepoInfo::load(&c).unwrap())["origin"] >= cloned["origin"]);
     assert_eq!(repo::fetch(&repo, "origin").unwrap(), repo::Fetched::default(), "nothing new");
     assert_eq!(repo::resolve(&repo, "origin/topic").unwrap(), None, "pruned");
@@ -688,4 +688,27 @@ fn a_fetch_in_another_worktree_is_known() {
     let fork = fetched_at(&local.join(".git/worktrees/wt/FETCH_HEAD"), 2_000_000_100);
     let times = repo::fetch_times(&Repo::new(&wt), &RepoInfo::load(&wt).unwrap());
     assert_eq!((times.get("origin"), times.get("fork")), (Some(&origin), Some(&fork)));
+}
+
+/// Another remote's branch moves while origin is fetched (fetched from a terminal, say): only
+/// origin's are counted. The tags it brings are.
+#[test]
+fn a_fetch_counts_its_own_remotes_branches() {
+    let sb = Sandbox::new();
+    let local = clone_with_local_tag(&sb);
+    let remote = sb.join("remote");
+    write(&remote, "a.txt", b"changed\n");
+    commit_all(&remote, "two", 300);
+    git(&remote, &["tag", "v2"]);
+    let hook = local.join(".git/hooks/reference-transaction");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\ngrep -q ' refs/remotes/origin/' || exit 0\nexec git update-ref refs/remotes/fork/moved HEAD\n";
+    std::fs::write(&hook, script).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let fetched = repo::fetch(&Repo::new(&local), "origin").unwrap();
+    assert_eq!(git(&local, &["for-each-ref", "--format=%(refname)", "refs/remotes/fork"]), "refs/remotes/fork/moved", "moved meanwhile");
+    assert_eq!(fetched, repo::Fetched { new: 0, updated: 1, pruned: 0, tags: 1 });
 }

@@ -2809,7 +2809,8 @@ impl Render for Review {
 
 /// What a fetch of `remote` changed, said once it is done.
 fn fetch_result(remote: &str, f: repo::Fetched) -> String {
-    let parts: Vec<String> = [(f.updated, "updated"), (f.new, "new"), (f.pruned, "pruned")]
+    let tags = if f.tags == 1 { "tag" } else { "tags" };
+    let parts: Vec<String> = [(f.updated, "updated"), (f.new, "new"), (f.pruned, "pruned"), (f.tags, tags)]
         .into_iter()
         .filter(|&(n, _)| n > 0)
         .map(|(n, what)| format!("{n} {what}"))

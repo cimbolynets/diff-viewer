@@ -521,12 +521,13 @@ fn parse_remotes(out: &[u8]) -> (Vec<String>, Vec<(String, String)>) {
     (names, urls)
 }
 
-/// What a fetch changed in the remote-tracking branches.
+/// What a fetch changed in the remote's branches, and the tags it brought.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fetched {
     pub new: usize,
     pub updated: usize,
     pub pruned: usize,
+    pub tags: usize,
 }
 
 /// `git fetch --prune <remote>`: the only operation here that writes to the repository.
@@ -548,12 +549,16 @@ pub fn fetch(repo: &Repo, remote: &str) -> Result<Fetched, GitError> {
     } else {
         // The rest would overwrite local branches and tags, and prune the remote's missing ones.
         args.extend(["--refmap=", "--end-of-options", remote]);
-        args.extend(tracking);
+        args.extend(tracking.iter().copied());
     }
-    let before = remote_tracking(repo)?;
+    // The branches it writes: not those of another remote, fetched meanwhile from a terminal.
+    let written: Vec<String> = tracking.iter().filter_map(|r| written_by(r)).collect();
+    let (before, tags) = (remote_tracking(repo, &written)?, tag_names(repo)?);
     repo.run(&args)?;
-    let after = remote_tracking(repo)?;
-    let mut fetched = Fetched { pruned: before.keys().filter(|r| !after.contains_key(*r)).count(), ..Fetched::default() };
+    let after = remote_tracking(repo, &written)?;
+    let new_tags = tag_names(repo)?.difference(&tags).count();
+    let pruned = before.keys().filter(|r| !after.contains_key(*r)).count();
+    let mut fetched = Fetched { pruned, tags: new_tags, ..Fetched::default() };
     for (r, id) in &after {
         match before.get(r) {
             None => fetched.new += 1,
@@ -564,9 +569,29 @@ pub fn fetch(repo: &Repo, remote: &str) -> Result<Fetched, GitError> {
     Ok(fetched)
 }
 
-/// The remote-tracking branches and their commits (a remote's `HEAD` left out).
-fn remote_tracking(repo: &Repo) -> Result<HashMap<Vec<u8>, Vec<u8>>, GitError> {
-    let out = repo.run(&["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "refs/remotes/"])?;
+/// Where `refspec` writes what it fetches, as `for-each-ref` matches it: `refs/remotes/origin`
+/// for `+refs/heads/*:refs/remotes/origin/*`.
+fn written_by(refspec: &str) -> Option<String> {
+    let (_, to) = refspec.split_once(':').filter(|_| !refspec.starts_with('^'))?;
+    let to = if to.starts_with("remotes/") { format!("refs/{to}") } else { to.to_owned() };
+    let to = to.strip_suffix("/*").map(str::to_owned).unwrap_or(to);
+    (!to.is_empty()).then_some(to)
+}
+
+/// The tags there are.
+fn tag_names(repo: &Repo) -> Result<HashSet<Vec<u8>>, GitError> {
+    let out = repo.run(&["for-each-ref", "--format=%(refname)", "refs/tags/"])?;
+    Ok(out.split(|&b| b == b'\n').filter(|l| !l.is_empty()).map(<[u8]>::to_vec).collect())
+}
+
+/// The remote-tracking branches under `refs` and their commits (a remote's `HEAD` left out).
+fn remote_tracking(repo: &Repo, refs: &[String]) -> Result<HashMap<Vec<u8>, Vec<u8>>, GitError> {
+    if refs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut args = vec!["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "--"];
+    args.extend(refs.iter().map(String::as_str));
+    let out = repo.run(&args)?;
     Ok(out
         .split(|&b| b == b'\n')
         .filter_map(|l| {
