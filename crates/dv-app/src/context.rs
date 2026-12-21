@@ -138,6 +138,9 @@ impl Review {
     /// Where the new side of what is shown is read from: a revision, or `None` for the working
     /// tree; not known (yet) when `None` itself.
     pub(crate) fn new_side_of_shown(&self) -> Option<Option<String>> {
+        if let Some(b) = self.before() {
+            return b.new_read();
+        }
         Some(match self.shown {
             Selection::Commit(i) => match &self.commits {
                 crate::commits_view::CommitsState::Ready(c) => Some(c.list.get(i)?.sha.clone()),

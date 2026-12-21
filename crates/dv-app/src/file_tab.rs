@@ -84,6 +84,13 @@ pub(crate) struct ShownBefore {
     serial: u64,
     sel: Selection,
     sides: [Option<Version>; 2],
+    new_read: Option<Option<String>>,
+}
+
+impl ShownBefore {
+    pub(crate) fn new_read(&self) -> Option<Option<String>> {
+        self.new_read.clone()
+    }
 }
 
 impl Review {
@@ -103,12 +110,13 @@ impl Review {
     pub(crate) fn hold_what_is_shown(&mut self) {
         if self.doc.is_some() && self.before().is_none() {
             let sides = [self.version_of(self.shown, false), self.version_of(self.shown, true)];
-            self.shown_before = Some(ShownBefore { serial: self.doc_serial, sel: self.shown, sides });
+            let new_read = self.new_side_of_shown();
+            self.shown_before = Some(ShownBefore { serial: self.doc_serial, sel: self.shown, sides, new_read });
         }
     }
 
     /// Held for the diff still shown.
-    fn before(&self) -> Option<&ShownBefore> {
+    pub(crate) fn before(&self) -> Option<&ShownBefore> {
         self.shown_before.as_ref().filter(|b| self.doc.is_some() && b.serial == self.doc_serial)
     }
 
@@ -183,7 +191,8 @@ impl Review {
         self.dismiss_beside(cx);
         self.point_away(cx);
         self.turn_explorer(&file, cx);
-        (self.file, self.new_side) = (Some(file), None);
+        // The commit the text shown was read from stays with it until the next text comes.
+        self.file = Some(file);
         self.load_file(None, cx);
         cx.notify();
     }
@@ -232,13 +241,14 @@ impl Review {
                     return;
                 }
                 this.reading_file = false;
+                let again = this.shown_file.as_ref() == Some(&read_as);
                 this.shown_file = Some(read_as);
                 match loaded {
                     Ok((doc, rev)) => {
                         if !listed {
                             this.list_version(rev.clone(), cx);
                         }
-                        if this.new_side.replace(rev).is_some() {
+                        if this.new_side.replace(rev).is_some() && again {
                             this.finder.refreshed();
                         }
                         match doc {
@@ -268,7 +278,7 @@ impl Review {
                             this.list_version(this.file.as_ref().and_then(|f| f.version.rev.clone()), cx);
                         }
                         this.state = LoadState::Failed(e.into());
-                        this.doc = None;
+                        (this.doc, this.new_side) = (None, None);
                         this.nav.landed = None;
                     }
                 }

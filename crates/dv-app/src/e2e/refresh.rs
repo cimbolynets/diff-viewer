@@ -838,6 +838,31 @@ fn a_file_opened_from_a_commit_while_another_comparison_loads_is_of_that_commit(
     release(held, cx);
 }
 
+/// Lines hidden around a commit's change, shown while another comparison loads: of that commit.
+#[gpui::test]
+fn lines_shown_around_a_commit_while_another_comparison_loads_are_of_that_commit(cx: &mut TestAppContext) {
+    let lines = |f: &dyn Fn(usize) -> String| (1..=200).map(|i| f(i) + "\n").collect::<String>();
+    let changed = lines(&|i| if i == 100 { "changed100".into() } else { format!("l{i}") });
+    let repo = Fixture::new(&[("b.ts", lines(&|i| format!("l{i}")), changed.clone())]);
+    write(&repo, "b.ts", &changed.replace("\nl10\n", "\nmoved10\n"));
+    git(&repo.path, &["commit", "-q", "-am", "later"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    cx.run_until_parked();
+    let held = hold("diff");
+    review.update(cx, |r, cx| {
+        r.load_doc(DiffSpec::direct("main", "main"), cx);
+        r.expand(0, 0, true, cx);
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let text = contents(r);
+        assert!(text.contains("\nl10\n") && !text.contains("moved10"), "{text}");
+    });
+    release(held, cx);
+}
+
 #[gpui::test]
 fn a_file_opened_while_another_comparison_loads_is_of_the_diff_shown(cx: &mut TestAppContext) {
     let repo = commits_repo();

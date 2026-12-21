@@ -465,6 +465,24 @@ fn a_file_of_a_commit_is_among_the_others(cx: &mut TestAppContext) {
     assert_eq!((chip(&ws, cx), change(&ws, cx)), ("Target feature".into(), "two".into()));
 }
 
+/// While another revision of it is read, what is looked up in the text shown is in the commit it
+/// was read from: its branch may have moved on.
+#[gpui::test]
+fn lookups_in_a_file_turning_to_another_revision_are_in_the_text_shown(cx: &mut TestAppContext) {
+    let repo = project();
+    let (ws, cx) = open(cx, &repo.path);
+    let tab = open_file(&ws, cx, "src/app.ts", version(Some("feature")));
+    let read = sha(&repo.path, "feature");
+    write(&repo.path, "src/app.ts", &app("three"));
+    commit(&repo.path, "App three");
+    let held = hold("file");
+    tab.update(cx, |r, cx| r.turn_to(FileRef { path: "src/app.ts".into(), version: version(Some("main")) }, cx));
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |r, _| r.read_rev(&r.version(false).unwrap())), Some(read));
+    release(held, cx);
+    assert_eq!(tab.read_with(cx, |r, _| r.read_rev(&r.version(false).unwrap())), Some(sha(&repo.path, "main")));
+}
+
 #[gpui::test]
 fn new_commits_are_listed_when_the_repository_is_read_again(cx: &mut TestAppContext) {
     let repo = project();
