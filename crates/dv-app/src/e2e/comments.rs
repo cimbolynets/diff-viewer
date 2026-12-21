@@ -1117,6 +1117,36 @@ fn an_edit_that_couldnt_be_saved_once_its_tab_closed_isnt_lost(cx: &mut TestAppC
     first.read_with(cx, |r, _| assert!(r.notice.as_ref().is_some_and(|n| n.contains("concurrent edit")), "{:?}", r.notice));
 }
 
+/// Two of them, with no tab left to say so: both go to the clipboard, and the window says it.
+#[gpui::test]
+fn every_edit_that_couldnt_be_saved_after_the_last_tab_closed_is_kept(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "original");
+    leave(&repo, "src/b.ts", Side::New, (20, 20), "original");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let mut held = Vec::new();
+    for id in 1..=2 {
+        cx.update(|window, cx| review.update(cx, |r, cx| r.edit_message(id, 1, window, cx)));
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input(&format!("intended {id}"));
+        held.push(hold("write"));
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+    }
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |w, _| w.tabs.is_empty()));
+    for (id, held) in (1..=2).zip(held) {
+        store(&repo).edit(id, 1, "original", "concurrent").unwrap();
+        release(held, cx);
+    }
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+    assert!(copied.contains("intended 1") && copied.contains("intended 2"), "{copied}");
+    let notice = ws.read_with(cx, |w, _| w.notice.clone());
+    assert!(notice.as_ref().is_some_and(|n| n.starts_with("2 comments not saved")), "{notice:?}");
+}
+
 #[gpui::test]
 fn what_was_sent_is_what_is_saved(cx: &mut TestAppContext) {
     let repo = repo();

@@ -255,8 +255,12 @@ pub struct Written(pub gpui::EntityId);
 
 impl gpui::Global for Written {}
 
-/// A comment of a tab closed since that couldn't be saved: why, for the window to say.
-pub struct Unsaved(pub gpui::SharedString);
+/// The comments of tabs closed since that couldn't be saved, all of them on the clipboard,
+/// and why the last one wasn't: for the window to say.
+pub struct Unsaved {
+    pub texts: Vec<String>,
+    pub why: gpui::SharedString,
+}
 
 impl gpui::Global for Unsaved {}
 
@@ -739,14 +743,20 @@ impl Review {
                 cx.notify();
                 !this.closed
             });
-            // Its tab closed meanwhile: what wasn't saved goes to the clipboard, and the window
-            // says so.
+            // Its tab closed meanwhile: what wasn't saved goes to the clipboard, with any other
+            // not saved before it, and the window says so.
             if !open.unwrap_or(false)
                 && let Some(s) = lost
             {
                 cx.update(|cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(s.text));
-                    cx.set_global(Unsaved(format!("Not saved, copied to the clipboard: {why}").into()));
+                    let mut texts = cx.try_global::<Unsaved>().map(|u| u.texts.clone()).unwrap_or_default();
+                    texts.push(s.text);
+                    crate::menus::copy(texts.join("\n\n"), cx);
+                    let what = match texts.len() {
+                        1 => "Not saved".to_owned(),
+                        n => format!("{n} comments not saved"),
+                    };
+                    cx.set_global(Unsaved { why: format!("{what}, copied to the clipboard: {why}").into(), texts });
                 });
             }
         })
