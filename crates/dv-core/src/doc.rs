@@ -714,10 +714,10 @@ impl DiffDocument {
     }
 
     /// The next lines to highlight, about `max_lines` of them (at least one piece): revealed
-    /// runs first, then whole files from `near` on in display order (then those before it),
-    /// files whose lines show before those folded or shown as a card, never in one batch with
-    /// them. Hand them to
-    /// [`highlight::highlight_work`], then to [`DiffDocument::apply_highlights`].
+    /// runs first, then whole files from `near` on in display order (then those before it).
+    /// What shows comes before what is folded, shown as a card or hidden by the filter, never in
+    /// one batch with it. Hand them to [`highlight::highlight_work`], then to
+    /// [`DiffDocument::apply_highlights`].
     pub fn highlight_batch(&self, near: usize, max_lines: u32) -> Vec<highlight::Work> {
         let mut batch: Vec<highlight::Work> = Vec::new();
         let mut total = 0u32;
@@ -729,17 +729,18 @@ impl DiffDocument {
             batch.push(w);
             true
         };
-        for w in &self.unhighlighted_runs {
-            if !add(w.clone(), &mut total, &mut batch) {
-                return batch;
-            }
-        }
         let n = self.order.len();
         let start = self.position.get(near).copied().filter(|&p| p != NO_ROW).unwrap_or(0) as usize;
+        let shows = |f: usize| self.position[f] != NO_ROW && self.display(f) == FileDisplay::Lines;
         for hidden in [false, true] {
             // What doesn't show is a batch of its own: it doesn't hold up what does.
             if hidden && !batch.is_empty() {
                 return batch;
+            }
+            for w in self.unhighlighted_runs.iter().filter(|w| shows(w.file()) != hidden) {
+                if !add(w.clone(), &mut total, &mut batch) {
+                    return batch;
+                }
             }
             for k in 0..n {
                 let f = self.order[(start + k) % n] as usize;
@@ -1279,6 +1280,36 @@ mod tests {
         assert!(spans > 0);
         d.apply_highlights(&batch, again);
         assert_eq!(d.highlights.span_count(), spans);
+    }
+
+    /// Lines revealed in a file folded since wait with what doesn't show: not ahead of what does.
+    #[test]
+    fn lines_revealed_in_a_file_folded_since_wait_with_what_doesnt_show() {
+        let src = b"diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@\n const a = 1;\n-let b = 'x';\n+let b = 'y';\ndiff --git a/c.ts b/c.ts\n--- a/c.ts\n+++ b/c.ts\n@@ -1 +1 @@\n-let c = 1;\n+let c = 2;\n";
+        let mut d = DiffDocument::new(parse::parse(src).unwrap());
+        d.highlight_all();
+        d.reveal_context(0, 1, "const a = 1;\nlet b = 'y';\nmore\n", None);
+        let run = d.unhighlighted_runs.clone();
+        assert_eq!(run.len(), 1);
+        d.set_folded(0, true);
+        d.unhighlighted[1] = true;
+        assert_eq!(d.highlight_batch(1, 100), [highlight::Work::File(1)]);
+        d.unhighlighted[1] = false;
+        assert_eq!(d.highlight_batch(1, 100), run, "then on its own");
+    }
+
+    /// A file whose first lines were highlighted ahead, then all of it: one set of spans is kept.
+    #[test]
+    fn a_file_highlighted_ahead_then_whole_keeps_one_set_of_spans() {
+        let added: String = (0..160).map(|i| format!("+let v{i} = {i};\n")).collect();
+        let src = format!("diff --git a/a.ts b/a.ts\nnew file mode 100644\n--- /dev/null\n+++ b/a.ts\n@@ -0,0 +1,160 @@\n{added}");
+        let mut d = DiffDocument::new(parse::parse(src.as_bytes()).unwrap());
+        d.highlight_head(150);
+        assert!(d.highlight_pending(), "cut short");
+        d.highlight_all();
+        let used: usize = (0..d.diff.lines.len()).map(|l| d.highlights.line(l).len()).sum();
+        assert!(used > 0);
+        assert_eq!(d.highlights.span_count(), used);
     }
 
     #[test]

@@ -277,8 +277,18 @@ impl Highlights {
         self.lines.resize(self.lines.len() + n, (0, 0));
     }
 
-    /// Takes a file's highlighting (its lines' old spans are dropped from use).
+    /// Takes a file's highlighting (its lines' old spans are dropped from use; taken out when
+    /// they are the last ones taken, as those of its first lines highlighted ahead are).
     pub fn apply(&mut self, f: FileSpans) {
+        let replaced = self.lines.get(f.first_line as usize..).unwrap_or_default().iter().take(f.counts.len()).filter(|l| l.1 > 0);
+        if let Some(from) = replaced.clone().map(|l| l.0).min()
+            && replaced.clone().map(|l| l.1 as usize).sum::<usize>() == self.spans.len() - from as usize
+        {
+            for l in self.lines.iter_mut().skip(f.first_line as usize).take(f.counts.len()) {
+                *l = (0, 0);
+            }
+            self.spans.truncate(from as usize);
+        }
         let mut at = self.spans.len() as u32;
         self.spans.extend(f.spans);
         for (k, n) in f.counts.into_iter().enumerate() {
