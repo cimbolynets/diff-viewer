@@ -255,6 +255,11 @@ pub struct Review {
     pub side_wheel_input: crate::smooth::Smooth,
     /// Word wrap and sizes the layouts were last made for (from settings).
     laid_out_for: Option<(bool, crate::theme::Metrics)>,
+    /// What the diff's rows were laid out for: out of sight, it waits to be shown again.
+    diff_laid_out_for: Option<(bool, crate::theme::Metrics)>,
+    /// Another tab is shown: what changes the layout of every tab waits for this one to be
+    /// shown again ([`Review::come_into_sight`]).
+    pub(crate) hidden: bool,
     /// The ⌘F bar.
     pub find: Option<crate::find::Find>,
     /// Picking a base or target ref.
@@ -557,6 +562,8 @@ impl Review {
             wheel_input: Default::default(),
             side_wheel_input: Default::default(),
             laid_out_for: None,
+            diff_laid_out_for: None,
+            hidden: false,
             find: None,
             ref_picker: None,
             revisions: None,
@@ -1465,6 +1472,7 @@ impl Review {
             let wrap = cols.map(|(full, split)| diff_pane::Wrap { split, full, line_cols: &self.line_cols });
             self.comments.place(doc, self.shown);
             self.layout = diff_pane::layout(doc, self.one_file.then_some(self.view_file), &self.trailing, &self.comments.slots, wrap, self.file.is_some());
+            self.diff_laid_out_for = Some((self.wrap, crate::theme::metrics()));
         }
         self.remap_selection();
     }
@@ -1523,6 +1531,14 @@ impl Review {
     }
 
     /// Side by side or unified, keeping the line at the top of the viewport in place.
+    /// Shown again: what changed for every tab while it was out of sight.
+    pub(crate) fn come_into_sight(&mut self, split: bool, one_file: bool, cx: &mut Context<Self>) {
+        self.hidden = false;
+        self.set_split(split, cx);
+        self.set_one_file(one_file, cx);
+        self.settings_changed(cx);
+    }
+
     pub fn set_split(&mut self, on: bool, cx: &mut Context<Self>) {
         if on == self.split {
             return;
@@ -1570,11 +1586,14 @@ impl Review {
         if !self.smooth {
             self.settle_scroll();
         }
-        // Colours and scrolling only need drawing again; wrapping and sizes a new layout.
+        // Colours and scrolling only need drawing again; wrapping and sizes a new layout: of the
+        // lists at once (one can be shown beside another tab), of the diff when it is in sight.
         let key = (s.word_wrap, crate::theme::metrics());
+        if !self.hidden && self.diff_laid_out_for != Some(key) {
+            self.relayout(|_| {});
+        }
         if self.laid_out_for != Some(key) {
             self.laid_out_for = Some(key);
-            self.relayout(|_| {});
             self.tree_layout = crate::side_panel::tree_layout(self.tree_rows.len());
             self.results_layout = crate::side_panel::results_layout(&self.search);
             self.commit_rows_changed();

@@ -138,6 +138,40 @@ fn find_goes_on_in_the_file_shown(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert!(current_text(r).is_some()));
 }
 
+/// What lays out every tab lays out a tab out of sight when it is shown again, as the one in
+/// sight, at the line it was at.
+#[gpui::test]
+fn a_tab_out_of_sight_is_laid_out_when_shown_again(cx: &mut TestAppContext) {
+    let long = |i| if i % 10 == 0 { format!("{i} {}", "x".repeat(300)) } else { format!("ln {i}") };
+    let repo = Fixture::new(&[("a.txt", lines(200, |i| format!("ln {i}")), lines(200, long))]);
+    let (ws, cx) = open(cx, &repo.path);
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    cx.run_until_parked();
+    let first = active(&ws, cx);
+    first.update(cx, |r, _| r.set_scroll_y(r.layout.top(row_of(r, "a.txt", 121))));
+    let top = |r: &Entity<Review>, cx: &mut VisualTestContext| r.read_with(cx, |r, _| r.doc.as_ref().unwrap().rows[r.top_row()].line());
+    let at = top(&first, cx);
+    let second = ws.update_in(cx, |w, window, cx| {
+        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state()), true, window, cx);
+        w.tabs.push(tab.clone());
+        w.activate(1, window, cx);
+        tab
+    });
+    cx.run_until_parked();
+    ws.update(cx, |w, cx| w.set_split(true, cx));
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.word_wrap = true));
+    cx.run_until_parked();
+    let looks = |r: &Entity<Review>, cx: &mut VisualTestContext| r.read_with(cx, |r, _| (r.doc.as_ref().unwrap().layout(), r.layout.total()));
+    let (shown, before) = (looks(&second, cx), looks(&first, cx));
+    assert_eq!(shown.0, dv_core::Layout::Split);
+    assert_eq!(before.0, dv_core::Layout::Unified, "out of sight, as it was");
+    assert!(shown.1 > before.1, "wrapped");
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    cx.run_until_parked();
+    assert_eq!(looks(&first, cx), shown);
+    assert_eq!(top(&first, cx), at);
+}
+
 #[gpui::test]
 fn a_match_far_down_a_wrapped_line_is_in_view(cx: &mut TestAppContext) {
     let long = |i| if i == 50 { format!("{}NEEDLE", "x".repeat(900)) } else { format!("ln {i}") };

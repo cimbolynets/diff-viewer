@@ -487,13 +487,18 @@ impl Workspace {
     pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(review) = self.tabs.get(ix).cloned() else { return };
         if let Some(old) = self.active_review().filter(|old| **old != review).cloned() {
-            old.update(cx, |r, cx| r.dismiss_beside(cx));
+            old.update(cx, |r, cx| {
+                r.dismiss_beside(cx);
+                r.hidden = true;
+            });
             let owner = old.read(cx).list_beside(cx).unwrap_or(old);
             owner.update(cx, |r, _| r.finder.cancel_step());
         }
         self.close_overlays(cx);
         self.active = ix;
+        let (split, one_file) = (self.split, self.one_file);
         review.update(cx, |r, cx| {
+            r.come_into_sight(split, one_file, cx);
             r.ensure_loaded(cx);
             if r.stale {
                 r.refresh(cx);
@@ -952,8 +957,9 @@ impl Workspace {
 
     pub fn set_one_file(&mut self, on: bool, cx: &mut Context<Self>) {
         self.one_file = on;
+        // Those out of sight when shown again.
         for t in self.tabs.clone() {
-            t.update(cx, |r, cx| r.set_one_file(on, cx));
+            t.update(cx, |r, cx| if !r.hidden { r.set_one_file(on, cx) });
         }
         self.save(cx);
         cx.notify();
@@ -961,8 +967,9 @@ impl Workspace {
 
     pub fn set_split(&mut self, on: bool, cx: &mut Context<Self>) {
         self.split = on;
+        // Those out of sight when shown again.
         for t in self.tabs.clone() {
-            t.update(cx, |r, cx| r.set_split(on, cx));
+            t.update(cx, |r, cx| if !r.hidden { r.set_split(on, cx) });
         }
         self.save(cx);
         cx.notify();
