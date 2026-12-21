@@ -158,6 +158,42 @@ fn a_viewed_file_that_changes_unfolds_where_it_is(cx: &mut TestAppContext) {
     });
 }
 
+/// A viewed file nothing changes stays viewed and folded, nothing more said of it: neither a
+/// commit to another file nor a rebase that moves its change unmarks it.
+#[gpui::test]
+fn a_viewed_file_nothing_changes_stays_viewed_and_folded(cx: &mut TestAppContext) {
+    let file = |name: &str, changed: bool| lines(30, |i| if i == 10 && changed { format!("{name} changed") } else { format!("{name}{i}") });
+    let repo = Fixture::new(&[("a.ts", file("a", false), file("a", true)), ("b.ts", file("b", false), file("b", true))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let a = review.read_with(cx, |r, _| file_index(r, "a.ts"));
+    click(cx, &format!("viewed-{a}"));
+    let still = |cx: &mut VisualTestContext, after: &str| {
+        review.read_with(cx, |r, _| {
+            assert_eq!((r.view(a), r.viewed_shown()), (View::Yes, Some(1)), "{after}");
+            assert!(folded(r, "a.ts"), "{after}");
+        })
+    };
+    still(cx, "marked");
+    std::fs::write(repo.path.join("b.ts"), file("b again", true)).unwrap();
+    git(&repo.path, &["commit", "-q", "-am", "b again"]);
+    refresh(&review, cx);
+    still(cx, "a commit to another file");
+    // Rebased onto a base with a line more above its change.
+    git(&repo.path, &["checkout", "-q", "main"]);
+    std::fs::write(repo.path.join("a.ts"), format!("top\n{}", file("a", false))).unwrap();
+    git(&repo.path, &["commit", "-q", "-am", "top"]);
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    git(&repo.path, &["rebase", "-q", "main"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        let d = &r.doc.as_ref().unwrap().diff;
+        let changed = d.lines.iter().find(|l| d.line_text(l) == "a changed").unwrap();
+        assert_eq!(changed.new_no, 11, "the change has moved");
+    });
+    still(cx, "a rebase");
+}
+
 /// The uncommitted changes are one comparison, in a tab of their own or a commits list's row.
 #[gpui::test]
 fn the_uncommitted_changes_have_one_set_of_marks(cx: &mut TestAppContext) {
