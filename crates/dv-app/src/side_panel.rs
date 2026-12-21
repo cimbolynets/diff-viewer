@@ -48,10 +48,20 @@ const EXCERPT_BEFORE: usize = 12;
 /// match `at` (`…` where it's cut) so the match shows in a narrow panel, at most
 /// [`EXCERPT_BYTES`] long; and its runs, (bytes, hit). `hits` are the line's, in order.
 fn excerpt_text(text: &str, hits: &[dv_core::Match], at: &dv_core::Match) -> (String, Vec<(usize, bool)>) {
-    let lead = text.len() - text.trim_start().len();
-    let at_start = text.floor_char_boundary((at.start as usize).max(lead));
-    let start = text[lead..at_start].char_indices().rev().nth(EXCERPT_BEFORE - 1).map_or(lead, |(i, _)| lead + i);
-    let prefix = if start > lead { "…" } else { "" };
+    // The indentation is looked along only for a match near it: for each row of a line, a long
+    // one would be.
+    let at_start = text.floor_char_boundary(at.start as usize);
+    let back = text[..at_start].char_indices().rev().nth(EXCERPT_BEFORE - 1).map(|(i, _)| i);
+    let (start, cut) = match back {
+        Some(b) if text[..b].chars().rev().any(|c| !c.is_whitespace()) => (b, true),
+        _ => {
+            let lead = text.len() - text.trim_start().len();
+            let at_start = text.floor_char_boundary((at.start as usize).max(lead));
+            let start = text[lead..at_start].char_indices().rev().nth(EXCERPT_BEFORE - 1).map_or(lead, |(i, _)| lead + i);
+            (start, start > lead)
+        }
+    };
+    let prefix = if cut { "…" } else { "" };
     let mut end = (start + EXCERPT_BYTES).min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -563,6 +573,58 @@ mod tests {
 
     fn hit(start: usize, end: usize) -> dv_core::Match {
         dv_core::Match { line: 0, start: start as u32, end: end as u32 }
+    }
+
+    /// [`excerpt_text`] as it was, reading along the indentation for each row.
+    fn excerpt_reference(text: &str, hits: &[dv_core::Match], at: &dv_core::Match) -> (String, Vec<(usize, bool)>) {
+        let lead = text.len() - text.trim_start().len();
+        let at_start = text.floor_char_boundary((at.start as usize).max(lead));
+        let start = text[lead..at_start].char_indices().rev().nth(EXCERPT_BEFORE - 1).map_or(lead, |(i, _)| lead + i);
+        let prefix = if start > lead { "…" } else { "" };
+        let mut end = (start + EXCERPT_BYTES).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let shown = format!("{prefix}{}", text[start..end].replace('\t', " "));
+        let to_shown = |b: usize| text.floor_char_boundary(b.clamp(start, end)) - start + prefix.len();
+        let mut runs: Vec<(usize, bool)> = Vec::new();
+        let mut pos = 0usize;
+        let from = hits.partition_point(|h| (h.start as usize) < start);
+        let to = from + hits[from..].partition_point(|h| (h.start as usize) < end);
+        for hm in &hits[from..to] {
+            let (s, e) = (to_shown(hm.start as usize), to_shown(hm.end as usize));
+            if s < pos || s >= e || (hm.start as usize) < start || !shown.is_char_boundary(s) || !shown.is_char_boundary(e) {
+                continue;
+            }
+            if s > pos {
+                runs.push((s - pos, false));
+            }
+            runs.push((e - s, true));
+            pos = e;
+        }
+        if pos < shown.len() {
+            runs.push((shown.len() - pos, false));
+        }
+        (shown, runs)
+    }
+
+    /// Cut where reading along the whole indentation for each row cut it.
+    #[test]
+    fn an_excerpt_is_cut_as_it_was_without_reading_the_indentation_for_each_row() {
+        let wide = " ".repeat(40);
+        let words = "word ".repeat(30);
+        for indent in ["", "  ", "\t\t", "\u{3000} \u{a0}", wide.as_str()] {
+            for body in ["x", "let é = 日本語 + ab;", words.as_str(), "a\tb  c d e f g h i j k l m"] {
+                let text = format!("{indent}{body}");
+                let bounds: Vec<usize> = (0..=text.len()).filter(|&i| text.is_char_boundary(i)).collect();
+                for (k, &s) in bounds.iter().enumerate() {
+                    let m = hit(s, bounds[(k + 2).min(bounds.len() - 1)]);
+                    let hits = [hit(0, bounds[1.min(bounds.len() - 1)]), m];
+                    let hits = if hits[0].start == m.start { &hits[1..] } else { &hits[..] };
+                    assert_eq!(excerpt_text(&text, hits, &m), excerpt_reference(&text, hits, &m), "{text:?} at {s}");
+                }
+            }
+        }
     }
 
     /// The highlighted parts of an excerpt.
