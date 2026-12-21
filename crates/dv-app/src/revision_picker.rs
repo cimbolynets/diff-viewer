@@ -209,8 +209,8 @@ impl Review {
                     let found = cx.background_executor().spawn(async move { repo::resolve(&repo, &typed) }).await;
                     crate::pause("revision").await;
                     this.update_in(cx, |this, window, cx| match found {
-                        // Closed meanwhile, or opened for something else.
-                        _ if this.revision_picker.as_ref().is_none_or(|p| p.input != input) => {}
+                        // Closed meanwhile, opened for something else, or typed on.
+                        _ if this.revision_picker.as_ref().is_none_or(|p| p.input != input || p.input.read(cx).value().trim() != rev.trim()) => {}
                         Ok(Some(sha)) => {
                             // A hash is that of the whole commit.
                             let rev = if sha.starts_with(&rev.to_lowercase()) { sha } else { rev };

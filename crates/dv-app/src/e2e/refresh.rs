@@ -552,6 +552,25 @@ fn asking_for_the_comparison_shown_leaves_its_commit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_revision_checked_for_what_was_typed_before_changes_nothing(cx: &mut TestAppContext) {
+    use crate::ref_picker::PickSide;
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let checking = hold("revision");
+    review.update_in(cx, |r, window, cx| r.open_ref_picker(PickSide::Target, window, cx));
+    cx.run_until_parked();
+    review.update_in(cx, |r, window, cx| {
+        r.set_picker_text("HEAD~1", window, cx);
+        r.confirm_picker(None, window, cx);
+    });
+    cx.run_until_parked();
+    review.update_in(cx, |r, window, cx| r.set_picker_text("HEAD~2", window, cx));
+    release(checking, cx);
+    review.read_with(cx, |r, _| assert!(r.ref_picker.is_some() && !contents(r).contains("temp")));
+}
+
+#[gpui::test]
 fn a_revision_checked_for_a_closed_picker_changes_nothing(cx: &mut TestAppContext) {
     use crate::ref_picker::PickSide;
     let repo = commits_repo();

@@ -239,6 +239,23 @@ fn a_revision_is_found_by_what_is_typed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_revision_checked_for_what_was_typed_before_isnt_shown(cx: &mut TestAppContext) {
+    let repo = project();
+    let (ws, cx) = open(cx, &repo.path);
+    open_file(&ws, cx, "src/app.ts", version(Some("feature")));
+    keys(cx, "cmd-l");
+    cx.simulate_input("feature~2");
+    cx.run_until_parked();
+    let checking = hold("revision");
+    keys(cx, "enter");
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    release(checking, cx);
+    assert_eq!(shown(&ws, cx).1, "feature");
+    assert!(!rows(&ws, cx).is_empty(), "still open");
+}
+
+#[gpui::test]
 fn a_revision_without_the_file(cx: &mut TestAppContext) {
     let repo = project();
     let (ws, cx) = open(cx, &repo.path);

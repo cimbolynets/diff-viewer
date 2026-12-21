@@ -202,8 +202,8 @@ impl Review {
                     let found = cx.background_executor().spawn(async move { repo::resolve(&repo, &check) }).await;
                     crate::pause("revision").await;
                     this.update_in(cx, |this, window, cx| match found {
-                        // Closed meanwhile, or opened for something else.
-                        _ if this.ref_picker.as_ref().is_none_or(|p| p.input != input) => {}
+                        // Closed meanwhile, opened for something else, or typed on.
+                        _ if this.ref_picker.as_ref().is_none_or(|p| p.input != input || p.input.read(cx).value().trim() != rev) => {}
                         Ok(Some(_)) => this.pick_side(side, Some(rev), window, cx),
                         _ => {
                             if let Some(p) = this.ref_picker.as_mut() {
