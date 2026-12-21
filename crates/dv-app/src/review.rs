@@ -903,7 +903,7 @@ impl Review {
         let branch = self.branch_override.clone();
         self.repo_reads += 1;
         self.reading_repo = true;
-        let read = self.repo_reads;
+        let (read, generation) = (self.repo_reads, self.generation);
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -918,6 +918,7 @@ impl Review {
                     Ok::<_, dv_core::GitError>((info, subject, dirty, fetched))
                 })
                 .await;
+            crate::pause("info").await;
             this.update(cx, |this, cx| {
                 if this.repo_reads != read {
                     return;
@@ -962,7 +963,8 @@ impl Review {
                         this.comments.forget_store();
                         if this.file.is_some() {
                             this.follow_revisions(cx);
-                            if !first || matches!(this.state, LoadState::Failed(_)) {
+                            // Unless it was read again since (as a diff read it, say).
+                            if (!first || matches!(this.state, LoadState::Failed(_))) && this.generation == generation {
                                 this.load_file(None, cx);
                             }
                             this.apply_pending_target(cx);

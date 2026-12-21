@@ -594,10 +594,16 @@ impl Workspace {
         tab.update(cx, |r, cx| {
             if r.file.is_some() && tab != *from && !circular {
                 r.opener = Some(from.downgrade());
-                // One there already may have been read before the diff was, or after.
-                if own.is_some() && r.started() {
+                // One there already may have been read before the diff was, or after; one not
+                // shown since it was restored starts as the diff read it.
+                if own.is_some() {
                     r.stale = false;
-                    r.load_file(rev, cx);
+                    if r.started() {
+                        r.load_file(rev, cx);
+                    } else {
+                        r.start_from(from, cx);
+                        r.start_at(rev, cx);
+                    }
                 }
             }
         });

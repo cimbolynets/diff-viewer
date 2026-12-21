@@ -968,6 +968,46 @@ fn a_file_opened_again_is_as_the_diff_read_it_though_its_branch_moved_on(cx: &mu
     active(&ws, cx).read_with(cx, |r, _| assert_eq!(contents(r), "base\nfirst\nsecond\nneedle\n"));
 }
 
+/// Its tab restored and not shown yet: opened from the diff, it starts as the diff read it.
+#[gpui::test]
+fn a_file_opened_in_its_tab_not_shown_yet_is_as_the_diff_read_it(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let version = review.read_with(cx, |r, _| r.version(false).unwrap());
+    let spec = TabSpec { path: repo.path.clone(), file: Some(crate::file_tab::FileRef { path: "a.ts".into(), version }), ..TabSpec::default() };
+    let restored = ws.update_in(cx, |w, window, cx| w.background_tab(spec, window, cx));
+    write(&repo, "a.ts", "moved on\n");
+    git(&repo.path, &["commit", "-q", "-am", "later"]);
+    review.update(cx, |r, cx| r.open_whole(0, None, true, cx));
+    cx.run_until_parked();
+    assert!(active(&ws, cx) == restored, "the tab it has");
+    restored.read_with(cx, |r, _| assert_eq!(contents(r), "base\nfirst\nsecond\nneedle\n"));
+}
+
+/// Opened again from the diff while its tab reads the repository again: that read, coming
+/// after, doesn't take it to where its branch is now.
+#[gpui::test]
+fn a_file_opened_again_while_its_tab_reads_the_repository_stays_as_the_diff_read_it(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.open_whole(0, None, true, cx));
+    cx.run_until_parked();
+    let file = active(&ws, cx);
+    write(&repo, "a.ts", "moved on\n");
+    git(&repo.path, &["commit", "-q", "-am", "later"]);
+    let held = hold("info");
+    refresh(&file, cx);
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    cx.run_until_parked();
+    review.update(cx, |r, cx| r.open_whole(0, None, true, cx));
+    cx.run_until_parked();
+    assert!(active(&ws, cx) == file, "the tab it has");
+    release(held, cx);
+    file.read_with(cx, |r, _| assert_eq!(contents(r), "base\nfirst\nsecond\nneedle\n"));
+}
+
 /// A file of a commit shown, opened while another comparison loads: of that commit.
 #[gpui::test]
 fn a_file_opened_from_a_commit_while_another_comparison_loads_is_of_that_commit(cx: &mut TestAppContext) {
