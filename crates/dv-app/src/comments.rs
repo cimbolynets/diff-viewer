@@ -684,9 +684,14 @@ impl Review {
             return;
         }
         self.settle_kept_texts(cx);
-        let Some(branch) = self.comment_branch() else { return };
+        // Not known while another branch's checkout isn't read yet: a change is still made, and
+        // the comments are read once they can be.
+        let branch = self.comment_branch();
+        if branch.is_none() && change.is_none() {
+            return;
+        }
         // Unknown while the diff is loading: a change is still made.
-        let at = self.versions_shown();
+        let at = self.versions_shown().filter(|_| branch.is_some());
         self.comments.generation += 1;
         self.comments.reading = true;
         let generation = self.comments.generation;
@@ -752,7 +757,7 @@ impl Review {
                         Ok(s) => s,
                         Err(e) => return (Err(e), Ok(None)),
                     };
-                    let Some(at) = read_at else { return (changed, Ok(None)) };
+                    let (Some(at), Some(branch)) = (read_at, branch) else { return (changed, Ok(None)) };
                     let drafts: Vec<(u32, Code)> = drafts
                         .into_iter()
                         .filter_map(|(id, code, source)| match source {

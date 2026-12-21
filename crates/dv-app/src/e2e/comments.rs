@@ -2378,3 +2378,27 @@ fn the_diff_is_where_it_was_after_a_commit(cx: &mut TestAppContext) {
         review.read_with(cx, |r, _| assert_eq!(at(r), before, "and once the comments are read again"));
     }
 }
+
+/// A comment saved while what is shown can't be told to be of a branch (another checked out
+/// since, the repository not read again yet): it is saved, on the branch it was begun on.
+#[gpui::test]
+fn a_comment_saved_while_a_checkout_is_read_is_saved(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("begun on feature");
+    git(&repo.path, &["checkout", "-q", "main"]);
+    let held = hold("info");
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::working_tree("main", false), cx));
+    cx.run_until_parked();
+    review.update(cx, |r, cx| {
+        let id = r.comments.drafts[0].id;
+        r.save_draft(id, cx)
+    });
+    cx.run_until_parked();
+    release(held, cx);
+    let saved: Vec<_> = threads(&repo).iter().map(|t| (t.branch.clone(), t.messages[0].text.clone())).collect();
+    assert_eq!(saved, [("feature".to_owned(), "begun on feature".to_owned())]);
+    review.read_with(cx, |r, _| assert!(r.comments.drafts.is_empty()));
+}
