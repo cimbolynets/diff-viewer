@@ -298,7 +298,8 @@ fn a_comment_being_sent_cant_be_typed_on(cx: &mut TestAppContext) {
 }
 
 /// Uncommitted lines read after another branch was checked out, the repository not read again
-/// yet: they aren't commented on as the branch's they aren't of; once it is read, as theirs.
+/// yet (it is, once they are): they aren't commented on as the branch's they aren't of; once it
+/// is read, as theirs.
 #[gpui::test]
 fn another_branchs_working_tree_isnt_commented_on_as_this_ones(cx: &mut TestAppContext) {
     let repo = repo();
@@ -307,10 +308,7 @@ fn another_branchs_working_tree_isnt_commented_on_as_this_ones(cx: &mut TestAppC
     git(&repo.path, &["checkout", "-q", "main"]);
     std::fs::write(repo.path.join("other.ts"), "on main\n").unwrap();
     let held = hold("info");
-    review.update(cx, |r, cx| {
-        r.refresh(cx);
-        r.set_explicit(DiffSpec::working_tree("main", false), cx);
-    });
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::working_tree("main", false), cx));
     cx.run_until_parked();
     let write = |cx: &mut VisualTestContext| {
         comment_on(&review, cx, "other.ts", Side::New, (1, 1));
