@@ -6,9 +6,7 @@ use crate::comments::{CardId, Comments};
 use crate::review::Review;
 use crate::glass;
 use crate::theme::*;
-use crate::ui::UNSEEN_DOT;
 use crate::vlist::Layout;
-use std::collections::HashMap;
 use dv_core::doc::NO_ROW;
 use dv_core::model::LineKind;
 use dv_core::search::SearchResult;
@@ -34,14 +32,17 @@ const DEL: u8 = 2;
 const HIT: u8 = 4;
 /// An open comment.
 const NOTE: u8 = 8;
-/// A comment with answers not seen yet.
-const UNSEEN: u8 = 16;
+/// A pin's height, without the ring that sets it off from the marks under it.
+const PIN_H: f32 = 10.;
+const PIN_RING: f32 = 1.5;
 
 /// Change and match marks per bucket, rebuilt when what they summarize changes.
 #[derive(Default)]
 pub struct Ruler {
     key: (usize, u32, u32, u64, u64, u64),
     buckets: Rc<Vec<u8>>,
+    /// The buckets of the comments with answers not seen yet, in order.
+    pins: Rc<Vec<usize>>,
     pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// While dragging: where in the thumb it was grabbed (pixels from its top).
     pub grab: Option<f32>,
@@ -56,8 +57,18 @@ impl Ruler {
     /// matches and the open comments; `results` names those matches (it changes whenever they
     /// do).
     #[allow(clippy::too_many_arguments)]
-    pub fn update(&mut self, doc: &DiffDocument, layout: &Layout, end: f32, height: f32, search: &SearchResult, results: u64, notes: &Comments, unseen: (&HashMap<u32, u32>, u64)) {
-        let key = (doc.rows.len(), (layout.total() + end).to_bits(), height.to_bits(), results, notes.serial, unseen.1);
+    pub fn update(
+        &mut self,
+        doc: &DiffDocument,
+        layout: &Layout,
+        end: f32,
+        height: f32,
+        search: &SearchResult,
+        results: u64,
+        notes: &Comments,
+        pins: (u64, impl FnOnce() -> Vec<f32>),
+    ) {
+        let key = (doc.rows.len(), (layout.total() + end).to_bits(), height.to_bits(), results, notes.serial, pins.0);
         if key == self.key && !self.buckets.is_empty() {
             return;
         }
@@ -101,11 +112,23 @@ impl Ruler {
                 continue;
             }
             let open = s.cards.iter().any(|&c| matches!(c, CardId::Thread(id) if notes.thread(id).is_some_and(|s| s.thread.is_open())));
-            let unseen = s.cards.iter().any(|c| matches!(c, CardId::Thread(id) if unseen.0.contains_key(id)));
-            buckets[at(layout.top(s.row as usize))] |= if open { NOTE } else { 0 } | if unseen { UNSEEN } else { 0 };
+            if open {
+                buckets[at(layout.top(s.row as usize))] |= NOTE;
+            }
         }
         self.buckets = Rc::new(buckets);
+        let mut pins: Vec<usize> = (pins.1)().into_iter().map(at).collect();
+        pins.dedup();
+        self.pins = Rc::new(pins);
     }
+}
+
+/// Where a pin over the marks from `first` to `last` (their middles) is in a ruler `height` tall,
+/// its top and height: on the ruler whole, moved in from either end.
+fn pin_span(first: f32, last: f32, height: f32) -> (f32, f32) {
+    let reach = PIN_H + 2. * PIN_RING;
+    let h = (last - first + reach).min(height);
+    ((first - reach / 2.).clamp(0., (height - h).max(0.)), h)
 }
 
 /// The thumb's top and height in a ruler `height` tall, for content `content` tall of
@@ -136,10 +159,10 @@ impl Review {
         let mut ruler = std::mem::take(&mut self.ruler);
         if let Some(doc) = &self.doc {
             let results = (self.results_serial << 1) | u64::from(self.finding());
-            ruler.update(doc, &self.layout, self.end_height(), height, self.highlights().0, results, &self.comments, (&self.unseen, self.unseen_serial));
+            ruler.update(doc, &self.layout, self.end_height(), height, self.highlights().0, results, &self.comments, (self.unseen_serial, || self.pins()));
         }
         self.ruler = ruler;
-        let buckets = self.ruler.buckets.clone();
+        let (buckets, pins) = (self.ruler.buckets.clone(), self.ruler.pins.clone());
         let bounds_cell = self.ruler.bounds.clone();
         let (content, y) = (self.content_height(), self.scroll_y());
         let strong = self.ruler.hovered || self.ruler.grab.is_some();
@@ -196,12 +219,31 @@ impl Review {
                                 let mark = Bounds::new(point(bounds.origin.x + px(1.), y - px(1.)), size(bounds.size.width - px(2.), px(5.)));
                                 window.paint_quad(fill(mark, c(RULER_NOTE)).corner_radii(px(2.5)));
                             }
-                            // Beside the ruler.
-                            if b & UNSEEN != 0 {
-                                let dot = Bounds::new(point(bounds.origin.x - px(UNSEEN_DOT + 2.), y - px(0.5)), size(px(UNSEEN_DOT), px(UNSEEN_DOT)));
-                                window.paint_quad(fill(dot, c(ACCENT)).corner_radii(px(UNSEEN_DOT / 2.)));
-                            }
                             if b & HIT != 0 {
+                                window.paint_quad(fill(Bounds::new(point(bounds.origin.x + px(1.), y), size(bounds.size.width - px(2.), px(3.))), c(MATCH_EDGE)));
+                            }
+                        }
+                        // A comment with answers not seen yet: its mark grows to a pin, ringed in the
+                        // code's colour, under the thumb as every mark is. Pins that would overlap
+                        // make one, as long as they reach.
+                        let reach = PIN_H + 2. * PIN_RING;
+                        let mut spans: Vec<(f32, f32)> = Vec::new();
+                        for &i in pins.iter() {
+                            // In the middle of the comment's mark.
+                            let y = i as f32 * bh + 1.5;
+                            match spans.last_mut() {
+                                Some(span) if y < span.1 + reach => span.1 = y,
+                                _ => spans.push((y, y)),
+                            }
+                        }
+                        for (first, last) in spans {
+                            let (top, h) = pin_span(first, last, f32::from(bounds.size.height));
+                            let pin = Bounds::new(point(bounds.origin.x, bounds.origin.y + px(top)), size(bounds.size.width, px(h)));
+                            window.paint_quad(fill(pin, c(RULER_NOTE)).corner_radii(px(reach / 2.)).border_widths(px(PIN_RING)).border_color(c(CARD_BG)));
+                            // Matches stay in sight over it, as over the other marks.
+                            let under = ((top - 3.) / bh).max(0.) as usize..(((top + h) / bh).ceil() as usize).min(buckets.len());
+                            for i in under.filter(|&i| buckets[i] & HIT != 0) {
+                                let y = bounds.origin.y + px(i as f32 * bh);
                                 window.paint_quad(fill(Bounds::new(point(bounds.origin.x + px(1.), y), size(bounds.size.width - px(2.), px(3.))), c(MATCH_EDGE)));
                             }
                         }
@@ -249,7 +291,20 @@ impl Review {
 
 #[cfg(test)]
 mod tests {
-    use super::{scroll_for, thumb};
+    use super::{PIN_H, PIN_RING, pin_span, scroll_for, thumb};
+
+    #[test]
+    fn a_pin_stays_on_the_ruler() {
+        let reach = PIN_H + 2. * PIN_RING;
+        // Around its mark.
+        assert_eq!(pin_span(100., 100., 500.), (100. - reach / 2., reach));
+        // At either end, moved in.
+        assert_eq!(pin_span(1.5, 1.5, 500.), (0., reach));
+        assert_eq!(pin_span(499.5, 499.5, 500.), (500. - reach, reach));
+        // Several in one: as far as they reach, the ruler at most.
+        assert_eq!(pin_span(100., 140., 500.), (100. - reach / 2., 40. + reach));
+        assert_eq!(pin_span(0., 600., 500.), (0., 500.));
+    }
 
     #[test]
     fn thumb_is_grabbable_and_stays_inside() {

@@ -306,13 +306,49 @@ pub fn list_line() -> Div {
         .whitespace_nowrap()
 }
 
-/// A state, or what something is called, in a few letters.
-/// The size of [`unseen_dot`].
-pub const UNSEEN_DOT: f32 = 6.;
+/// How long the mark of answers just seen takes to fade out.
+pub const NEW_FADES: Duration = Duration::from_millis(400);
 
-/// What marks answers not seen yet.
-pub fn unseen_dot() -> Div {
-    div().flex_none().size(px(UNSEEN_DOT)).rounded_full().bg(c(ACCENT))
+/// The mark of answers not seen yet where they are shown: "New", or how many there are, in the
+/// accent's colours as the tags beside it are in theirs.
+pub fn new_tag(n: usize) -> Div {
+    tag(new_tag_says(n), FG_ACTIVE, ACTIVE_SCOPE)
+}
+
+pub fn new_tag_says(n: usize) -> String {
+    if n == 1 { "New".to_owned() } else { format!("{n} new") }
+}
+
+/// A mark of new answers as it is (at 1), or fading out once they were seen.
+pub fn fading(mark: Div, opacity: f32) -> Div {
+    if opacity < 1. { mark.opacity(opacity) } else { mark }
+}
+
+/// A count in a round box, after a comment's icon or not; while `new`, the counter of comments
+/// with new answers, in the accent's colours. As wide for `room` characters whatever it says, so
+/// nothing moves when it becomes the counter or stops being one. `name` tells which it is, and
+/// what it says, to the tests.
+pub fn count_box(name: String, icon: bool, says: String, new: bool, room: usize) -> Div {
+    let kind = format!("{name}-{}", if new { "new" } else { "count" });
+    let said = format!("{name}-says-{says}");
+    let sizer = div().invisible().font_weight(FontWeight::MEDIUM).child("8".repeat(room.max(says.chars().count())));
+    let says = div().absolute().inset_0().flex().items_center().justify_center().debug_selector(move || said).child(says);
+    div()
+        .debug_selector(move || kind)
+        .flex_none()
+        .h(px(ux(16.)))
+        .min_w(px(ux(16.)))
+        .px(px(3.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(3.))
+        .rounded_full()
+        .text_size(tx(SMALL))
+        .whitespace_nowrap()
+        .when(new, |d| d.bg(ca(ACTIVE_SCOPE)).text_color(c(FG_ACTIVE)).font_weight(FontWeight::MEDIUM))
+        .when(icon, |d| d.child(app_icon("message-square").size(px(12.))))
+        .child(div().relative().flex_none().child(sizer).child(says))
 }
 
 /// A box, ticked or not, as menus and file headers have them.
@@ -329,6 +365,7 @@ pub fn check_box(on: bool) -> Div {
         .when(on, |d| d.bg(c(ACCENT)).child(Icon::new(IconName::Check).size(px(11.)).text_color(c(ON_ACCENT))))
 }
 
+/// A state, or what something is called, in a few letters.
 pub fn tag(says: impl IntoElement, fg: Tone, bg: Tone) -> Div {
     div()
         .flex_none()

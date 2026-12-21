@@ -44,7 +44,6 @@ const SNIPPET_PAD: f32 = 6.;
 const MESSAGE_PAD: f32 = 10.;
 const TEXT_H: f32 = 19.;
 const AVATAR: f32 = 22.;
-use crate::ui::UNSEEN_DOT;
 /// The buttons under a message being edited.
 const EDIT_BUTTONS_H: f32 = 36.;
 /// Around the composer's field, and inside it (the field's own padding).
@@ -154,6 +153,11 @@ pub fn avatar(agent: Option<&str>, size: f32, cx: &gpui::App) -> gpui::Div {
 /// What a comment is called, "#3": what one refers to it by.
 pub fn number_tag(number: impl IntoElement) -> gpui::Div {
     tag(number, FG_MUTED, NUMBER_BG).font_family(MONO_FONT).font_weight(FontWeight::SEMIBOLD)
+}
+
+/// About how wide a tag saying `says` is: a little more, rather than less.
+fn tag_w(says: &str, mono: bool) -> f32 {
+    says.chars().count() as f32 * ux(if mono { 7.2 } else { 6.6 }) + 10.
 }
 
 /// What became of a comment's lines.
@@ -660,6 +664,17 @@ impl Review {
             let last = &t.messages[t.messages.len() - 1];
             let (by, time) = t.resolved.as_ref().map_or((last.agent.as_deref(), last.time), |r| (r.agent.as_deref(), r.time));
             let margin = ux(FOLDED_MARGIN);
+            let new = self.new_answers(id, cx.background_executor().now());
+            // Too narrow for all of it, what became of its lines gives way first, then its number;
+            // the tag of its new answers and the chevron stay.
+            let number = format!("#{id}");
+            let needs = |number: Option<&str>, pill: Option<&str>| {
+                let parts = [Some(ux(15.)), number.map(|n| tag_w(n, true)), Some(0.), new.map(|(n, _)| tag_w(&crate::ui::new_tag_says(n), false)), pill.map(|p| tag_w(p, false)), Some(14.)];
+                let parts: Vec<f32> = parts.into_iter().flatten().collect();
+                22. + parts.iter().sum::<f32>() + 8. * (parts.len() - 1) as f32
+            };
+            let pill = tag.filter(|&p| needs(Some(&number), Some(p)) <= at.w);
+            let numbered = pill.is_some() || needs(Some(&number), None) <= at.w;
             return card_box(eid(name, id as usize), at, margin, h - 2. * margin)
                 .debug_selector(move || format!("comment-{id}"))
                 .rounded(px(glass::ROW_RADIUS))
@@ -671,18 +686,15 @@ impl Review {
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
-                .child({
-                    let icon = if t.is_open() { app_icon("message-square").size(px(ux(15.))).flex_none().text_color(c(NOTE_COUNT)) } else { check() };
-                    // An answer not seen yet: a dot on it.
-                    div().relative().flex_none().flex().child(icon).when(self.unseen.contains_key(&id), |d| {
-                        d.child(crate::ui::unseen_dot().absolute().top(px(-2.)).right(px(-3.)).debug_selector(move || format!("folded-unseen-{id}")))
-                    })
-                })
-                .child(number_tag(format!("#{id}")))
+                .child(if t.is_open() { app_icon("message-square").size(px(ux(15.))).flex_none().text_color(c(NOTE_COUNT)) } else { check() })
+                .when(numbered, |d| d.child(number_tag(number)))
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_MUTED)).child(first_line(&t.messages[0].text)))
-                .children(tag.map(tag_pill))
+                // Answers not seen yet: before the tag of its lines, which stays where it is as this
+                // one comes and goes.
+                .children(new.map(|(n, shows)| crate::ui::fading(crate::ui::new_tag(n).debug_selector(move || format!("folded-unseen-{id}")), shows)))
+                .children(pill.map(|t| tag_pill(t).debug_selector(move || format!("folded-tag-{id}"))))
                 .when(at.w >= ux(FOLDED_NARROW), |d| d.child(div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(format!("{} · {}", author(by), age(time)))))
-                .child(Icon::new(IconName::ChevronRight).size(px(14.)).flex_none().text_color(c(FG_DIM)))
+                .child(div().flex_none().debug_selector(move || format!("folded-chevron-{id}")).child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(c(FG_DIM))))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_comment(id, window, cx)))
                 .into_any_element();
         }
@@ -890,10 +902,6 @@ impl Review {
             .pb(px(ux(MESSAGE_PAD)))
             .when(line, |d| d.border_t_1().border_color(ca(HAIRLINE)))
             .children(self.flash.as_ref().and_then(|f| f.around_message(thread, message)))
-            .when(self.is_unseen(thread, message, m.agent.is_some()), |d| {
-                let top = ux(MESSAGE_PAD) - if line { 1. } else { 0. } + (ux(AVATAR) - UNSEEN_DOT) / 2.;
-                d.child(crate::ui::unseen_dot().absolute().left(px(5.)).top(px(top)).debug_selector(move || format!("unseen-{thread}-{message}")))
-            })
             .child(avatar)
             .child(
                 div()
@@ -907,8 +915,18 @@ impl Review {
                             .items_center()
                             .gap(px(4.))
                             .whitespace_nowrap()
-                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(author(m.agent.as_deref())))
-                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_DIM)).child(format!("· {}{edited}", age(m.time))))
+                            // Short of room, the time gives way first, then the name: a new answer's
+                            // mark stays whole.
+                            .child(div().min_w_0().overflow_hidden().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(author(m.agent.as_deref())))
+                            .child({
+                                let mut time = div().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_DIM)).child(format!("· {}{edited}", age(m.time)));
+                                time.style().flex_shrink = Some(100.);
+                                time
+                            })
+                            .children(self.new_mark(thread, message, m.agent.is_some(), cx.background_executor().now()).map(|shows| {
+                                crate::ui::fading(crate::ui::new_tag(1).ml(px(2.)).debug_selector(move || format!("unseen-{thread}-{message}")), shows)
+                            }))
+                            .child(div().flex_1())
                             .children(actions),
                     )
                     .child(body),

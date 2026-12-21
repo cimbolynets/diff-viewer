@@ -43,7 +43,7 @@ dv comments             # the review comments you left on this branch
 | J K, ⇧J ⇧K, M ⇧M | next and previous hunk, file, comment |
 | F, ⇧F | fold the file, all files |
 | V, ⇧V | mark the file viewed, go to the next one not viewed |
-| U, ⇧U | next and previous answer not seen yet |
+| U, ⇧U | next and previous new answer |
 | S, ⌥Z, ⌘+ ⌘− ⌘0 | split or unified, word wrap, text size |
 | ⌘1–⌘9, ⇧⌘T | go to a tab (⌘9: the last one), open the closed one again |
 | ⌃G | go to a line |
@@ -124,10 +124,11 @@ dv reply 7 'Why not a set here?'   # answers, without resolving it
 dv resolve 7 'Uses a set now.'     # resolves, saying why
 ```
 
-An answer you haven't seen has a blue dot: on its card, in the Comments tab and list, on its file
-in the tree and beside the scroll ruler. It is seen once it has been on screen for a moment, in
-the active window; a reply of yours sees what came before it. U and ⇧U go through them in the
-order of the list, and Mark all answers seen (⇧⌘P) clears them.
+An answer you haven't seen is tagged New on its card and in the list. The Comments tab, the file's
+row in the tree and the header of a folded file count the comments with new answers, and the
+scroll ruler pins them. An answer is seen once it has been on screen for a moment, in the
+active window; a reply of yours sees what came before it. U and ⇧U go through them in the order
+of the list, and Mark all answers seen (⇧⌘P) clears them.
 
 The open window shows answers as they come. A comment shows what you and the agent said last; the
 line over it opens the earlier messages, and the arrow in its corner folds it to a line. Resolved

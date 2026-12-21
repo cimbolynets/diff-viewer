@@ -224,6 +224,8 @@ pub struct Review {
     /// The answers on screen, by comment and message, each with the token of its wait to be seen.
     pub seeing: HashMap<(u32, u32), u64>,
     pub seeing_token: u64,
+    /// Answers just seen, by comment and message, with when they were: their marks fade out.
+    pub fading: HashMap<(u32, u32), std::time::Instant>,
     /// Bumped whenever highlighting restarts: an older job stops taking work.
     hl_job: u64,
     /// Highlight the rest of the document once its first frame is drawn ([`Review::highlight`]).
@@ -574,6 +576,7 @@ impl Review {
             unseen_serial: 0,
             seeing: HashMap::new(),
             seeing_token: 0,
+            fading: HashMap::new(),
             hl_job: 0,
             hl_after_frame: false,
             file_texts: HashMap::new(),
@@ -2755,6 +2758,14 @@ impl Render for Review {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.open_taken_texts(window, cx);
         self.want_marks(cx);
+        // The marks of answers just seen fade out, frame by frame, till the last is gone.
+        if !self.fading.is_empty() {
+            let now = cx.background_executor().now();
+            self.fading.retain(|_, &mut seen| now.duration_since(seen) < crate::ui::NEW_FADES);
+            if !self.fading.is_empty() {
+                window.request_animation_frame();
+            }
+        }
         if let Some(before) = self.in_place_of.clone() {
             if !self.has_come(cx) {
                 // Its keys, the other's look.

@@ -347,3 +347,109 @@ fn a_header_too_narrow_for_the_path_shows_the_files_name(cx: &mut TestAppContext
     let (shown, text) = bounds(cx);
     assert!(text.size.width > shown.size.width && (text.right() - shown.right()).abs() < px(1.), "{text:?} in {shown:?}");
 }
+
+/// The Comments tab keeps its counter of comments with new answers in it, of two digits too; a
+/// card too narrow for a new answer's time keeps its tag.
+#[gpui::test]
+fn the_marks_of_new_answers_fit_where_they_are(cx: &mut TestAppContext) {
+    let name = "src/a.ts";
+    let repo = Fixture::new(&[(name, lines(40, |i| format!("a {i}")), lines(40, |i| format!("b {i}")))]);
+    let git = dv_core::Repo::new(&repo.path);
+    let store = dv_core::comments::Store::open(&repo.path.join(".git/dv-state"), &git).unwrap();
+    let commit = dv_core::repo::resolve(&git, "feature").unwrap().unwrap();
+    let content = git.read_file(Some("feature"), name).unwrap().unwrap();
+    for line in 1..=12 {
+        let side = dv_core::comments::Side::New;
+        let new = dv_core::comments::NewThread { branch: "feature", commit: &commit, uncommitted: false, path: name, side, start: line * 3, end: line * 3, text: "why?", content: &content };
+        let id = store.add(&new).unwrap().id;
+        store.reply(id, Some("Claude"), "An answer").unwrap();
+    }
+    let (ws, cx) = open(cx, &repo.path);
+    for font in [11., 13., 14., 16.] {
+        let mut whole = None;
+        for side in [645., 400., 340., 320., 100.] {
+            sized(cx, font, 1440., side);
+            let [tab, label, counter] = ["panel-comments", "panel-comments-label", "panel-comments-new"].map(|n| cx.debug_bounds(n).unwrap());
+            assert!(tab.left() <= label.left() && label.right() <= counter.left() && counter.right() <= tab.right(), "{font} px, {side} wide: {label:?} {counter:?} in {tab:?}");
+            // Where people have it, the words are whole; narrower, they give way.
+            let whole = *whole.get_or_insert(label.size.width);
+            let room = match font as u32 { 11 | 13 => 320., 14 => 340., _ => 400. };
+            if side >= room {
+                assert_eq!(label.size.width, whole, "{font} px, {side} wide");
+            }
+        }
+    }
+    let review = active(&ws, cx);
+    for window in [560., 700.] {
+        sized(cx, 13., window, 320.);
+        scroll_to(&review, cx, |r| r.card_top(crate::comments::CardId::Thread(1)).unwrap().0 - r.head_h() - 4.);
+        let [message, tag] = ["message-1-2", "unseen-1-2"].map(|n| cx.debug_bounds(n).unwrap());
+        assert!(message.left() < tag.left() && tag.right() < message.right(), "{window} wide: {tag:?} in {message:?}");
+    }
+}
+
+/// A comment resolved with an answer not seen yet, on a line changed since: its folded card has both
+/// tags.
+fn resolved_on_a_line_changed() -> (Fixture, u32) {
+    let repo = super::comments::repo();
+    let id = super::comments::leave(&repo, "src/a.ts", dv_core::comments::Side::New, (22, 22), "why?");
+    let a = repo.path.join("src/a.ts");
+    std::fs::write(&a, std::fs::read_to_string(&a).unwrap().replace("new3\n", "new3 = fixed\n")).unwrap();
+    git(&repo.path, &["commit", "-q", "-am", "fix"]);
+    super::comments::store(&repo).resolve(id, Some("Claude"), Some("Fixed.")).unwrap();
+    (repo, id)
+}
+
+/// A folded card as narrow as cards get keeps the tag of its new answers and its chevron in it.
+#[gpui::test]
+fn a_folded_card_at_its_narrowest_keeps_its_marks_in_it(cx: &mut TestAppContext) {
+    let (repo, id) = resolved_on_a_line_changed();
+    let (ws, cx) = open(cx, &repo.path);
+    ws.update(cx, |w, cx| w.set_split(true, cx));
+    // The sidebar hidden, the side panel as wide as it gets in a window half a screen wide, and in
+    // one made narrower since: the card as narrow as cards get.
+    cx.update(|_, cx| crate::ui::set_panels(cx, |p| p.sidebar_open = false));
+    for (window, side) in [(960., 645.), (960., 630.), (820., 630.), (960., 320.), (1440., 645.)] {
+        sized(cx, 13., window, side);
+        let [card, tag, chevron] = [format!("comment-{id}"), format!("folded-unseen-{id}"), format!("folded-chevron-{id}")].map(|n| cx.debug_bounds(Box::leak(n.into_boxed_str())).unwrap());
+        // What became of its lines, between them, if it has room.
+        let end = match cx.debug_bounds(Box::leak(format!("folded-tag-{id}").into_boxed_str())) {
+            Some(pill) => {
+                assert!(tag.right() < pill.left(), "{window}, {side}: {tag:?} {pill:?}");
+                pill.right()
+            }
+            None => tag.right(),
+        };
+        assert!(card.left() < tag.left() && end < chevron.left() && chevron.right() < card.right(), "{window}, {side}: {tag:?} {chevron:?} in {card:?}");
+    }
+    assert!(cx.debug_bounds(Box::leak(format!("folded-tag-{id}").into_boxed_str())).is_some(), "where it has room");
+}
+
+/// A folded file's header counts its comments with new answers where its path keeps room beside
+/// the counter; in a narrow diff the path keeps it.
+#[gpui::test]
+fn a_folded_files_header_counts_new_answers_where_its_path_keeps_room(cx: &mut TestAppContext) {
+    let (repo, _) = resolved_on_a_line_changed();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let a = review.read_with(cx, |r, _| file_index(r, "src/a.ts"));
+    review.update(cx, |r, cx| r.toggle_fold(a, cx));
+    cx.update(|_, cx| crate::ui::set_panels(cx, |p| p.sidebar_open = false));
+    for split in [false, true] {
+        ws.update(cx, |w, cx| w.set_split(split, cx));
+        for (window, side, counted) in [(960., 340., true), (960., 645., false), (1440., 645., true)] {
+            sized(cx, 13., window, side);
+            let get = |cx: &mut VisualTestContext, n: String| cx.debug_bounds(Box::leak(n.into_boxed_str()));
+            let [path, viewed] = [format!("header-path-{a}"), format!("viewed-{a}")].map(|n| get(cx, n).unwrap());
+            let counter = get(cx, format!("header-comments-{a}-new"));
+            assert_eq!(counter.is_some(), counted, "{split} {window}, {side}");
+            if let Some(counter) = counter {
+                assert!(path.right() <= counter.left() && counter.right() < viewed.left(), "{split} {window}, {side}: {counter:?}");
+            }
+            let area = review.read_with(cx, |r, _| r.diff_scroll.bounds());
+            assert!(viewed.right() < area.right(), "{split} {window}, {side}: {viewed:?} in {area:?}");
+            assert!(path.size.width > px(30.), "{split} {window}, {side}: {path:?}");
+        }
+    }
+}
+

@@ -2,28 +2,68 @@
 //! comment, or after the user's own last word. Each is seen once it has been on screen, with
 //! those before it, for a moment: whole, or of one taller than the screen its end, in a tab
 //! nothing covers, in the active window.
+//!
+//! Where an answer is shown it is tagged "New", fading out once it is seen; where comments are
+//! counted, the count becomes a counter of those with new answers; the ruler pins them.
 
+use crate::comments::CardId;
 use crate::review::Review;
+use crate::ui::NEW_FADES;
+use dv_core::doc::FileDisplay;
 use gpui::{Context, Window};
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long answers are on screen, still, to be seen.
 pub const SEEN_AFTER: Duration = Duration::from_millis(650);
 
+/// What a counter of new answers says when pointed at.
+pub fn says_new(answers: usize) -> String {
+    if answers == 1 { "1 new answer".to_owned() } else { format!("{answers} new answers") }
+}
+
 impl Review {
-    /// Finds the answers not seen yet: none while the marks aren't read.
+    /// Finds the answers not seen yet: none while the marks aren't read. The marks of those seen
+    /// since fade out, each from the moment it was seen.
     pub(crate) fn follow_seen(&mut self, cx: &mut Context<Self>) {
         let seen = self.info.as_ref().and_then(|i| crate::marks::of(&i.common_dir, cx)).map(|k| &k.seen);
         let unseen: HashMap<u32, u32> = match seen {
             Some(seen) => self.comments.shown.iter().filter(|s| seen.unseen(&s.thread).next().is_some()).map(|s| (s.thread.id, seen.seen_to(&s.thread))).collect(),
             None => HashMap::new(),
         };
-        if unseen != self.unseen {
-            self.unseen = unseen;
-            self.unseen_serial += 1;
-            cx.notify();
+        if unseen == self.unseen {
+            return;
         }
+        if !cx.reduce_motion() {
+            let now = cx.background_executor().now();
+            let mut fades = false;
+            for (&id, &from) in &self.unseen {
+                let to = unseen.get(&id).copied().unwrap_or(u32::MAX);
+                let Some(s) = self.comments.thread(id).filter(|_| to > from) else { continue };
+                for m in s.thread.messages.iter().filter(|m| m.agent.is_some() && m.id > from && m.id <= to) {
+                    self.fading.insert((id, m.id), now);
+                    fades = true;
+                }
+            }
+            if fades {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(NEW_FADES).await;
+                    this.update(cx, |this, cx| {
+                        let now = cx.background_executor().now();
+                        let had = this.fading.len();
+                        this.fading.retain(|_, &mut start| now.duration_since(start) < NEW_FADES);
+                        if this.fading.len() != had {
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+        self.unseen = unseen;
+        self.unseen_serial += 1;
+        cx.notify();
     }
 
     /// Whether message `message` of comment `id`, an agent's or not, is an answer not seen yet.
@@ -31,9 +71,100 @@ impl Review {
         agent && self.unseen.get(&id).is_some_and(|&to| message > to)
     }
 
-    /// The files with answers not seen yet.
-    pub(crate) fn unseen_files(&self) -> HashSet<usize> {
-        self.unseen.keys().filter_map(|id| self.comments.files.get(id).copied()).collect()
+    /// How much of a new answer's mark shows at `now`: all of it while the answer isn't seen, less
+    /// and less once it was, from `seen` on.
+    fn shows(seen: Instant, now: Instant) -> f32 {
+        let t = (now.saturating_duration_since(seen).as_secs_f32() / NEW_FADES.as_secs_f32()).min(1.);
+        1. - t * t
+    }
+
+    /// Message `message` of comment `id`, an agent's or not, as a new answer at `now`: how much of
+    /// its mark shows, if it has one.
+    pub(crate) fn new_mark(&self, id: u32, message: u32, agent: bool, now: Instant) -> Option<f32> {
+        if self.is_unseen(id, message, agent) {
+            return Some(1.);
+        }
+        self.fading.get(&(id, message)).map(|&seen| Self::shows(seen, now))
+    }
+
+    /// How many answers of comment `id` aren't seen yet.
+    fn unseen_answers(&self, id: u32) -> usize {
+        let (Some(&to), Some(s)) = (self.unseen.get(&id), self.comments.thread(id)) else { return 0 };
+        s.thread.messages.iter().filter(|m| m.agent.is_some() && m.id > to).count()
+    }
+
+    /// The answers that the marks of the comments `ids` count, and how much of the marks shows at
+    /// `now`: those not seen yet, or else those just seen, fading out with the last of them.
+    fn new_of(&self, ids: impl Iterator<Item = u32> + Clone, now: Instant) -> Option<(usize, f32)> {
+        let unseen: usize = ids.clone().map(|id| self.unseen_answers(id)).sum();
+        if unseen > 0 {
+            return Some((unseen, 1.));
+        }
+        let fading: Vec<Instant> = ids.flat_map(|id| self.fading.iter().filter(move |&(&(c, _), _)| c == id).map(|(_, &seen)| seen)).collect();
+        let last = fading.iter().max()?;
+        Some((fading.len(), Self::shows(*last, now)))
+    }
+
+    /// The answers of comment `id` its mark counts, and how much of the mark shows at `now`.
+    pub(crate) fn new_answers(&self, id: u32, now: Instant) -> Option<(usize, f32)> {
+        self.new_of(std::iter::once(id), now)
+    }
+
+    /// All the answers not seen yet.
+    pub(crate) fn new_answers_here(&self) -> usize {
+        self.unseen.keys().map(|&id| self.unseen_answers(id)).sum()
+    }
+
+    /// By file: how many of its comments have answers not seen yet, and how many answers.
+    pub(crate) fn new_in_files(&self) -> HashMap<usize, (usize, usize)> {
+        let mut by_file: HashMap<usize, (usize, usize)> = HashMap::new();
+        for &id in self.unseen.keys() {
+            if let Some(&file) = self.comments.files.get(&id) {
+                let n = by_file.entry(file).or_default();
+                n.0 += 1;
+                n.1 += self.unseen_answers(id);
+            }
+        }
+        by_file
+    }
+
+    /// How many comments of file `file` have answers not seen yet, and how many answers.
+    pub(crate) fn new_in_file(&self, file: usize) -> (usize, usize) {
+        let of_file = self.unseen.keys().filter(|id| self.comments.files.get(id) == Some(&file));
+        of_file.fold((0, 0), |(comments, answers), &id| (comments + 1, answers + self.unseen_answers(id)))
+    }
+
+    /// The answers of the open comments, or of the resolved ones, that the mark of their folded
+    /// section counts, and how much of the mark shows at `now`.
+    pub(crate) fn new_in_section(&self, open: bool, now: Instant) -> Option<(usize, f32)> {
+        let ids = self.comments.shown.iter().filter(move |s| s.thread.is_open() == open).map(|s| s.thread.id);
+        self.new_of(ids, now)
+    }
+
+    /// Where the ruler pins the comments with answers not seen yet, in the diff's content: at
+    /// their line, at their file's header while it is folded, or at their card after the diff.
+    pub(crate) fn pins(&self) -> Vec<f32> {
+        let Some(doc) = &self.doc else { return Vec::new() };
+        let shown = |row: usize| (self.layout.height(row) > 0.).then(|| self.layout.top(row));
+        let mut pins: Vec<f32> = self
+            .unseen
+            .keys()
+            .filter_map(|&id| {
+                let card = CardId::Thread(id);
+                if let Some(y) = self.comments.slots.iter().find(|s| s.cards.contains(&card)).and_then(|s| shown(s.row as usize)) {
+                    return Some(y);
+                }
+                if self.comments.end.contains(&card) {
+                    return (self.end_height() > 0.).then(|| self.card_top(card).map(|(top, _)| top)).flatten();
+                }
+                // A folded file has no place for its cards: its header. One that isn't folded and
+                // has no place for it doesn't show it (one commit's diff without its line).
+                let file = *self.comments.files.get(&id)?;
+                (doc.is_shown(file) && doc.display(file) == FileDisplay::Folded).then(|| shown(doc.file_rows[file] as usize)).flatten()
+            })
+            .collect();
+        pins.sort_by(f32::total_cmp);
+        pins
     }
 
     /// The first answer of comment `id` not seen yet.
@@ -144,7 +275,7 @@ impl Review {
                 self.comments.show_current = true;
                 self.jump_to_message(id, message, cx);
             }
-            None => self.say("No unseen answers".into(), cx),
+            None => self.say("No new answers".into(), cx),
         }
     }
 }

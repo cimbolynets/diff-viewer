@@ -121,6 +121,11 @@ fn thousands(n: u64) -> String {
     dv_core::doc::fmt_thousands(n)
 }
 
+/// The most characters [`in_thousands`] takes for any count up to `n`, or a few more.
+pub fn in_thousands_room(n: u64) -> usize {
+    if n < 1_000 { n.to_string().len() } else { format!("{:.1}k", n as f64 / 1e3).len().max(3) }
+}
+
 /// `55.8k` for 55,789.
 pub fn in_thousands(n: u64) -> String {
     let (n, unit) = match n {
@@ -429,6 +434,15 @@ pub fn focus_whole(input: &Entity<InputState>, window: &mut Window, cx: &mut Con
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_for_counts_up_to_a_total() {
+        for n in [0, 7, 999, 1_000, 1_500, 2_000, 9_999, 10_000, 123_456] {
+            let widest = (0..=n).map(|k| in_thousands(k).len()).max().unwrap();
+            assert!(in_thousands_room(n) >= widest, "{n}: {} < {widest}", in_thousands_room(n));
+            assert!(in_thousands_room(n) <= widest + 2, "{n}");
+        }
+    }
 
     #[test]
     fn the_totals_say_what_there_is_room_for() {

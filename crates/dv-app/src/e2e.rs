@@ -128,6 +128,8 @@ fn start<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (Entity
     cx.update(|cx| {
         gpui_component::init(cx);
         crate::settings::init(cx);
+        // Whatever the Mac running the tests is set to.
+        cx.set_reduce_motion(false);
         crate::actions::bind(cx);
     });
     let spec = TabSpec { path: repo.to_owned(), explicit: Some(spec), ..TabSpec::default() };

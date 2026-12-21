@@ -46,10 +46,13 @@ pub const ROW_X0: f32 = CARD_INSET + 1.;
 /// Space above the first line of a file in its own tab.
 const FILE_PAD: f32 = 14.;
 
-/// Height of a file header's row: the gap above the card, and the header.
 /// The diff's width from which a file's header says "Viewed" beside its box.
 const VIEWED_SAID_FROM: f32 = 600.;
+/// A narrower diff keeps its room for a folded file's path: the comments of the file with new
+/// answers are counted in its row of the tree, in the tab and on the ruler.
+const NEW_COUNTED_FROM: f32 = 400.;
 
+/// Height of a file header's row: the gap above the card, and the header.
 pub fn head_h() -> f32 {
     metrics().file_h + CARD_GAP
 }
@@ -1426,6 +1429,17 @@ impl Review {
             .when(generated, |d| d.child(tag("generated", FG_DIM, NUMBER_BG)))
             .when(view == View::Changed, |d| d.child(tag("changed since viewed", OUTDATED_FG, OUTDATED_BG)))
             .child(div().flex_1())
+            // Folded, its comments with answers not seen yet, as the file's row of the tree counts them.
+            .when(folded && self.row_w() >= ux(NEW_COUNTED_FROM), |d| {
+                let (new, answers) = self.new_in_file(file);
+                d.when(new > 0, |d| {
+                    d.child(
+                        crate::comments_panel::comment_count(format!("header-comments-{file}"), 0, new, 0)
+                            .id(eid(if sticky { "new-sticky" } else { "new" }, file))
+                            .tip_keys(crate::unseen::says_new(answers), Some("U")),
+                    )
+                })
+            })
             .child(counts(f.additions as u64, f.deletions as u64))
             .when(!f.binary, |d| {
                 d.child(header_icon(if sticky { "open-sticky" } else { "open" }, file, "file-text").tip("Open whole file").on_click(cx.listener(

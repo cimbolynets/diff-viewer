@@ -103,20 +103,13 @@ impl Card<'_> {
     }
 }
 
-/// A small comment icon with the number of comments open, if any; with a dot while an answer to
-/// one, open or resolved, isn't seen.
-pub fn comment_count(n: usize, unseen: bool) -> gpui::Div {
-    div()
-        .flex_none()
-        .relative()
-        .flex()
-        .items_center()
-        .gap(px(3.))
-        .text_size(tx(SMALL))
-        .text_color(c(NOTE_COUNT))
-        .child(app_icon("message-square").size(px(12.)))
-        .when(n > 0, |d| d.child(n.to_string()))
-        .when(unseen, |d| d.child(crate::ui::unseen_dot().absolute().top(px(-2.)).right(px(-5.))))
+/// A small comment icon with how many comments are open, if any, in a round box; while some, open
+/// or resolved, have answers not seen yet (`new`), the counter of those in its place.
+pub fn comment_count(name: String, open: usize, new: usize, room: usize) -> gpui::Div {
+    if new > 0 {
+        return crate::ui::count_box(name, true, new.to_string(), true, room);
+    }
+    crate::ui::count_box(name, true, if open > 0 { open.to_string() } else { String::new() }, false, room).text_color(c(NOTE_COUNT))
 }
 
 /// `range` of a text's `runs`, with `marks` in it highlighted.
@@ -400,6 +393,10 @@ impl Review {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                     .child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(dv_core::doc::fmt_thousands(n as u64)))
                     .child(div().flex_1())
+                    // Folded, the answers not seen yet its rows would tell of.
+                    .children(self.new_in_section(open, cx.background_executor().now()).filter(|_| !unfolded).map(|(n, shows)| {
+                        crate::ui::fading(crate::ui::new_tag(n).debug_selector(move || format!("{name}-new")), shows)
+                    }))
                     .when(!searching, |d| {
                         d.cursor_pointer()
                             .hover(|s| s.bg(ca(HOVER)))
@@ -437,11 +434,7 @@ impl Review {
             .text_size(tx(SECONDARY))
             .text_color(c(FG_DIM))
             .whitespace_nowrap()
-            // An answer not seen yet: a dot on its number, that moves nothing.
-            .child(div().relative().flex_none().child(number_tag(styled(&card.number)).debug_selector(move || format!("comment-row-number-{id}"))).when(
-                self.unseen.contains_key(&id),
-                |d| d.child(crate::ui::unseen_dot().absolute().top(px(-2.)).right(px(-3.)).debug_selector(move || format!("comment-row-unseen-{id}"))),
-            ))
+            .child(number_tag(styled(&card.number)).debug_selector(move || format!("comment-row-number-{id}")))
             .child(
                 div()
                     .min_w_0()
@@ -451,7 +444,12 @@ impl Review {
                     .child(div().flex_none().child(styled(&card.lines))),
             )
             .child(div().flex_1())
-            .children(tag.map(tag_pill))
+            // Answers not seen yet, kept also where who answered and when are left out: before the
+            // tag of its lines, which stays where it is as this one comes and goes.
+            .children(self.new_answers(id, cx.background_executor().now()).map(|(n, shows)| {
+                crate::ui::fading(crate::ui::new_tag(n).debug_selector(move || format!("comment-row-unseen-{id}")), shows)
+            }))
+            .children(tag.map(|t| tag_pill(t).debug_selector(move || format!("comment-row-tag-{id}"))))
             .when(!crowded, |d| d.children(t.resolved.as_ref().map(|r| avatar(r.agent.as_deref(), ux(15.), cx).debug_selector(move || format!("comment-row-avatar-{id}")))))
             .when(!crowded, |d| d.child(div().flex_none().text_size(tx(SMALL)).debug_selector(move || format!("comment-row-time-{id}")).child(short(time))));
         let text = div().min_w_0().flex_1().line_height(px(ux(H_TEXT))).text_size(tx(TEXT)).text_ellipsis().child(styled(&card.text));

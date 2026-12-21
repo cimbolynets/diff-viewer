@@ -509,22 +509,25 @@ impl Review {
             CommitsState::Ready(c) => crate::file_filter::in_thousands(c.list.len() as u64),
             _ => String::new(),
         };
-        let open = match self.comments.open_count() {
-            0 => String::new(),
-            n => crate::file_filter::in_thousands(n as u64),
-        };
+        let open = self.comments.open_count();
         // All as wide, whatever the counts are; a narrow panel has room for the words only.
         let narrow = crate::ui::panels(cx).side_w < ux(270.);
-        let tab = |id: &'static str, label: &'static str, keys: &'static str, count: String, on: bool, unseen: bool| {
-            let says = div()
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .child(div().flex_none().debug_selector(move || format!("{id}-label")).child(label))
-                .when(!count.is_empty() && !narrow, |d| d.child(div().text_size(tx(SMALL)).text_color(c(FG_DIM)).child(count)))
-                // Off its corner: the words stay where they are.
-                .relative()
-                .when(unseen, |d| d.child(crate::ui::unseen_dot().absolute().top(px(-1.)).right(px(-8.)).debug_selector(move || format!("{id}-unseen"))));
+        let commits_count = (!count.is_empty() && !narrow).then(|| div().text_size(tx(SMALL)).text_color(c(FG_DIM)).child(count).into_any_element());
+        // The comments' count, in a box as wide as the counter it becomes while some have answers
+        // not seen yet: the words don't move. A narrow panel shows the counter only.
+        let new = self.unseen.len();
+        let room = crate::file_filter::in_thousands_room(self.comments.shown.len() as u64);
+        let comments_count = if new > 0 {
+            let counter = crate::ui::count_box("panel-comments".into(), false, crate::file_filter::in_thousands(new as u64), true, room).id("panel-comments-new");
+            Some(counter.tip_keys(crate::unseen::says_new(self.new_answers_here()), Some("U")).into_any_element())
+        } else {
+            let says = if open > 0 { crate::file_filter::in_thousands(open as u64) } else { String::new() };
+            (!self.comments.shown.is_empty() && !narrow).then(|| crate::ui::count_box("panel-comments".into(), false, says, false, room).text_color(c(FG_DIM)).into_any_element())
+        };
+        let tab = |id: &'static str, label: &'static str, keys: &'static str, count: Option<AnyElement>, on: bool| {
+            // Too narrow for both, the words give way, not the count.
+            let words = div().min_w_0().overflow_hidden().text_ellipsis().debug_selector(move || format!("{id}-label")).child(label);
+            let says = div().min_w_0().flex().items_center().gap(px(4.)).child(words).children(count);
             equal(segment(id, says, on, true))
                 .debug_selector(move || id.to_owned())
                 .when(narrow, |d| d.text_size(tx(SMALL)))
@@ -536,11 +539,11 @@ impl Review {
             segments()
                 .debug_selector(|| "panel-tabs".into())
                 .child(
-                    tab("panel-files", "Files", "⌃1", String::new(), self.panel == Panel::Files, false)
+                    tab("panel-files", "Files", "⌃1", None, self.panel == Panel::Files)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Files, cx))),
                 )
                 .child(
-                    tab("panel-commits", "Commits", "⌃2", count, self.panel == Panel::Commits, false)
+                    tab("panel-commits", "Commits", "⌃2", commits_count, self.panel == Panel::Commits)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| match this.panel {
                             // As a list's tab does: from what was opened in it back to the list.
                             Panel::Commits => this.leave_commit(cx),
@@ -548,7 +551,7 @@ impl Review {
                         })),
                 )
                 .child(
-                    tab("panel-comments", "Comments", "⌃3", open, self.panel == Panel::Comments, !self.unseen.is_empty())
+                    tab("panel-comments", "Comments", "⌃3", comments_count, self.panel == Panel::Comments)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_panel(Panel::Comments, cx))),
                 ),
         )

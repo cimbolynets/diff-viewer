@@ -209,7 +209,7 @@ impl Command {
             Command::ToggleViewed => "Toggle file viewed",
             Command::NextUnviewed => "Next file not viewed",
             Command::ClearViewed => "Clear viewed marks",
-            Command::NextUnseen => "Next unseen answer",
+            Command::NextUnseen => "Next new answer",
             Command::SeeAll => "Mark all answers seen",
             Command::ToggleWrap => "Toggle word wrap",
             Command::CopyPath => "Copy path of current file",

@@ -470,7 +470,12 @@ impl Review {
         let pinned = self.render_pinned_dirs(&self.tree_rows, &self.tree_layout, cx);
         let Some(doc) = &self.doc else { return div().into_any_element() };
         let (current, serial) = (self.current_file(), self.doc_serial);
-        let unseen = self.unseen_files();
+        let new_in = self.new_in_files();
+        // How many comments each file has: room for the most its count says.
+        let mut on_file: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        for &f in self.comments.files.values() {
+            *on_file.entry(f).or_default() += 1;
+        }
         let rows = |ix: usize| -> AnyElement {
             let r = &self.tree_rows[ix];
             let pad = 8. + r.depth as f32 * 14.;
@@ -520,8 +525,13 @@ impl Review {
                         .child(faded(crate::file_mark::name(r.label.clone(), f.status).flex_1().min_w_0().overflow_hidden().text_ellipsis()))
                         .when(generated, |d| d.child(tag("generated", FG_DIM, NUMBER_BG)))
                         .children({
-                            let (open, new) = (self.comments.open_in.get(&file).copied().unwrap_or(0), unseen.contains(&file));
-                            (open > 0 || new).then(|| crate::comments_panel::comment_count(open, new).debug_selector(move || format!("tree-comments-{file}")))
+                            let open = self.comments.open_in.get(&file).copied().unwrap_or(0);
+                            let (new, answers) = new_in.get(&file).copied().unwrap_or_default();
+                            (open > 0 || new > 0).then(|| {
+                                let room = on_file.get(&file).copied().unwrap_or(0).to_string().len();
+                                let count = crate::comments_panel::comment_count(format!("tree-comments-{file}"), open, new, room).id(eid("tree-comments", file));
+                                count.when(new > 0, |d| d.tip_keys(crate::unseen::says_new(answers), Some("U")))
+                            })
                         })
                         .child(faded(div().flex_none().debug_selector(move || format!("tree-counts-{ix}")).child(counts(r.additions, r.deletions))))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

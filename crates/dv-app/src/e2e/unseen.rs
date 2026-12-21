@@ -48,16 +48,21 @@ fn an_answer_is_unseen_until_its_card_has_been_on_screen_a_moment(cx: &mut TestA
     let (ws, cx) = open_active(cx, &repo.path);
     let review = active(&ws, cx);
     assert_eq!(unseen(&review, cx), [id]);
-    for dot in [format!("unseen-{id}-2"), "panel-comments-unseen".into()] {
-        assert!(cx.debug_bounds(Box::leak(dot.clone().into_boxed_str())).is_some(), "{dot}");
+    let tag = Box::leak(format!("unseen-{id}-2").into_boxed_str());
+    for mark in [&*tag, "panel-comments-new"] {
+        assert!(cx.debug_bounds(mark).is_some(), "{mark}");
     }
     assert!(cx.debug_bounds(Box::leak(format!("unseen-{id}-1").into_boxed_str())).is_none(), "the user's own message");
     wait(cx, SEEN_AFTER.as_millis() as u64 - 100);
     assert_eq!(unseen(&review, cx), [id], "not yet");
     wait(cx, 100);
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
-    assert!(cx.debug_bounds("panel-comments-unseen").is_none());
+    assert!(cx.debug_bounds("panel-comments-new").is_none());
     assert_eq!(kept(&repo).comments.get(&id), Some(&2));
+    // Its tag fades out.
+    assert!(cx.debug_bounds(tag).is_some(), "fading");
+    wait(cx, crate::ui::NEW_FADES.as_millis() as u64);
+    assert!(cx.debug_bounds(tag).is_none());
 
     // A later answer is unseen again; read again as at the next start, the seen one isn't.
     store(&repo).reply(id, Some("Claude"), "and also").unwrap();
@@ -219,28 +224,80 @@ fn an_answer_that_resolves_its_comment_is_told_of_on_its_file_and_card(cx: &mut 
     let review = active(&ws, cx);
     assert_eq!(unseen(&review, cx), [id]);
     let b = review.read_with(cx, |r, _| file_index(r, "src/b.ts"));
-    for name in [format!("tree-comments-{b}"), format!("folded-unseen-{id}")] {
+    for name in [format!("tree-comments-{b}-new"), format!("folded-unseen-{id}")] {
         assert!(cx.debug_bounds(Box::leak(name.clone().into_boxed_str())).is_some(), "{name}");
     }
 }
 
-/// An unseen answer's dot in the comments' list moves nothing in its row.
+/// A new answer's tag moves nothing as it goes, in the comments' list nor on the folded card: not
+/// the tag of what became of the comment's lines either.
 #[gpui::test]
-fn an_answers_dot_in_the_list_moves_nothing(cx: &mut TestAppContext) {
+fn an_answers_tag_moves_nothing_as_it_goes(cx: &mut TestAppContext) {
     let repo = repo();
-    let id = leave(&repo, "src/b.ts", Side::New, (21, 21), "why?");
+    let id = leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    let a = repo.path.join("src/a.ts");
+    std::fs::write(&a, std::fs::read_to_string(&a).unwrap().replace("new3\n", "new3 = fixed\n")).unwrap();
+    git(&repo.path, &["commit", "-q", "-am", "fix"]);
     store(&repo).resolve(id, Some("Claude"), Some("Fixed.")).unwrap();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     review.update(cx, |r, cx| r.set_panel(Panel::Comments, cx));
     cx.run_until_parked();
-    let bounds = |cx: &mut VisualTestContext, name: String| cx.debug_bounds(Box::leak(name.into_boxed_str()));
-    assert!(bounds(cx, format!("comment-row-unseen-{id}")).is_some());
-    let avatar = bounds(cx, format!("comment-row-avatar-{id}")).unwrap();
+    let bounds = |cx: &mut VisualTestContext, name: &String| cx.debug_bounds(Box::leak(name.clone().into_boxed_str()));
+    let marks = [format!("comment-row-unseen-{id}"), format!("folded-unseen-{id}")];
+    let still = [format!("comment-row-tag-{id}"), format!("comment-row-avatar-{id}"), format!("folded-tag-{id}"), format!("folded-chevron-{id}")];
+    for m in &marks {
+        assert!(bounds(cx, m).is_some(), "{m}");
+    }
+    let before: Vec<_> = still.iter().map(|n| bounds(cx, n).unwrap_or_else(|| panic!("{n}"))).collect();
     review.update(cx, |r, cx| r.see_all(cx));
+    wait(cx, crate::ui::NEW_FADES.as_millis() as u64);
+    for m in &marks {
+        assert!(bounds(cx, m).is_none(), "{m}");
+    }
+    let after: Vec<_> = still.iter().map(|n| bounds(cx, n).unwrap()).collect();
+    assert_eq!(after, before);
+}
+
+/// Answers seen one after another, each in its own moment, all fade out.
+#[gpui::test]
+fn answers_seen_one_after_another_all_fade_out(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    store(&repo).reply(id, Some("Claude"), "because").unwrap();
+    store(&repo).reply(id, Some("Claude"), "and also").unwrap();
+    let (ws, cx) = open_active(cx, &repo.path);
+    let review = active(&ws, cx);
+    wait(cx, SEEN_AFTER.as_millis() as u64 + 10);
+    assert_eq!(unseen(&review, cx), Vec::<u32>::new());
+    let tags = [2, 3].map(|m| &*Box::leak(format!("unseen-{id}-{m}").into_boxed_str()));
+    for tag in tags {
+        assert!(cx.debug_bounds(tag).is_some(), "{tag} fading");
+    }
+    wait(cx, crate::ui::NEW_FADES.as_millis() as u64);
+    for tag in tags {
+        assert!(cx.debug_bounds(tag).is_none(), "{tag}");
+    }
+}
+
+/// In one commit's diff, a comment whose line isn't in it isn't shown, nor pinned on the ruler.
+#[gpui::test]
+fn a_comment_not_in_a_commits_diff_has_no_pin(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    store(&repo).reply(id, Some("Claude"), "because").unwrap();
+    let a = repo.path.join("src/a.ts");
+    std::fs::write(&a, std::fs::read_to_string(&a).unwrap().replace("a50\n", "a50 second\n")).unwrap();
+    git(&repo.path, &["commit", "-q", "-am", "second"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(crate::commits_view::Selection::Commit(1), cx));
     cx.run_until_parked();
-    assert!(bounds(cx, format!("comment-row-unseen-{id}")).is_none());
-    assert_eq!(bounds(cx, format!("comment-row-avatar-{id}")).unwrap(), avatar);
+    review.read_with(cx, |r, _| {
+        assert!(r.doc.as_ref().unwrap().diff.files.iter().any(|f| f.path() == "src/a.ts"), "its file is in the commit");
+        assert!(r.comments.slots.is_empty(), "its line isn't");
+        assert_eq!(r.pins(), Vec::<f32>::new());
+    });
 }
 
 /// An answer in a folded card opened where it is, at the top of the view, is seen in its moment,
@@ -320,7 +377,113 @@ fn u_goes_to_the_next_unseen_answer_in_the_order_of_the_list(cx: &mut TestAppCon
     cx.run_until_parked();
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
     cx.simulate_keystrokes("u");
-    review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("No unseen answers")));
+    review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("No new answers")));
+}
+
+/// Where comments are counted, those with new answers are; where an answer is shown, its tag says
+/// how many there are.
+#[gpui::test]
+fn comments_with_new_answers_are_counted_and_their_answers_tagged(cx: &mut TestAppContext) {
+    let repo = repo();
+    let one = leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    let two = leave(&repo, "src/b.ts", Side::New, (21, 21), "and this?");
+    store(&repo).reply(one, Some("Claude"), "because").unwrap();
+    store(&repo).reply(two, Some("Claude"), "first").unwrap();
+    store(&repo).resolve(two, Some("Claude"), Some("Fixed.")).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let (a, b) = review.read_with(cx, |r, _| (file_index(r, "src/a.ts"), file_index(r, "src/b.ts")));
+    review.read_with(cx, |r, cx| {
+        let now = cx.background_executor().now();
+        assert_eq!((r.new_answers(one, now), r.new_answers(two, now)), (Some((1, 1.)), Some((2, 1.))));
+        assert_eq!((r.new_in_file(a), r.new_in_file(b)), ((1, 1), (1, 2)));
+        assert_eq!((r.new_in_section(true, now), r.new_in_section(false, now), r.new_answers_here()), (Some((1, 1.)), Some((2, 1.)), 3));
+    });
+    // The counters say how many comments have new answers.
+    let marks = ["panel-comments-new".to_owned(), "panel-comments-says-2".into(), format!("tree-comments-{a}-new"), format!("tree-comments-{a}-says-1"), format!("tree-comments-{b}-new"), format!("tree-comments-{b}-says-1"), format!("folded-unseen-{two}")];
+    for mark in marks {
+        assert!(cx.debug_bounds(Box::leak(mark.clone().into_boxed_str())).is_some(), "{mark}");
+    }
+}
+
+/// A folded file's header counts its comments with new answers, as its row in the tree does, and
+/// the ruler pins them on it.
+#[gpui::test]
+fn a_folded_files_header_counts_its_comments_with_new_answers(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    store(&repo).reply(id, Some("Claude"), "because").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let a = review.read_with(cx, |r, _| file_index(r, "src/a.ts"));
+    let header = Box::leak(format!("header-comments-{a}-new").into_boxed_str());
+    assert!(cx.debug_bounds(header).is_none(), "its card shows them");
+    review.read_with(cx, |r, _| {
+        let line = r.comments.slots.iter().find(|s| s.cards.contains(&CardId::Thread(id))).unwrap().row as usize;
+        assert_eq!(r.pins(), [r.layout.top(line)], "at its line");
+    });
+    review.update(cx, |r, cx| r.toggle_fold(a, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(header).is_some());
+    review.read_with(cx, |r, _| assert_eq!(r.pins(), [r.layout.top(r.doc.as_ref().unwrap().file_rows[a] as usize)], "at its file's header"));
+    review.update(cx, |r, cx| r.see_all(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(header).is_none());
+    review.read_with(cx, |r, _| assert!(r.pins().is_empty()));
+}
+
+/// A folded section of the list tells of the new answers its rows would.
+#[gpui::test]
+fn a_folded_section_tells_of_its_new_answers(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/b.ts", Side::New, (21, 21), "why?");
+    store(&repo).resolve(id, Some("Claude"), Some("Fixed.")).unwrap();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "and this?");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.set_panel(Panel::Comments, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("comments-resolved-new").is_none(), "its row tells");
+    click(cx, "comments-resolved");
+    click(cx, "comments-open");
+    assert!(cx.debug_bounds("comments-resolved-new").is_some());
+    assert!(cx.debug_bounds("comments-open-new").is_none(), "none new in it");
+    // Seen, it fades out as the tags of the rows do.
+    review.update(cx, |r, cx| r.see_all(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("comments-resolved-new").is_some(), "fading");
+    wait(cx, crate::ui::NEW_FADES.as_millis() as u64);
+    assert!(cx.debug_bounds("comments-resolved-new").is_none());
+}
+
+/// With motion reduced, the tag of an answer seen goes at once.
+#[gpui::test]
+fn with_motion_reduced_a_seen_answers_tag_goes_at_once(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    store(&repo).reply(id, Some("Claude"), "because").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let review = active(&ws, cx);
+    let tag = Box::leak(format!("unseen-{id}-2").into_boxed_str());
+    assert!(cx.debug_bounds(tag).is_some());
+    review.update(cx, |r, cx| r.see_all(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(tag).is_none());
+}
+
+/// A comment in a file the settings hide has no place in the diff, so no pin on the ruler.
+#[gpui::test]
+fn a_comment_in_a_hidden_file_has_no_pin(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    store(&repo).reply(id, Some("Claude"), "because").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_files = vec![crate::file_mark::Kind::Code]));
+    cx.run_until_parked();
+    assert_eq!(unseen(&review, cx), [id]);
+    review.read_with(cx, |r, _| assert!(r.pins().is_empty()));
 }
 
 /// An answer as long as an agent's often are: `lines` lines that wrap.
