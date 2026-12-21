@@ -712,3 +712,34 @@ fn a_fetch_counts_its_own_remotes_branches() {
     assert_eq!(git(&local, &["for-each-ref", "--format=%(refname)", "refs/remotes/fork"]), "refs/remotes/fork/moved", "moved meanwhile");
     assert_eq!(fetched, repo::Fetched { new: 0, updated: 1, pruned: 0, tags: 1 });
 }
+
+/// Until a rebase ends its worktree is of the branch being rebased, as `git status` has it.
+#[test]
+fn a_rebase_is_still_of_its_branch() {
+    let sb = Sandbox::new();
+    let r = sb.init("proj");
+    write(&r, "a.txt", b"a\n");
+    commit_all(&r, "init", 1);
+    git(&r, &["checkout", "-q", "-b", "work"]);
+    write(&r, "a.txt", b"work\n");
+    let tip = commit_all(&r, "work", 2);
+    git(&r, &["checkout", "-q", "main"]);
+    write(&r, "a.txt", b"main\n");
+    commit_all(&r, "main", 3);
+    git(&r, &["checkout", "-q", "work"]);
+    for (how, begin) in [("--merge", "work"), ("--apply", "work"), ("--merge", &tip)] {
+        git(&r, &["checkout", "-q", begin]);
+        // It stops on a conflict.
+        let out = std::process::Command::new("git").arg("-C").arg(&r).args(["-c", "user.name=t", "-c", "user.email=t@t", "rebase", how, "main"]).output().unwrap();
+        assert!(!out.status.success());
+        let (info, on) = (RepoInfo::load(&r).unwrap(), repo::head_ref(&Repo::new(&r)).unwrap());
+        if begin == "work" {
+            assert_eq!((&info.head, on.as_deref()), (&Head::Branch("work".into()), Some("refs/heads/work")), "{how}");
+            assert_eq!(info.worktrees[0].head, info.head);
+            assert_eq!(branch(&info, "work").worktree.as_ref(), Some(&r));
+        } else {
+            assert!(matches!(info.head, Head::Detached(_)) && on.is_none());
+        }
+        git(&r, &["rebase", "--abort"]);
+    }
+}

@@ -150,6 +150,12 @@ impl RepoInfo {
                 }
             }
         }
+        if let Some(w) = current.map(|i| &mut listed[i])
+            && matches!(w.head, Some(Head::Detached(_)))
+            && let Some(r) = rebased(&git_dir)
+        {
+            w.head = Some(Head::Branch(short_ref(&r)));
+        }
         let (remotes, fetch_urls) = parse_remotes(&remotes?);
         let Refs { mut branches, upstream_remote, remote_heads, remote_refs } = Refs::parse(&refs?);
 
@@ -361,7 +367,18 @@ fn read_head(repo: &Repo) -> Result<Head, GitError> {
 
 /// The ref HEAD is on (`refs/heads/x`), if it is on one.
 pub fn head_ref(repo: &Repo) -> Result<Option<String>, GitError> {
-    Ok(repo.run_allowing(&["symbolic-ref", "-q", "HEAD"], 1)?.map(|b| lossy(trim_newline(&b))))
+    if let Some(on) = repo.run_allowing(&["symbolic-ref", "-q", "HEAD"], 1)? {
+        return Ok(Some(lossy(trim_newline(&on))));
+    }
+    Ok(rebased(&repo.git_path(&["--git-dir"])?))
+}
+
+/// The branch being rebased in the worktree with the git directory `git_dir`.
+fn rebased(git_dir: &Path) -> Option<String> {
+    let read = |dir: &str| std::fs::read_to_string(git_dir.join(dir).join("head-name")).ok();
+    let name = read("rebase-merge").or_else(|| read("rebase-apply"))?;
+    // One begun with no branch says so.
+    Some(name.trim_end().to_owned()).filter(|n| n.starts_with("refs/heads/"))
 }
 
 /// HEAD, by the ref it is on (if any) and the commit it is at (none: no commits yet).
