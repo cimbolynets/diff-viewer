@@ -24,7 +24,7 @@ const MARKS_INSET: f32 = 5.;
 /// The thumb is never shorter, so it can be seen and grabbed.
 const THUMB_MIN: f32 = 36.;
 /// Between the ruler and the window's edge.
-const RULER_INSET: f32 = 4.;
+pub const RULER_INSET: f32 = 4.;
 /// Pixels per bucket.
 const BUCKET: f32 = 2.;
 const ADD: u8 = 1;

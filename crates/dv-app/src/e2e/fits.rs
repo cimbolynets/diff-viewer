@@ -120,12 +120,27 @@ fn the_comparison_bar_fits_half_a_screen(cx: &mut TestAppContext) {
         sized(cx, font, window, 300.);
         let button = right_of(cx, "compare-options");
         assert!(button <= window, "{font} px: the options end at {button} of {window}");
+        if window < 960. {
+            continue;
+        }
+        // Those that fold the files are over their cards' other edge.
+        let (folds, card) = (right_of(cx, "expand-all"), window - crate::ruler::RULER_W - crate::ruler::RULER_INSET - crate::diff_pane::CARD_INSET);
+        assert!((folds - card).abs() < 1.5, "{font} px: they end at {folds}, the cards at {card}");
+        assert!(cx.debug_bounds("collapse-all").unwrap().left() > cx.debug_bounds("swap").unwrap().right(), "{font} px");
     }
     // Too narrow beside both panels for a line: the refs and the swap under the presets, all in view.
     sized(cx, 14., 960., 300.);
     let [panel, presets, swap, options] = ["side-panel", "presets", "swap", "compare-options"].map(|n| cx.debug_bounds(n).unwrap());
     assert!(presets.left() > panel.right() && options.top() < presets.bottom() && swap.top() >= presets.bottom(), "{presets:?} {swap:?} {options:?}");
     assert!(swap.right() <= px(960.) && options.right() <= px(960.), "{swap:?} {options:?}");
+    // And the buttons that fold the files, whatever is beside: to their cards' edge at most.
+    for (window, side) in [(960., 300.), (960., 420.), (1100., 420.), (1000., 300.), (1280., 420.)] {
+        sized(cx, 14., window, side);
+        let edge = window - crate::ruler::RULER_W - crate::ruler::RULER_INSET - crate::diff_pane::CARD_INSET;
+        let [fold, unfold, options] = ["collapse-all", "expand-all", "compare-options"].map(|n| cx.debug_bounds(n).unwrap());
+        assert!(fold.left() > px(0.) && f32::from(unfold.right()) < edge + 1.5, "{window} px, {side} wide: {unfold:?}");
+        assert!(!fold.intersects(&options) && !cx.debug_bounds("swap").unwrap().intersects(&fold), "{window} px, {side} wide");
+    }
 }
 
 #[gpui::test]

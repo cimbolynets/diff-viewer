@@ -7,7 +7,7 @@ use crate::glass;
 use crate::no_file::{no_file, no_lines};
 use crate::ruler::ruler_space;
 use crate::theme::*;
-use crate::ui::{TipExt, icon_button, icon_button_if, tag, text_button};
+use crate::ui::{TipExt, icon_button, tag, text_button};
 use crate::vlist::Layout;
 use dv_core::doc::{FileDisplay, NO_ROW};
 use dv_core::marks::View;
@@ -27,11 +27,6 @@ pub const H_CARD: f32 = 50.;
 pub const H_EXPAND: f32 = 24.;
 /// Empty space after the last file.
 pub const BOTTOM_PAD: f32 = 160.;
-/// The buttons over the diff's corner: from the bottom, and their bar's height.
-const TOOLS_BOTTOM: f32 = 16.;
-const TOOLS_H: f32 = 36.;
-/// What isn't to be under them stays this far from the bottom.
-pub const TOOLS_CLEAR: f32 = TOOLS_BOTTOM + TOOLS_H + 8.;
 
 /// Each file is a solid card on the window's glass: inset from the sides, a gap above its
 /// header, rounded corners, and a strip at its bottom that holds its horizontal scrollbar (and
@@ -952,29 +947,6 @@ impl Review {
 
         let marks = self.render_marks(clip);
         let beside = self.render_beside(cx);
-        let Some(doc) = &self.doc else { return pane };
-        let all_folded = doc.folded_count() == doc.diff.files.len();
-        let none_folded = doc.folded_count() == 0;
-        let tool = |id: &'static str, icon: &str, disabled: bool, tip: &'static str, keys: &'static str| {
-            icon_button_if(id, app_icon(icon), !disabled).debug_selector(move || id.to_owned()).tip_keys(tip, Some(keys))
-        };
-        let toolbar = (!whole).then(|| glass::bar(div()
-            .occlude()
-            .absolute()
-            .bottom(px(TOOLS_BOTTOM))
-            .h(px(TOOLS_H))
-            .right(px(30.))
-            .flex()
-            .gap(px(2.))
-            .p(px(3.))
-            .child(
-                tool("collapse-all", "list-chevrons-down-up", all_folded, "Collapse all files", "⌥⌘[")
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_all_folded(true, cx))),
-            )
-            .child(
-                tool("expand-all", "list-chevrons-up-down", none_folded, "Expand all files", "⌥⌘]")
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_all_folded(false, cx))),
-            )));
 
         // While a selection is being dragged, the pointer is followed anywhere in the window.
         let follow = self.selecting.then(|| {
@@ -1093,7 +1065,6 @@ impl Review {
             // Pushed up, it goes under the area's edge, not over the bar above.
             .children(sticky.map(|s| div().absolute().top_0().left_0().right_0().h(px(head_h() + 24.)).overflow_hidden().child(s)))
             .children(flash)
-            .children(toolbar)
             .children(beside)
             .children(self.render_find_bar(cx))
             .children(follow)
