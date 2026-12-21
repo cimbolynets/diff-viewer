@@ -12,10 +12,12 @@ pub const VIEWED_FILE: &str = "viewed.json";
 /// The file [`Seen`] is kept in.
 pub const SEEN_FILE: &str = "seen.json";
 
-/// A file's change as a viewed mark knows it: its paths, status and modes, and its lines in
-/// order with their kinds and line ends, but not where they are in the file, so that a rebase
-/// that leaves the change as it was keeps the mark. A binary file is known by its blobs.
-pub fn change_of(diff: &Diff, f: &FileDiff) -> String {
+/// A file's change as a viewed mark knows it: its paths, status and modes, and its hunks, each
+/// with its heading (the code it is in), its length and its lines with their kinds and line
+/// ends, but not where they are in the file, so that a rebase that leaves the change as it was
+/// keeps the mark. A binary file is known by its blobs, or, one git gives none for (untracked),
+/// by `stat`.
+pub fn change_of(diff: &Diff, f: &FileDiff, stat: Option<&str>) -> String {
     let mut h = sha1_smol::Sha1::new();
     let mut put = |bytes: &[u8]| {
         h.update(&(bytes.len() as u64).to_le_bytes());
@@ -27,17 +29,21 @@ pub fn change_of(diff: &Diff, f: &FileDiff) -> String {
     }
     put(&[f.status.letter() as u8, f.binary as u8]);
     if f.binary {
-        put(f.index.as_deref().unwrap_or_default().as_bytes());
+        put(f.index.as_deref().or(stat).unwrap_or_default().as_bytes());
     }
-    for line in f.line_range().map(|i| &diff.lines[i as usize]) {
-        let kind = match line.kind {
-            LineKind::Context => b' ',
-            LineKind::Added => b'+',
-            LineKind::Removed => b'-',
-            LineKind::NoNewline => b'\\',
-        };
-        put(&[kind, line.cr as u8]);
-        put(diff.line_text(line).as_bytes());
+    for hunk in &f.hunks {
+        put(diff.str_at(&hunk.section).as_bytes());
+        put(&[hunk.old_count.to_le_bytes(), hunk.new_count.to_le_bytes()].concat());
+        for line in hunk.lines.clone().map(|i| &diff.lines[i as usize]) {
+            let kind = match line.kind {
+                LineKind::Context => b' ',
+                LineKind::Added => b'+',
+                LineKind::Removed => b'-',
+                LineKind::NoNewline => b'\\',
+            };
+            put(&[kind, line.cr as u8]);
+            put(diff.line_text(line).as_bytes());
+        }
     }
     h.digest().to_string()[..16].to_owned()
 }
@@ -153,7 +159,7 @@ mod tests {
 
     fn changes(patch: &str) -> Vec<String> {
         let d = parse(patch.as_bytes()).unwrap();
-        d.files.iter().map(|f| change_of(&d, f)).collect()
+        d.files.iter().map(|f| change_of(&d, f, None)).collect()
     }
 
     const HEAD: &str = "diff --git a/a.rs b/a.rs\nindex 111..222 100644\n--- a/a.rs\n+++ b/a.rs\n";
@@ -174,6 +180,12 @@ mod tests {
         assert_ne!(crlf, changes(&format!("{HEAD}@@ -10,2 +10,3 @@\n before\n+new();\n after();\n"))[0], "its line end");
         let last = |patch: &str| changes(&format!("{HEAD}@@ -1 +1 @@\n-a\n+b\n{patch}"))[0].clone();
         assert_ne!(last("\\ No newline at end of file\n"), last(""), "the end of the file");
+        // Where it is in the code does.
+        let under = |heading: &str| changes(&format!("{HEAD}@@ -10,2 +10,3 @@ {heading}\n before\n+new();\n after();\n"))[0].clone();
+        assert_ne!(under("fn f() {"), under("fn g() {"), "the same lines in another function");
+        let together = changes(&format!("{HEAD}@@ -1,2 +1,4 @@\n a\n+x\n b\n+y\n"))[0].clone();
+        let apart = changes(&format!("{HEAD}@@ -1 +1,2 @@\n a\n+x\n@@ -10 +11,2 @@\n b\n+y\n"))[0].clone();
+        assert_ne!(together, apart, "lines that were together, apart");
     }
 
     /// A binary file is told by its blobs; one only renamed, or with only its mode changed, by
@@ -182,6 +194,11 @@ mod tests {
     fn a_change_without_lines_is_its_blobs_paths_and_modes() {
         let binary = |index: &str| changes(&format!("diff --git a/i.png b/i.png\nindex {index} 100644\nBinary files a/i.png and b/i.png differ\n"))[0].clone();
         assert_ne!(binary("1..2"), binary("1..3"));
+        let untracked = |stat: &str| {
+            let d = parse(b"diff --git a/n.png b/n.png\nnew file mode 100644\nBinary files /dev/null and b/n.png differ\n").unwrap();
+            change_of(&d, &d.files[0], Some(stat))
+        };
+        assert_ne!(untracked("4 1.2 3"), untracked("5 1.4 3"), "one git gives no blob for, by its stat");
         let mode = |m: &str| changes(&format!("diff --git a/r.sh b/r.sh\nold mode 100644\nnew mode {m}\n"))[0].clone();
         assert_ne!(mode("100755"), mode("120000"));
         let renamed = |to: &str| changes(&format!("diff --git a/a.rs b/{to}\nsimilarity index 100%\nrename from a.rs\nrename to {to}\n"))[0].clone();

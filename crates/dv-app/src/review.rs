@@ -444,7 +444,10 @@ pub(crate) fn load_with_head<T, E>(repo: &Repo, rev: Option<&str>, load: impl Fn
         let mut texts = texts.join().expect("git thread panicked");
         loaded.map(|(mut doc, t)| {
             doc.highlight_head_in(FIRST_SCREEN_LINES, |paths| texts.as_mut().map(|t| t.read(paths)).unwrap_or_default());
-            doc.find_changes();
+            // Untracked binary files are told apart in the working tree.
+            let untracked = rev.is_none() && doc.diff.files.iter().any(|f| f.binary && f.index.is_none());
+            let tree = untracked.then(|| repo.toplevel().ok()).flatten();
+            doc.find_changes(tree.as_deref());
             (doc, t)
         })
     })

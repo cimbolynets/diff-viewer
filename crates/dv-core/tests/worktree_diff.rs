@@ -23,6 +23,25 @@ fn set_executable(p: &Path) {
     std::fs::set_permissions(p, perm).unwrap();
 }
 
+/// An untracked binary file has no blob that tells its versions apart: its size and time do.
+#[test]
+fn an_untracked_binary_file_changed_is_another_change() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    write(&r, "a.txt", b"a\n");
+    commit_all(&r, "base", 1_700_000_000);
+    let changes = || {
+        let (mut doc, _) = dv_core::DiffDocument::load(&Repo::new(&r), &DiffSpec::working_tree("HEAD", false)).unwrap();
+        doc.find_changes(Some(&r));
+        doc.changes.clone()
+    };
+    write(&r, "i.bin", b"\0one");
+    let before = changes();
+    assert_eq!(before, changes(), "as it was");
+    write(&r, "i.bin", b"\0other");
+    assert_ne!(before, changes());
+}
+
 /// What `git diff --no-index -- /dev/null <path>` prints for each untracked file, in
 /// `ls-files` order, without the `index` line.
 fn git_no_index_patches(r: &Path) -> Vec<u8> {

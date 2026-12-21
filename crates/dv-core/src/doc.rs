@@ -337,10 +337,18 @@ impl DiffDocument {
     /// Prepares `diff` for display: deleted files folded, unified layout, not highlighted yet
     /// (see [`DiffDocument::highlight_batch`]).
     /// Finds each file's change ([`DiffDocument::changes`]), on every core: off the UI thread.
-    pub fn find_changes(&mut self) {
+    /// `tree` is the working tree the new side is read from, if it is: there a binary file git
+    /// gives no blob for (an untracked one) is told by its size, time and inode.
+    pub fn find_changes(&mut self, tree: Option<&std::path::Path>) {
         use rayon::prelude::*;
+        use std::os::unix::fs::MetadataExt;
         let diff = &self.diff;
-        self.changes = diff.files.par_iter().map(|f| crate::marks::change_of(diff, f)).collect();
+        let stat = |f: &FileDiff| {
+            let path = f.new_path.as_ref().filter(|_| f.binary && f.index.is_none())?;
+            let m = std::fs::symlink_metadata(tree?.join(path)).ok()?;
+            Some(format!("{} {}.{} {}", m.size(), m.mtime(), m.mtime_nsec(), m.ino()))
+        };
+        self.changes = diff.files.par_iter().map(|f| crate::marks::change_of(diff, f, stat(f).as_deref())).collect();
     }
 
     pub fn new(diff: Diff) -> DiffDocument {
@@ -441,6 +449,8 @@ impl DiffDocument {
                         l.kind == m.kind && l.cr == m.cr && l.old_no == m.old_no && l.new_no == m.new_no && a.line_text(l) == b.line_text(m)
                     })
             })
+            // A binary file's change is in its blobs.
+            && self.changes == other.changes
     }
 
     /// Whether file `file` shows only its header.
@@ -1102,6 +1112,19 @@ pub fn fmt_thousands(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A binary file's patch is the same whatever its content: its blobs say whether it is.
+    #[test]
+    fn binary_files_whose_blobs_differ_are_not_the_same_patch() {
+        let doc = |index: &str| {
+            let patch = format!("diff --git a/i.png b/i.png\nindex {index} 100644\nBinary files a/i.png and b/i.png differ\n");
+            let mut d = DiffDocument::new(parse::parse(patch.as_bytes()).unwrap());
+            d.find_changes(None);
+            d
+        };
+        assert!(doc("1..2").same_patch(&doc("1..2")));
+        assert!(!doc("1..2").same_patch(&doc("1..3")));
+    }
 
     #[test]
     fn a_count_of_lines_past_a_u32_is_all_a_u32_holds() {
