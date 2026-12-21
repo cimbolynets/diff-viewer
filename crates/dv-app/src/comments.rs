@@ -753,14 +753,16 @@ impl Review {
                     let found = read(&store, &repo, &branch, &own, base.as_deref(), &drafts, &at);
                     drop(drafts);
                     // The texts kept for the branch that no tab shows, as last written, and which
-                    // of those sent are saved.
-                    crate::drafts::flush();
-                    let waiting: Vec<Waiting> = kept_dir
-                        .of(store.repository(), &branch)
-                        .into_iter()
-                        .filter(|r| !held.contains(&r.key) && !crate::drafts::sending(r.key))
-                        .map(|record| Waiting { files: files_of(&kept_dir, &record), record })
-                        .collect();
+                    // of those sent are saved: none while what was asked for isn't written yet.
+                    let waiting: Vec<Waiting> = match crate::drafts::flush() {
+                        true => kept_dir
+                            .of(store.repository(), &branch)
+                            .into_iter()
+                            .filter(|r| !held.contains(&r.key) && !crate::drafts::sending(r.key))
+                            .map(|record| Waiting { files: files_of(&kept_dir, &record), record })
+                            .collect(),
+                        false => Vec::new(),
+                    };
                     let sent: Vec<&Record> = waiting.iter().map(|w| &w.record).filter(|r| r.state == stored::State::Sent).collect();
                     let delivered: HashSet<u64> = match sent.is_empty() {
                         true => HashSet::new(),

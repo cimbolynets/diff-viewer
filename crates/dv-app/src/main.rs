@@ -238,7 +238,7 @@ fn main() {
             server.borrow_mut().take();
             // Also with no window left.
             comments::finish_writes();
-            drafts::flush();
+            drafts::flush_at_quit();
             let stop = dv_navigation::cancel();
             cx.background_executor().spawn(async move { stop() })
         })

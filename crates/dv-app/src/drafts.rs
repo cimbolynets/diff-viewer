@@ -8,6 +8,7 @@ use gpui::{App, Entity, EntityId, Global, WeakEntity};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 /// Copies of the files a text is on (name, text): kept with it, unless they are.
 pub type Copies = Vec<(String, Arc<str>)>;
@@ -18,7 +19,8 @@ enum Job {
     Remove(PathBuf, u64),
     /// The file a new comment is on, read since it was kept (name, text).
     Read(PathBuf, u64, String, Arc<str>),
-    Done(mpsc::Sender<()>),
+    /// Run once what was asked for before it is written.
+    Done(Box<dyn Fn() + Send>),
 }
 
 fn send(job: Job) {
@@ -92,20 +94,36 @@ pub fn reading(key: u64) -> bool {
     reading_now().as_ref().is_some_and(|r| r.contains(&key))
 }
 
-/// Waits until what was asked for is written, a while at most: as the app quits.
-pub fn flush() {
+/// Waits until what was asked for is written, a while at most: whether it is.
+pub fn flush() -> bool {
+    flush_within(Duration::from_secs(2))
+}
+
+/// [`flush`] as the app quits: however often it is asked for then, it waits half a second in all.
+pub fn flush_at_quit() {
+    static BY: OnceLock<Instant> = OnceLock::new();
+    let by = *BY.get_or_init(|| Instant::now() + Duration::from_millis(500));
+    flush_within(by.saturating_duration_since(Instant::now()));
+}
+
+fn flush_within(wait: Duration) -> bool {
     let (tx, rx) = mpsc::channel();
-    send(Job::Done(tx));
-    rx.recv_timeout(std::time::Duration::from_secs(2)).ok();
+    send(Job::Done(Box::new(move || {
+        tx.send(()).ok();
+    })));
+    rx.recv_timeout(wait).is_ok()
 }
 
 fn write(rx: mpsc::Receiver<Job>) {
     while let Ok(first) = rx.recv() {
         let mut jobs = vec![first];
         jobs.extend(rx.try_iter());
-        // Of each text, only what comes last is written.
+        // Of each text, only what comes last is written: before anything waits for it.
         let last = |from: usize, key: u64| {
-            !jobs[from + 1..].iter().any(|j| matches!(j, Job::Put(_, r, _) if r.key == key) || matches!(j, Job::Remove(_, k) if *k == key))
+            !jobs[from + 1..]
+                .iter()
+                .take_while(|j| !matches!(j, Job::Done(_)))
+                .any(|j| matches!(j, Job::Put(_, r, _) if r.key == key) || matches!(j, Job::Remove(_, k) if *k == key))
         };
         let keep = |drafts: &Drafts, name: &str, text: &str| {
             if let Err(e) = drafts.keep_source(name, text) {
@@ -124,7 +142,23 @@ fn write(rx: mpsc::Receiver<Job>) {
                     for (name, text) in files {
                         keep(&drafts, name, text);
                     }
-                    put(&drafts, r);
+                    // Sent without the file of the new comment it is, that file is read by now: as
+                    // the save of one begun before its file was read fails, say.
+                    let mut r = r.clone();
+                    if let Target::New { source: source @ None, .. } = &mut r.target {
+                        let read = jobs[..i].iter().rev().find_map(|j| match j {
+                            Job::Read(_, k, name, text) if *k == r.key => Some((name, text)),
+                            _ => None,
+                        });
+                        *source = match read {
+                            Some((name, text)) => {
+                                keep(&drafts, name, text);
+                                Some(name.clone())
+                            }
+                            None => drafts.get(r.key).and_then(|was| if let Target::New { source, .. } = was.target { source } else { None }),
+                        };
+                    }
+                    put(&drafts, &r);
                 }
                 Job::Read(dir, key, name, text) if last(i, *key) => {
                     let drafts = Drafts::new(dir);
@@ -141,9 +175,7 @@ fn write(rx: mpsc::Receiver<Job>) {
                         eprintln!("dv: can't forget a comment's text: {e}");
                     }
                 }
-                Job::Done(done) => {
-                    done.send(()).ok();
-                }
+                Job::Done(done) => done(),
                 _ => {}
             }
         }
@@ -207,4 +239,58 @@ pub fn held(me: EntityId, cx: &App) -> HashSet<u64> {
 pub fn prune(cx: &mut App) {
     let drafts = Drafts::new(&crate::persist::dir());
     cx.background_executor().spawn(async move { drafts.prune() }).detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dv_core::drafts::State;
+
+    fn record(key: u64, text: &str, source: Option<&str>) -> Record {
+        let side = dv_core::comments::Side::New;
+        let target = Target::New { side, path: "a.ts".into(), start: 1, end: 1, commit: "c".into(), uncommitted: false, source: source.map(str::to_owned) };
+        Record { key, repository: "/r".into(), branch: "b".into(), target, text: text.into(), was: String::new(), state: State::Open, time: dv_core::comments::now() }
+    }
+
+    /// The writer, given `jobs` all at once.
+    fn written(jobs: Vec<Job>) {
+        let (tx, rx) = mpsc::channel();
+        for job in jobs {
+            tx.send(job).unwrap();
+        }
+        drop(tx);
+        write(rx);
+    }
+
+    #[test]
+    fn what_was_asked_for_before_a_flush_is_written_by_then() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().to_owned();
+        let seen = Arc::new(Mutex::new(None));
+        let (s, d) = (seen.clone(), at.clone());
+        written(vec![
+            Job::Put(at.clone(), record(1, "first", None), Vec::new()),
+            Job::Done(Box::new(move || *s.lock().unwrap() = Drafts::new(&d).get(1).map(|r| r.text))),
+            Job::Put(at.clone(), record(1, "first and second", None), Vec::new()),
+        ]);
+        assert_eq!(seen.lock().unwrap().as_deref(), Some("first"));
+        assert_eq!(Drafts::new(&at).get(1).unwrap().text, "first and second");
+    }
+
+    /// As when a save fails: what is kept then was taken before the comment's file was read.
+    #[test]
+    fn a_file_read_for_a_text_stays_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().to_owned();
+        let drafts = Drafts::new(&at);
+        let file = "the file\n";
+        let name = dv_core::drafts::name_of(file);
+        let source = |key| drafts.get(key).and_then(|r| if let Target::New { source, .. } = r.target { source } else { None });
+        written(vec![Job::Read(at.clone(), 1, name.clone(), file.into()), Job::Put(at.clone(), record(1, "not saved", None), Vec::new())]);
+        assert_eq!(source(1).as_deref(), Some(name.as_str()), "read just before");
+        assert_eq!(&*drafts.source(&name).unwrap(), file);
+        written(vec![Job::Put(at.clone(), record(2, "once", Some(&name)), Vec::new())]);
+        written(vec![Job::Put(at.clone(), record(2, "again", None), Vec::new())]);
+        assert_eq!(source(2).as_deref(), Some(name.as_str()), "read long before");
+    }
 }

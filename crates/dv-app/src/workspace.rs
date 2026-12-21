@@ -274,7 +274,7 @@ impl Workspace {
         let quit = cx.on_app_quit(|this, cx| {
             this.save(cx);
             crate::comments::finish_writes();
-            crate::drafts::flush();
+            crate::drafts::flush_at_quit();
             async {}
         });
         crate::agents::load(cx);
