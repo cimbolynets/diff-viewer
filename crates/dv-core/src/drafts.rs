@@ -30,25 +30,21 @@ pub enum Target {
         /// The commit reviewed (for uncommitted code the last one before it).
         commit: String,
         /// The code isn't in a commit.
-        #[serde(default)]
         uncommitted: bool,
         /// The whole file as it was commented on ([`Drafts::source`]): none if it wasn't read yet.
         /// The comments store's name for a file is the same.
-        #[serde(default)]
         source: Option<String>,
     },
     /// An answer to comment `thread`; `instead` a comment of its own on the same lines, should
     /// that be deleted.
     Reply {
         thread: u32,
-        #[serde(default)]
         instead: Option<Box<Target>>,
     },
     /// A new text for one of the user's messages.
     Edit {
         thread: u32,
         message: u32,
-        #[serde(default)]
         instead: Option<Box<Target>>,
     },
 }

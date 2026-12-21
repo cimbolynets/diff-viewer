@@ -1045,13 +1045,21 @@ fn the_repositories_are_listed_when_the_first_tab_is_gone(cx: &mut TestAppContex
         crate::settings::init(cx);
         crate::actions::bind(cx);
     });
-    let saved = serde_json::json!({
-        "repos": [{"path": repo.path, "color": 1}],
-        "tabs": [{"path": repo.path.join("gone"), "last": {"base": "main", "target": "feature", "merge_base": true}}],
-    });
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("workspace.json"), saved.to_string()).unwrap();
-    let state = State::load(&dir.join("workspace.json"));
+    let last = crate::persist::Explicit { base: "main".into(), target: Some("feature".into()), merge_base: true };
+    let state = State {
+        repos: vec![crate::persist::RepoState { path: repo.path.clone(), color: 1, collapsed: false }],
+        tabs: vec![crate::persist::TabState {
+            path: repo.path.join("gone"),
+            branch: None,
+            comparison: None,
+            explicit: None,
+            title: None,
+            last: Some(last),
+            file: None,
+            temporary: false,
+        }],
+        ..State::default()
+    };
     let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(state, None, window, cx));
     cx.run_until_parked();
     let review = active(&ws, cx);

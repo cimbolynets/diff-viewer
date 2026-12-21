@@ -673,7 +673,8 @@ mod tests {
         let thread = |id: u32, made: i64, answered: Option<i64>, resolved: Option<i64>| {
             let mut messages = vec![serde_json::json!({"id": 1, "text": "c", "time": made})];
             messages.extend(answered.map(|time| serde_json::json!({"id": 2, "text": "r", "time": time})));
-            let mut t = serde_json::json!({"id": id, "branch": "b", "commit": "c", "path": "p", "side": "new", "start": 1, "end": 1, "saved": "s", "messages": messages});
+            let last_message = messages.len();
+            let mut t = serde_json::json!({"id": id, "branch": "b", "commit": "c", "path": "p", "side": "new", "start": 1, "end": 1, "saved": "s", "last_message": last_message, "messages": messages});
             if let Some(time) = resolved {
                 t["resolved"] = serde_json::json!({ "time": time });
             }

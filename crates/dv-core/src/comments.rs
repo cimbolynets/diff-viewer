@@ -73,7 +73,6 @@ pub struct Thread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved: Option<Resolved>,
     /// The last message number given out.
-    #[serde(default)]
     pub last_message: u32,
     /// Never empty: the comment, then its replies.
     pub messages: Vec<Message>,
@@ -159,7 +158,6 @@ struct RepoFile {
     /// The repository's common git directory.
     repository: PathBuf,
     /// That directory itself, wherever it is moved to on its disk ([`identity`]).
-    #[serde(default)]
     identity: Option<String>,
     /// Its first commit: finds the folder again when the repository was copied to another
     /// disk, and tells another repository in the same place.

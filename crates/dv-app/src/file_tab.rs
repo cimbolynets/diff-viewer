@@ -25,7 +25,6 @@ pub struct Version {
     pub rev: Option<String>,
     pub label: String,
     /// The old side of a comparison.
-    #[serde(default)]
     pub base: bool,
 }
 

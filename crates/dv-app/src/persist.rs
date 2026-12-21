@@ -54,7 +54,6 @@ pub fn caches() -> PathBuf {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct State {
     pub repos: Vec<RepoState>,
     pub tabs: Vec<TabState>,
@@ -79,7 +78,6 @@ pub struct WindowState {
     pub y: f32,
     pub w: f32,
     pub h: f32,
-    #[serde(default)]
     pub maximized: bool,
 }
 
@@ -106,7 +104,6 @@ pub struct RepoState {
     /// The repository's main root (`RepoInfo::main_root`).
     pub path: PathBuf,
     pub color: u32,
-    #[serde(default)]
     pub collapsed: bool,
 }
 
@@ -116,24 +113,17 @@ pub struct TabState {
     /// The worktree (or any directory in it) the review runs in.
     pub path: PathBuf,
     /// A branch reviewed without its own worktree.
-    #[serde(default)]
     pub branch: Option<String>,
-    #[serde(default)]
     pub comparison: Option<Comparison>,
-    #[serde(default)]
     pub explicit: Option<Explicit>,
     /// What the tab showed last time, for its label before the repository is read again.
-    #[serde(default)]
     pub title: Option<TabTitle>,
     /// The diff the tab showed last time: loading starts on it while the repository is
     /// read, and is redone only if the comparison now resolves differently.
-    #[serde(default)]
     pub last: Option<Explicit>,
     /// The tab shows this file rather than a comparison.
-    #[serde(default)]
     pub file: Option<crate::file_tab::FileRef>,
     /// The next file gone to takes this tab.
-    #[serde(default)]
     pub temporary: bool,
 }
 
@@ -178,15 +168,12 @@ impl Explicit {
 pub struct Recent {
     pub repo: PathBuf,
     pub path: PathBuf,
-    #[serde(default)]
     pub branch: Option<String>,
     pub label: String,
     pub preset: Preset,
     /// The comparison with its options (direct, swapped, working tree), for a preset.
-    #[serde(default)]
     pub comparison: Option<Comparison>,
     /// The refs, for explicit ones.
-    #[serde(default)]
     pub explicit: Option<Explicit>,
     /// Unix seconds.
     pub at: u64,
@@ -631,8 +618,11 @@ mod tests {
             } else {
                 (|p| Settings::load(p) == Settings::default(), |p| Settings::default().save(p))
             };
-            let mine = if name == "workspace.json" { r#"{"sidebar":true,"split":true}"# } else { r#"{"word_wrap":true}"# };
-            std::fs::write(&path, mine).unwrap();
+            let mine = match name {
+                "workspace.json" => serde_json::to_string(&State { split: true, ..State::default() }).unwrap(),
+                _ => r#"{"word_wrap":true}"#.to_owned(),
+            };
+            std::fs::write(&path, &mine).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
             assert!(load(&path), "{name}: the defaults meanwhile");
             assert!(save(&path).is_err(), "{name}: not written over");
@@ -689,9 +679,6 @@ mod tests {
         };
         let back: Recent = serde_json::from_str(&serde_json::to_string(&recent).unwrap()).unwrap();
         assert_eq!(back, recent);
-        // Saved before refs were kept.
-        let old: Recent = serde_json::from_str(r#"{"repo":"/r","path":"/r","label":"x","preset":"local-base","at":1}"#).unwrap();
-        assert_eq!((old.comparison, old.explicit), (None, None));
     }
 
     #[test]
@@ -730,10 +717,6 @@ mod tests {
         std::fs::write(&path, b"{not json").unwrap();
         assert_eq!(State::load(&path), State::default());
         assert!(path.with_extension("json.bad").exists(), "kept aside");
-        // Unknown and missing fields are tolerated.
-        std::fs::write(&path, br#"{"repos":[{"path":"/x","color":1}],"future":1}"#).unwrap();
-        assert_eq!(State::load(&path).repos[0].path, PathBuf::from("/x"));
-        assert!(State::load(&path).sidebar, "default kept");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
