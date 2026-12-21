@@ -317,6 +317,9 @@ pub struct Review {
     pub old_side: Option<String>,
     /// The whole file this tab shows, instead of a comparison.
     pub file: Option<FileRef>,
+    /// The file the document shown was read as: `file` is ahead of it while another revision
+    /// of it is read.
+    pub(crate) shown_file: Option<FileRef>,
     /// The tab a file was opened from: shown again when this one closes.
     pub opener: Option<gpui::WeakEntity<Review>>,
     /// A file gone to from a list in another's side panel: that list shows beside it.
@@ -584,6 +587,7 @@ impl Review {
             new_side: None,
             old_side: None,
             file: spec.file.clone(),
+            shown_file: None,
             opener: None,
             has_panel: false,
             explorer: spec.file.as_ref().map(|f| crate::explorer::Beside::of(&spec.path, f, cx)),

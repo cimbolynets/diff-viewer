@@ -105,6 +105,21 @@ fn a_file_is_stepped_through_its_versions_in_the_comparison(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn what_is_shown_is_of_its_revision_until_the_next_one_is_read(cx: &mut TestAppContext) {
+    let repo = project();
+    let (ws, cx) = open(cx, &repo.path);
+    let tab = open_file(&ws, cx, "src/app.ts", version(Some("feature")));
+    let rev = |cx: &mut VisualTestContext| tab.read_with(cx, |r, _| r.version(false).and_then(|v| v.rev));
+    let reading = hold("file");
+    keys(cx, "alt-down");
+    // A lookup in what is shown is of what is shown.
+    assert_eq!((change(&ws, cx), rev(cx).as_deref()), ("two".into(), Some("feature")));
+    release(reading, cx);
+    assert_eq!(change(&ws, cx), "one");
+    assert_ne!(rev(cx).as_deref(), Some("feature"));
+}
+
+#[gpui::test]
 fn the_reader_and_the_tree_stay_where_they_are(cx: &mut TestAppContext) {
     let repo = project();
     write(&repo.path, "a-first.md", "first\n");

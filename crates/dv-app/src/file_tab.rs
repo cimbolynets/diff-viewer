@@ -82,7 +82,8 @@ impl Review {
     /// The version on the new (or, `base`, the old) side of what is shown.
     pub fn version(&self, base: bool) -> Option<Version> {
         if let Some(f) = &self.file {
-            return Some(f.version.clone());
+            // Of the text shown, while the next one is read.
+            return Some(self.shown_file.as_ref().unwrap_or(f).version.clone());
         }
         self.version_of(self.shown, base)
     }
@@ -166,6 +167,7 @@ impl Review {
     /// Reads the tab's file (again): one that changed replaces it where the reader is.
     pub fn load_file(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
         let Some(file) = self.file.clone() else { return };
+        let read_as = file.clone();
         self.generation += 1;
         self.reading_file = true;
         // Its own files are listed as soon as it is known which: a branch can have moved on.
@@ -206,6 +208,7 @@ impl Review {
                     return;
                 }
                 this.reading_file = false;
+                this.shown_file = Some(read_as);
                 match loaded {
                     Ok((doc, rev)) => {
                         if !listed {
