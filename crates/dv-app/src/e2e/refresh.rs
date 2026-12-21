@@ -358,6 +358,25 @@ fn a_file_asked_for_where_no_file_is_shown(cx: &mut TestAppContext) {
 // ---- reads that overlap, and what changes between them --------------------------------------
 
 #[gpui::test]
+fn a_line_asked_for_is_of_the_file_at_its_path_now(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", "old\n".into(), "older\n".into())]);
+    // Out of the index, and another file there: a deletion and an addition at one path.
+    git(&repo.path, &["rm", "-q", "--cached", "a.ts"]);
+    write(&repo, "a.ts", &lines(100, |i| format!("new {i}")));
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.show_file("a.ts".into(), Some(90), cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let doc = r.doc.as_ref().unwrap();
+        assert_eq!(doc.diff.files.len(), 2);
+        let file = doc.diff.files.iter().position(|f| f.new_path.as_deref() == Some("a.ts")).unwrap();
+        let line = doc.diff.files[file].line_range().find(|&l| doc.diff.lines[l as usize].new_no == 90).unwrap();
+        assert!(on_screen(r, doc.line_row(line).unwrap() as usize), "line 90 of the new a.ts is in view");
+    });
+}
+
+#[gpui::test]
 fn a_line_on_its_way_in_a_file_filtered_out_meanwhile(cx: &mut TestAppContext) {
     let repo = context_repo();
     let (ws, cx) = open(cx, &repo.path);

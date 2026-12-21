@@ -736,7 +736,10 @@ impl Review {
         if !settled || !matches!(self.state, LoadState::Ready) {
             return;
         }
-        let Some(file) = doc.diff.files.iter().position(|f| f.path() == path || f.old_path.as_ref() == Some(path)) else {
+        // The file at that path now; else one it was the path of (deleted, or renamed since).
+        let files = &doc.diff.files;
+        let now = files.iter().position(|f| f.new_path.as_ref() == Some(path));
+        let Some(file) = now.or_else(|| files.iter().position(|f| f.path() == path || f.old_path.as_ref() == Some(path))) else {
             let gone = format!("Not in this diff: {path}");
             self.pending_target = None;
             return self.say(gone.into(), cx);
