@@ -204,6 +204,54 @@ fn text_being_written_is_back_in_its_tab_opened_again(cx: &mut TestAppContext) {
     assert_eq!(texts(&review, cx), ["my unfinished text"]);
 }
 
+/// A comment saved after its tab was closed is read in the other tabs.
+#[gpui::test]
+fn a_comment_saved_after_its_tab_closed_is_shown_in_the_others(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let first = active(&ws, cx);
+    let second = ws.update_in(cx, |w, window, cx| {
+        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state()), true, window, cx);
+        w.tabs.push(tab.clone());
+        w.activate(1, window, cx);
+        tab
+    });
+    cx.run_until_parked();
+    comment_on(&second, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("from the second");
+    let held = hold("write");
+    cx.simulate_keystrokes("cmd-enter");
+    drop(second);
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    release(held, cx);
+    assert_eq!(threads(&repo).len(), 1);
+    first.update(cx, |r, cx| r.settle(cx));
+    cx.run_until_parked();
+    first.read_with(cx, |r, _| assert_eq!(r.comments.shown.len(), 1));
+}
+
+/// Esc while a comment is being sent leaves it to be saved: its text isn't kept to be sent again.
+#[gpui::test]
+fn a_comment_being_sent_is_saved_once(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("one send");
+    let held = hold("write");
+    cx.simulate_keystrokes("cmd-enter");
+    // Back in it, Esc, and in it again while it is saved.
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_keystrokes("escape");
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    release(held, cx);
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(threads(&repo).len(), 1);
+    assert_eq!(texts(&review, cx), [""; 0], "nothing left to send");
+}
+
 #[gpui::test]
 fn escape_keeps_the_text_and_cancel_drops_it(cx: &mut TestAppContext) {
     let repo = repo();

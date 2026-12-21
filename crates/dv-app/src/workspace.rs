@@ -251,6 +251,16 @@ impl Workspace {
             }
         });
         let bounds = cx.observe_window_bounds(window, |this, window, _| this.window = Some(window_state(window)));
+        // Comments written in one tab (closed since, maybe) are read again in the others.
+        let written = cx.observe_global::<crate::comments::Written>(|this, cx| {
+            let by = cx.global::<crate::comments::Written>().0;
+            for tab in this.tabs.iter().filter(|t| t.entity_id() != by) {
+                tab.update(cx, |r, cx| {
+                    r.comments.stale = true;
+                    cx.notify();
+                });
+            }
+        });
         // The digits are elsewhere on some (see `workspace_context`).
         let layout = cx.on_keyboard_layout_change(|cx| cx.refresh_windows());
         let quit = cx.on_app_quit(|this, cx| {
@@ -296,7 +306,7 @@ impl Workspace {
             keys: None,
             kept: None,
             shown: None,
-            _subscriptions: vec![activation, bounds, quit, layout],
+            _subscriptions: vec![activation, bounds, quit, layout, written],
         };
         for t in &state.tabs {
             let spec = TabSpec::from_state(t);
@@ -726,15 +736,6 @@ impl Workspace {
                 if std::mem::take(&mut self.refresh_pending) {
                     self.refresh_repos(cx);
                 }
-            }
-            ReviewEvent::CommentsChanged => {
-                for tab in self.tabs.iter().filter(|t| *t != review) {
-                    tab.update(cx, |r, cx| {
-                        r.comments.stale = true;
-                        cx.notify();
-                    });
-                }
-                return;
             }
             ReviewEvent::CloseRequested
             | ReviewEvent::OpenFile { .. }

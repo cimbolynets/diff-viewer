@@ -3,7 +3,7 @@
 
 use crate::commits_view::{CommitsState, Selection};
 use crate::diff_pane::file_span;
-use crate::review::{LoadState, Review, ReviewEvent};
+use crate::review::{LoadState, Review};
 use crate::selection::SelSide;
 use dv_core::comments::{CommentError, Message, NewThread, Side, Store, Thread, branch_of};
 use dv_core::doc::{FileDisplay, NO_ROW};
@@ -247,6 +247,11 @@ fn finish_writes_within(wait: std::time::Duration) {
     });
     made.recv_timeout(wait).ok();
 }
+
+/// Comments were written, by the tab with this id (gone, maybe): the others read them again.
+pub struct Written(pub gpui::EntityId);
+
+impl gpui::Global for Written {}
 
 /// The draft a change saves, with its text then.
 struct Saving {
@@ -657,6 +662,7 @@ impl Review {
                 *made.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
             })
         });
+        let by = cx.entity_id();
         cx.spawn(async move |this, cx| {
             if write.is_some() {
                 crate::pause("write").await;
@@ -678,12 +684,13 @@ impl Review {
                     (changed, found.map(|f| Some((store, f))))
                 })
                 .await;
+            // Whatever became of this tab.
+            if changes && changed.is_ok() {
+                cx.update(|cx| cx.set_global(Written(by)));
+            }
             this.update(cx, |this, cx| {
                 if let Some(s) = saving.flatten() {
                     this.draft_saved(s, &changed, cx);
-                }
-                if changes && changed.is_ok() {
-                    cx.emit(ReviewEvent::CommentsChanged);
                 }
                 match (&changed, &found) {
                     (Err(CommentError::Changed(now)), _) => {
@@ -1104,6 +1111,10 @@ impl Review {
 
     /// Closes draft `id`; with `keep`, its text is back when it is opened again.
     pub fn cancel_draft(&mut self, id: u32, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // One being sent closes when it is saved: its text isn't kept to be sent again.
+        if keep && self.comments.draft(id).is_some_and(|d| d.saving) {
+            return window.focus(&self.diff_focus, cx);
+        }
         if keep {
             self.keep_text(id, cx);
         }

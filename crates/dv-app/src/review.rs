@@ -107,8 +107,6 @@ pub enum ReviewEvent {
     Jump(Option<crate::history::Look>),
     /// Show the file of this tab as it is in another revision.
     Revision(FileRef),
-    /// The repository's review comments were changed here.
-    CommentsChanged,
 }
 
 pub enum LoadState {
