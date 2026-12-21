@@ -44,15 +44,22 @@ fn text_at(repo: &dv_core::Repo, rev: Option<&str>, path: &str) -> Option<String
     Some(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
+/// Files [`read_again`] reads side by side: each is a few git processes, mostly waited for.
+const READERS: usize = 8;
+
 /// The texts of `files` at `rev`, by path, with the marks they had: those that are another
 /// version by now, or gone, are `false`.
 pub(crate) fn read_again(repo: &dv_core::Repo, rev: Option<&str>, files: Vec<(String, u64)>) -> HashMap<String, (Option<String>, bool)> {
-    let read = |(path, was): (String, u64)| {
-        let text = text_at(repo, rev, &path);
-        let same = text.as_ref().is_some_and(|t| mark(t) == was);
-        (path, (text, same))
+    let read = |(path, was): &(String, u64)| {
+        let text = text_at(repo, rev, path);
+        let same = text.as_ref().is_some_and(|t| mark(t) == *was);
+        (path.clone(), (text, same))
     };
-    files.into_iter().map(read).collect()
+    let per = files.len().div_ceil(READERS).max(1);
+    std::thread::scope(|s| {
+        let readers: Vec<_> = files.chunks(per).map(|part| s.spawn(move || part.iter().map(read).collect::<Vec<_>>())).collect();
+        readers.into_iter().flat_map(|r| r.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    })
 }
 
 /// Whether `text` is the new side `doc` shows for `file`: each line its hunks show there
