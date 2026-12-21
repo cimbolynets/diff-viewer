@@ -576,7 +576,14 @@ fn starts_binary(path: &Path) -> bool {
 /// would wait for a writer) fails instead.
 fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    // No link anywhere in it (`path` is from the physical top level): a folder made a link
+    // since it was checked is refused too, as the snapshot's reads refuse it. O_NOFOLLOW_ANY,
+    // which macOS takes only without O_NOFOLLOW.
+    #[cfg(target_os = "macos")]
+    const NOFOLLOW: i32 = 0x20000000;
+    #[cfg(not(target_os = "macos"))]
+    const NOFOLLOW: i32 = libc::O_NOFOLLOW;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(NOFOLLOW | libc::O_NONBLOCK).open(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }
@@ -748,6 +755,18 @@ fn push_quoted(out: &mut Vec<u8>, prefix: &[u8], path: &[u8]) {
 mod tests {
     use super::*;
 
+    /// As when a folder became a link after it was checked: what it points at isn't read.
+    #[test]
+    fn a_file_through_a_linked_folder_isnt_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(top.join("real")).unwrap();
+        std::fs::write(top.join("real/f"), "x").unwrap();
+        std::os::unix::fs::symlink("real", top.join("link")).unwrap();
+        assert_eq!(read_regular(&top.join("real/f")).unwrap(), b"x");
+        assert!(read_regular(&top.join("link/f")).is_err());
+    }
+
     #[test]
     fn a_pipe_is_refused_without_waiting_for_a_writer() {
         let dir = tempfile::tempdir().unwrap();
@@ -774,7 +793,8 @@ mod tests {
 
     #[test]
     fn untracked_patch_shapes() {
-        let dir = std::env::temp_dir().join(format!("dv-core-untracked-{}", std::process::id()));
+        // Physical, as git's top level is (the temporary folder is behind a link on macOS).
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("dv-core-untracked-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("two"), "a\nb\n").unwrap();
         std::fs::write(dir.join("nonl"), "a").unwrap();
