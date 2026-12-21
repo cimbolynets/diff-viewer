@@ -106,6 +106,7 @@ fn main() {
     if !bench {
         logfile::to_file(&persist::dir());
     }
+    logfile::log_to_stderr();
 
     // Later `dv` calls reach this app through its socket.
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<dv_cli::ipc::Request>();

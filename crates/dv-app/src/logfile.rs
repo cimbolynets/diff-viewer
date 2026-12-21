@@ -29,6 +29,27 @@ pub fn to_file(dir: &Path) {
     unsafe { libc::dup2(log.as_raw_fd(), libc::STDERR_FILENO) };
 }
 
+/// Has the errors the libraries under the app give through `log` (GPUI of a window it can't
+/// open, say) go with the app's own, to the error output. Not their warnings: GPUI Kit's of a
+/// font it only looks for would be there at each start.
+pub fn log_to_stderr() {
+    struct Stderr;
+    impl log::Log for Stderr {
+        fn enabled(&self, m: &log::Metadata) -> bool {
+            m.level() <= log::Level::Error
+        }
+        fn log(&self, r: &log::Record) {
+            if self.enabled(r.metadata()) {
+                eprintln!("dv: {} {}: {}", r.level(), r.target(), r.args());
+            }
+        }
+        fn flush(&self) {}
+    }
+    if log::set_logger(&Stderr).is_ok() {
+        log::set_max_level(log::LevelFilter::Error);
+    }
+}
+
 /// Whether the error output goes to /dev/null, or is closed.
 fn goes_nowhere() -> bool {
     let Ok(null) = fs::metadata("/dev/null") else { return false };
@@ -50,4 +71,16 @@ fn local_time() -> String {
         tm
     };
     format!("{}-{:02}-{:02} {:02}:{:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+}
+
+#[cfg(test)]
+mod tests {
+    /// The errors of the libraries under the app (GPUI of a window it can't open, say) go where
+    /// its own do: `log` drops them unless told where.
+    #[test]
+    fn the_libraries_errors_go_with_the_apps_own() {
+        super::log_to_stderr();
+        assert!(log::log_enabled!(log::Level::Error));
+        assert!(!log::log_enabled!(log::Level::Warn));
+    }
 }
