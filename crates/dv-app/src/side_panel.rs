@@ -19,6 +19,11 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::{Icon, IconName};
 
 const H_TREE: f32 = 24.;
+/// Under the last row of a list.
+const LIST_FOOT: f32 = 10.;
+/// How long the tree takes to the file being read: longer than what the hand moves, as the eye is
+/// elsewhere.
+const FOLLOWS: std::time::Duration = std::time::Duration::from_millis(250);
 /// How much of a viewed file's row shows.
 const VIEWED_FADE: f32 = 0.5;
 const H_RESULT_FILE: f32 = 30.;
@@ -377,13 +382,13 @@ impl Review {
 
     /// Where a side list is scrolled to.
     fn side_y(&self, layout: &Layout) -> f32 {
-        crate::vlist::scroll_top(f32::from(self.side_scroll.offset().y), layout.total() + 10., f32::from(self.side_scroll.bounds().size.height))
+        crate::vlist::scroll_top(f32::from(self.side_scroll.offset().y), layout.total() + LIST_FOOT, f32::from(self.side_scroll.bounds().size.height))
     }
 
     /// Visible part of a side list, with `overlay` (and its height) over its top: rows start
     /// under it.
     pub fn side_list_with(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, overlay: Option<(AnyElement, f32)>, cx: &Context<Self>) -> gpui::Div {
-        let content = layout.total() + 10.;
+        let content = layout.total() + LIST_FOOT;
         let y = crate::vlist::scroll_top(f32::from(self.side_scroll.offset().y), content, f32::from(self.side_scroll.bounds().size.height));
         let h = f32::from(self.side_scroll.bounds().size.height).max(600.);
         let clip = y + overlay.as_ref().map_or(0., |o| o.1);
@@ -403,7 +408,7 @@ impl Review {
                     crate::smooth::content(div(), cx, |r| Some(&mut r.side_wheel_input))
                         .relative()
                         .w_full()
-                        .h(px(layout.total() + 10.))
+                        .h(px(layout.total() + LIST_FOOT))
                         .child(div().absolute().top(px(clip)).left_0().right_0().h(px((y + h - clip).max(0.))).overflow_hidden().children(children)),
                 ),
         )
@@ -470,25 +475,40 @@ impl Review {
     }
 
     /// Scrolls the tree to the file being read, once that is another one that is out of view.
-    fn follow_file(&mut self) {
+    fn follow_file(&mut self, window: &mut Window, cx: &gpui::App) {
+        let now = cx.background_executor().now();
+        if self.side_wheel_input.active() {
+            self.tree_glide = None;
+        }
+        crate::smooth::step(&mut self.tree_glide, &self.side_scroll, now, window);
         let (Some(doc), Some(file)) = (&self.doc, self.current_file()) else { return };
         let view = f32::from(self.side_scroll.bounds().size.height);
         if view <= 0. || self.followed.as_deref() == Some(doc.diff.files[file].path()) {
             return;
         }
+        // Shown anew, it is there at once.
+        let glides = self.followed.is_some() && !cx.reduce_motion();
         self.followed = Some(doc.diff.files[file].path().to_owned());
         // In a folder that is closed, it has no row.
         let Some(ix) = self.tree_rows.iter().position(|r| matches!(r.kind, TreeRowKind::File { file: f } if f == file)) else { return };
-        let (y, top, h) = (self.side_y(&self.tree_layout), self.tree_layout.top(ix), ux(H_TREE));
+        let (y, top, h) = (self.tree_glide.map_or_else(|| self.side_y(&self.tree_layout), |g| g.to), self.tree_layout.top(ix), ux(H_TREE));
         // Its folders are pinned over the top.
         let pinned = (self.tree_rows[ix].depth as f32 * h).min(view * 0.4);
-        if top < y + pinned || top + h > y + view {
-            self.side_scroll.set_offset(gpui::point(px(0.), px(-(top - view * 0.4).max(0.))));
+        if top >= y + pinned && top + h <= y + view {
+            return;
+        }
+        let to = (top - view * 0.4).clamp(0., (self.tree_layout.total() + LIST_FOOT - view).max(0.));
+        // From no further than can be followed.
+        let from = if glides { self.side_y(&self.tree_layout).clamp(to - view, to + view) } else { to };
+        self.side_scroll.set_offset(gpui::point(px(0.), px(-from)));
+        self.tree_glide = crate::vlist::Glide::new(from, to, now).map(|g| g.over(FOLLOWS));
+        if self.tree_glide.is_some() {
+            window.request_animation_frame();
         }
     }
 
-    fn render_tree(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.follow_file();
+    fn render_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.follow_file(window, cx);
         let pinned = self.render_pinned_dirs(&self.tree_rows, &self.tree_layout, cx);
         let Some(doc) = &self.doc else { return div().into_any_element() };
         let (current, serial) = (self.current_file(), self.doc_serial);

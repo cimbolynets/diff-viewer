@@ -632,17 +632,7 @@ impl Review {
             }
             window.request_animation_frame();
         }
-        // An animated scroll: the next step, unless the user scrolled meanwhile.
-        if let Some(g) = self.glide {
-            if (self.scroll_y() - g.last).abs() > 1. {
-                self.glide = None;
-            } else {
-                let (y, done) = g.at(std::time::Instant::now());
-                self.diff_scroll.set_offset(gpui::point(px(0.), px(-y)));
-                self.glide = (!done).then_some(g.moved_to(y));
-                window.request_animation_frame();
-            }
-        }
+        crate::smooth::step(&mut self.glide, &self.diff_scroll, std::time::Instant::now(), window);
         // Empty strips that scrolled away go (keeping what is on screen in place).
         if !self.trailing_idle.is_empty() {
             self.drop_idle_trailing();

@@ -340,6 +340,8 @@ pub struct Review {
     nav_file: Option<(usize, f32, f32)>,
     /// The file the tree was last scrolled to.
     pub(crate) followed: Option<String>,
+    /// The tree on its way there.
+    pub(crate) tree_glide: Option<crate::vlist::Glide>,
     /// The file just gone to, while it is outlined.
     pub(crate) flash: Option<crate::flash::Flash>,
     /// Changes whenever the search's or the find bar's matches do.
@@ -665,6 +667,7 @@ impl Review {
             in_place_of: None,
             nav_file: None,
             followed: None,
+            tree_glide: None,
             flash: None,
             results_serial: 0,
             stale: false,
@@ -1249,7 +1252,8 @@ impl Review {
         let around = self.revealed();
         let (view_file, find_file) = (now(self.view_file), self.find.as_ref().and_then(|f| now(f.file)));
         let views = std::mem::take(&mut self.views);
-        let (side, followed) = (self.side_scroll.offset(), self.followed.take());
+        // On its way to the file read, the tree is placed anew.
+        let (side, followed) = (self.side_scroll.offset(), self.followed.take().filter(|_| self.tree_glide.take().is_none()));
         self.set_doc(doc);
         // The panel lists nearly the same.
         self.side_scroll.set_offset(side);

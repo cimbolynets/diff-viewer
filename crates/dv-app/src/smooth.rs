@@ -11,6 +11,7 @@
 //! click a tenth of a line, a fast spin many) made it feel sluggish and uneven. Steps jump,
 //! or glide with smooth scrolling.
 
+use crate::vlist::Glide;
 use gpui::{ScrollDelta, ScrollEvent, ScrollHandle, Window, point, px};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -274,6 +275,21 @@ pub fn content<T: 'static>(el: gpui::Div, cx: &gpui::Context<T>, state: fn(&mut 
             cx.notify();
         }
     }))
+}
+
+/// Takes the next step of `glide`, if one is on its way: it ends where it goes, or where `handle`
+/// was scrolled to meanwhile.
+pub fn step(glide: &mut Option<Glide>, handle: &ScrollHandle, now: Instant, window: &mut Window) {
+    let Some(g) = *glide else { return };
+    let o = handle.offset();
+    if (f32::from(-o.y) - g.last).abs() > 1. {
+        *glide = None;
+        return;
+    }
+    let (y, done) = g.at(now);
+    handle.set_offset(point(o.x, px(-y)));
+    *glide = (!done).then_some(g.moved_to(y));
+    window.request_animation_frame();
 }
 
 /// This frame's step of a list GPUI scrolls; call while rendering, before its offset is read.

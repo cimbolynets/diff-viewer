@@ -509,6 +509,60 @@ fn many_files(cx: &mut TestAppContext) -> (Fixture, Entity<Workspace>, &mut Visu
     (repo, ws, cx)
 }
 
+/// The next frame, `ms` later.
+fn frame(review: &Entity<Review>, cx: &mut VisualTestContext, ms: u64) {
+    cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+    review.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+/// The tree glides to the file being read, from no further than the view is high, unless motion is
+/// reduced or it is scrolled by hand.
+#[gpui::test]
+fn the_tree_glides_to_the_file_being_read(cx: &mut TestAppContext) {
+    let (_repo, ws, cx) = many_files(cx);
+    let review = active(&ws, cx);
+    let tree_y = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| f32::from(-r.side_scroll.offset().y));
+    let read = |cx: &mut VisualTestContext, path: &str| scroll_to(&review, cx, |r| r.layout.top(row_of(r, path, 20)));
+    let view = review.read_with(cx, |r, _| f32::from(r.side_scroll.bounds().size.height));
+    // Where it ends, down and up again.
+    let mut ends = Vec::new();
+    for path in ["src/part8/f85.ts", "src/part1/f11.ts"] {
+        let from = tree_y(cx);
+        read(cx, path);
+        let mut ys = vec![tree_y(cx)];
+        for _ in 0..30 {
+            frame(&review, cx, 16);
+            ys.push(tree_y(cx));
+        }
+        let end = ys[30];
+        assert!((end - from).abs() > view, "far");
+        assert!((ys[0] - end).abs() <= view + 1., "begun {} away", (ys[0] - end).abs());
+        assert!(ys.windows(2).filter(|w| w[0] != w[1]).count() > 10, "in many steps: {ys:?}");
+        assert!(ys.windows(2).all(|w| (w[1] - w[0]) * (end - from) >= 0.), "one way: {ys:?}");
+        assert_eq!(ys[20], end, "soon there");
+        ends.push(end);
+    }
+    // Scrolled meanwhile, it stays there.
+    read(cx, "src/part8/f85.ts");
+    frame(&review, cx, 16);
+    review.update(cx, |r, _| r.side_scroll.set_offset(point(px(0.), px(-30.))));
+    for _ in 0..30 {
+        frame(&review, cx, 16);
+    }
+    assert_eq!(tree_y(cx), 30.);
+    // On to another file before it is there: to that one.
+    read(cx, "src/part1/f11.ts");
+    read(cx, "src/part8/f85.ts");
+    frame(&review, cx, 16);
+    read(cx, "src/part1/f11.ts");
+    frame(&review, cx, 500);
+    assert_eq!(tree_y(cx), ends[1]);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    read(cx, "src/part8/f85.ts");
+    assert_eq!(tree_y(cx), ends[0]);
+}
+
 /// The tree has the file being read in view, and stays where it is scrolled to meanwhile.
 #[gpui::test]
 fn the_tree_follows_the_file_being_read(cx: &mut TestAppContext) {
@@ -528,6 +582,7 @@ fn the_tree_follows_the_file_being_read(cx: &mut TestAppContext) {
     assert_eq!(tree_y(cx), 0.);
     for path in ["src/part8/f85.ts", "src/part4/f40.ts", "src/part1/f11.ts"] {
         scroll_to(&review, cx, |r| r.layout.top(row_of(r, path, 20)));
+        frame(&review, cx, 500);
         in_view(cx, path);
     }
     // A file beside it is in view already: the tree doesn't move for it.
@@ -581,6 +636,7 @@ fn the_tree_keeps_its_place_when_the_diff_is_read_again(cx: &mut TestAppContext)
     let review = active(&ws, cx);
     let y = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| f32::from(-r.side_scroll.offset().y));
     scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/part7/f75.ts", 20)));
+    frame(&review, cx, 500);
     let there = y(cx);
     assert!(there > 100.);
     git(&repo.path, &["checkout", "-q", "feature"]);
