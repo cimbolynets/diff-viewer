@@ -525,7 +525,8 @@ fn read_worktree_file(full: &Path) -> Result<Option<Vec<u8>>, GitError> {
         if meta.file_type().is_symlink() {
             Ok(Some(std::fs::read_link(full)?.into_os_string().into_vec()))
         } else if meta.is_file() {
-            std::fs::read(full).map(Some)
+            // A pipe put there since would wait for a writer: only the file checked is read.
+            read_regular(full).map(Some)
         } else {
             Ok(None)
         }
@@ -577,6 +578,13 @@ fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
         return Err(std::io::Error::other("not a regular file"));
     }
     Ok(file)
+}
+
+/// The bytes of the regular file at `path`, read from it as opened: [`open_regular`].
+fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut open_regular(path)?, &mut bytes)?;
+    Ok(bytes)
 }
 
 /// The content that `patch`, one new file's, adds; `None` for one that is binary.
@@ -736,6 +744,16 @@ fn push_quoted(out: &mut Vec<u8>, prefix: &[u8], path: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pipe_is_refused_without_waiting_for_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("pipe");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read_regular(&pipe).is_err()).ok());
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
+    }
 
     fn quoted(p: &[u8]) -> String {
         let mut out = Vec::new();
