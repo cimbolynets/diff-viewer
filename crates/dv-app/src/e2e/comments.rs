@@ -277,6 +277,26 @@ fn a_comment_being_sent_is_saved_once(cx: &mut TestAppContext) {
     assert_eq!(texts(&review, cx), [""; 0], "nothing left to send");
 }
 
+/// What is sent is what was typed: one on its way can't be typed on until it is saved (or
+/// couldn't be), so nothing typed meanwhile is lost with its tab.
+#[gpui::test]
+fn a_comment_being_sent_cant_be_typed_on(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("one");
+    let held = hold("write");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input(" and two");
+    assert_eq!(texts(&review, cx), ["one"]);
+    release(held, cx);
+    assert_eq!(threads(&repo)[0].messages[0].text, "one");
+    assert_eq!(texts(&review, cx), [""; 0]);
+}
+
 #[gpui::test]
 fn escape_keeps_the_text_and_cancel_drops_it(cx: &mut TestAppContext) {
     let repo = repo();

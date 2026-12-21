@@ -902,7 +902,8 @@ impl Review {
             .border_color(c(if self.comments.focused == Some(id) { ACCENT } else { NOTE_BORDER }))
             .bg(c(WINDOW_BG))
             .on_action(cx.listener(move |this, _: &gpui_component::input::Escape, window, cx| this.cancel_draft(id, true, window, cx)))
-            .child(Textarea::new(&d.input).appearance(false).h(px(h - 2.)).text_size(tx(TEXT)).line_height(px(ux(TEXT_H))))
+            // What is sent is what was typed: not typed on while it is on its way.
+            .child(Textarea::new(&d.input).appearance(false).readonly(d.saving).h(px(h - 2.)).text_size(tx(TEXT)).line_height(px(ux(TEXT_H))))
             .into_any_element()
     }
 
