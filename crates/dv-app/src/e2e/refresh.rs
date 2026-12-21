@@ -774,6 +774,26 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
 }
 
 #[gpui::test]
+fn the_working_tree_is_left_out_once_another_branch_is_checked_out(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    crate::persist::TEST_DIR.set(Some(repo.path.join(".git/dv-state")));
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::settings::init(cx);
+        crate::actions::bind(cx);
+    });
+    let comparison = Comparison { include_wip: true, ..Comparison::new(Preset::LocalBase) };
+    let spec = TabSpec { path: repo.path.clone(), branch: Some("feature".into()), comparison: Some(comparison), ..TabSpec::default() };
+    let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(State::default(), Some(spec), window, cx));
+    cx.run_until_parked();
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| assert!(r.cmp.include_wip && r.cmp.can_include_wip(&r.subject.as_ref().unwrap().ref_context())));
+    git(&repo.path, &["checkout", "-q", "main"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert!(!r.cmp.include_wip && r.cmp.can_swap(), "nothing to include, and it can be swapped"));
+}
+
+#[gpui::test]
 fn fetch_takes_the_remote_of_the_branch_reviewed(cx: &mut TestAppContext) {
     let repo = Fixture::new(&[("a.ts", "base\n".into(), "base\nmore\n".into())]);
     let remotes = tempfile::tempdir().unwrap();

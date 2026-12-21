@@ -159,6 +159,12 @@ impl Comparison {
         self.preset != Preset::Uncommitted && !self.swapped && ctx.checked_out && self.locs(ctx).1 == Loc::Local
     }
 
+    /// Without what can't apply to `ctx`: the working tree, once it is another branch's (or the
+    /// target is the remote's).
+    pub fn fit(self, ctx: &RefContext) -> Comparison {
+        Comparison { include_wip: self.include_wip && self.can_include_wip(ctx), ..self }
+    }
+
     pub fn can_swap(&self) -> bool {
         self.preset != Preset::Uncommitted && !self.include_wip
     }
@@ -413,6 +419,14 @@ mod tests {
             upstream: Some("origin/feat/pay"),
             checked_out: true,
         }
+    }
+
+    #[test]
+    fn the_working_tree_is_left_out_where_it_cant_be_in() {
+        let wip = Comparison { include_wip: true, ..Comparison::new(Preset::LocalBase) };
+        assert!(wip.fit(&ctx()).include_wip);
+        let elsewhere = RefContext { checked_out: false, ..ctx() };
+        assert!(!wip.fit(&elsewhere).include_wip && wip.fit(&elsewhere).can_swap());
     }
 
     fn labels(c: Comparison) -> String {

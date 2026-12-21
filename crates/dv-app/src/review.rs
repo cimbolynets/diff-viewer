@@ -883,6 +883,8 @@ impl Review {
                             this.explicit = None;
                         }
                         this.info = Some(info);
+                        // The working tree can be another branch's by now.
+                        this.cmp = this.cmp.fit(&subject.ref_context());
                         if this.subject.replace(subject).is_none() {
                             this.repo_came = Arrival::now();
                         }
@@ -1306,6 +1308,10 @@ impl Review {
     // ---- comparison ------------------------------------------------------------------
 
     pub fn set_comparison(&mut self, cmp: Comparison, cx: &mut Context<Self>) {
+        let cmp = match &self.subject {
+            Some(s) => cmp.fit(&s.ref_context()),
+            None => cmp,
+        };
         if cmp != self.cmp || self.explicit.is_some() {
             self.cmp = cmp;
             self.explicit = None;
