@@ -769,12 +769,13 @@ impl Review {
     /// Goes to the pending target once the comparison is settled and its diff shown (and
     /// laid out: render tries again). A hidden file is shown.
     pub fn apply_pending_target(&mut self, cx: &mut Context<Self>) {
-        // A preset asked for with it is still to be read.
         let settled = match self.file {
             // A navigation tab starts with the exact revision the lookup saw. Its first landing
             // can use the file as soon as it arrives, while branch metadata is still loading.
             Some(_) => !self.reading_file && (!self.reading_repo || self.subject.is_none() && self.nav.landed.is_some()),
-            None => self.subject.is_some() && self.initial.is_none(),
+            // A preset asked for with it is still to be read; the comparison read again may
+            // have it, or have more of it.
+            None => self.subject.is_some() && self.initial.is_none() && !self.reading_repo && !self.diff_reading,
         };
         if self.pending_target.is_none() || !settled {
             return;
@@ -797,10 +798,6 @@ impl Review {
         let files = &doc.diff.files;
         let now = files.iter().position(|f| f.new_path.as_ref() == Some(path));
         let Some(file) = now.or_else(|| files.iter().position(|f| f.path() == path || f.old_path.as_ref() == Some(path))) else {
-            // The comparison read again may have it.
-            if self.reading_repo || self.diff_reading {
-                return;
-            }
             if std::mem::take(&mut self.pending_default)
                 && self.file.is_none()
                 && let Some(preset) = self.default_elsewhere()
@@ -989,10 +986,11 @@ impl Review {
                         }
                         cx.emit(ReviewEvent::Loaded { first });
                     }
-                    // What was read before stays.
+                    // What was read before stays: a file asked for meanwhile is looked for in it.
                     Err(e) if this.doc.is_some() => {
                         this.initial = None;
-                        this.not_refreshed(&reason(e), cx)
+                        this.not_refreshed(&reason(e), cx);
+                        this.apply_pending_target(cx);
                     }
                     Err(e) => {
                         this.state = LoadState::Failed(reason(e).into());
@@ -1270,10 +1268,11 @@ impl Review {
                         // Listed again meanwhile: by what the refs are now.
                         let ends = (!this.refresh_all).then_some(read.ends);
                         this.load_commits(&commits_spec, ends, cx);
-                        this.apply_pending_target(cx);
                         if std::mem::take(&mut this.read_again) {
                             this.refresh_diff(cx);
                         }
+                        // In what is read again, if it is.
+                        this.apply_pending_target(cx);
                     }
                     Err(_) if this.subject.is_none() => {
                         // Last session's diff, started before the repository was read: the

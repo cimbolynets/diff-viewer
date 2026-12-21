@@ -634,6 +634,47 @@ fn a_preset_asked_for_while_an_earlier_one_waits_for_the_repository_is_what_is_s
     });
 }
 
+/// A file of the diff shown that grew since, asked for at a line it has only now, in a tab to be
+/// read again: that line is shown, once read.
+#[gpui::test]
+fn a_line_asked_for_in_a_file_that_grew_is_shown_once_read_again(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    std::fs::write(repo.path.join("z.ts"), "one\n").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    std::fs::write(repo.path.join("z.ts"), lines(350, |i| format!("grown{i}"))).unwrap();
+    active(&ws, cx).update(cx, |r, _| r.stale = true);
+    let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), file: Some("z.ts".into()), line: Some(280), ..Default::default() };
+    ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
+    cx.run_until_parked();
+    active(&ws, cx).read_with(cx, |r, _| {
+        assert!(r.pending_target.is_none() && r.notice.is_none(), "{:?}", r.notice);
+        assert!(on_screen(r, row_of(r, "z.ts", 280)), "line 280 at {}, the view at {}", r.layout.top(row_of(r, "z.ts", 280)), r.scroll_y());
+    });
+}
+
+/// A file that came while the diff was read, asked for before the read queued after it: looked
+/// for in that read, which has it.
+#[gpui::test]
+fn a_file_asked_for_is_looked_for_in_the_read_queued_after_the_one_on_its_way(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    let held = hold("diff");
+    review.update(cx, |r, cx| r.reload(cx));
+    cx.run_until_parked();
+    std::fs::write(repo.path.join("z.ts"), "wanted\n").unwrap();
+    review.update(cx, |r, cx| {
+        r.refresh_diff(cx);
+        r.show_file_anywhere("z.ts".into(), None, cx);
+    });
+    release(held, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.loaded_spec, Some(DiffSpec::working_tree("main", false)), "{:?}", r.notice);
+        assert!(r.pending_target.is_none() && r.notice.is_none(), "{:?}", r.notice);
+        assert!(contents(r).contains("wanted"));
+    });
+}
+
 /// A file asked for without a comparison, in a tab whose comparison can't be read: it is looked
 /// for in the default one.
 #[gpui::test]
