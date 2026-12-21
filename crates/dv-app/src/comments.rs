@@ -226,10 +226,26 @@ impl Write {
 /// Makes the comment changes that are still to be made, or waits for them: as the app quits,
 /// so that none is lost.
 pub fn finish_writes() {
+    finish_writes_within(QUIT_WAIT);
+}
+
+/// How long quitting waits for comments still being written: a write waits for any other
+/// program writing to the store, and one stuck there would keep the app from quitting.
+const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn finish_writes_within(wait: std::time::Duration) {
     let writes = std::mem::take(&mut *WRITES.lock().unwrap_or_else(|e| e.into_inner()));
-    for w in writes {
-        w.run();
+    if writes.is_empty() {
+        return;
     }
+    let (done, made) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for w in writes {
+            w.run();
+        }
+        done.send(()).ok();
+    });
+    made.recv_timeout(wait).ok();
 }
 
 /// The draft a change saves, with its text then.
@@ -1326,6 +1342,24 @@ pub fn takes_comments(kind: LineKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quitting_waits_for_a_write_only_so_long() {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let h = held.clone();
+        let w = super::Write::new(move || {
+            wait.recv_timeout(std::time::Duration::from_secs(10)).ok();
+            h.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+        let start = std::time::Instant::now();
+        super::finish_writes_within(std::time::Duration::from_millis(100));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+        go.send(()).unwrap();
+        // Made all the same once it can be.
+        w.run();
+        assert!(!held.load(std::sync::atomic::Ordering::SeqCst));
+    }
 
     #[test]
     fn a_file_is_put_together_again_from_its_diff() {
