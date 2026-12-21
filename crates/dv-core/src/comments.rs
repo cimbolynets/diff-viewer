@@ -127,6 +127,9 @@ pub enum CommentError {
     /// Another window changed the message; its text now.
     #[error("the message was changed meanwhile, to: {0}")]
     Changed(String),
+    /// The file a new comment is on.
+    #[error("{0} can't be read")]
+    Unreadable(String),
     #[error(transparent)]
     File(#[from] FileError),
     #[error(transparent)]

@@ -255,6 +255,7 @@ impl Workspace {
         let layout = cx.on_keyboard_layout_change(|cx| cx.refresh_windows());
         let quit = cx.on_app_quit(|this, cx| {
             this.save(cx);
+            crate::comments::finish_writes();
             async {}
         });
         crate::agents::load(cx);

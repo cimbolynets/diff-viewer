@@ -1229,6 +1229,40 @@ fn a_comment_that_was_sent_is_saved_though_its_tab_is_closed(cx: &mut TestAppCon
     assert_eq!((t.messages[0].text.as_str(), t.branch.as_str(), t.start), ("sent", "feature", 22));
 }
 
+#[gpui::test]
+fn a_comment_sent_while_its_file_is_read_is_saved_though_put_away(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let reading = hold("comment");
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("sent");
+    cx.simulate_keystrokes("cmd-enter");
+    // Its composer again, then Esc.
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_keystrokes("escape");
+    release(reading, cx);
+    let t = threads(&repo);
+    assert_eq!(t.iter().map(|t| t.messages[0].text.as_str()).collect::<Vec<_>>(), ["sent"]);
+    review.read_with(cx, |r, _| assert!(!r.comments.has_kept(), "nothing left to write"));
+}
+
+#[gpui::test]
+fn a_comment_sent_is_saved_when_the_app_quits_first(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let _reading = hold("comment");
+    let _writing = hold("write");
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("sent");
+    cx.simulate_keystrokes("cmd-enter");
+    // As the app quits: its windows go.
+    cx.cx.update(|cx| cx.shutdown());
+    let t = threads(&repo);
+    assert_eq!(t.iter().map(|t| (t.messages[0].text.as_str(), t.start)).collect::<Vec<_>>(), [("sent", 22)]);
+}
+
 /// Files that git converts for its diffs: a comment's lines are counted in what is shown.
 #[gpui::test]
 fn comments_and_hidden_lines_of_converted_files(cx: &mut TestAppContext) {

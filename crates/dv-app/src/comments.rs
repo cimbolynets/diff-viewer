@@ -12,11 +12,9 @@ use dv_core::model::LineKind;
 use dv_core::{DiffDocument, Repo, RowKind, Target};
 use gpui::{AppContext, Context, Entity, Subscription, Window};
 use gpui_component::input::{InputEvent, TextareaState};
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CardId {
@@ -76,9 +74,8 @@ pub struct Draft {
     here: bool,
     /// Being saved, or waiting for its file to be read to be.
     pub saving: bool,
-    /// The text to save once the file is read. The read has it too: it saves it also when
-    /// the tab is closed by then.
-    sent: Rc<RefCell<Option<String>>>,
+    /// A new comment's file, being read: what it is saved with when it is sent before that.
+    capture: Option<Arc<Capture>>,
     _sub: Subscription,
 }
 
@@ -189,6 +186,51 @@ pub type MeasuredFor = (u64, u32, crate::theme::Metrics, bool);
 
 /// A change to the comments, and the message it wrote (its comment and number), if any.
 type Change = Box<dyn FnOnce(&Store) -> Result<Option<(u32, u32)>, CommentError> + Send>;
+
+/// What a change made: the store it was made in, and the change's result.
+type Made = (Result<Arc<Store>, CommentError>, Result<Option<(u32, u32)>, CommentError>);
+
+/// A change to the comments that is made once: where it was asked for, or at quit if it wasn't
+/// by then.
+#[derive(Clone)]
+struct Write(Arc<Mutex<Option<Make>>>);
+
+type Make = Box<dyn FnOnce() + Send>;
+
+/// The writes made, or still to make: [`finish_writes`] makes those that are.
+static WRITES: Mutex<Vec<Write>> = Mutex::new(Vec::new());
+
+impl Write {
+    fn new(make: impl FnOnce() + Send + 'static) -> Write {
+        let w = Write(Arc::new(Mutex::new(Some(Box::new(make)))));
+        let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        // Those made go; one being made is locked.
+        writes.retain(|w| match w.0.try_lock() {
+            Ok(make) => make.is_some(),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+            Err(std::sync::TryLockError::Poisoned(_)) => false,
+        });
+        writes.push(w.clone());
+        w
+    }
+
+    /// Makes it, unless it was made; while another thread makes it, waits for that.
+    fn run(&self) {
+        let mut make = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(make) = make.take() {
+            make();
+        }
+    }
+}
+
+/// Makes the comment changes that are still to be made, or waits for them: as the app quits,
+/// so that none is lost.
+pub fn finish_writes() {
+    let writes = std::mem::take(&mut *WRITES.lock().unwrap_or_else(|e| e.into_inner()));
+    for w in writes {
+        w.run();
+    }
+}
 
 /// The draft a change saves, with its text then.
 struct Saving {
@@ -568,16 +610,44 @@ impl Review {
         let changes = change.is_some();
         let (change, saving) = change.unzip();
         let read_at = at.clone();
+        let open = {
+            let repo = repo.clone();
+            Arc::new(move || match &store {
+                Some(s) => Ok(s.clone()),
+                None => Store::open(&state_dir, &repo).map(Arc::new),
+            })
+        };
+        // Made whatever becomes of the tab: at quit, if not before.
+        let made: Arc<Mutex<Option<Made>>> = Arc::default();
+        let write = change.map(|f| {
+            let (made, open) = (made.clone(), open.clone());
+            Write::new(move || {
+                let result = match open() {
+                    Ok(s) => {
+                        let changed = f(&s);
+                        (Ok(s), changed)
+                    }
+                    Err(e) => (Err(e), Ok(None)),
+                };
+                *made.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            })
+        });
         cx.spawn(async move |this, cx| {
+            if write.is_some() {
+                crate::pause("write").await;
+            }
             let (changed, found) = cx
                 .background_executor()
                 .spawn(async move {
-                    let store = match store.map_or_else(|| Store::open(&state_dir, &repo).map(Arc::new), Ok) {
+                    let made = write.and_then(|w| {
+                        w.run();
+                        made.lock().unwrap_or_else(|e| e.into_inner()).take()
+                    });
+                    let (store, changed) = made.unwrap_or_else(|| (open(), Ok(None)));
+                    let store = match store {
                         Ok(s) => s,
                         Err(e) => return (Err(e), Ok(None)),
                     };
-                    // Whether it was made doesn't depend on what is read after it.
-                    let changed = change.map_or(Ok(None), |f| f(&store));
                     let Some(at) = read_at else { return (changed, Ok(None)) };
                     let found = read(&store, &repo, &branch, &own, base.as_deref(), &drafts, &at);
                     (changed, found.map(|f| Some((store, f))))
@@ -759,7 +829,7 @@ impl Review {
     /// Starts a comment on lines `start..=end` of `file`.
     pub fn comment_on(&mut self, file: usize, side: Side, start: u32, end: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.doc.as_ref().filter(|_| self.file.is_none()) else { return };
-        let (Some(at), Some(branch)) = (self.versions_shown(), self.comment_branch()) else { return };
+        let (Some(at), Some(_)) = (self.versions_shown(), self.comment_branch()) else { return };
         let f = &doc.diff.files[file];
         let Some(path) = (if side == Side::Old { f.old_path.clone() } else { f.new_path.clone() }) else { return };
         // What the diff shows in its place: a file of the working tree can be another by now.
@@ -791,61 +861,31 @@ impl Review {
         let id = self.add_draft(on, "", None, window, cx);
         // The whole file: what the comment's lines are followed from.
         let rev = if side == Side::Old { at.old } else { at.new };
-        let repo = self.repo.clone();
-        let sent = self.comments.draft(id).map(|d| d.sent.clone()).unwrap_or_default();
-        let (state_dir, repo_again) = (crate::persist::dir(), repo.clone());
+        let capture = Arc::new(Capture { repo: self.repo.clone(), rev, path, commit, side, start, end, as_shown, shown });
+        if let Some(d) = self.comments.drafts.iter_mut().find(|d| d.id == id) {
+            d.capture = Some(capture.clone());
+        }
         cx.spawn(async move |this, cx| {
-            let code = cx
-                .background_executor()
-                .spawn(async move {
-                    let text = |rev: Option<&str>, path: &str| {
-                        let bytes = repo.read_file(rev, path).ok().flatten()?;
-                        Some(String::from_utf8_lossy(&bytes).into_owned())
-                    };
-                    let now = text(rev.as_deref(), &path);
-                    let commit = commit.unwrap_or_default();
-                    let (text, differs) = match (now, as_shown) {
-                        (Some(now), None) => (now, false),
-                        (Some(now), Some(_)) if has_lines(&now, &shown) => (now, false),
-                        // Changed or gone since the diff was read: the comment is on what was.
-                        (_, Some((was, old_path, old_rev))) => {
-                            let old = old_path.and_then(|p| text(Some(&old_rev?), &p)).unwrap_or_default();
-                            (was.over(&old), true)
-                        }
-                        (None, None) => return None,
-                    };
-                    Some((Code { commit, path, side, start, end, text: text.into() }, differs))
-                })
-                .await;
+            let code = cx.background_executor().spawn(async move { capture.read() }).await;
             crate::pause("comment").await;
-            let unsaved = code.as_ref().map(|c| c.0.clone());
-            let updated = this.update(cx, |this, cx| {
+            this.update(cx, |this, cx| {
                 let Some((code, differs)) = code else {
                     this.keep_text(id, cx);
                     this.say("The file can't be read".into(), cx);
                     this.refresh(cx);
                     return this.heights_changed();
                 };
-                let Some(d) = this.comments.drafts.iter_mut().find(|d| d.id == id) else { return };
-                if let DraftOn::New { code: c, at, .. } = &mut d.about.on {
+                if let Some(d) = this.comments.drafts.iter_mut().find(|d| d.id == id)
+                    && let DraftOn::New { code: c, at, .. } = &mut d.about.on
+                {
                     at.written = excerpt(&code.text, code.start, code.end);
                     *c = Some(code);
-                }
-                let sent = d.sent.take();
-                if let Some(text) = sent {
-                    this.send_draft(id, text, cx);
                 }
                 if differs {
                     this.refresh(cx);
                 }
-            });
-            // The tab was closed on a comment that was sent already.
-            if let (Err(_), Some(code), Some(text)) = (updated, unsaved, sent.take()) {
-                let saved = cx.background_executor().spawn(async move { add(&Store::open(&state_dir, &repo_again)?, &branch, &code, uncommitted, &text) });
-                if let Err(e) = saved.await {
-                    eprintln!("dv: a comment was not saved: {e}");
-                }
-            }
+            })
+            .ok();
         })
         .detach();
     }
@@ -982,7 +1022,7 @@ impl Review {
             InputEvent::PressEnter { .. } => {}
         });
         let about = About { branch, on, was, instead };
-        self.comments.drafts.push(Draft { id, about, input, here: true, saving: false, sent: Rc::default(), _sub: sub });
+        self.comments.drafts.push(Draft { id, about, input, here: true, saving: false, capture: None, _sub: sub });
         self.comments.placed = true;
         self.heights_changed();
         self.focus_draft(id, window, cx);
@@ -1012,9 +1052,17 @@ impl Review {
         let About { branch, on, was, .. } = d.about.clone();
         let saving = Some(Saving { draft: id, text: text.clone() });
         match on {
-            // Saved once its file is read.
-            DraftOn::New { code: None, .. } => {
-                d.sent.replace(Some(text));
+            // Its file is being read: read again for this, whatever becomes of the draft.
+            DraftOn::New { code: None, uncommitted, .. } => {
+                let Some(capture) = d.capture.clone() else { return };
+                self.change_comments(
+                    move |store| {
+                        let (code, _) = capture.read().ok_or_else(|| CommentError::Unreadable(capture.path.clone()))?;
+                        add(store, &branch, &code, uncommitted, &text).map(|t| Some((t.id, t.last_message)))
+                    },
+                    saving,
+                    cx,
+                )
             }
             DraftOn::New { code: Some(code), uncommitted, .. } => {
                 self.change_comments(move |store| add(store, &branch, &code, uncommitted, &text).map(|t| Some((t.id, t.last_message))), saving, cx)
@@ -1187,6 +1235,45 @@ fn same_target(a: &DraftOn, b: &DraftOn) -> bool {
 fn add(store: &Store, branch: &str, code: &Code, uncommitted: bool, text: &str) -> Result<Thread, CommentError> {
     let Code { commit, path, side, start, end, text: content } = code;
     store.add(&NewThread { branch, commit, uncommitted, path, side: *side, start: *start, end: *end, text, content: content.as_bytes() })
+}
+
+/// A new comment's file: read for what its lines are followed from.
+struct Capture {
+    repo: Repo,
+    rev: Option<String>,
+    path: String,
+    /// The commit reviewed, if any.
+    commit: Option<String>,
+    side: Side,
+    start: u32,
+    end: u32,
+    /// Of a file of the working tree: as its diff shows it, and its old path and revision.
+    as_shown: Option<(AsShown, Option<String>, Option<String>)>,
+    /// The comment's lines as the diff shows them (1-based number and text).
+    shown: Vec<(usize, String)>,
+}
+
+impl Capture {
+    /// The code the comment is on, and whether the file differs from what the diff shows:
+    /// changed or gone since it was read, the comment is on what was.
+    fn read(&self) -> Option<(Code, bool)> {
+        let text = |rev: Option<&str>, path: &str| {
+            let bytes = self.repo.read_file(rev, path).ok().flatten()?;
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        };
+        let now = text(self.rev.as_deref(), &self.path);
+        let (text, differs) = match (now, &self.as_shown) {
+            (Some(now), None) => (now, false),
+            (Some(now), Some(_)) if has_lines(&now, &self.shown) => (now, false),
+            (_, Some((was, old_path, old_rev))) => {
+                let old = old_path.as_deref().and_then(|p| text(Some(old_rev.as_deref()?), p)).unwrap_or_default();
+                (was.over(&old), true)
+            }
+            (None, None) => return None,
+        };
+        let commit = self.commit.clone().unwrap_or_default();
+        Some((Code { commit, path: self.path.clone(), side: self.side, start: self.start, end: self.end, text: text.into() }, differs))
+    }
 }
 
 /// Whether `text` has each of `lines` (1-based number and text) at its number.

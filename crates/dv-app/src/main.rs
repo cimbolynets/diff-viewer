@@ -235,6 +235,8 @@ fn main() {
         cx.on_app_quit(move |cx| {
             // Removes the socket file.
             server.borrow_mut().take();
+            // Also with no window left.
+            comments::finish_writes();
             let stop = dv_navigation::cancel();
             cx.background_executor().spawn(async move { stop() })
         })
