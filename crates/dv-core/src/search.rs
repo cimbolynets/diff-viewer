@@ -109,8 +109,12 @@ pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOp
         // With nothing left of the limit, files are still searched at once, for whether there is more.
         let (max, held) = (opts.limit - found, Held::new(opts.limit.saturating_mul(BATCH_HOLDS).max(HELD_STEP)));
         let search = |&fi: &u32| (fi, matches_in(diff, lines(fi), None, re, opts, max, Some(&held)));
-        // A few small files are searched here: handing them out costs more (a commit, say).
-        let small = files.len() <= SERIAL_FILES && files.iter().map(|&fi| text_len(diff, fi)).sum::<usize>() <= SERIAL_BYTES;
+        // A few small files are searched here: handing them out costs more (a commit, say). A
+        // regex can look along the rest of a line from each place in it: less of its text is.
+        let bytes = if opts.regex { SERIAL_REGEX_BYTES } else { SERIAL_BYTES };
+        let small = files.len() <= SERIAL_FILES
+            && files.iter().map(|&fi| lines(fi).len()).sum::<usize>() <= SERIAL_LINES
+            && files.iter().map(|&fi| text_len(diff, fi)).sum::<usize>() <= bytes;
         let first: Vec<(u32, Found)> = if small { files.iter().map(search).collect() } else { files.par_iter().map(search).collect() };
         for (fi, Found { mut matches, cut }) in first {
             if found > opts.limit {
@@ -134,9 +138,12 @@ pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOp
 /// Files searched before looking at how much was found.
 const FIRST_FILES: usize = 128;
 
-/// At most this many files, with at most this much text, are searched on the calling thread.
+/// At most this many files, with at most this many lines and this much text (for a regex, less),
+/// are searched on the calling thread.
 const SERIAL_FILES: usize = 16;
+const SERIAL_LINES: usize = 4096;
 const SERIAL_BYTES: usize = 64 << 10;
+const SERIAL_REGEX_BYTES: usize = 4 << 10;
 
 /// The bytes of text the lines of file `fi` take up.
 fn text_len(diff: &Diff, fi: u32) -> usize {
