@@ -170,6 +170,11 @@ fn snippet(lines: &[CodeLine], number_w: f32, gap: f32) -> gpui::Div {
     }))
 }
 
+/// How many digits the numbers of `lines` have at most.
+fn digits(lines: &[CodeLine]) -> f32 {
+    lines.iter().map(|l| l.no.max(1).ilog10() + 1).max().unwrap_or(1) as f32
+}
+
 fn snippet_h(lines: &[CodeLine]) -> f32 {
     lines.len() as f32 * metrics().line_h + 2. * SNIPPET_PAD
 }
@@ -694,7 +699,7 @@ impl Review {
             );
         }
         if !lines.is_empty() {
-            card = card.child(snippet(lines, 32., 12.));
+            card = card.child(snippet(lines, (14. + digits(lines) * metrics().char_w).max(32.), 12.));
         }
         let (earlier, first) = (earlier(&t.messages), self.comments.first_shown(t));
         let headless = !has_head(s, in_diff);
