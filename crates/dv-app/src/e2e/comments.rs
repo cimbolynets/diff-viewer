@@ -297,6 +297,33 @@ fn a_comment_being_sent_cant_be_typed_on(cx: &mut TestAppContext) {
     assert_eq!(texts(&review, cx), [""; 0]);
 }
 
+/// Uncommitted lines read after another branch was checked out, the repository not read again
+/// yet: they aren't commented on as the branch's they aren't of; once it is read, as theirs.
+#[gpui::test]
+fn another_branchs_working_tree_isnt_commented_on_as_this_ones(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    git(&repo.path, &["checkout", "-q", "main"]);
+    std::fs::write(repo.path.join("other.ts"), "on main\n").unwrap();
+    let held = hold("info");
+    review.update(cx, |r, cx| {
+        r.refresh(cx);
+        r.set_explicit(DiffSpec::working_tree("main", false), cx);
+    });
+    cx.run_until_parked();
+    let write = |cx: &mut VisualTestContext| {
+        comment_on(&review, cx, "other.ts", Side::New, (1, 1));
+        cx.simulate_input("about other");
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        threads(&repo).into_iter().map(|t| (t.path, t.branch, t.uncommitted)).collect::<Vec<_>>()
+    };
+    assert_eq!(write(cx), []);
+    release(held, cx);
+    assert_eq!(write(cx), [("other.ts".to_owned(), "main".to_owned(), true)]);
+}
+
 #[gpui::test]
 fn escape_keeps_the_text_and_cancel_drops_it(cx: &mut TestAppContext) {
     let repo = repo();

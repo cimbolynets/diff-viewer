@@ -625,9 +625,16 @@ impl Review {
     }
 
     /// The branch new comments belong to: the one that was compared when what is shown was
-    /// read.
+    /// read. None for a working tree read while another branch was checked out (the repository
+    /// not read again yet): its lines are none of this one's.
     fn comment_branch(&self) -> Option<String> {
-        self.branch_shown.clone()
+        let read_on = match self.shown {
+            Selection::All => self.read_on.as_ref(),
+            Selection::Wip => self.wip_read_on.as_ref(),
+            Selection::Commit(_) => None,
+        };
+        let linked = self.info.as_ref().and_then(|i| i.linked.as_deref());
+        self.branch_shown.clone().filter(|b| read_on.is_none_or(|h| dv_core::comments::branch_on(h, linked) == *b))
     }
 
     /// The branch compared, if it was given by name (a remote's `origin/x` is `x`, as it is

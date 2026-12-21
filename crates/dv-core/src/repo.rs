@@ -350,8 +350,8 @@ fn parse_worktrees(out: &[u8]) -> Vec<ListedWorktree> {
     list
 }
 
-/// HEAD read directly, for when the worktree list doesn't show the opened worktree.
-fn read_head(repo: &Repo) -> Result<Head, GitError> {
+/// HEAD read directly: also for when the worktree list doesn't show the opened worktree.
+pub fn read_head(repo: &Repo) -> Result<Head, GitError> {
     let symref = repo.run_allowing(&["symbolic-ref", "-q", "HEAD"], 1)?;
     let sha = repo.run_allowing(&["rev-parse", "-q", "--verify", "HEAD"], 1)?;
     let text = |b: Vec<u8>| lossy(trim_newline(&b));

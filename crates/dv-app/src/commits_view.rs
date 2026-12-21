@@ -320,8 +320,8 @@ impl Review {
         self.select_generation += 1;
         let token = self.select_generation;
         let repo = self.repo.clone();
-        // With it, the commit it is to.
-        type Loaded = Result<(DiffDocument, Option<String>), String>;
+        // With it, the commit it is to, and what the working tree was on as it was read.
+        type Loaded = Result<(DiffDocument, Option<(String, Option<dv_core::repo::Head>)>), String>;
         let load: Box<dyn FnOnce() -> Loaded + Send> = match sel {
             Selection::All => {
                 if let Some(stash) = self.stash.take() {
@@ -364,7 +364,7 @@ impl Review {
             }
             Selection::Wip => Box::new(move || {
                 let read = crate::review::read_diff(&repo, &DiffSpec::working_tree("HEAD", false)).map_err(|e| e.to_string())?;
-                Ok((read.doc, Some(read.old_side)))
+                Ok((read.doc, Some((read.old_side, read.checkout))))
             }),
         };
         cx.notify();
@@ -391,8 +391,8 @@ impl Review {
                             this.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         }
                         this.shown = sel;
-                        if side.is_some() {
-                            this.wip_side = side;
+                        if let Some((side, on)) = side {
+                            (this.wip_side, this.wip_read_on) = (Some(side), on);
                         }
                         this.set_doc(doc);
                         this.commit_rows_changed();

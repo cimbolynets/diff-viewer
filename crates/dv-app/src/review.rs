@@ -370,6 +370,10 @@ pub struct Review {
     pub(crate) target_commit: Option<String>,
     /// The branch that was compared when what is shown was read ([`Review::branch_compared`]).
     pub(crate) branch_shown: Option<String>,
+    /// What the working tree was on when all of the changes were read, and the uncommitted
+    /// ones ([`Read::checkout`]).
+    pub(crate) read_on: Option<dv_core::repo::Head>,
+    pub(crate) wip_read_on: Option<dv_core::repo::Head>,
     /// Files whose lines around the hunks aren't the old side's, as read: edited since, or
     /// git's doing if a refresh finds the same diff.
     pub(crate) doubted: HashMap<String, u64>,
@@ -386,6 +390,9 @@ pub(crate) struct Read {
     new_side: Option<String>,
     /// The base and the target, or the last commit under the working tree.
     ends: (String, String),
+    /// What the working tree was on as it was read: another branch can be checked out by then,
+    /// the repository not read again yet. `None`: a revision's, or not known.
+    pub checkout: Option<dv_core::repo::Head>,
     #[cfg_attr(not(feature = "bench"), allow(dead_code))]
     timings: dv_core::doc::LoadTimings,
 }
@@ -426,10 +433,11 @@ pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec) -> Result<Read, dv_core::d
         Target::WorkingTree => "HEAD",
     };
     // Its refs are read once: they can move while it is. (Git says what is wrong with others.)
-    let (base, target) = std::thread::scope(|s| {
+    let (base, target, checkout) = std::thread::scope(|s| {
         let base = s.spawn(|| commit(&spec.base));
+        let checkout = s.spawn(|| (spec.target == Target::WorkingTree).then(|| repo::read_head(repo).ok()).flatten());
         let target = commit(target);
-        (base.join().expect(join), target)
+        (base.join().expect(join), target, checkout.join().expect(join))
     });
     let mut spec = spec.clone();
     if let (Some(b), Some(t)) = (&base, &target) {
@@ -449,7 +457,7 @@ pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec) -> Result<Read, dv_core::d
         let merge_base = merge_base.join().expect(join);
         let (doc, timings) = loaded?;
         let ends = (base.unwrap_or_else(|| spec.base.clone()), target.unwrap_or_default());
-        Ok(Read { doc, old_side: merge_base.clone().unwrap_or_else(|| ends.0.clone()), merge_base, new_side, ends, timings })
+        Ok(Read { doc, old_side: merge_base.clone().unwrap_or_else(|| ends.0.clone()), merge_base, new_side, ends, checkout, timings })
     })
 }
 
@@ -627,6 +635,8 @@ impl Review {
             wip_side: None,
             target_commit: None,
             branch_shown: None,
+            read_on: None,
+            wip_read_on: None,
             doubted: HashMap::new(),
             _subscriptions: subs,
         };
@@ -1107,6 +1117,10 @@ impl Review {
                         }
                     };
                     this.branch_shown = this.branch_compared();
+                    match shown {
+                        Selection::All => this.read_on = read.checkout.clone(),
+                        _ => this.wip_read_on = read.checkout.clone(),
+                    }
                     this.finder.refreshed();
                     let moved = if shown == Selection::All {
                         let was = (this.old_side.take(), this.new_side.take());
@@ -1257,6 +1271,7 @@ impl Review {
                         #[cfg(feature = "bench")]
                         crate::bench_hook::loaded(read.timings, read.doc.rows.len());
                         this.sides_read(&read);
+                        this.read_on = read.checkout.clone();
                         this.shown_spec = Some(commits_spec.clone());
                         this.branch_shown = branch.or_else(|| this.branch_compared());
                         if this.shown == Selection::All {

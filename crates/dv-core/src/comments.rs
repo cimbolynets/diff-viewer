@@ -9,7 +9,7 @@
 use crate::compare::Subject;
 use crate::files::{FileError, io_at, lock, read_json, sha, write_atomic, write_json};
 use crate::git::{GitError, Repo};
-use crate::repo::{RepoInfo, directory_identity};
+use crate::repo::{Head, RepoInfo, directory_identity};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::collections::{HashMap, HashSet};
@@ -110,9 +110,24 @@ pub struct NewThread<'a> {
 /// The branch comments on `subject` belong to. Without one, its worktree: several can be
 /// detached at once.
 pub fn branch_of(info: &RepoInfo, subject: &Subject) -> String {
-    match &info.linked {
-        Some(worktree) if subject.detached => format!("HEAD ({worktree})"),
-        _ => subject.branch.clone(),
+    named((!subject.detached).then_some(subject.branch.as_str()), info.linked.as_deref())
+}
+
+/// The branch `branch` (`None`: detached) of worktree `linked` (`None`: the main one) is to
+/// comments.
+fn named(branch: Option<&str>, linked: Option<&str>) -> String {
+    match (branch, linked) {
+        (Some(b), _) => b.to_owned(),
+        (None, Some(worktree)) => format!("HEAD ({worktree})"),
+        (None, None) => "HEAD".to_owned(),
+    }
+}
+
+/// [`branch_of`] what `head` is on, in worktree `linked`.
+pub fn branch_on(head: &Head, linked: Option<&str>) -> String {
+    match head {
+        Head::Branch(b) | Head::Unborn(b) => named(Some(b), linked),
+        Head::Detached(_) => named(None, linked),
     }
 }
 
