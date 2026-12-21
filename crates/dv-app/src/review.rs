@@ -134,6 +134,9 @@ pub struct Review {
     last_spec: Option<DiffSpec>,
     /// The diff being loaded or shown (the comparison's, not a single commit's).
     pub loaded_spec: Option<DiffSpec>,
+    /// The comparison the document shown is of (or the one kept for All changes): `loaded_spec`
+    /// is ahead of it while another loads.
+    pub shown_spec: Option<DiffSpec>,
     /// Repository of the saved title, until the repository is read.
     pub title_repo: Option<PathBuf>,
     /// Comparison asked for when the tab was opened, applied once the repository is read.
@@ -470,6 +473,7 @@ impl Review {
             title_repo: title.as_ref().map(|t| t.repo.clone()),
             last_spec: spec.last.clone(),
             loaded_spec: None,
+            shown_spec: None,
             repo: Repo::new(spec.path.clone()),
             branch_override: spec.branch.clone(),
             initial: spec.comparison,
@@ -996,6 +1000,7 @@ impl Review {
                 let moved = if shown == Selection::All {
                     let was = (this.old_side.take(), this.new_side.take());
                     this.sides_read(&read);
+                    this.shown_spec = Some(whole.clone());
                     was != (this.old_side.clone(), this.new_side.clone())
                 } else {
                     this.wip_side.replace(read.old_side.clone()) != Some(read.old_side)
@@ -1088,7 +1093,7 @@ impl Review {
         self.generation += 1;
         self.select_generation += 1;
         (self.selection, self.shown) = (Selection::All, Selection::All);
-        (self.loaded_spec, self.doc, self.stash) = (None, None, None);
+        (self.loaded_spec, self.shown_spec, self.doc, self.stash) = (None, None, None, None);
         self.commits = CommitsState::Failed("".into());
         cx.emit(ReviewEvent::DiffLoaded);
         cx.notify();
@@ -1130,6 +1135,7 @@ impl Review {
                         #[cfg(feature = "bench")]
                         crate::bench_hook::loaded(read.timings, read.doc.rows.len());
                         this.sides_read(&read);
+                        this.shown_spec = Some(commits_spec.clone());
                         this.branch_shown = branch.or_else(|| this.branch_compared());
                         if this.shown == Selection::All {
                             this.set_doc(read.doc);
@@ -1153,7 +1159,7 @@ impl Review {
                     }
                     Err(e) => {
                         this.state = LoadState::Failed(load_reason(e).into());
-                        this.doc = None;
+                        (this.doc, this.shown_spec) = (None, None);
                         this.commits = CommitsState::Failed("".into());
                     }
                 }

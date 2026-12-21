@@ -570,6 +570,33 @@ fn a_file_open_already_is_read_again_when_it_is_opened(cx: &mut TestAppContext) 
     active(&ws, cx).read_with(cx, |r, _| assert_eq!(contents(r), "four\n"));
 }
 
+#[gpui::test]
+fn a_file_opened_is_as_the_diff_read_it_though_its_branch_moved_on(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    write(&repo, "a.ts", "moved on\n");
+    git(&repo.path, &["commit", "-q", "-am", "later"]);
+    review.update(cx, |r, cx| r.open_file(0, None, cx));
+    cx.run_until_parked();
+    active(&ws, cx).read_with(cx, |r, _| assert_eq!(contents(r), "base\nfirst\nsecond\nneedle\n"));
+}
+
+#[gpui::test]
+fn a_file_opened_while_another_comparison_loads_is_of_the_diff_shown(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let held = hold("diff");
+    review.update(cx, |r, cx| {
+        r.load_doc(DiffSpec::direct("main", "main"), cx);
+        r.open_file(0, None, cx);
+    });
+    cx.run_until_parked();
+    active(&ws, cx).read_with(cx, |r, _| assert_eq!(contents(r), "base\nfirst\nsecond\nneedle\n"));
+    release(held, cx);
+}
+
 /// A file's text isn't kept: each click shows its lines as they are in the version of the diff.
 #[gpui::test]
 fn each_click_for_more_lines_reads_the_file_again(cx: &mut TestAppContext) {

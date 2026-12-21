@@ -100,7 +100,7 @@ impl Review {
             Selection::Wip if base => named(self.wip_side.clone()?, "HEAD"),
             Selection::Wip => working_tree(),
             Selection::All => {
-                let spec = self.loaded_spec.as_ref()?;
+                let spec = self.shown_spec.as_ref()?;
                 match &spec.target {
                     _ if base => named(self.old_side.clone()?, &spec.base),
                     Target::Rev(t) => named(t.clone(), t),
