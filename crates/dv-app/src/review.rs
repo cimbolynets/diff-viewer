@@ -1636,10 +1636,7 @@ impl Review {
                         this.say_done(fetch_result(&remote, fetched).into(), cx);
                         FetchState::Idle
                     }
-                    Err(dv_core::GitError::Failed { stderr, .. }) => {
-                        FetchState::Failed(stderr.lines().last().unwrap_or("").to_owned().into())
-                    }
-                    Err(e) => FetchState::Failed(e.to_string().into()),
+                    Err(e) => FetchState::Failed(e.reason().into()),
                 };
                 if let FetchState::Failed(e) = &this.fetch {
                     this.say(format!("Fetch failed: {e}").into(), cx);

@@ -909,6 +909,19 @@ fn a_fetch_says_what_it_changed(cx: &mut TestAppContext) {
     assert_eq!(fetch(cx).0, "Fetched origin: 1 updated, 1 new, 1 pruned");
 }
 
+#[gpui::test]
+fn a_failed_fetch_says_why(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let gone = repo.path.join("no-such-remote.git");
+    git(&repo.path, &["remote", "add", "origin", &gone.display().to_string()]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.fetch(cx));
+    cx.run_until_parked();
+    let said = review.read_with(cx, |r, _| r.notice.clone().unwrap_or_default().to_string());
+    assert_eq!(said, format!("Fetch failed: '{}' does not appear to be a git repository", gone.display()));
+}
+
 /// A tab on `feature` with its uncommitted changes.
 fn feature_with_its_changes(repo: &Fixture, cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> Entity<Review> {
     let range = dv_cli::Compare::Range { base: "main".into(), target: None, direct: false };

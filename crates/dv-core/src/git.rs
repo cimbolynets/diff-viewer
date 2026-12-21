@@ -30,6 +30,19 @@ pub enum GitError {
     Search(#[from] regex::Error),
 }
 
+impl GitError {
+    /// Why it failed, in a line: of git's own output, the first line that says why (not a hint
+    /// or a warning), without its `fatal: ` or `error: `.
+    pub fn reason(&self) -> String {
+        let GitError::Failed { stderr, .. } = self else { return self.to_string() };
+        let skipped = |l: &&str| l.is_empty() || l.starts_with("hint:") || l.starts_with("warning:");
+        match stderr.lines().map(str::trim).find(|l| !skipped(l)) {
+            Some(l) => l.strip_prefix("fatal: ").or_else(|| l.strip_prefix("error: ")).unwrap_or(l).to_owned(),
+            None => self.to_string(),
+        }
+    }
+}
+
 /// Flags of every command that produces patches for `parse::parse` (`git diff`, `git log -p`):
 /// one format, the same rename detection, hunks and file order regardless of the user's config.
 pub(crate) const PATCH_ARGS: [&str; 8] = [
@@ -754,6 +767,23 @@ fn push_quoted(out: &mut Vec<u8>, prefix: &[u8], path: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_says_why_in_a_line() {
+        let failed = |stderr: &str| GitError::Failed { args: "fetch origin".into(), status: "exit status: 128".into(), stderr: stderr.into() };
+        let after = "fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.";
+        let cases = [
+            (format!("fatal: '/x/r.git' does not appear to be a git repository\n{after}"), "'/x/r.git' does not appear to be a git repository"),
+            (format!("git@github.com: Permission denied (publickey).\n{after}"), "git@github.com: Permission denied (publickey)."),
+            ("warning: redirecting to https://h/r.git/\nfatal: unable to access 'https://h/r.git/': Could not resolve host: h".into(), "unable to access 'https://h/r.git/': Could not resolve host: h"),
+            ("hint: see git help\nerror: cannot lock ref 'refs/remotes/origin/a'".into(), "cannot lock ref 'refs/remotes/origin/a'"),
+        ];
+        for (stderr, why) in cases {
+            assert_eq!(failed(&stderr).reason(), why);
+        }
+        assert_eq!(failed("warning: only this").reason(), "git fetch origin failed (exit status: 128): warning: only this");
+        assert_eq!(GitError::NoTracking("up".into()).reason(), "up is set up to fetch into local branches, not refs/remotes");
+    }
 
     /// As when a folder became a link after it was checked: what it points at isn't read.
     #[test]
