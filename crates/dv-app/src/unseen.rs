@@ -53,24 +53,25 @@ impl Review {
     /// Watches the answers on screen, at each frame: each is seen once it has been there for
     /// [`SEEN_AFTER`], as long as the window is the active one.
     pub(crate) fn watch_unseen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let in_view: Vec<u32> = match window.is_window_active() {
-            true => self.unseen.keys().copied().filter(|&id| self.answers_in_view(id)).collect(),
+        let in_view: Vec<(u32, u32)> = match window.is_window_active() {
+            true => self.unseen.keys().copied().filter(|&id| self.answers_in_view(id)).filter_map(|id| Some((id, self.last_message(id)?))).collect(),
             false => Vec::new(),
         };
-        self.seeing.retain(|id, _| in_view.contains(id));
-        for id in in_view {
-            if self.seeing.contains_key(&id) {
+        self.seeing.retain(|(id, _), _| in_view.iter().any(|(i, _)| i == id));
+        // An answer that comes meanwhile waits a moment of its own.
+        for at in in_view {
+            if self.seeing.contains_key(&at) {
                 continue;
             }
             self.seeing_token += 1;
             let token = self.seeing_token;
-            self.seeing.insert(id, token);
+            self.seeing.insert(at, token);
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(SEEN_AFTER).await;
                 this.update_in(cx, |this, window, cx| {
                     // Not gone from the screen meanwhile, nor its tab or window left.
-                    if this.seeing.get(&id) == Some(&token) && !this.hidden && window.is_window_active() {
-                        this.see(&[id], cx);
+                    if this.seeing.get(&at) == Some(&token) && !this.hidden && window.is_window_active() {
+                        this.see(&[at], cx);
                     }
                 })
                 .ok();
@@ -79,18 +80,21 @@ impl Review {
         }
     }
 
-    /// Sees comments `ids` up to their last messages.
-    fn see(&mut self, ids: &[u32], cx: &mut Context<Self>) {
+    fn last_message(&self, id: u32) -> Option<u32> {
+        Some(self.comments.thread(id)?.thread.messages.last()?.id)
+    }
+
+    /// Sees each comment up to its message given.
+    fn see(&mut self, to: &[(u32, u32)], cx: &mut Context<Self>) {
         let Some(common) = self.info.as_ref().map(|i| i.common_dir.clone()) else { return };
-        let to: Vec<(u32, u32)> = ids.iter().filter_map(|&id| Some((id, self.comments.thread(id)?.thread.messages.last()?.id))).collect();
         crate::marks::change_seen(&common, cx, |s| to.iter().fold(false, |further, &(id, last)| s.see(id, last) | further));
         self.follow_seen(cx);
     }
 
     /// Sees every answer of the comments here.
     pub fn see_all(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<u32> = self.unseen.keys().copied().collect();
-        self.see(&ids, cx);
+        let to: Vec<(u32, u32)> = self.unseen.keys().filter_map(|&id| Some((id, self.last_message(id)?))).collect();
+        self.see(&to, cx);
     }
 
     /// U, ⇧U: goes to the next answer not seen yet, or the one before, in the order of the

@@ -218,8 +218,9 @@ pub struct Review {
     pub unseen: HashMap<u32, u32>,
     /// Bumped when `unseen` changes.
     pub unseen_serial: u64,
-    /// Those whose answers are on screen, each with the token of its wait to be seen.
-    pub seeing: HashMap<u32, u64>,
+    /// The comments whose answers are on screen, by the last message they had when they came
+    /// there, each with the token of its wait to be seen.
+    pub seeing: HashMap<(u32, u32), u64>,
     pub seeing_token: u64,
     /// Bumped whenever highlighting restarts: an older job stops taking work.
     hl_job: u64,

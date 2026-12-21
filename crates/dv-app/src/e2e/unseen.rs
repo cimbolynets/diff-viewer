@@ -61,6 +61,23 @@ fn an_answer_is_unseen_until_its_card_has_been_on_screen_a_moment(cx: &mut TestA
     review.read_with(cx, |r, _| assert!(!r.is_unseen(id, 2, true) && r.is_unseen(id, 3, true)));
 }
 
+/// An answer that comes while its card is on screen has a moment of its own.
+#[gpui::test]
+fn an_answer_that_comes_while_on_screen_waits_its_own_moment(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    store(&repo).reply(id, Some("Claude"), "because").unwrap();
+    let (ws, cx) = open_active(cx, &repo.path);
+    let review = active(&ws, cx);
+    wait(cx, 400);
+    store(&repo).reply(id, Some("Claude"), "and also").unwrap();
+    tell(&ws, cx, &repo);
+    wait(cx, SEEN_AFTER.as_millis() as u64 - 400 + 50);
+    review.read_with(cx, |r, _| assert!(!r.is_unseen(id, 2, true) && r.is_unseen(id, 3, true), "the first seen, the second not yet"));
+    wait(cx, 400);
+    assert_eq!(unseen(&review, cx), Vec::<u32>::new());
+}
+
 #[gpui::test]
 fn an_answer_gone_from_the_screen_before_the_moment_is_not_seen(cx: &mut TestAppContext) {
     let repo = repo();
