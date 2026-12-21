@@ -138,17 +138,20 @@ impl Review {
     }
 
     /// The commits were read: one that is to be looked at again can be shown, and so can the
-    /// uncommitted changes while there are any.
+    /// uncommitted changes, or those since the comments, while there are any.
     pub fn look_into_commit(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.commits, CommitsState::Ready(_)) {
             return;
         }
-        let (shown, wip) = (self.shown, self.wip_listed());
-        // Uncommitted changes there are none of, once that is known: not those of later.
-        if !wip && self.subject.is_some() {
-            self.pending_look.take_if(|l| l.shown == Selection::Wip && shown != Selection::Wip);
+        let shown = self.shown;
+        let part = self.pending_look.as_ref().map(|l| l.shown).filter(|s| matches!(s, Selection::Since | Selection::Wip));
+        let there = part.is_some_and(|part| self.is_listed(part));
+        // Changes there are none of, once that is known: not those of later.
+        let known = self.subject.is_some() && (part != Some(Selection::Since) || self.branch_listed());
+        if part.is_some_and(|part| part != shown) && known && !there {
+            self.pending_look = None;
         }
-        if let Some(look) = self.pending_look.take_if(|l| l.shown != shown && (l.commit.is_some() || l.shown == Selection::Wip && wip)) {
+        if let Some(look) = self.pending_look.take_if(|l| l.shown != shown && (l.commit.is_some() || there)) {
             self.look_again(look, cx);
         }
     }

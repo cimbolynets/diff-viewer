@@ -11,7 +11,9 @@ use crate::ui::{
     text_button,
 };
 use crate::vlist::Layout;
+use dv_core::comments::Store;
 use dv_core::commits::{self, Commit};
+use dv_core::since::{self, Since};
 use dv_core::{DiffDocument, DiffSpec, Target, repo};
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
@@ -27,6 +29,8 @@ const H_ABOUT: f32 = 17.;
 /// A commit's dot in the graph: its size, and the space above it.
 const DOT: f32 = 10.;
 const DOT_TOP: f32 = 11.;
+/// What the changes made after the user's comments are called.
+const SINCE: &str = "Since your comments";
 /// Context lines around each change in a single commit's diff.
 const CONTEXT: u32 = 3;
 
@@ -38,22 +42,34 @@ pub enum Panel {
     Comments,
 }
 
-/// What the diff shows: the whole comparison, one commit, or the uncommitted changes.
+/// What the diff shows: the whole comparison, what changed in it since the user's comments, one
+/// commit, or the uncommitted changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Selection {
     #[default]
     All,
+    /// [`Commits::since`].
+    Since,
     /// Index into [`Commits::list`] (oldest first).
     Commit(usize),
     Wip,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CommitRow {
-    All,
-    Commit(usize),
-    Wip,
+/// What a part of the comparison was read as: its uncommitted changes, or those since the user's
+/// comments.
+pub(crate) struct Part {
+    of: Selection,
+    pub old: String,
+    /// `None`: the working tree.
+    pub new: Option<String>,
+    /// The last commit in it, or under the working tree.
+    pub tip: String,
+    /// [`crate::review::Read::checkout`].
+    pub checkout: Option<repo::Head>,
 }
+
+/// What the changes since the comments shown are between: read again, they are others if this is.
+type Round = (String, std::sync::Arc<HashSet<String>>, String);
 
 pub struct Commits {
     /// The range's ends, resolved.
@@ -65,29 +81,18 @@ pub struct Commits {
     pub list: std::sync::Arc<Vec<Commit>>,
     /// Commits on no remote; `None` without remotes.
     pub unpushed: Option<HashSet<String>>,
-    /// The comparison ends at the working tree and it has changes.
-    pub wip: bool,
-    pub rows: Vec<CommitRow>,
+    /// What changed since the user's comments, if anything did.
+    pub since: Option<Box<Since>>,
+    /// The branch those are on.
+    of: Option<String>,
+    /// The entries, as they are listed: what the ⌥↑ / ⌥↓ keys step through.
+    pub rows: Vec<Selection>,
     pub layout: Layout,
 }
 
 impl Commits {
     pub fn is_unpushed(&self, i: usize) -> bool {
         self.unpushed.as_ref().zip(self.list.get(i)).is_some_and(|(u, c)| u.contains(&c.sha))
-    }
-
-    /// The entries the ⌥↑ / ⌥↓ keys step through, as they are listed: all changes, the uncommitted
-    /// ones, then the commits from the newest.
-    fn sequence(&self) -> Vec<Selection> {
-        let mut s = Vec::with_capacity(self.list.len() + 2);
-        if !self.list.is_empty() {
-            s.push(Selection::All);
-            if self.wip {
-                s.push(Selection::Wip);
-            }
-            s.extend((0..self.list.len()).rev().map(Selection::Commit));
-        }
-        s
     }
 }
 
@@ -119,7 +124,8 @@ impl Review {
     // ---- loading ---------------------------------------------------------------------
 
     /// Lists the comparison's commits on a background thread: between the commits `ends`, if
-    /// its refs were read already. The ones listed stay until then.
+    /// its refs were read already; and finds what changed since the user's comments. The ones
+    /// listed stay until then.
     pub fn load_commits(&mut self, spec: &DiffSpec, ends: Option<(String, String)>, cx: &mut Context<Self>) {
         self.commit_reads += 1;
         let (generation, read) = (self.generation, self.commit_reads);
@@ -130,6 +136,8 @@ impl Review {
             Target::WorkingTree => ("HEAD".to_owned(), "working tree".to_owned()),
         };
         let range_label = format!("{base}{}{target_label}", if spec.merge_base { "..." } else { ".." });
+        let (of, rounds) = (self.branch_compared(), self.rounds_of(spec));
+        let (store, state_dir) = (self.comments.store.clone(), crate::persist::dir());
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -145,10 +153,27 @@ impl Review {
                         Some(ends) => ends,
                         None => (resolve(&base)?, resolve(&target)?),
                     };
-                    let mut list = commits::list(&repo, &b, &t).map_err(|e| e.to_string())?;
+                    let since = || {
+                        let mut q = rounds?;
+                        if let Target::Rev(rev) = &mut q.target {
+                            *rev = t.clone();
+                        }
+                        let threads = match store {
+                            Some(s) => s.threads(),
+                            None => Store::open(&state_dir, &repo).and_then(|s| s.threads()),
+                        };
+                        // Without it there is only no such entry.
+                        since::find(&repo, &threads.ok()?, &q).ok().flatten().map(Box::new)
+                    };
+                    let (list, unpushed, since) = std::thread::scope(|s| {
+                        let since = s.spawn(since);
+                        let list = commits::list(&repo, &b, &t).map_err(|e| e.to_string());
+                        let unpushed = commits::unpushed(&repo, &b, &t).ok().flatten();
+                        (list, unpushed, since.join().expect("git thread panicked"))
+                    });
+                    let mut list = list?;
                     list.reverse();
-                    let unpushed = commits::unpushed(&repo, &b, &t).ok().flatten();
-                    Ok::<_, String>((list, unpushed, b, t))
+                    Ok::<_, String>((list, unpushed, since, b, t))
                 })
                 .await;
             crate::pause("commits").await;
@@ -157,19 +182,21 @@ impl Review {
                     return;
                 }
                 let commits = match loaded {
-                    Ok((list, unpushed, base_sha, target_sha)) => CommitsState::Ready(Commits {
+                    Ok((list, unpushed, since, base_sha, target_sha)) => CommitsState::Ready(Commits {
                         base_sha,
                         target_sha,
                         range_label,
                         list: list.into(),
                         unpushed,
-                        wip: false,
+                        since,
+                        of,
                         rows: Vec::new(),
                         layout: Layout::default(),
                     }),
                     Err(e) => CommitsState::Failed(e.into()),
                 };
                 this.commits_read(commits, cx);
+                this.branch_known(cx);
                 cx.notify();
             })
             .ok();
@@ -179,15 +206,19 @@ impl Review {
 
     /// Takes the list as it is now. Commits are known by their place in it: what is shown and
     /// on its way is found again in another list, and what was found in the old one goes.
-    fn commits_read(&mut self, new: CommitsState, cx: &mut Context<Self>) {
-        if let (CommitsState::Ready(a), CommitsState::Ready(b)) = (&self.commits, &new)
+    fn commits_read(&mut self, mut new: CommitsState, cx: &mut Context<Self>) {
+        let round = self.round();
+        if let (CommitsState::Ready(a), CommitsState::Ready(b)) = (&mut self.commits, &mut new)
             && (&a.list, &a.unpushed, &a.base_sha, &a.target_sha) == (&b.list, &b.unpushed, &b.base_sha, &b.target_sha)
         {
+            (a.since, a.of) = (b.since.take(), b.of.take());
             if matches!(self.shown, Selection::Commit(_)) {
                 // Its branch can still be another one now.
                 self.branch_shown = self.branch_compared();
             }
-            return self.commit_rows_changed();
+            self.commit_rows_changed();
+            self.look_into_commit(cx);
+            return self.follow_round(round, cx);
         }
         let sha = |s: Selection| match (s, &self.commits) {
             (Selection::Commit(i), CommitsState::Ready(c)) => c.list.get(i).map(|c| c.sha.clone()),
@@ -239,26 +270,104 @@ impl Review {
         self.commit_rows_changed();
         self.comments.stale = true;
         self.rerun_commit_search(cx);
+        self.follow_round(round, cx);
     }
 
-    /// Whether the uncommitted changes are listed with the commits.
-    pub fn wip_listed(&self) -> bool {
-        self.loaded_spec.as_ref().is_some_and(|s| s.target == Target::WorkingTree) && self.dirty > 0
+    fn round(&self) -> Option<Round> {
+        let CommitsState::Ready(c) = &self.commits else { return None };
+        c.since.as_ref().map(|s| (s.from.clone(), s.out.clone(), c.target_sha.clone()))
+    }
+
+    /// The commits were read, with what changed since the comments, which was `was`: those
+    /// changes shown (or on their way) are read again if they are others now, where the reader is.
+    fn follow_round(&mut self, was: Option<Round>, cx: &mut Context<Self>) {
+        let same = self.round() == was;
+        if self.selection == Selection::Since && self.shown != Selection::Since {
+            if !same {
+                self.select_generation += 1;
+                self.selection = self.shown;
+                self.select(Selection::Since, cx);
+            }
+            return;
+        }
+        if self.shown != Selection::Since {
+            return;
+        }
+        match self.since_spec() {
+            // The files can be others under the same commit.
+            Some((spec, out)) if !same || spec.target == Target::WorkingTree => self.read_again(spec, out, cx),
+            // Its branch can be called otherwise by now.
+            Some(_) => {
+                let now = self.branch_compared();
+                if now != self.branch_shown {
+                    self.branch_shown = now;
+                    self.load_comments(cx);
+                }
+            }
+            // What was picked meanwhile is still that.
+            None if self.selection != self.shown => {}
+            None => self.select(Selection::All, cx),
+        }
+    }
+
+    /// The diff of what changed since the user's comments, and the paths left out of it.
+    fn since_spec(&self) -> Option<(DiffSpec, std::sync::Arc<HashSet<String>>)> {
+        let CommitsState::Ready(c) = &self.commits else { return None };
+        let since = c.since.as_ref()?;
+        let target = match &self.loaded_spec.as_ref()?.target {
+            Target::Rev(_) => Target::Rev(c.target_sha.clone()),
+            Target::WorkingTree => Target::WorkingTree,
+        };
+        Some((since.spec(&target, CONTEXT), since.out.clone()))
+    }
+
+    /// Commits listed before it was known which branch is compared are listed again, for what
+    /// changed since its comments.
+    pub(crate) fn branch_known(&mut self, cx: &mut Context<Self>) {
+        if let (CommitsState::Ready(_), Some(spec)) = (&self.commits, self.loaded_spec.clone())
+            && !self.branch_listed()
+        {
+            self.load_commits(&spec, None, cx);
+        }
+    }
+
+    /// Whether the commits were listed as those of the branch compared.
+    pub(crate) fn branch_listed(&self) -> bool {
+        matches!(&self.commits, CommitsState::Ready(c) if c.of == self.branch_compared())
+    }
+
+    /// What `sel`, a part of the comparison, was read as, if it was the last one.
+    pub(crate) fn part(&self, sel: Selection) -> Option<&Part> {
+        self.part.as_ref().filter(|p| p.of == sel)
+    }
+
+    /// Takes what `sel` was read as; whether it is between others than before.
+    pub(crate) fn part_read(&mut self, sel: Selection, read: &crate::review::Read) -> bool {
+        let part = Part { of: sel, old: read.old_side.clone(), new: read.new_side.clone(), tip: read.ends.1.clone(), checkout: read.checkout.clone() };
+        let same = self.part(sel).is_some_and(|p| (&p.old, &p.new) == (&part.old, &part.new));
+        self.part = Some(part);
+        !same
+    }
+
+    /// Whether `sel` is listed. (A commit is, being one of the list.)
+    pub(crate) fn is_listed(&self, sel: Selection) -> bool {
+        match sel {
+            Selection::All | Selection::Commit(_) => true,
+            Selection::Since => self.since_spec().is_some(),
+            Selection::Wip => self.loaded_spec.as_ref().is_some_and(|s| s.target == Target::WorkingTree) && self.dirty > 0,
+        }
     }
 
     /// Rebuilds the commits list's rows.
     pub fn commit_rows_changed(&mut self) {
-        let wip = self.wip_listed();
+        let parts = [Selection::All, Selection::Since, Selection::Wip].map(|s| self.is_listed(s).then_some(s));
         let CommitsState::Ready(c) = &mut self.commits else { return };
-        c.wip = wip;
         let mut rows = Vec::new();
-        // Newest first: what all changes show is closest to them.
-        if !c.list.is_empty() {
-            rows.push(CommitRow::All);
-            if c.wip {
-                rows.push(CommitRow::Wip);
-            }
-            rows.extend((0..c.list.len()).rev().map(CommitRow::Commit));
+        // Newest first: what all changes show is closest to them. The uncommitted changes are all
+        // there is without them.
+        if !c.list.is_empty() || c.since.is_some() {
+            rows.extend(parts.into_iter().flatten().filter(|&p| p != Selection::Wip || !c.list.is_empty()));
+            rows.extend((0..c.list.len()).rev().map(Selection::Commit));
         }
         c.layout = Layout::new(rows.iter().map(|_| ux(H_COMMIT)));
         c.rows = rows;
@@ -296,7 +405,6 @@ impl Review {
         self.panel != Panel::Comments && !self.showing_results()
     }
 
-    /// Shows the whole comparison, one commit, or the uncommitted changes.
     /// Shows what was clicked; Back returns to what was shown.
     fn pick_commits(&mut self, sel: Selection, cx: &mut Context<Self>) {
         cx.emit(crate::review::ReviewEvent::Jump(self.look()));
@@ -311,7 +419,7 @@ impl Review {
             return;
         }
         // Uncommitted changes the comparison doesn't have (of another checkout, say) aren't its.
-        if sel == Selection::Wip && !self.wip_listed() {
+        if !self.is_listed(sel) {
             return;
         }
         self.selection = sel;
@@ -322,10 +430,16 @@ impl Review {
         }
         self.select_generation += 1;
         let token = self.select_generation;
-        let repo = self.repo.clone();
-        // With it, the commit it is to, and what the working tree was on as it was read.
-        type Loaded = Result<(DiffDocument, Option<(String, Option<dv_core::repo::Head>)>), String>;
-        let load: Box<dyn FnOnce() -> Loaded + Send> = match sel {
+        enum Loaded {
+            Commit(DiffDocument),
+            Part(crate::review::Read),
+        }
+        type Load = Box<dyn FnOnce() -> Result<Loaded, String> + Send>;
+        let part = |spec: DiffSpec, out: std::sync::Arc<HashSet<String>>| -> Load {
+            let repo = self.repo.clone();
+            Box::new(move || crate::review::read_diff(&repo, &spec, &out).map(Loaded::Part).map_err(|e| e.to_string()))
+        };
+        let load: Load = match sel {
             Selection::All => {
                 if let Some(stash) = self.stash.take() {
                     let left = std::mem::replace(&mut self.shown, Selection::All);
@@ -363,15 +477,17 @@ impl Review {
             Selection::Commit(i) => {
                 let CommitsState::Ready(c) = &self.commits else { return };
                 let Some(sha) = c.list.get(i).map(|c| c.sha.clone()) else { return };
+                let repo = self.repo.clone();
                 Box::new(move || {
                     let loaded = crate::review::load_with_head(&repo, Some(&sha), || DiffDocument::load_commit(&repo, &sha, CONTEXT));
-                    loaded.map(|(d, _)| (d, None)).map_err(|e| e.to_string())
+                    loaded.map(|(d, _)| Loaded::Commit(d)).map_err(|e| e.to_string())
                 })
             }
-            Selection::Wip => Box::new(move || {
-                let read = crate::review::read_diff(&repo, &DiffSpec::working_tree("HEAD", false)).map_err(|e| e.to_string())?;
-                Ok((read.doc, Some((read.old_side, read.checkout))))
-            }),
+            Selection::Since => {
+                let Some((spec, out)) = self.since_spec() else { return };
+                part(spec, out)
+            }
+            Selection::Wip => part(DiffSpec::working_tree("HEAD", false), Default::default()),
         };
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -386,7 +502,7 @@ impl Review {
                     return;
                 }
                 match loaded {
-                    Ok((doc, side)) => {
+                    Ok(loaded) => {
                         if this.shown == Selection::All {
                             let (place, cards, view_file) = (this.place(), this.comments.cards(), Some(this.view_file));
                             let texts = std::mem::take(&mut this.file_texts);
@@ -399,10 +515,14 @@ impl Review {
                             this.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         }
                         this.shown = sel;
-                        if let Some((side, on)) = side {
-                            (this.wip_side, this.wip_read_on) = (Some(side), on.clone());
-                            this.catch_up_checkout(on, cx);
-                        }
+                        let doc = match loaded {
+                            Loaded::Commit(doc) => doc,
+                            Loaded::Part(read) => {
+                                this.part_read(sel, &read);
+                                this.catch_up_checkout(read.checkout, cx);
+                                read.doc
+                            }
+                        };
                         this.set_doc(doc);
                         this.follow_views(cx);
                         this.commit_rows_changed();
@@ -428,12 +548,7 @@ impl Review {
             return;
         }
         let CommitsState::Ready(c) = &self.commits else { return };
-        let want = match sel {
-            Selection::All => CommitRow::All,
-            Selection::Commit(i) => CommitRow::Commit(i),
-            Selection::Wip => CommitRow::Wip,
-        };
-        let Some(row) = c.rows.iter().position(|r| *r == want) else { return };
+        let Some(row) = c.rows.iter().position(|&r| r == sel) else { return };
         let top = c.layout.top(row);
         let y = f32::from(-self.side_scroll.offset().y);
         let h = f32::from(self.side_scroll.bounds().size.height).max(1.);
@@ -442,13 +557,11 @@ impl Review {
         }
     }
 
-    /// The entry under (`forward`) or over the one shown, as listed: all changes, uncommitted, the
-    /// commits newest first.
+    /// The entry under (`forward`) or over the one shown.
     pub fn step_commit(&mut self, forward: bool, cx: &mut Context<Self>) {
         let CommitsState::Ready(c) = &self.commits else { return };
-        let seq = c.sequence();
-        let Some(at) = seq.iter().position(|&s| s == self.selection) else { return };
-        let next = if forward { seq.get(at + 1) } else { at.checked_sub(1).and_then(|k| seq.get(k)) };
+        let Some(at) = c.rows.iter().position(|&s| s == self.selection) else { return };
+        let next = if forward { c.rows.get(at + 1) } else { at.checked_sub(1).and_then(|k| c.rows.get(k)) };
         if let Some(&s) = next {
             self.select(s, cx);
         }
@@ -588,7 +701,7 @@ impl Review {
         let rows = |ix: usize| {
             let el = self.render_commit_row(cs, cs.rows[ix], ix, cx);
             let target = match cs.rows[ix] {
-                CommitRow::Commit(i) => Some(crate::review::MenuTarget::Commit(i)),
+                Selection::Commit(i) => Some(crate::review::MenuTarget::Commit(i)),
                 _ => None,
             };
             match target {
@@ -613,11 +726,11 @@ impl Review {
             .flex_col()
             .child(summary)
             .child(self.with_list_menu(self.side_list(&cs.layout, rows, cx), cx))
-            .when(!cs.list.is_empty(), |d| d.child(footer))
+            .when(!cs.rows.is_empty(), |d| d.child(footer))
             .into_any_element()
     }
 
-    fn render_commit_row(&self, cs: &Commits, row: CommitRow, ix: usize, cx: &Context<Self>) -> AnyElement {
+    fn render_commit_row(&self, cs: &Commits, row: Selection, ix: usize, cx: &Context<Self>) -> AnyElement {
         // The commit graph's rail: a vertical line through a dot.
         let rail = |line: bool, dot: Option<(Tone, f32)>| {
             div()
@@ -734,7 +847,7 @@ impl Review {
                 .into_any_element()
         };
         match row {
-            CommitRow::All => {
+            Selection::All => {
                 let (a, d) = self.all_changes_counts().unwrap_or_else(|| cs.list.iter().map(stats).fold((0, 0), |(a, d), (x, y)| (a + x, d + y)));
                 entry(
                     ix,
@@ -749,7 +862,22 @@ impl Review {
                     Some((a, d)),
                 )
             }
-            CommitRow::Commit(i) => {
+            Selection::Since => {
+                let since = cs.since.as_ref();
+                entry(
+                    ix,
+                    Selection::Since,
+                    (FG_MUTED, 2.),
+                    false,
+                    SINCE.into(),
+                    false,
+                    false,
+                    since.map(|s| short(&s.from).to_owned()).unwrap_or_default(),
+                    since.map(|s| age(s.time)).unwrap_or_default(),
+                    since.map(|s| (s.additions, s.deletions)),
+                )
+            }
+            Selection::Commit(i) => {
                 let cm = &cs.list[i];
                 let unpushed = cs.is_unpushed(i);
                 entry(
@@ -765,7 +893,7 @@ impl Review {
                     Some(stats(cm)),
                 )
             }
-            CommitRow::Wip => entry(
+            Selection::Wip => entry(
                 ix,
                 Selection::Wip,
                 (WIP, 2.),
@@ -806,9 +934,13 @@ impl Review {
                 let place = format!("{} of {}", cs.list.len() - i, cs.list.len());
                 (cm.subject.clone(), short(&cm.sha).to_owned(), format!("{} · {}", cm.author, age(cm.time)), cs.is_unpushed(i), place)
             }
+            Selection::Since => {
+                let since = cs?.since.as_ref()?;
+                (SINCE.to_owned(), short(&since.from).to_owned(), age(since.time), false, String::new())
+            }
             Selection::Wip => ("Uncommitted".to_owned(), String::new(), "working tree".to_owned(), false, String::new()),
         };
-        let seq = cs.map(Commits::sequence).unwrap_or_default();
+        let seq = cs.map(|c| c.rows.as_slice()).unwrap_or_default();
         let at = seq.iter().position(|&s| s == sel);
         // "All changes", before the first, is what the way back is for.
         let (before, after) = (at.is_some_and(|at| at > 1), at.is_some_and(|at| at + 1 < seq.len()));
@@ -906,6 +1038,11 @@ impl Review {
                 }
                 // Counted from the top, as listed.
                 (cm.subject.clone(), short(&cm.sha).to_owned(), meta, format!("Commit {} of {}", cs.list.len() - i, cs.list.len()))
+            }
+            Selection::Since => {
+                let since = cs.since.as_ref()?;
+                let (a, d) = (dv_core::doc::fmt_thousands(since.additions), dv_core::doc::fmt_thousands(since.deletions));
+                (SINCE.to_owned(), short(&since.from).to_owned(), format!("{} · {} · +{a} −{d}", age(since.time), plural(since.files, "file", "files")), String::new())
             }
             Selection::Wip => ("Uncommitted".to_owned(), "working tree".to_owned(), plural(self.dirty, "file", "files"), String::new()),
         };

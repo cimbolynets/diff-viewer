@@ -66,7 +66,8 @@ changed keeps your place: the same line on screen, the same files folded.
 Tick Viewed in a file's header, or press V, and the file folds; ⇧V goes to the next one not
 viewed, and the tree ticks it instead of its icon. A mark is of the file's change in the comparison
 shown: new commits or a rebase that leave the change as it was keep it, and once it changed the
-header says so. A commit shown alone, and uncommitted changes, have marks of their own. ⇧⌘P has
+header says so. A commit shown alone, uncommitted changes, and each round of what changed since
+your comments, have marks of their own. ⇧⌘P has
 Clear viewed marks.
 
 ## Search and filter
@@ -90,7 +91,7 @@ src/*/x.ts   a glob with "/" matches the whole path
 
 Panels: ⌥⌘B the workspace sidebar, ⌘B the Files/Commits/Comments panel (⌃1, ⌃2 and ⌃3 show its
 tabs, also when it is hidden); drag their edges to resize (double-click resets). Commits lists all
-changes, then the uncommitted ones, then the commits newest first. A commit clicked there opens
+changes, what changed since your comments, the uncommitted changes, then the commits newest first. A commit clicked there opens
 with its own files; ⌃2 again goes back to the list, ⌥↑ and ⌥↓ to the commits above and below it.
 Comments lists the latest written or answered first, or the oldest if chosen beside its search. In
 the tree, the folders of the rows at the top stay pinned; click one to scroll back to it.
@@ -138,6 +139,11 @@ panel lists all of the branch's: a click goes to what was said last, and the arr
 its messages, to go to any of them. Search them there (⌃3 again): by what they and their answers
 say, by file or by number; ↩ and ⇧↩ go through what is found. A path with a line
 in a comment (`src/queue.ts:104`) is a link to it.
+
+Since your comments, in Commits and one ⌥↓ from all changes, is what was changed after you last
+commented, in one diff: committed, amended, or rebased. What you write while reading it leaves it as
+it is; the next commit begins another round. After a rebase, files that only the base changed are left
+out; in the others the base's changes show too.
 
 A comment belongs to its branch (under its new name too, if you rename it) and to the commit it
 was written on, and is found again by its text: it moves with its lines, through renames, rebases

@@ -38,10 +38,21 @@ pub struct Message {
     pub time: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited: Option<i64>,
-    /// The last commit of what the user was reviewing, if it isn't the comment's: that one can be a
-    /// single commit of it, or an earlier round's.
+    /// What the user was reviewing: none if it didn't end where a branch does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewed: Option<String>,
+    pub reviewed: Option<Reviewed>,
+}
+
+/// What the user was reviewing as they began a message. Its comment can be on a single commit of
+/// that, on what it was earlier, or another branch's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reviewed {
+    /// As it is called now ([`Store::threads`]).
+    pub branch: String,
+    /// Its last commit then.
+    pub commit: String,
+    /// Unix seconds.
+    pub time: i64,
 }
 
 /// Who resolved a comment, and when.
@@ -315,14 +326,20 @@ impl Store {
         // Texts no comment holds any more go, once a reading rather than at each text read.
         self.texts.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, w| w.strong_count() > 0);
         let mut threads = self.dir()?.map_or(Ok(Vec::new()), read_threads)?;
-        let first = threads.iter().map(|t| t.messages[0].time).min();
+        let begun = |t: &Thread| t.messages[0].reviewed.as_ref().map_or(i64::MAX, |r| r.time).min(t.messages[0].time);
+        let first = threads.iter().map(begun).min();
         let renames = first.map_or(Vec::new(), |first| renames(&self.common_dir, first));
-        for t in &mut threads {
-            let mut since = t.messages[0].time;
+        let rename = |branch: &mut String, mut since: i64| {
             for r in &renames {
-                if r.from == t.branch && r.time >= since {
-                    (t.branch, since) = (r.to.clone(), r.time);
+                if r.from == *branch && r.time >= since {
+                    (*branch, since) = (r.to.clone(), r.time);
                 }
+            }
+        };
+        for t in &mut threads {
+            rename(&mut t.branch, t.messages[0].time);
+            for r in t.messages.iter_mut().filter_map(|m| m.reviewed.as_mut()) {
+                rename(&mut r.branch, r.time);
             }
         }
         Ok(threads)
@@ -379,8 +396,8 @@ impl Store {
         self.add_on(new, None)
     }
 
-    /// [`Store::add`], written while reviewing what ends at commit `reviewed`.
-    pub fn add_on(&self, new: &NewThread<'_>, reviewed: Option<&str>) -> Result<Thread> {
+    /// [`Store::add`], begun while reviewing `reviewed`.
+    pub fn add_on(&self, new: &NewThread<'_>, reviewed: Option<Reviewed>) -> Result<Thread> {
         let text = clean(new.text)?;
         let dir = self.dir_or_new()?;
         let _lock = lock(dir)?;
@@ -408,7 +425,7 @@ impl Store {
             saved,
             resolved: None,
             last_message: 1,
-            messages: vec![Message { id: 1, agent: None, text, time: now(), edited: None, reviewed: reviewed.filter(|&r| r != new.commit).map(str::to_owned) }],
+            messages: vec![Message { id: 1, agent: None, text, time: now(), edited: None, reviewed }],
         };
         // The number first: a crash in between skips one, and never gives one out twice.
         repo.next += 1;
@@ -423,14 +440,13 @@ impl Store {
         self.reply_on(id, agent, text, None)
     }
 
-    /// [`Store::reply`], written while reviewing what ends at commit `reviewed`.
-    pub fn reply_on(&self, id: u32, agent: Option<&str>, text: &str, reviewed: Option<&str>) -> Result<Thread> {
+    /// [`Store::reply`], begun while reviewing `reviewed`.
+    pub fn reply_on(&self, id: u32, agent: Option<&str>, text: &str, reviewed: Option<Reviewed>) -> Result<Thread> {
         let text = clean(text)?;
         self.change(id, |t| {
             push(t, agent, text);
-            let commit = t.commit.clone();
             if let Some(m) = t.messages.last_mut() {
-                m.reviewed = reviewed.filter(|&r| r != commit).map(str::to_owned);
+                m.reviewed = reviewed;
             }
             if agent.is_none() {
                 t.resolved = None;

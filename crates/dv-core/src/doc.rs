@@ -278,7 +278,7 @@ impl DiffDocument {
         let t1 = Instant::now();
         let mut diff = parse::parse(&raw)?;
         if !out.is_empty() {
-            diff = diff.without(|f| [&f.old_path, &f.new_path].into_iter().flatten().all(|p| out.contains(p)));
+            diff = diff.without(|f| f.is_all_in(out));
         }
         drop(raw);
         let t2 = Instant::now();

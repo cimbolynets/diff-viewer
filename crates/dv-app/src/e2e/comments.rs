@@ -29,7 +29,7 @@ pub(super) fn store(repo: &Fixture) -> Store {
     Store::open(&repo.path.join(".git/dv-state"), &Repo::new(&repo.path)).unwrap()
 }
 
-fn threads(repo: &Fixture) -> Vec<Thread> {
+pub(super) fn threads(repo: &Fixture) -> Vec<Thread> {
     store(repo).threads().unwrap()
 }
 
@@ -72,7 +72,7 @@ fn click_hidden(cx: &mut VisualTestContext, over: &str, name: &str) {
 }
 
 /// Opens the composer on lines `from..=to` of `path`, shown on `side`.
-fn comment_on(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str, side: Side, (from, to): (u32, u32)) {
+pub(super) fn comment_on(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str, side: Side, (from, to): (u32, u32)) {
     cx.update(|window, cx| {
         review.update(cx, |r, cx| {
             let f = file_index(r, path);
@@ -1388,6 +1388,7 @@ fn a_comment_sent_as_the_app_quit_is_back_unless_it_was_saved(cx: &mut TestAppCo
         target: Target::Reply { thread: 1, instead: None },
         text: text.into(),
         was: String::new(),
+        reviewed: None,
         state: State::Sent,
         time: dv_core::comments::now() - 1,
     };

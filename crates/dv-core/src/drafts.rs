@@ -4,7 +4,7 @@
 //! reads and writes them; the `dv` command line knows nothing of them. One not changed for a
 //! month is forgotten.
 
-use crate::comments::{Message, Side, Thread};
+use crate::comments::{Message, Reviewed, Side, Thread};
 use crate::files::{FileError, io_at, read_json, sha, write_atomic, write_json};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -77,6 +77,9 @@ pub struct Record {
     /// An edit's message as it was when changing it was begun.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub was: String,
+    /// What was reviewed as it was begun.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed: Option<Reviewed>,
     pub state: State,
     /// Unix seconds, of its last change: when it was sent, for one sent.
     pub time: i64,
@@ -234,7 +237,7 @@ mod tests {
     use super::*;
 
     fn record(key: u64, branch: &str, target: Target) -> Record {
-        Record { key, repository: "/r/.git".into(), branch: branch.into(), target, text: "hello".into(), was: String::new(), state: State::Open, time: 100 }
+        Record { key, repository: "/r/.git".into(), branch: branch.into(), target, text: "hello".into(), was: String::new(), reviewed: None, state: State::Open, time: 100 }
     }
 
     fn new_on(path: &str) -> Target {

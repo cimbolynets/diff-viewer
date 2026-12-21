@@ -5,12 +5,15 @@ use crate::commits_view::{CommitsState, Selection};
 use crate::diff_pane::file_span;
 use crate::review::{LoadState, Review};
 use crate::selection::SelSide;
-use dv_core::comments::{CommentError, Message, NewThread, Side, Store, Thread, branch_of};
+use dv_core::comments::{CommentError, Message, NewThread, Reviewed, Side, Store, Thread, branch_of};
 use dv_core::drafts::{self as stored, Drafts, Record, Target as Aim};
 use dv_core::doc::{FileDisplay, NO_ROW};
 use dv_core::follow::{self, Code, Located, Place, Versions, excerpt};
 use dv_core::model::LineKind;
-use dv_core::{DiffDocument, Repo, RowKind, Target};
+use dv_core::compare::Subject;
+use dv_core::repo::RepoInfo;
+use dv_core::since;
+use dv_core::{DiffDocument, DiffSpec, Repo, RowKind, Target};
 use gpui::{AppContext, Context, Entity, Pixels, Point, Subscription, Window};
 use gpui_component::input::{InputEvent, TextareaState};
 use std::collections::{HashMap, HashSet};
@@ -63,6 +66,9 @@ struct About {
     on: DraftOn,
     /// The message as it was when changing it was begun.
     was: String,
+    /// What was reviewed as it was begun: what is committed while it is written comes after it
+    /// ([`dv_core::since`]).
+    reviewed: Option<Reviewed>,
     /// A comment on the lines of the one it answers, should that be deleted.
     instead: Option<DraftOn>,
     /// The name of a new comment's file, once read ([`stored::name_of`]): kept on disk with
@@ -129,7 +135,7 @@ pub enum Reveal {
 
 #[derive(Default)]
 pub struct Comments {
-    store: Option<Arc<Store>>,
+    pub(crate) store: Option<Arc<Store>>,
     /// The branch's comments, by number.
     pub shown: Vec<Shown>,
     pub drafts: Vec<Draft>,
@@ -175,6 +181,8 @@ pub struct Comments {
     pub reading: bool,
     /// The diff was read again because the files on disk turned out to be others.
     caught_up: bool,
+    /// What the changes since the comments are counted from may go with a change being made.
+    recount: bool,
     /// Where they are is known for the document shown.
     pub placed: bool,
     generation: u64,
@@ -632,7 +640,10 @@ impl Review {
         }
         Some(match self.shown {
             Selection::All => Versions { old: self.old_side.clone(), new: self.new_side.clone()? },
-            Selection::Wip => Versions { old: Some(self.wip_side.clone()?), new: None },
+            sel @ (Selection::Since | Selection::Wip) => {
+                let part = self.part(sel)?;
+                Versions { old: Some(part.old.clone()), new: part.new.clone() }
+            }
             Selection::Commit(i) => {
                 let CommitsState::Ready(c) = &self.commits else { return None };
                 let commit = c.list.get(i)?;
@@ -647,29 +658,56 @@ impl Review {
     fn comment_branch(&self) -> Option<String> {
         let read_on = match self.shown {
             Selection::All => self.read_on.as_ref(),
-            Selection::Wip => self.wip_read_on.as_ref(),
-            Selection::Commit(_) => None,
+            sel => self.part(sel).and_then(|p| p.checkout.as_ref()),
         };
         let linked = self.info.as_ref().and_then(|i| i.linked.as_deref());
         self.branch_shown.clone().filter(|b| read_on.is_none_or(|h| dv_core::comments::branch_on(h, linked) == *b))
     }
 
-    /// The branch compared, if it was given by name (a remote's `origin/x` is `x`, as it is
-    /// called where it is worked on), else the one checked out.
+    /// The last commit of what is reviewed, as it was read: that under the working tree, and all
+    /// of them where one is shown.
+    fn last_commit(&self) -> Option<String> {
+        match self.shown {
+            Selection::All => self.target_commit.clone(),
+            Selection::Commit(_) => match &self.commits {
+                CommitsState::Ready(c) => Some(c.target_sha.clone()),
+                _ => None,
+            },
+            sel => Some(self.part(sel)?.tip.clone()),
+        }
+    }
+
+    /// What is reviewed, for what is written now: none where it doesn't end at the branch, with
+    /// the sides swapped say.
+    fn reviewing(&self) -> Option<Reviewed> {
+        self.rounds_of(self.loaded_spec.as_ref()?)?;
+        Some(Reviewed { branch: self.comment_branch()?, commit: self.last_commit()?, time: dv_core::comments::now() })
+    }
+
+    /// The branch compared, if it was given by name, else the one checked out.
     pub(crate) fn branch_compared(&self) -> Option<String> {
         let info = self.info.as_ref()?;
-        if let Some(Target::Rev(t)) = self.explicit.as_ref().map(|e| &e.target) {
-            let full = t.strip_prefix("refs/heads/").or_else(|| t.strip_prefix("heads/"));
-            let named = info.branches.iter().find(|b| b.rev == *t).or_else(|| info.branches.iter().find(|b| full == Some(&b.name)));
-            if let Some(b) = named {
-                return Some(b.name.clone());
-            }
-            let t = t.strip_prefix("refs/remotes/").or_else(|| t.strip_prefix("remotes/")).unwrap_or(t);
-            if let Some(name) = info.remotes.iter().find_map(|r| t.strip_prefix(r.as_str())?.strip_prefix('/')) {
-                return Some(name.to_owned());
-            }
-        }
-        Some(branch_of(info, self.subject.as_ref()?))
+        Some(branch_compared(info, self.subject.as_ref()?, self.explicit.as_ref()))
+    }
+
+    /// What the rounds of comments on `spec` are of, if it ends where their branch does. (HEAD on
+    /// none is a commit like any other: another one checked out isn't what became of it.)
+    pub(crate) fn rounds_of(&self, spec: &DiffSpec) -> Option<since::Query> {
+        let (info, subject, branch) = (self.info.as_ref()?, self.subject.as_ref()?, self.branch_compared()?);
+        let remote = match &spec.target {
+            Target::WorkingTree if !subject.detached => false,
+            Target::Rev(t) if !subject.detached && matches!(t.as_str(), "HEAD" | "@") => false,
+            Target::Rev(t) if self.explicit.is_some() => named_branch(info, t)?.1,
+            Target::Rev(t) if *t == subject.revs.remote_branch => true,
+            Target::Rev(t) if !subject.detached && *t == subject.revs.branch => false,
+            _ => return None,
+        };
+        let known = [(subject.has.base, &subject.revs.base), (subject.has.remote_base, &subject.revs.remote_base), (self.explicit.is_some() && spec.merge_base, &spec.base)];
+        // The branch itself, here or as pushed, is nothing it was begun from.
+        let bases: Vec<String> = known.into_iter().filter(|(there, base)| *there && named_branch(info, base).is_none_or(|(b, _)| b != branch)).map(|(_, base)| base.clone()).collect();
+        let base = bases.contains(&spec.base).then(|| spec.base.clone());
+        let pushed = (subject.has.remote_branch && branch == subject.branch).then(|| subject.revs.remote_branch.clone());
+        Some(since::Query { branch, target: spec.target.clone(), remote, bases, base, pushed })
     }
 
     /// Reads the branch's comments and finds where they are in the diff shown.
@@ -823,6 +861,9 @@ impl Review {
                     this.comments.store = Some(store);
                     this.show_comments(found, cx);
                     this.take_kept_texts(waiting, &delivered, cx);
+                }
+                if changes && std::mem::take(&mut this.comments.recount) && let (CommitsState::Ready(_), Some(spec)) = (&this.commits, this.loaded_spec.clone()) {
+                    this.load_commits(&spec, None, cx);
                 }
                 cx.notify();
                 !this.closed
@@ -1016,11 +1057,7 @@ impl Review {
             .collect();
         let as_shown = (side == Side::New && at.new.is_none()).then(|| (AsShown::of(doc, file), f.old_path.clone(), at.old.clone()));
         // Of uncommitted changes: the last one before them.
-        let commit = match (&at.new, self.shown) {
-            (Some(c), _) => Some(c.clone()),
-            (None, Selection::Wip) => self.wip_side.clone(),
-            (None, _) => self.target_commit.clone(),
-        };
+        let commit = at.new.clone().or_else(|| self.last_commit());
         self.clear_selection();
         let id = self.add_draft(on, "", None, window, cx);
         // The whole file: what the comment's lines are followed from.
@@ -1236,12 +1273,12 @@ impl Review {
         self.comments.drafts.retain(|d| d.saving || !d.input.read(cx).value().trim().is_empty());
         let branch = self.comment_branch().unwrap_or_default();
         let kept = self.comments.kept.iter().position(|k| k.about.branch == branch && same_target(&k.about.on, &on));
-        let (text, was, key) = kept.map_or_else(|| (was.to_owned(), was.to_owned(), stored::new_key()), |i| {
-            let k = self.comments.kept.remove(i);
-            (k.text, k.about.was, k.key)
-        });
+        let (text, was, key, reviewed) = match kept.map(|i| self.comments.kept.remove(i)) {
+            Some(k) => (k.text, k.about.was, k.key, k.about.reviewed),
+            None => (was.to_owned(), was.to_owned(), stored::new_key(), self.reviewing()),
+        };
         let (instead, instead_source) = instead.unzip();
-        let about = About { branch, on, was, instead, source: None, instead_source };
+        let about = About { branch, on, was, reviewed, instead, source: None, instead_source };
         self.comments.next_draft += 1;
         let id = self.comments.next_draft;
         self.new_draft(id, key, about, text, window, cx);
@@ -1302,8 +1339,12 @@ impl Review {
     /// Saves `text` as what draft `id` is for.
     fn send_draft(&mut self, id: u32, text: String, cx: &mut Context<Self>) {
         let Some(d) = self.comments.draft(id) else { return };
-        let About { branch, on, was, .. } = d.about.clone();
+        let About { branch, on, was, reviewed, .. } = d.about.clone();
         let key = d.key;
+        // Begun before what came since, it is what that came after.
+        if !matches!(on, DraftOn::Edit { .. }) && let (Some(r), CommitsState::Ready(c)) = (&reviewed, &self.commits) {
+            self.comments.recount |= r.commit != c.target_sha;
+        }
         // Kept as sent until it is saved: if the app quits first, it is offered again.
         let record = self.record(key, Some(stored::State::Sent), cx).map(|(mut r, files)| {
             r.text = text.clone();
@@ -1320,16 +1361,16 @@ impl Review {
                 let Some(capture) = d.capture.clone() else { return };
                 let save = move |store: &Store| {
                     let (code, _, _) = capture.read().ok_or_else(|| CommentError::Unreadable(capture.path.clone()))?;
-                    add(store, &branch, &code, uncommitted, &text).map(|t| Some((t.id, t.last_message)))
+                    add(store, &branch, &code, uncommitted, &text, reviewed).map(|t| Some((t.id, t.last_message)))
                 };
                 self.change_comments(kept_until_saved(dir, record, save), saving, cx)
             }
             DraftOn::New { code: Some(code), uncommitted, .. } => {
-                let save = move |store: &Store| add(store, &branch, &code, uncommitted, &text).map(|t| Some((t.id, t.last_message)));
+                let save = move |store: &Store| add(store, &branch, &code, uncommitted, &text, reviewed).map(|t| Some((t.id, t.last_message)));
                 self.change_comments(kept_until_saved(dir, record, save), saving, cx)
             }
             DraftOn::Reply(thread) => {
-                let save = move |store: &Store| store.reply(thread, None, &text).map(|t| Some((thread, t.last_message)));
+                let save = move |store: &Store| store.reply_on(thread, None, &text, reviewed).map(|t| Some((thread, t.last_message)));
                 self.change_comments(kept_until_saved(dir, record, save), saving, cx)
             }
             DraftOn::Edit { thread, message } => {
@@ -1410,8 +1451,8 @@ impl Review {
             _ => None,
         };
         let files = own_file(about, capture).into_iter().chain(instead).filter(|(_, text)| !text.is_empty()).collect();
-        let (branch, was, time) = (about.branch.clone(), about.was.clone(), dv_core::comments::now());
-        Some((Record { key, repository: self.repository()?, branch, target, text, was, state: state.unwrap_or(now), time }, files))
+        let (branch, was, reviewed, time) = (about.branch.clone(), about.was.clone(), about.reviewed.clone(), dv_core::comments::now());
+        Some((Record { key, repository: self.repository()?, branch, target, text, was, reviewed, state: state.unwrap_or(now), time }, files))
     }
 
     /// Keeps text `key` on disk as it is now (as `state`); an empty one is forgotten. One being
@@ -1580,6 +1621,8 @@ impl Review {
             self.comments.confirm_delete = Some((thread, message));
             return cx.notify();
         }
+        // It may be what the changes since the comments are counted from.
+        self.comments.recount = true;
         self.change_comments(move |store| store.delete(thread, message).map(|_| None), None, cx);
     }
 
@@ -1721,7 +1764,7 @@ fn kept_from(r: Record, draft: u32) -> Kept {
         Aim::Reply { thread, instead } => (DraftOn::Reply(*thread), instead.as_deref()),
         Aim::Edit { thread, message, instead } => (DraftOn::Edit { thread: *thread, message: *message }, instead.as_deref()),
     };
-    let about = About { branch: r.branch, on, was: r.was, instead: instead.and_then(new_on), source: source(&r.target), instead_source: instead.and_then(source) };
+    let about = About { branch: r.branch, on, was: r.was, reviewed: r.reviewed, instead: instead.and_then(new_on), source: source(&r.target), instead_source: instead.and_then(source) };
     Kept { draft, key: r.key, about, text: r.text, capture: None }
 }
 
@@ -1801,10 +1844,29 @@ fn kept_until_saved(
     }
 }
 
+/// [`Review::branch_compared`], in the repository `info` with `explicit` refs, if any.
+pub(crate) fn branch_compared(info: &RepoInfo, subject: &Subject, explicit: Option<&DiffSpec>) -> String {
+    match explicit.map(|e| &e.target) {
+        Some(Target::Rev(t)) if let Some((name, _)) = named_branch(info, t) => name.to_owned(),
+        _ => branch_of(info, subject),
+    }
+}
+
+/// The branch `rev` names, and whether as a remote has it: `origin/x` is `x`, as it is called
+/// where it is worked on.
+fn named_branch<'a>(info: &'a RepoInfo, rev: &'a str) -> Option<(&'a str, bool)> {
+    let full = rev.strip_prefix("refs/heads/").or_else(|| rev.strip_prefix("heads/"));
+    if let Some(b) = info.branches.iter().find(|b| b.rev == rev).or_else(|| info.branches.iter().find(|b| full == Some(&b.name))) {
+        return Some((&b.name, false));
+    }
+    let rev = rev.strip_prefix("refs/remotes/").or_else(|| rev.strip_prefix("remotes/")).unwrap_or(rev);
+    info.remotes.iter().find_map(|r| rev.strip_prefix(r.as_str())?.strip_prefix('/')).map(|b| (b, true))
+}
+
 /// Adds the user's comment `text` on `code`.
-fn add(store: &Store, branch: &str, code: &Code, uncommitted: bool, text: &str) -> Result<Thread, CommentError> {
+fn add(store: &Store, branch: &str, code: &Code, uncommitted: bool, text: &str, reviewed: Option<Reviewed>) -> Result<Thread, CommentError> {
     let Code { commit, path, side, start, end, text: content } = code;
-    store.add(&NewThread { branch, commit, uncommitted, path, side: *side, start: *start, end: *end, text, content: content.as_bytes() })
+    store.add_on(&NewThread { branch, commit, uncommitted, path, side: *side, start: *start, end: *end, text, content: content.as_bytes() }, reviewed)
 }
 
 /// A new comment's file: read for what its lines are followed from.

@@ -153,7 +153,7 @@ impl Review {
                 crate::commits_view::CommitsState::Ready(c) => Some(c.list.get(i)?.sha.clone()),
                 _ => return None,
             },
-            Selection::Wip => None,
+            sel @ (Selection::Since | Selection::Wip) => self.part(sel)?.new.clone(),
             Selection::All => self.new_side.clone()?,
         })
     }
@@ -231,7 +231,7 @@ impl Review {
     fn old_source(&self, file: usize) -> Option<(String, String)> {
         // Of the diff shown: another comparison may be on its way.
         let rev = match self.before().map_or(self.shown, |b| b.sel()) {
-            Selection::Wip => self.wip_side.clone()?,
+            sel @ (Selection::Since | Selection::Wip) => self.part(sel)?.old.clone(),
             _ => self.old_side.clone()?,
         };
         Some((rev, self.doc.as_ref()?.diff.files[file].old_path.clone()?))

@@ -58,12 +58,12 @@ fn committing_the_changes_shown_lists_the_commit(cx: &mut TestAppContext) {
     write(&repo, "a.ts", "base\nuncommitted\n");
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
     let review = active(&ws, cx);
-    review.read_with(cx, |r, _| assert!(commit_list(r).wip));
+    review.read_with(cx, |r, _| assert!(commit_list(r).rows.contains(&Selection::Wip)));
     git(&repo.path, &["commit", "-q", "-am", "four"]);
     refresh(&review, cx);
     review.read_with(cx, |r, _| {
         assert_eq!(subjects(r), ["change", "two", "three", "four"]);
-        assert!(!commit_list(r).wip, "nothing is uncommitted any more");
+        assert!(!commit_list(r).rows.contains(&Selection::Wip), "nothing is uncommitted any more");
     });
 }
 

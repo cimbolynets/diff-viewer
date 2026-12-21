@@ -3,6 +3,7 @@
 //! All line text lives in one `String` (`Diff::text`) and lines refer to it by
 //! byte range, so a 100k-line diff is a handful of allocations, not 100k.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +81,11 @@ impl FileDiff {
     /// The path to show: the new path, or the old one for deletions.
     pub fn path(&self) -> &str {
         self.new_path.as_deref().or(self.old_path.as_deref()).unwrap_or("")
+    }
+
+    /// Whether `paths` has each path it is at.
+    pub fn is_all_in(&self, paths: &HashSet<String>) -> bool {
+        [&self.old_path, &self.new_path].into_iter().flatten().all(|p| paths.contains(p))
     }
 
     /// Range of indices into `Diff::lines` covered by this file's hunks.

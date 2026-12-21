@@ -393,16 +393,14 @@ pub struct Review {
     pub(crate) text_system: Option<std::rc::Rc<gpui::WindowTextSystem>>,
     /// A whole file's tab is reading it.
     pub(crate) reading_file: bool,
-    /// The commit the uncommitted changes shown are to.
-    pub(crate) wip_side: Option<String>,
+    /// What the uncommitted changes, or those since the user's comments, were read as.
+    pub(crate) part: Option<crate::commits_view::Part>,
     /// The comparison's target, or the last commit under the working tree, when it was read.
     pub(crate) target_commit: Option<String>,
     /// The branch that was compared when what is shown was read ([`Review::branch_compared`]).
     pub(crate) branch_shown: Option<String>,
-    /// What the working tree was on when all of the changes were read, and the uncommitted
-    /// ones ([`Read::checkout`]).
+    /// What the working tree was on when all of the changes were read ([`Read::checkout`]).
     pub(crate) read_on: Option<dv_core::repo::Head>,
-    pub(crate) wip_read_on: Option<dv_core::repo::Head>,
     /// The branch a working tree read found checked out that the repository was read again
     /// for ([`Review::catch_up_checkout`]).
     caught_up_to: Option<String>,
@@ -419,9 +417,9 @@ pub(crate) struct Read {
     merge_base: Option<String>,
     pub old_side: String,
     /// `None`: the working tree.
-    new_side: Option<String>,
+    pub new_side: Option<String>,
     /// The base and the target, or the last commit under the working tree.
-    ends: (String, String),
+    pub ends: (String, String),
     /// What the working tree was on as it was read: another branch can be checked out by then,
     /// the repository not read again yet. `None`: a revision's, or not known.
     pub checkout: Option<dv_core::repo::Head>,
@@ -462,8 +460,8 @@ pub(crate) fn load_with_head<T, E>(repo: &Repo, rev: Option<&str>, load: impl Fn
     })
 }
 
-/// Reads `spec`'s diff, its first screen highlighted.
-pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec) -> Result<Read, dv_core::doc::LoadError> {
+/// Reads `spec`'s diff without the files at the paths `out`, its first screen highlighted.
+pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec, out: &HashSet<String>) -> Result<Read, dv_core::doc::LoadError> {
     let join = "git thread panicked";
     let commit = |rev: &str| repo::resolve(repo, rev).ok().flatten();
     let target = match &spec.target {
@@ -493,7 +491,7 @@ pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec) -> Result<Read, dv_core::d
         let merge_base = s.spawn(|| merge_base(repo, spec));
         // What the working tree is on: another branch can be checked out by now.
         let on = working_tree.then(|| s.spawn(|| repo::head_ref(repo).ok()));
-        let loaded = load_with_head(repo, new_side.as_deref(), || DiffDocument::load(repo, spec));
+        let loaded = load_with_head(repo, new_side.as_deref(), || DiffDocument::load_but(repo, spec, out));
         let merge_base = merge_base.join().expect(join);
         let checkout = on.and_then(|on| on.join().expect(join)).map(|symref| repo::head_from(symref, target.clone()));
         let (doc, timings) = loaded?;
@@ -693,11 +691,10 @@ impl Review {
             read_again: false,
             text_system: None,
             reading_file: false,
-            wip_side: None,
+            part: None,
             target_commit: None,
             branch_shown: None,
             read_on: None,
-            wip_read_on: None,
             caught_up_to: None,
             doubted: HashMap::new(),
             _subscriptions: subs,
@@ -1058,6 +1055,7 @@ impl Review {
                                 // Already loading (or showing) this diff; the dirty count is new.
                                 this.branch_shown = this.branch_compared();
                                 this.commit_rows_changed();
+                                this.branch_known(cx);
                                 // The uncommitted changes looked at can be listed by now.
                                 this.look_into_commit(cx);
                                 this.comments.stale = true;
@@ -1138,12 +1136,20 @@ impl Review {
             // Committed, or undone: there is nothing left of them to show.
             Selection::Wip if self.dirty == 0 && self.selection == shown => return self.select(Selection::All, cx),
             Selection::Wip => DiffSpec::working_tree("HEAD", false),
-            Selection::Commit(_) => {
+            // What changed since the comments is read again once it is known what that is now.
+            Selection::Commit(_) | Selection::Since => {
                 self.comments.stale = true;
                 self.forget_failed_texts();
                 return self.load_commits(&whole, None, cx);
             }
         };
+        self.read_again(spec, Default::default(), cx);
+    }
+
+    /// Reads what is shown again, which is `spec` without the paths `out` now, with the
+    /// comparison's commits.
+    pub(crate) fn read_again(&mut self, spec: DiffSpec, out: std::sync::Arc<HashSet<String>>, cx: &mut Context<Self>) {
+        let (Some(whole), shown) = (self.loaded_spec.clone(), self.shown) else { return };
         self.diff_reads += 1;
         self.diff_reading = true;
         let (generation, serial, read_no) = (self.generation, self.doc_serial, self.diff_reads);
@@ -1153,7 +1159,7 @@ impl Review {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
-                    let read = read_diff(&repo, &spec)?;
+                    let read = read_diff(&repo, &spec, &out)?;
                     // The patch doesn't have the lines shown around it.
                     let around = crate::context::read_again(&repo, read.new_side.as_deref(), around);
                     Ok::<_, dv_core::doc::LoadError>((read, around))
@@ -1194,9 +1200,8 @@ impl Review {
                         }
                     };
                     this.branch_shown = this.branch_compared();
-                    match shown {
-                        Selection::All => this.read_on = read.checkout.clone(),
-                        _ => this.wip_read_on = read.checkout.clone(),
+                    if shown == Selection::All {
+                        this.read_on = read.checkout.clone();
                     }
                     this.catch_up_checkout(read.checkout.clone(), cx);
                     this.finder.refreshed();
@@ -1206,19 +1211,23 @@ impl Review {
                         this.shown_spec = Some(whole.clone());
                         was != (this.old_side.clone(), this.new_side.clone())
                     } else {
-                        this.wip_side.replace(read.old_side.clone()) != Some(read.old_side)
+                        this.part_read(shown, &read)
                     };
                     if around.values().any(|(_, same)| !same) || !this.doc.as_ref().is_some_and(|d| d.same_patch(&read.doc)) {
                         this.replace_doc(read.doc, &around);
                         this.follow_views(cx);
                     } else if moved {
                         this.drop_texts();
+                        this.follow_views(cx);
                     } else {
                         this.forget_failed_texts();
                     }
-                    // The range may have other commits, or the same ones may be pushed now.
+                    // The range may have other commits, or the same ones may be pushed now. (Of
+                    // what changed since the comments, they were read before it.)
                     let ends = (shown == Selection::All).then_some(read.ends);
-                    this.load_commits(&whole, ends, cx);
+                    if shown != Selection::Since {
+                        this.load_commits(&whole, ends, cx);
+                    }
                     this.commit_rows_changed();
                 }
                 // A file asked for meanwhile is looked for in what was read.
@@ -1349,7 +1358,7 @@ impl Review {
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(async move { read_diff(&repo, &spec) })
+                .spawn(async move { read_diff(&repo, &spec, &HashSet::new()) })
                 .await;
             crate::pause("diff").await;
             this.update(cx, |this, cx| {

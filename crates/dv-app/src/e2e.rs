@@ -25,6 +25,7 @@ mod navigation;
 mod refresh;
 mod revisions;
 mod settings;
+mod since;
 mod unseen;
 mod view;
 mod viewed;
@@ -1490,7 +1491,7 @@ fn a_right_click_leaves_the_keys_to_the_diff(cx: &mut TestAppContext) {
     cx.simulate_mouse_down(field, gpui::MouseButton::Right, gpui::Modifiers::default());
     cx.simulate_mouse_up(field, gpui::MouseButton::Right, gpui::Modifiers::default());
     cx.run_until_parked();
-    assert!(cx.update(|window, cx| review.update(cx, |r, cx| r.comment_search_focused(window, cx))));
+    assert!(cx.update(|window, cx| gpui::Focusable::focus_handle(&review.read(cx).comments_input, cx).is_focused(window)));
 }
 
 #[gpui::test]

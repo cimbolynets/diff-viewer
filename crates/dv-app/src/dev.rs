@@ -376,11 +376,12 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                                 cx,
                             )
                         }),
-                        // commit:all | commit:wip | commit:<n> (1-based, as listed: newest first)
+                        // commit:all | commit:since | commit:wip | commit:<n> (1-based, as listed: newest first)
                         "commit" => review()?.update(cx, |r, cx| {
                             use crate::commits_view::{CommitsState, Selection};
                             let sel = match arg.as_str() {
                                 "all" => Selection::All,
+                                "since" => Selection::Since,
                                 "wip" => Selection::Wip,
                                 n => {
                                     let all = if let CommitsState::Ready(c) = &r.commits { c.list.len() } else { 0 };

@@ -282,7 +282,7 @@ mod tests {
     fn record(key: u64, text: &str, source: Option<&str>) -> Record {
         let side = dv_core::comments::Side::New;
         let target = Target::New { side, path: "a.ts".into(), start: 1, end: 1, commit: "c".into(), uncommitted: false, source: source.map(str::to_owned) };
-        Record { key, repository: "/r".into(), branch: "b".into(), target, text: text.into(), was: String::new(), state: State::Open, time: dv_core::comments::now() }
+        Record { key, repository: "/r".into(), branch: "b".into(), target, text: text.into(), was: String::new(), reviewed: None, state: State::Open, time: dv_core::comments::now() }
     }
 
     /// The writer, given `jobs` all at once.

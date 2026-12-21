@@ -2,9 +2,10 @@
 //! committed, amended or rebased.
 
 use crate::comments::Thread;
-use crate::doc::{DiffDocument, LoadError};
+use crate::doc::LoadError;
 use crate::git::{DiffSpec, GitError, Repo, Target};
-use crate::repo::{merge_base, resolve};
+use crate::parse::parse;
+use crate::repo::{head_ref, resolve};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -13,10 +14,14 @@ use std::sync::Arc;
 pub struct Query {
     pub branch: String,
     pub target: Target,
-    /// The target is as the remote has it: what isn't pushed yet isn't undone.
+    /// The target is as the remote has it: what is newer isn't undone, it isn't pushed yet.
     pub remote: bool,
     /// What the branch is on, as far as it exists.
     pub bases: Vec<String>,
+    /// The one of them it is compared with.
+    pub base: Option<String>,
+    /// The branch as it is on its remote, if it is there.
+    pub pushed: Option<String>,
 }
 
 /// The changes since the user's comments: from `from`, compared directly.
@@ -39,16 +44,14 @@ impl Since {
     }
 }
 
-/// The commits the user reviewed as they wrote on `branch`, and when: the last one first.
-fn reviewed(threads: &[Thread], branch: &str) -> Vec<(i64, String)> {
-    let mut said: Vec<_> = threads
-        .iter()
-        .filter(|t| t.branch == branch)
-        .flat_map(|t| t.messages.iter().filter(|m| m.agent.is_none()).map(move |m| (m.time, t.id, m.id, m.reviewed.as_ref().unwrap_or(&t.commit))))
-        .collect();
-    said.sort_unstable_by(|a, b| b.cmp(a));
-    said.dedup_by(|a, b| a.3 == b.3);
-    said.into_iter().map(|(time, _, _, commit)| (time, commit.clone())).collect()
+/// The commits that `branch` ended at as the user began to write, and when: the last one first.
+fn reviewed<'a>(threads: &'a [Thread], branch: &str) -> Vec<(i64, &'a str)> {
+    let messages = threads.iter().flat_map(|t| t.messages.iter().map(move |m| (t.id, m)));
+    let own = messages.filter_map(|(thread, m)| m.reviewed.as_ref().filter(|r| m.agent.is_none() && r.branch == branch).map(|r| (r.time, thread, m.id, r.commit.as_str())));
+    let mut states: Vec<_> = own.collect();
+    states.sort_unstable_by(|a, b| b.cmp(a));
+    states.dedup_by(|a, b| a.3 == b.3);
+    states.into_iter().map(|(time, _, _, commit)| (time, commit)).collect()
 }
 
 /// What changed since the last comments on another state than the one compared now; none if
@@ -63,22 +66,37 @@ pub fn find(repo: &Repo, threads: &[Thread], q: &Query) -> Result<Option<Since>,
         Target::WorkingTree => "HEAD",
     };
     let Some(tip) = resolve(repo, target)? else { return Ok(None) };
-    let on = base_of(repo, &tip, &q.bases)?;
+    // Another branch can be checked out by now.
+    if q.target == Target::WorkingTree && head_ref(repo)?.as_deref().and_then(|r| r.strip_prefix("refs/heads/")) != Some(&q.branch) {
+        return Ok(None);
+    }
+    // On the base itself, what others did comes with what it is pulled from.
+    let itself = q.bases.is_empty() && !q.remote;
+    let bases = if itself { q.pushed.as_slice() } else { &q.bases };
+    let on = base_of(repo, &tip, bases)?;
     for (time, commit) in states {
         if commit == tip {
             continue;
         }
-        let Some(from) = resolve(repo, &commit)? else { return Ok(None) };
-        if q.remote && merge_base(repo, &tip, &from)?.as_ref() == Some(&tip) {
+        let Some(from) = resolve(repo, commit)? else { return Ok(None) };
+        let newer = match &q.pushed {
+            _ if q.remote => committed(repo, &from)? > committed(repo, &tip)?,
+            // As it is pushed, and not pulled here yet.
+            Some(pushed) => has(repo, pushed, &from)? && has(repo, &from, &tip)?,
+            None => false,
+        };
+        if newer {
             continue;
         }
-        let was_on = base_of(repo, &from, &q.bases)?;
         // The base has it by now, as was reviewed.
-        if was_on.as_ref() == Some(&from) {
+        if let Some(base) = &q.base && has(repo, base, &from)? {
             return Ok(None);
         }
+        let was_on = base_of(repo, &from, bases)?;
         let out = match (&was_on, &on) {
-            (Some(was_on), Some(on)) if was_on != on && *on != tip => only_the_base_changed(repo, (was_on, &from), (on, &q.target, &tip))?,
+            (Some(was_on), Some(on)) if was_on != on && *on != tip && !(itself && pushed_since(repo, was_on, &from, on)?) => {
+                only_the_base_changed(repo, (was_on, &from), (on, &q.target, &tip))?
+            }
             _ => HashSet::new(),
         };
         let mut since = Since { from, time, files: 0, additions: 0, deletions: 0, out: out.into() };
@@ -86,15 +104,38 @@ pub fn find(repo: &Repo, threads: &[Thread], q: &Query) -> Result<Option<Since>,
             Target::Rev(_) => Target::Rev(tip.clone()),
             Target::WorkingTree => Target::WorkingTree,
         }, 0);
-        let files = &DiffDocument::load_but(repo, &spec, &since.out)?.0.diff.files;
-        if files.is_empty() {
+        for f in parse(&repo.diff(&spec)?)?.files.iter().filter(|f| !f.is_all_in(&since.out)) {
+            since.files += 1;
+            since.additions += u64::from(f.additions);
+            since.deletions += u64::from(f.deletions);
+        }
+        if since.files == 0 {
             continue;
         }
-        since.files = files.len();
-        (since.additions, since.deletions) = files.iter().fold((0, 0), |(a, d), f| (a + u64::from(f.additions), d + u64::from(f.deletions)));
         return Ok(Some(since));
     }
     Ok(None)
+}
+
+/// Whether `commit` is part of `rev`'s history.
+fn has(repo: &Repo, rev: &str, commit: &str) -> Result<bool, GitError> {
+    Ok(repo.run_allowing(&["merge-base", "--is-ancestor", "--end-of-options", commit, rev], 1)?.is_some())
+}
+
+/// Whether some of the commits from `was_on` to `from` are among those from there to `on`: as they
+/// are, amended or rebased. Those keep who wrote them, and when.
+fn pushed_since(repo: &Repo, was_on: &str, from: &str, on: &str) -> Result<bool, GitError> {
+    let written = |to: &str| -> Result<HashSet<String>, GitError> {
+        let out = repo.run(&["log", "--no-show-signature", "--format=%at %ae", "--end-of-options", &format!("{was_on}..{to}")])?;
+        Ok(String::from_utf8_lossy(&out).lines().map(str::to_owned).collect())
+    };
+    Ok(!written(from)?.is_disjoint(&written(on)?))
+}
+
+/// When `commit` was made, amended or rebased (Unix seconds).
+fn committed(repo: &Repo, commit: &str) -> Result<i64, GitError> {
+    let out = repo.run(&["log", "-1", "--no-show-signature", "--format=%ct", "--end-of-options", commit])?;
+    Ok(String::from_utf8_lossy(&out).trim().parse().unwrap_or_default())
 }
 
 /// Where `commit` left `bases`: the last such place, one of them can be behind.

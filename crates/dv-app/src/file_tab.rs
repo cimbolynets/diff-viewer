@@ -137,9 +137,13 @@ impl Review {
                 let sha = &c.list.get(i)?.sha;
                 if base { named(format!("{sha}^"), &format!("{}^", &sha[..sha.len().min(7)])) } else { named(sha.clone(), sha) }
             }
-            Selection::Wip if base => named(self.wip_side.clone()?, "HEAD"),
+            Selection::Wip if base => named(self.part(sel)?.old.clone(), "HEAD"),
             Selection::Wip => working_tree(),
-            Selection::All => {
+            Selection::Since if base => {
+                let old = self.part(sel)?.old.clone();
+                named(old.clone(), &old)
+            }
+            Selection::All | Selection::Since => {
                 let spec = self.shown_spec.as_ref()?;
                 match &spec.target {
                     _ if base => named(self.old_side.clone()?, &spec.base),
@@ -152,8 +156,14 @@ impl Review {
 
     /// What to read `version` from: the commit it was when it was read, if known.
     pub fn read_rev(&self, version: &Version) -> Option<String> {
-        match &self.new_side {
-            Some(side) if self.version(false).is_some_and(|v| v.rev == version.rev) && (self.file.is_some() || self.before().map_or(self.shown, |b| b.sel) == Selection::All) => side.clone(),
+        let side = match self.before().map_or(self.shown, |b| b.sel) {
+            _ if self.file.is_some() => self.new_side.clone(),
+            Selection::All => self.new_side.clone(),
+            Selection::Since => self.part(Selection::Since).map(|p| p.new.clone()),
+            _ => None,
+        };
+        match side {
+            Some(side) if self.version(false).is_some_and(|v| v.rev == version.rev) => side,
             _ => version.rev.clone(),
         }
     }
