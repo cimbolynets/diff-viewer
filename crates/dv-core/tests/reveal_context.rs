@@ -5,7 +5,6 @@ use dv_core::doc::{FileDisplay, NO_ROW};
 use dv_core::highlight::Style;
 use dv_core::model::LineKind;
 use dv_core::search::{SearchOptions, search};
-use dv_core::worddiff;
 use dv_core::{DiffDocument, DiffSpec, Layout, Repo, RowKind, parse};
 
 fn old_line(i: u32) -> String {
@@ -226,14 +225,14 @@ fn revealed_lines_are_highlighted_but_not_searched() {
     assert_eq!(d.reveal_context(0, 1, &text, None), 5);
     assert_eq!(d.reveal_context(0, 2, &text, None), 13);
     assert_eq!(d.highlights.len(), d.diff.lines.len());
-    assert_eq!(d.emphasis.len(), d.diff.lines.len());
+    assert_eq!(d.changed.len(), d.diff.lines.len());
     assert!(d.highlight_pending());
     assert!(d.highlights.line(13).is_empty(), "highlighted when asked");
     d.highlight_all();
     assert!(!d.highlight_pending());
     for li in 13..d.diff.lines.len() {
         assert_eq!(d.highlights.line(li).first().map(|s| s.style), Some(Style::Keyword), "line {li}");
-        assert_eq!(d.emphasis[li], worddiff::NONE);
+        assert!(d.changed.ranges(li).is_empty());
     }
     // Search covers the patch only.
     assert_eq!(search(&d, "const", SearchOptions::default()).unwrap().matches.len(), before);

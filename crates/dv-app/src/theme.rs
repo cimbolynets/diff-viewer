@@ -548,7 +548,7 @@ pub struct Run {
 pub fn runs(
     text: &str,
     spans: &[dv_core::highlight::Span],
-    emphasis: [u32; 2],
+    emphasis: &[[u32; 2]],
     emphasis_color: u32,
     matches: &[dv_core::Match],
     current: Option<dv_core::Match>,
@@ -562,9 +562,8 @@ pub fn runs(
     for s in spans {
         cuts.extend([s.start.min(n), s.end.min(n)]);
     }
-    let emph = emphasis[1] > emphasis[0];
-    if emph {
-        cuts.extend([emphasis[0].min(n), emphasis[1].min(n)]);
+    for r in emphasis {
+        cuts.extend([r[0].min(n), r[1].min(n)]);
     }
     for m in matches {
         cuts.extend([m.start.min(n), m.end.min(n)]);
@@ -576,7 +575,7 @@ pub fn runs(
     cuts.dedup();
     cuts.retain(|&c| text.is_char_boundary(c as usize));
     let mut out: Vec<Run> = Vec::with_capacity(cuts.len());
-    let (mut si, mut mi) = (0, 0);
+    let (mut si, mut mi, mut ei) = (0, 0, 0);
     for w in cuts.windows(2) {
         let (s, e) = (w[0], w[1]);
         if s >= e {
@@ -592,6 +591,9 @@ pub fn runs(
         while mi < matches.len() && matches[mi].end <= s {
             mi += 1;
         }
+        while emphasis.get(ei).is_some_and(|r| r[1] <= s) {
+            ei += 1;
+        }
         let hit = matches.get(mi).filter(|m| m.start <= s && m.end >= e);
         let is_selected = selected.as_ref().is_some_and(|r| r.start <= s && e <= r.end);
         let bg = match hit {
@@ -601,7 +603,7 @@ pub fn runs(
             }
             _ if is_selected => Some(SELECT_BG.get()),
             Some(_) => Some(MATCH_BG.get()),
-            None if emph && emphasis[0] <= s && emphasis[1] >= e => Some(emphasis_color),
+            None if emphasis.get(ei).is_some_and(|r| r[0] <= s && r[1] >= e) => Some(emphasis_color),
             None => None,
         };
         match out.last_mut() {
@@ -691,7 +693,7 @@ mod tests {
             assert_ne!(d, l);
         }
         assert_eq!((WINDOW_BG.get(), FG.get()), (0xffffff, 0x1f2328));
-        assert_eq!(runs("x", &[], [0, 0], 0, &[], None, None)[0].fg, 0x1f2328ff);
+        assert_eq!(runs("x", &[], &[], 0, &[], None, None)[0].fg, 0x1f2328ff);
         set_roles(ColorTheme::Sand, true);
         assert_eq!(WINDOW_BG.get(), 0xfffefc);
         assert_eq!(syntax(Style::Keyword), 0xcf222e, "code keeps GitHub's colours in every theme");
@@ -908,7 +910,7 @@ mod tests {
     fn runs_layer_matches_over_emphasis_and_mark_the_current_one() {
         let text = "let total = 1;";
         let m1 = Match { line: 0, start: 4, end: 9 };
-        let rs = runs(text, &[], [4, 14], 0x11, &[m1], Some(m1), None);
+        let rs = runs(text, &[], &[[4, 14]], 0x11, &[m1], Some(m1), None);
         assert_eq!(
             rs,
             vec![
@@ -917,10 +919,10 @@ mod tests {
                 Run { start: 9, end: 14, fg: FG_CODE.get() << 8 | 0xff, bg: Some(0x11) },
             ]
         );
-        let rs = runs(text, &[], [0, 0], 0, &[m1], None, None);
+        let rs = runs(text, &[], &[], 0, &[m1], None, None);
         assert_eq!(rs[1].bg, Some(MATCH_BG.get()));
         // Selected, as what a search starts from is, the current one still looks like it.
-        let rs = runs(text, &[], [0, 0], 0, &[m1], Some(m1), Some(4..12));
+        let rs = runs(text, &[], &[], 0, &[m1], Some(m1), Some(4..12));
         assert_eq!((rs[1].fg >> 8, rs[1].bg), (MATCH_CURRENT_FG.get(), Some(MATCH_CURRENT_BG.get())));
         assert_eq!((rs[2].start, rs[2].end, rs[2].bg), (9, 12, Some(SELECT_BG.get())));
     }
@@ -932,8 +934,8 @@ mod tests {
         let all: Vec<Match> = (0..100_000u32).map(|i| Match { line: 0, start: 2 * i, end: 2 * i + 1 }).collect();
         let shown: Vec<Match> = all.iter().copied().filter(|m| m.start < 1000).collect();
         let spans = [dv_core::highlight::Span { start: 1, end: 7, style: dv_core::highlight::Style::Keyword }];
-        let rs = runs(&text, &spans, [5, 9], 0x11, &all, Some(all[3]), Some(10..13));
-        assert_eq!(rs, runs(&text, &spans, [5, 9], 0x11, &shown, Some(all[3]), Some(10..13)));
+        let rs = runs(&text, &spans, &[[5, 9]], 0x11, &all, Some(all[3]), Some(10..13));
+        assert_eq!(rs, runs(&text, &spans, &[[5, 9]], 0x11, &shown, Some(all[3]), Some(10..13)));
         assert_eq!((rs[0].start, rs[0].end, rs[0].bg), (0, 1, Some(MATCH_BG.get())));
         assert_eq!((rs[1].start, rs[1].end, rs[1].bg), (1, 2, None));
         assert_eq!(rs.last().map(|r| (r.start, r.end, r.bg)), Some((999, 1000, None)));
@@ -943,7 +945,7 @@ mod tests {
     fn run_boundaries_respect_chars() {
         let text = "café ok";
         let m = Match { line: 0, start: 4, end: 7 }; // starts inside "é"
-        for r in runs(text, &[], [0, 0], 0, &[m], None, None) {
+        for r in runs(text, &[], &[], 0, &[m], None, None) {
             assert!(text.is_char_boundary(r.start as usize) && text.is_char_boundary(r.end as usize));
         }
     }

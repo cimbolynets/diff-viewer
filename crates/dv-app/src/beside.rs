@@ -476,7 +476,7 @@ impl Review {
         let Some(doc) = &self.doc else { return c(FG) };
         let Some(line) = crate::selection::side_line(doc, row, side) else { return c(FG) };
         let text = doc.display_text(line as usize);
-        let runs = runs(text, doc.highlights.line(line as usize), [0, 0], 0, &[], None, None);
+        let runs = runs(text, doc.highlights.line(line as usize), &[], 0, &[], None, None);
         runs.iter().find(|r| (r.start as usize..r.end as usize).contains(&at)).map_or(c(FG), |r| ca(r.fg))
     }
 }
@@ -490,7 +490,7 @@ fn peek_line(p: &Peek, i: usize, sel: Option<(PeekPos, PeekPos)>, x: f32) -> Any
     let (shown, map) = expand_tabs(text);
     let at = |o: u32| crate::diff_pane::expanded_offset(text, map.as_deref(), o as usize);
     let mono = code_font();
-    let runs = runs(text, p.doc.highlights.line(l), [0, 0], 0, &[], None, selected_in(sel, i as u32, text.len()))
+    let runs = runs(text, p.doc.highlights.line(l), &[], 0, &[], None, selected_in(sel, i as u32, text.len()))
         .iter()
         .map(|r| TextRun { len: at(r.end) - at(r.start), font: mono.clone(), color: ca(r.fg), background_color: r.bg.map(ca), underline: None, strikethrough: None })
         .collect();

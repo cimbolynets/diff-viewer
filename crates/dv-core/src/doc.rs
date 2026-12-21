@@ -212,8 +212,8 @@ pub struct DiffDocument {
     pub diff: std::sync::Arc<Diff>,
     /// Card of each file; `None` for files shown line by line.
     pub cards: Vec<Option<Card>>,
-    /// Changed byte range of each line against its paired line (`worddiff::NONE`: none).
-    pub emphasis: Vec<[u32; 2]>,
+    /// Which lines go together in each change, and what differs between them.
+    pub changed: worddiff::Changes,
     /// Syntax highlighting of each line: plain until [`DiffDocument::apply_highlights`]
     /// fills it in.
     pub highlights: Highlights,
@@ -352,7 +352,7 @@ impl DiffDocument {
     }
 
     pub fn new(diff: Diff) -> DiffDocument {
-        let emphasis = worddiff::emphasis(&diff);
+        let changed = worddiff::Changes::of(&diff);
         let highlights = Highlights::plain(diff.lines.len());
         let unhighlighted = diff.files.iter().map(|f| !f.line_range().is_empty()).collect();
         let n = diff.files.len();
@@ -373,7 +373,7 @@ impl DiffDocument {
         let mut doc = DiffDocument {
             diff: std::sync::Arc::new(diff),
             cards,
-            emphasis,
+            changed,
             highlights,
             changes: Vec::new(),
             unhighlighted,
@@ -711,7 +711,7 @@ impl DiffDocument {
             let old_no = u32::try_from(new_no as i64 - shift).unwrap_or(0);
             let range = s..diff.text.len() as u32;
             diff.lines.push(Line { kind: LineKind::Context, old_no, new_no, text: range, cr });
-            self.emphasis.push(worddiff::NONE);
+            self.changed.push_plain();
             self.line_rows.push(NO_ROW);
         }
         let end = self.diff.lines.len() as u32;
@@ -871,7 +871,7 @@ impl DiffDocument {
             let f = &self.diff.files[fi];
             self.file_rows[fi] = self.rows.len() as u32;
             let partly: Vec<usize> = self.file_reveals[fi].iter().map(|&i| self.reveals[i as usize].gap as usize).filter(|&g| self.partly_revealed(fi, g).is_some()).collect();
-            let mut out = RowSink { rows: &mut self.rows, line_rows: &mut self.line_rows, file: fi as u32 };
+            let mut out = RowSink { rows: &mut self.rows, line_rows: &mut self.line_rows, changed: &self.changed, file: fi as u32 };
             out.push(RowKind::FileHeader, 0);
             let display = if self.folded[fi] {
                 FileDisplay::Folded
@@ -954,8 +954,8 @@ impl DiffDocument {
     pub fn left_out(&self, line_index: usize) -> Option<(usize, bool)> {
         let text = self.diff.line_text(&self.diff.lines[line_index]);
         let shown = self.display_text(line_index).len();
-        let changed = self.emphasis[line_index];
-        (shown < text.len()).then(|| (text[shown..].chars().count(), changed != worddiff::NONE && changed[0] as usize >= shown))
+        let changed = self.changed.ranges(line_index);
+        (shown < text.len()).then(|| (text[shown..].chars().count(), changed.iter().any(|r| r[0] as usize >= shown)))
     }
 
     /// Whether the line is a changed one that ends with CRLF where others don't.
@@ -1002,6 +1002,7 @@ impl DiffDocument {
 struct RowSink<'a> {
     rows: &'a mut Vec<Row>,
     line_rows: &'a mut [u32],
+    changed: &'a worddiff::Changes,
     file: u32,
 }
 
@@ -1021,10 +1022,11 @@ impl RowSink<'_> {
         self.rows.push(Row { kind: RowKind::Line, file: self.file, index: left, right });
     }
 
-    /// Rows of `lines[range]`, a hunk or a revealed run. Split pairs each run of removed
-    /// lines with the run of added lines after it, i-th with i-th (as `worddiff` does); a
-    /// `NoNewline` marker belongs to the run of the line it follows, so it sits right below
-    /// that line on its side, and after a context line it is on both sides.
+    /// Rows of `lines[range]`, a hunk or a revealed run. Split puts each run of removed lines
+    /// beside the run of added lines after it: a line that became another beside that one
+    /// ([`worddiff::Changes`]), those between two such pairs i-th by i-th. A `NoNewline` marker
+    /// belongs to the run of the line it follows, so it sits right below that line on its side,
+    /// and after a context line it is on both sides.
     fn lines(&mut self, lines: &[Line], range: Range<u32>, split: bool) {
         if !split {
             for li in range {
@@ -1049,9 +1051,18 @@ impl RowSink<'_> {
             while i < end && in_run(i, LineKind::Added) {
                 i += 1;
             }
-            let (dels, adds) = (add - del, i - add);
-            for k in 0..dels.max(adds) {
-                self.line(if k < dels { del + k } else { NO_ROW }, if k < adds { add + k } else { NO_ROW });
+            let (mut d, mut a) = (del, add);
+            for pd in del..=add {
+                // The next pair, or the ends of both runs.
+                let pa = if pd < add { self.changed.beside(pd) } else { Some(i) };
+                let Some(pa) = pa else { continue };
+                for k in 0..(pd - d).max(pa - a) {
+                    self.line(if d + k < pd { d + k } else { NO_ROW }, if a + k < pa { a + k } else { NO_ROW });
+                }
+                if pd < add {
+                    self.line(pd, pa);
+                }
+                (d, a) = (pd + 1, pa + 1);
             }
         }
     }

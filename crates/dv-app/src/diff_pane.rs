@@ -1227,7 +1227,7 @@ impl Review {
         };
         let sel = if line.kind == LineKind::NoNewline { None } else { self.selected_in_row(row, sel_side) };
         let selected = sel.as_ref().map(|(r, _)| r.start as u32..r.end as u32);
-        let runs = runs(text, doc.highlights.line(li), doc.emphasis[li], colors.emphasis, matches, current, selected);
+        let runs = runs(text, doc.highlights.line(li), doc.changed.ranges(li), colors.emphasis, matches, current, selected);
         let (shown, map) = expand_tabs(text);
         let at = |o: u32| expanded_offset(text, map.as_deref(), o as usize);
         let mut text_runs: Vec<TextRun> = runs
