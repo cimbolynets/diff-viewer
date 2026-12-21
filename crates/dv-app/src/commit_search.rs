@@ -66,6 +66,8 @@ pub struct AllHits {
     /// The search that found them ([`Review::hits_generation`]): until a newer search
     /// finishes they stay listed, but can't be opened.
     token: u64,
+    /// The commits couldn't be read: there are none.
+    failed: bool,
 }
 
 /// The base and target commits a range's patches were read for.
@@ -90,7 +92,12 @@ impl AllHits {
         let layout = Self::layout_of(&rows);
         let total = hits.iter().map(|h| h.result.matches.len()).sum();
         let more = hits.last().is_some_and(|h| h.result.more);
-        AllHits { hits, total, more, rows, layout, current: None, token }
+        AllHits { hits, total, more, rows, layout, current: None, token, failed: false }
+    }
+
+    /// A search whose commits couldn't be read.
+    fn failed(token: u64) -> AllHits {
+        AllHits { failed: true, ..AllHits::new(Vec::new(), token) }
     }
 
     fn layout_of(rows: &[HitRow]) -> Layout {
@@ -203,7 +210,7 @@ impl Review {
                     Err(e) => {
                         // Read again next time.
                         this.patches_loading = None;
-                        this.all_hits = None;
+                        this.all_hits = Some(AllHits::failed(token));
                         this.notice = Some(e.into());
                     }
                 }
@@ -311,6 +318,9 @@ impl Review {
     /// "3 / 12 · 2 commits".
     pub fn all_hits_summary(&self) -> Option<SharedString> {
         let all = self.all_hits.as_ref()?;
+        if all.failed {
+            return Some("Search failed".into());
+        }
         if all.total == 0 {
             return Some("0 matches".into());
         }
@@ -378,6 +388,9 @@ impl Review {
     pub fn render_all_hits(&self, cx: &mut Context<Self>) -> AnyElement {
         let message = |text: &'static str| note(text).into_any_element();
         let (Some(all), CommitsState::Ready(cs)) = (&self.all_hits, &self.commits) else { return message("Searching…") };
+        if all.failed {
+            return message("Search failed.");
+        }
         if all.total == 0 {
             return message("No matches.");
         }

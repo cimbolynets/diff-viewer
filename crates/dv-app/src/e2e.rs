@@ -988,6 +988,37 @@ fn a_hit_the_filter_hides_by_the_time_it_comes_isnt_shown(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_search_has_no_results_once_its_document_is_gone(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update_in(cx, |r, window, cx| r.set_query_text("needle", window, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(r.results_summary().as_ref(), "1 in 1 file"));
+    review.update(cx, |r, cx| r.load_doc(DiffSpec::direct("main", "nowhere"), cx));
+    cx.run_until_parked();
+    review.update_in(cx, |r, window, cx| r.set_query_text("other", window, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert!(r.doc.is_none());
+        assert_eq!(r.results_summary().as_ref(), "0 matches");
+    });
+}
+
+#[gpui::test]
+fn a_commits_search_that_fails_says_so(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    // The patches can't be read.
+    std::fs::rename(repo.path.join(".git"), repo.path.join(".git-away")).unwrap();
+    search_commits(&review, cx, "needle");
+    cx.run_until_parked();
+    std::fs::rename(repo.path.join(".git-away"), repo.path.join(".git")).unwrap();
+    review.read_with(cx, |r, _| assert_eq!(r.all_hits_summary().as_deref(), Some("Search failed")));
+}
+
+#[gpui::test]
 fn another_comparison_drops_a_running_commits_search(cx: &mut TestAppContext) {
     let repo = commits_repo();
     let (ws, cx) = open(cx, &repo.path);

@@ -1113,6 +1113,7 @@ impl Review {
         self.select_generation += 1;
         (self.selection, self.shown) = (Selection::All, Selection::All);
         (self.loaded_spec, self.shown_spec, self.doc, self.stash) = (None, None, None, None);
+        self.rerun_search();
         self.commits = CommitsState::Failed("".into());
         cx.emit(ReviewEvent::DiffLoaded);
         cx.notify();
@@ -1179,6 +1180,7 @@ impl Review {
                     Err(e) => {
                         this.state = LoadState::Failed(load_reason(e).into());
                         (this.doc, this.shown_spec) = (None, None);
+                        this.rerun_search();
                         this.commits = CommitsState::Failed("".into());
                     }
                 }
@@ -1905,8 +1907,9 @@ impl Review {
         if self.file.is_none() || self.showing_results() {
             self.side_scroll.set_offset(point(px(0.), px(0.)));
         }
-        let Some(doc) = &self.doc else { return };
-        match search(doc, &self.query, self.search_opts) {
+        // With no document, nothing is found.
+        let found = self.doc.as_ref().map_or_else(|| Ok(SearchResult::default()), |doc| search(doc, &self.query, self.search_opts));
+        match found {
             Ok(r) => {
                 self.search = r;
                 self.search_error = false;
