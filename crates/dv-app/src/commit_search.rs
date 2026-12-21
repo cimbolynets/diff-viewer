@@ -260,8 +260,8 @@ impl Review {
             self.go_to_match(target, cx);
         } else {
             // The commit's document has the same lines as its patch.
-            self.pending_match = Some(target);
             self.select(Selection::Commit(commit), cx);
+            self.pending_match = Some((self.select_generation, target));
         }
         self.reveal_hit_row(k, m);
         cx.notify();

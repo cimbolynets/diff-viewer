@@ -189,8 +189,9 @@ pub struct Review {
     pub patches: Option<(crate::commit_search::Range, crate::commit_search::Patches)>,
     /// The patches being read for the search, and of which range.
     pub patches_loading: Option<(crate::commit_search::Range, crate::commit_search::PatchRead)>,
-    /// Match to show once the commit being loaded is shown.
-    pub pending_match: Option<Match>,
+    /// Match to show once the commit being loaded is shown: of the selection with that
+    /// generation, whose document it is in.
+    pub pending_match: Option<(u64, Match)>,
     /// Bumped whenever another document is shown (file indices change meaning).
     pub doc_serial: u64,
     /// Bumped whenever highlighting restarts: an older job stops taking work.
@@ -1982,11 +1983,11 @@ impl Review {
     pub fn reveal_line_match(&mut self, m: Match) {
         let Some(doc) = self.doc.as_mut() else { return };
         let hidden = doc.line_row(m.line).is_none();
-        let row = doc.reveal_line(m.line) as usize;
+        let Some(row) = doc.reveal_line(m.line) else { return };
         if hidden {
             self.rows_changed();
         }
-        self.reveal_match_in_row(row, m);
+        self.reveal_match_in_row(row as usize, m);
     }
 
     pub fn reveal_match_in_row(&mut self, row: usize, m: Match) {

@@ -101,7 +101,7 @@ fn folding_and_cards_in_split() {
     );
     // Lines hidden by the card have no row; revealing the new-side line opens the card.
     assert_eq!(d.line_row(5), None);
-    let row = d.reveal_line(5);
+    let row = d.reveal_line(5).unwrap();
     assert!(d.is_card_open(1));
     assert_eq!((d.rows[row as usize].index, d.rows[row as usize].right), (N, 5));
     assert_eq!(pairs(&d)[2..], [(3, 4), (N, 5), (6, 7)]);
@@ -109,7 +109,7 @@ fn folding_and_cards_in_split() {
     d.set_folded(2, true);
     assert_eq!(d.display(2), FileDisplay::Folded);
     assert_eq!((d.line_row(6), d.line_row(7)), (None, None));
-    let row = d.reveal_line(6);
+    let row = d.reveal_line(6).unwrap();
     assert_eq!((d.rows[row as usize].index, d.rows[row as usize].right), (6, 7));
     assert_eq!(d.line_row(7), Some(row));
     d.set_all_folded(true);

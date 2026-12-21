@@ -561,18 +561,25 @@ impl DiffDocument {
         self.line_rows.get(line as usize).copied().filter(|&r| r != NO_ROW)
     }
 
-    /// Makes a line visible (unfolding its file and opening its card) and returns its row.
-    pub fn reveal_line(&mut self, line: u32) -> u32 {
+    /// Makes a line visible (unfolding its file and opening its card) and returns its row;
+    /// `None`, with nothing changed, for a line there isn't or of a file that isn't shown.
+    pub fn reveal_line(&mut self, line: u32) -> Option<u32> {
         if let Some(r) = self.line_row(line) {
-            return r;
+            return Some(r);
+        }
+        if line as usize >= self.diff.lines.len() {
+            return None;
         }
         let file = self.file_of_line(line);
+        if !self.is_shown(file) {
+            return None;
+        }
         self.folded[file] = false;
         if self.cards[file].is_some() {
             self.card_open[file] = true;
         }
         self.rebuild_rows();
-        self.line_rows[line as usize]
+        self.line_row(line)
     }
 
     /// File that contains line `line`, a patch line or revealed context. O(log n).
@@ -1295,15 +1302,15 @@ mod tests {
         assert_eq!(d.rows.len(), 4);
         assert_eq!(d.line_row(0), None);
         // Revealing a line in a folded file unfolds it.
-        assert_eq!(d.reveal_line(2), 4);
+        assert_eq!(d.reveal_line(2), Some(4));
         assert_eq!(d.display(1), FileDisplay::Lines);
         assert_eq!(kinds(&d)[2..6], [(RowKind::FileHeader, 1), (RowKind::HunkHeader, 1), (RowKind::Line, 1), (RowKind::Line, 1)]);
-        assert_eq!(d.reveal_line(1), 9);
+        assert_eq!(d.reveal_line(1), Some(9));
         assert!(!d.is_folded(0));
         // Revealing a line hidden by a card opens the card.
         let gen_line = d.diff.files[2].line_range().start;
         assert_eq!(d.file_of_line(gen_line), 2);
-        assert_eq!(d.reveal_line(gen_line), 3);
+        assert_eq!(d.reveal_line(gen_line), Some(3));
         assert!(d.is_card_open(2));
         d.set_all_folded(true);
         assert_eq!(d.rows.len(), 3);

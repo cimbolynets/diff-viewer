@@ -144,8 +144,8 @@ impl Review {
         self.show_hidden(&[file], cx);
         match self.line_numbered(file, look.base, look.line) {
             Some(line) => {
-                let Some(doc) = self.doc.as_mut() else { return };
-                let row = doc.reveal_line(line) as usize;
+                let Some(row) = self.doc.as_mut().and_then(|doc| doc.reveal_line(line)) else { return cx.notify() };
+                let row = row as usize;
                 self.rows_changed();
                 self.show_file_of_row(row);
                 self.set_scroll_y(self.layout.top(row) - look.y);

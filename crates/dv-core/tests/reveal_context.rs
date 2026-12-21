@@ -181,7 +181,7 @@ fn folded_files_keep_revealed_lines_for_later() {
     assert_eq!(d.reveal_context(0, 0, &text, None), 2);
     assert_eq!(d.rows.len(), 1);
     assert_eq!(d.line_row(13), None);
-    assert_eq!(d.reveal_line(13), 1);
+    assert_eq!(d.reveal_line(13), Some(1));
     assert_eq!(d.display(0), FileDisplay::Lines);
 }
 

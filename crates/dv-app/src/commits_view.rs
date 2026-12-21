@@ -377,7 +377,7 @@ impl Review {
                         }
                         this.set_doc(doc);
                         this.commit_rows_changed();
-                        if let Some(m) = this.pending_match.take() {
+                        if let Some((_, m)) = this.pending_match.take().filter(|&(t, _)| t == token) {
                             this.go_to_match(m, cx);
                         }
                     }

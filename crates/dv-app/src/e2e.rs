@@ -933,6 +933,60 @@ fn results_of_an_older_commits_search_cant_be_opened(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert!(current_text(r).unwrap().contains("second")));
 }
 
+/// `feature` has a commit changing a.ts, then one changing it again and adding 100 lines to
+/// b.ts, the last `unique100`.
+fn long_commit_repo() -> Fixture {
+    let repo = Fixture::new(&[("a.ts", "base\n".into(), "base\nfirst\n".into())]);
+    std::fs::write(repo.path.join("a.ts"), "base\nfirst\nsecond\n").unwrap();
+    std::fs::write(repo.path.join("b.ts"), lines(100, |i| if i == 100 { "unique100".into() } else { format!("b{i}") })).unwrap();
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "long"]);
+    repo
+}
+
+#[gpui::test]
+fn a_hit_on_its_way_isnt_looked_for_in_another_commit(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    search_commits(&review, cx, "unique100");
+    cx.run_until_parked();
+    let other = review.update(cx, |r, cx| {
+        let hit = r.all_hits.as_ref().expect("hits").hits[0].commit;
+        let other = (hit + 1) % commit_list(r).list.len();
+        // The hit, then straight away another commit.
+        r.step_hit(true, cx);
+        r.select(crate::commits_view::Selection::Commit(other), cx);
+        other
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.shown, crate::commits_view::Selection::Commit(other));
+        assert!(r.pending_match.is_none());
+    });
+}
+
+#[gpui::test]
+fn a_hit_the_filter_hides_by_the_time_it_comes_isnt_shown(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    search_commits(&review, cx, "unique100");
+    cx.run_until_parked();
+    let held = hold("select");
+    let hit = review.update(cx, |r, cx| {
+        r.step_hit(true, cx);
+        r.all_hits.as_ref().expect("hits").hits[0].commit
+    });
+    set_filter(&review, cx, "a.ts");
+    release(held, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.shown, crate::commits_view::Selection::Commit(hit));
+        let doc = r.doc.as_ref().unwrap();
+        assert_eq!(files_listed(r).iter().map(|&f| doc.diff.files[f].path()).collect::<Vec<_>>(), ["a.ts"]);
+    });
+}
+
 #[gpui::test]
 fn another_comparison_drops_a_running_commits_search(cx: &mut TestAppContext) {
     let repo = commits_repo();

@@ -1155,10 +1155,9 @@ impl Review {
             self.flash = None;
             return;
         };
-        let Some(doc) = self.doc.as_mut() else { return };
-        let row = doc.reveal_line(line) as usize;
+        let Some(row) = self.doc.as_mut().and_then(|doc| doc.reveal_line(line)) else { return cx.notify() };
         self.rows_changed();
-        self.reveal_landed(line, row);
+        self.reveal_landed(line, row as usize);
         cx.notify();
     }
 

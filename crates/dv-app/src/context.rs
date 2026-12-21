@@ -358,9 +358,9 @@ impl Review {
         // A deleted file only has the lines it had.
         let gone = doc.diff.files[file].new_path.is_none();
         let Some(line) = doc.line_numbered(file, gone, no) else { return false };
-        let row = doc.reveal_line(line) as usize;
+        let Some(row) = doc.reveal_line(line) else { return false };
         self.rows_changed();
-        self.reveal_landed(line, row);
+        self.reveal_landed(line, row as usize);
         cx.notify();
         true
     }
