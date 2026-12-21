@@ -46,7 +46,7 @@ const EXCERPT_BEFORE: usize = 12;
 
 /// A result row's text: the line without its indentation, from a little before the row's
 /// match `at` (`…` where it's cut) so the match shows in a narrow panel, at most
-/// [`EXCERPT_BYTES`] long; and its runs, (bytes, hit).
+/// [`EXCERPT_BYTES`] long; and its runs, (bytes, hit). `hits` are the line's, in order.
 fn excerpt_text(text: &str, hits: &[dv_core::Match], at: &dv_core::Match) -> (String, Vec<(usize, bool)>) {
     let lead = text.len() - text.trim_start().len();
     let at_start = text.floor_char_boundary((at.start as usize).max(lead));
@@ -62,7 +62,10 @@ fn excerpt_text(text: &str, hits: &[dv_core::Match], at: &dv_core::Match) -> (St
     let to_shown = |b: usize| text.floor_char_boundary(b.clamp(start, end)) - start + prefix.len();
     let mut runs: Vec<(usize, bool)> = Vec::new();
     let mut pos = 0usize;
-    for hm in hits {
+    // Only those that start in it: `hits` are in order (a dense line has many).
+    let from = hits.partition_point(|h| (h.start as usize) < start);
+    let to = from + hits[from..].partition_point(|h| (h.start as usize) < end);
+    for hm in &hits[from..to] {
         let (s, e) = (to_shown(hm.start as usize), to_shown(hm.end as usize));
         if s < pos || s >= e || (hm.start as usize) < start || !shown.is_char_boundary(s) || !shown.is_char_boundary(e) {
             continue;
