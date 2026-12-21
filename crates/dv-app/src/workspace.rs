@@ -1126,6 +1126,10 @@ impl Workspace {
     // ---- rendering ---------------------------------------------------------------------
 
     fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // On Solstice the dark plum sky and the inactive tabs are almost the same colour.
+        let solstice = cx.try_global::<persist::Settings>().is_some_and(|s| {
+            matches!(s.background(is_light()), crate::backdrop::Background::Pattern(crate::patterns::Pattern::Solstice))
+        });
         let tabs: Vec<gpui::AnyElement> = self.tabs.iter().enumerate().map(|(i, t)| {
             let r = t.read(cx);
             let on = i == self.active;
@@ -1145,6 +1149,7 @@ impl Workspace {
                 (Some(f), _) => f.name().to_owned().into(),
                 _ => r.branch.clone(),
             };
+            let repo_text = if on { FG_MUTED } else if solstice { TAB_REPO } else { FG_DIM };
             let temporary = r.temporary;
             let just_kept = self.kept == Some(t.entity_id());
             let file = r.file.as_ref().map(|f| f.path.clone());
@@ -1162,6 +1167,7 @@ impl Workspace {
                 .pl(px(14.))
                 .pr(px(9.))
                 .glass_tab(on)
+                .when(solstice && !on, |d| d.bg(ca(TAB_WASH)).border_color(ca(GLASS_EDGE)))
                 .when(temporary, |d| d.border_dashed().border_color(ca(TEMPORARY_EDGE)).tip("Double-click to keep"))
                 .relative()
                 .overflow_hidden()
@@ -1188,7 +1194,7 @@ impl Workspace {
                 .on_drag(dragged, |t: &DraggedTab, _, _, cx| cx.new(|_| t.clone()))
                 .drag_over::<DraggedTab>(|s, _, _, _| s.border_color(c(ACCENT)))
                 .on_drop(cx.listener(move |this, t: &DraggedTab, _, cx| this.move_tab(t.ix, i, cx)))
-                .children(tab_label(file.as_deref(), color, project, name, on, temporary))
+                .children(tab_label(file.as_deref(), color, project, name, on, temporary, repo_text))
                 // Always there (so the tab doesn't change width), visible on the active or
                 // hovered tab.
                 .child(
@@ -1532,7 +1538,7 @@ fn kept_ring() -> impl IntoElement {
 
 /// What a tab says: the branch (or the file), and over it the repository, small. Beside them
 /// the repository's colour, or the file's kind. A temporary one is slanted.
-fn tab_label(file: Option<&str>, color: u32, project: SharedString, name: SharedString, on: bool, temporary: bool) -> [AnyElement; 2] {
+fn tab_label(file: Option<&str>, color: u32, project: SharedString, name: SharedString, on: bool, temporary: bool, repo_text: Tone) -> [AnyElement; 2] {
     let row = |text: SharedString| div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(text);
     [
         match file {
@@ -1544,7 +1550,7 @@ fn tab_label(file: Option<&str>, color: u32, project: SharedString, name: Shared
             .min_w_0()
             .flex()
             .flex_col()
-            .child(row(project).debug_selector(|| "tab-project".into()).text_size(tx(SMALL)).line_height(tx(12.)).text_color(c(if on { FG_MUTED } else { FG_DIM })))
+            .child(row(project).debug_selector(|| "tab-project".into()).text_size(tx(SMALL)).line_height(tx(12.)).text_color(c(repo_text)))
             .child(
                 row(name)
                     .debug_selector(|| "tab-name".into())
@@ -1585,7 +1591,7 @@ impl Render for DraggedTab {
             .px(px(14.))
             .opacity(0.9)
             .font_family(UI_FONT)
-            .children(tab_label(self.file.as_deref(), self.color, self.project.clone(), self.name.clone(), true, self.temporary)))
+            .children(tab_label(self.file.as_deref(), self.color, self.project.clone(), self.name.clone(), true, self.temporary, FG_MUTED)))
     }
 }
 

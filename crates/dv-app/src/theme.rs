@@ -184,6 +184,9 @@ pub const GLASS_FIELD: Tone = t(0x00000038, 0xffffff8c);
 pub const GLASS_FIELD_EDGE: Tone = role(|r| if r.light { alpha(r.fg, 0.1) } else { 0xffffff1a });
 pub const GLASS_TRACK: Tone = t(0x0000003d, 0x36496317);
 pub const GLASS_TRACK_EDGE: Tone = t(0xffffff17, 0xffffff99);
+/// A little separation for an inactive tab over a dark sky.
+pub const TAB_WASH: Tone = t(0xffffff0f, 0);
+pub const TAB_REPO: Tone = role(|r| mix(r.fg_dim, r.fg_soft, 0.53));
 /// A selected segment or tab.
 pub const GLASS_ON: Tone = t(0xffffff2a, 0xfffffff2);
 pub const GLASS_KEY: Tone = t(0xffffff14, 0xffffff8c);
@@ -838,8 +841,12 @@ mod tests {
             for &(what, behind) in &behind[usize::from(light)] {
                 let [panel, capsule, popover] = [FROST_PANEL, FROST_CAPSULE, FROST_POPOVER].map(|t| over(t.get(), behind));
                 let [on, button, track] = [GLASS_ON, GLASS_BUTTON, GLASS_TRACK].map(|g| over(g.get(), capsule));
+                let tab = over(TAB_WASH.get(), capsule);
                 for (which, text, ground) in [
                     ("text on a panel", FG, panel),
+                    ("a tinted tab's repository", TAB_REPO, tab),
+                    ("a tinted tab's branch", FG, tab),
+                    ("a tinted tab's temporary file", FG_MUTED, tab),
                     ("text on a selected row", FG, over(SELECTION.get(), panel)),
                     ("a tab", FG_MUTED, capsule),
                     ("a selected segment", FG_ON, on),
