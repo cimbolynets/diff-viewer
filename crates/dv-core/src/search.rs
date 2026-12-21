@@ -5,6 +5,7 @@
 use crate::doc::DiffDocument;
 use crate::model::{Diff, LineKind};
 use rayon::prelude::*;
+pub use regex::Regex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

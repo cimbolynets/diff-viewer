@@ -192,6 +192,8 @@ pub struct Review {
     pub commit_scope: crate::commit_search::CommitScope,
     pub all_hits: Option<crate::commit_search::AllHits>,
     pub hits_generation: u64,
+    /// [`Review::hits_generation`], as a search of all commits running in the background sees it.
+    pub hits_live: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Every commit's patch (oldest first) in that range.
     pub patches: Option<(crate::commit_search::Range, crate::commit_search::Patches)>,
     /// The patches being read for the search, and of which range.
@@ -500,6 +502,7 @@ impl Review {
             commit_scope: Default::default(),
             all_hits: None,
             hits_generation: 0,
+            hits_live: Default::default(),
             patches: None,
             patches_loading: None,
             pending_match: None,
@@ -1162,7 +1165,7 @@ impl Review {
         self.refresh_all = false;
         self.read_again = false;
         // A search of the previous range's commits may still be running: drop its results.
-        self.hits_generation += 1;
+        self.next_hits();
         self.all_hits = None;
         self.patches = None;
         self.patches_loading = None;

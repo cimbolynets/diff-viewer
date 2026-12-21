@@ -4,6 +4,7 @@
 use crate::commits_view::{CommitsState, Panel, Selection, short};
 use dv_core::when::short as age;
 use crate::diff_pane::eid;
+use crate::file_filter::FileFilter;
 use crate::review::Review;
 use crate::side_panel::excerpt;
 use crate::glass::Glass;
@@ -20,6 +21,7 @@ use gpui::{
 };
 use futures::FutureExt;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 
 const H_COMMIT: f32 = 48.;
 const H_FILE: f32 = 26.;
@@ -118,6 +120,36 @@ impl AllHits {
     }
 }
 
+/// Each commit's matches, newest first, as far as the limit goes; `None` once `current` (asked
+/// before each commit) says another search has begun.
+fn search_commits(patches: &Patches, re: &dv_core::search::Regex, opts: SearchOptions, filter: &FileFilter, current: impl Fn() -> bool) -> Option<Vec<CommitHits>> {
+    let mut hits: Vec<CommitHits> = Vec::new();
+    let mut left = opts.limit;
+    // As listed, newest first: what there is room for is the latest.
+    for (commit, diff) in patches.iter().enumerate().rev() {
+        if !current() {
+            return None;
+        }
+        let order: Vec<u32> = FileTree::build_with(diff, |f| filter.shows(&diff.files[f]))
+            .file_order(diff)
+            .into_iter()
+            .map(|i| i as u32)
+            .collect();
+        let result = search_diff(diff, &order, re, SearchOptions { limit: left, ..opts });
+        left -= result.matches.len();
+        let more = result.more;
+        if !result.matches.is_empty() {
+            hits.push(CommitHits { commit, diff: diff.clone(), result });
+        } else if more && let Some(last) = hits.last_mut() {
+            last.result.more = true;
+        }
+        if more {
+            break;
+        }
+    }
+    Some(hits)
+}
+
 impl Review {
     /// The Commits tab's search covers all commits (rather than the shown document).
     pub fn searching_all_commits(&self) -> bool {
@@ -130,8 +162,7 @@ impl Review {
     /// Searches every commit's patch on a background thread (reading the patches once per
     /// range).
     pub fn rerun_commit_search(&mut self, cx: &mut Context<Self>) {
-        self.hits_generation += 1;
-        let token = self.hits_generation;
+        let token = self.next_hits();
         let re = match matcher(&self.query, self.search_opts) {
             Ok(Some(re)) if self.searching_all_commits() => re,
             _ => {
@@ -164,37 +195,22 @@ impl Review {
         };
         let opts = self.search_opts;
         let filter = self.filter.clone();
+        let live = self.hits_live.clone();
         cx.spawn(async move |this, cx| {
             let patches = match (cached, loading) {
                 (Some(p), _) => Ok(p),
                 (None, Some(read)) => read.await,
                 (None, None) => return,
             };
+            // Another search began while the patches were read: that one searches them.
+            if live.load(Relaxed) != token {
+                return;
+            }
             let found = cx
                 .background_executor()
                 .spawn(async move {
                     let patches = patches?;
-                    let mut hits: Vec<CommitHits> = Vec::new();
-                    let mut left = opts.limit;
-                    // As listed, newest first: what there is room for is the latest.
-                    for (commit, diff) in patches.iter().enumerate().rev() {
-                        let order: Vec<u32> = FileTree::build_with(diff, |f| filter.shows(&diff.files[f]))
-                            .file_order(diff)
-                            .into_iter()
-                            .map(|i| i as u32)
-                            .collect();
-                        let result = search_diff(diff, &order, &re, SearchOptions { limit: left, ..opts });
-                        left -= result.matches.len();
-                        let more = result.more;
-                        if !result.matches.is_empty() {
-                            hits.push(CommitHits { commit, diff: diff.clone(), result });
-                        } else if more && let Some(last) = hits.last_mut() {
-                            last.result.more = true;
-                        }
-                        if more {
-                            break;
-                        }
-                    }
+                    let hits = search_commits(&patches, &re, opts, &filter, || live.load(Relaxed) == token);
                     Ok::<_, String>((patches, hits))
                 })
                 .await;
@@ -203,7 +219,8 @@ impl Review {
                     return;
                 }
                 match found {
-                    Ok((patches, hits)) => {
+                    Ok((_, None)) => return,
+                    Ok((patches, Some(hits))) => {
                         this.patches = Some((range, patches));
                         this.all_hits = Some(AllHits::new(hits, token));
                     }
@@ -220,6 +237,13 @@ impl Review {
             .ok();
         })
         .detach();
+    }
+
+    /// Begins a search of all commits, or drops the one running: the token of its results.
+    pub(crate) fn next_hits(&mut self) -> u64 {
+        self.hits_generation += 1;
+        self.hits_live.store(self.hits_generation, Relaxed);
+        self.hits_generation
     }
 
     /// Every commit's patch can take more memory than all else: they go a while after the last
@@ -542,5 +566,33 @@ impl Review {
             }
         };
         self.side_list(&all.layout, rows, cx).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_search_of_all_commits_stops_once_another_begins() {
+        let one = |n: u32| {
+            let patch = format!("diff --git a/f{n} b/f{n}\n--- a/f{n}\n+++ b/f{n}\n@@ -1 +1 @@\n-a\n+needle {n}\n");
+            Arc::new(dv_core::parse::parse(patch.as_bytes()).unwrap())
+        };
+        let patches: Patches = Arc::new((0..4).map(one).collect());
+        let opts = SearchOptions { limit: 100, ..Default::default() };
+        let re = matcher("needle", opts).unwrap().unwrap();
+        let filter = FileFilter::default();
+        let hits = search_commits(&patches, &re, opts, &filter, || true).unwrap();
+        assert_eq!(hits.iter().map(|h| h.commit).collect::<Vec<_>>(), [3, 2, 1, 0]);
+        // Another began while the second was searched.
+        let asked = Cell::new(0);
+        let current = || {
+            asked.set(asked.get() + 1);
+            asked.get() <= 2
+        };
+        assert!(search_commits(&patches, &re, opts, &filter, current).is_none());
+        assert_eq!(asked.get(), 3, "no commit searched after");
     }
 }
