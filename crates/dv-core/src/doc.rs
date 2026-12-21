@@ -207,8 +207,9 @@ struct Reveal {
 /// [`DiffDocument::reveal_context`] is appended after them (no file's `line_range()` covers
 /// it); `emphasis`, `highlights` and the rows cover both.
 pub struct DiffDocument {
-    /// The parsed diff, plus revealed context appended to `lines` and `text`.
-    pub diff: Diff,
+    /// The parsed diff, plus revealed context appended to `lines` and `text`. Shared with
+    /// background work (highlighting), copied only when context is revealed meanwhile.
+    pub diff: std::sync::Arc<Diff>,
     /// Card of each file; `None` for files shown line by line.
     pub cards: Vec<Option<Card>>,
     /// Changed byte range of each line against its paired line (`worddiff::NONE`: none).
@@ -351,7 +352,7 @@ impl DiffDocument {
         let patch_lines = diff.lines.len() as u32;
         let mixed_endings = (0..n).map(|f| diff.mixed_endings(f)).collect();
         let mut doc = DiffDocument {
-            diff,
+            diff: std::sync::Arc::new(diff),
             cards,
             emphasis,
             highlights,
@@ -680,13 +681,14 @@ impl DiffDocument {
             return 0;
         }
         let start = self.diff.lines.len() as u32;
+        let diff = std::sync::Arc::make_mut(&mut self.diff);
         for (new_no, t) in (first..=last).zip(text.split('\n').skip(first as usize - 1)) {
             let (t, cr) = t.strip_suffix('\r').map_or((t, false), |t| (t, true));
-            let s = self.diff.text.len() as u32;
-            self.diff.text.push_str(t);
+            let s = diff.text.len() as u32;
+            diff.text.push_str(t);
             let old_no = u32::try_from(new_no as i64 - shift).unwrap_or(0);
-            let range = s..self.diff.text.len() as u32;
-            self.diff.lines.push(Line { kind: LineKind::Context, old_no, new_no, text: range, cr });
+            let range = s..diff.text.len() as u32;
+            diff.lines.push(Line { kind: LineKind::Context, old_no, new_no, text: range, cr });
             self.emphasis.push(worddiff::NONE);
             self.line_rows.push(NO_ROW);
         }
@@ -713,8 +715,8 @@ impl DiffDocument {
 
     /// The next lines to highlight, about `max_lines` of them (at least one piece): revealed
     /// runs first, then whole files from `near` on in display order (then those before it),
-    /// unfolded files before folded ones. Hand them to [`highlight::highlight_work`], then
-    /// to [`DiffDocument::apply_highlights`].
+    /// files whose lines show before those folded or shown as a card. Hand them to
+    /// [`highlight::highlight_work`], then to [`DiffDocument::apply_highlights`].
     pub fn highlight_batch(&self, near: usize, max_lines: u32) -> Vec<highlight::Work> {
         let mut batch: Vec<highlight::Work> = Vec::new();
         let mut total = 0u32;
@@ -733,10 +735,10 @@ impl DiffDocument {
         }
         let n = self.order.len();
         let start = self.position.get(near).copied().filter(|&p| p != NO_ROW).unwrap_or(0) as usize;
-        for folded in [false, true] {
+        for hidden in [false, true] {
             for k in 0..n {
                 let f = self.order[(start + k) % n] as usize;
-                if self.unhighlighted[f] && self.folded[f] == folded && !add(highlight::Work::File(f as u32), &mut total, &mut batch) {
+                if self.unhighlighted[f] && (self.display(f) != FileDisplay::Lines) == hidden && !add(highlight::Work::File(f as u32), &mut total, &mut batch) {
                     return batch;
                 }
             }
@@ -1220,9 +1222,10 @@ mod tests {
         let mut d = DiffDocument::new(parse::parse(MIXED).unwrap());
         assert!(d.highlight_pending());
         assert!(d.highlights.line(0).is_empty(), "plain until highlighted");
-        // Display order 2, 1, 0; the deleted file 1 is folded, so it comes last.
+        // Display order 2, 1, 0; the generated file 2 is a card and the deleted file 1 is
+        // folded, so they come after file 0.
         assert_eq!(d.highlight_batch(0, 1), [highlight::Work::File(0)]);
-        assert_eq!(d.highlight_batch(2, 100), [2, 0, 1].map(highlight::Work::File));
+        assert_eq!(d.highlight_batch(2, 100), [0, 2, 1].map(highlight::Work::File));
         let batch = d.highlight_batch(0, 1);
         let spans = highlight::highlight_work(&d.diff, &batch);
         d.apply_highlights(&batch, spans);
@@ -1230,6 +1233,17 @@ mod tests {
         d.highlight_all();
         assert!(!d.highlight_pending());
         assert!(d.highlight_batch(0, 100).is_empty());
+    }
+
+    #[test]
+    fn closed_cards_are_highlighted_after_the_lines_that_show() {
+        let src = b"diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -1 +1 @@\n-a = 1\n+a = 2\ndiff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -1 +1 @@\n-let x;\n+let y;\n";
+        let mut d = DiffDocument::new(parse::parse(src).unwrap());
+        assert_eq!(d.display(0), FileDisplay::Card);
+        assert_eq!(d.highlight_batch(0, 1), [highlight::Work::File(1)]);
+        assert_eq!(d.highlight_batch(0, 100), [1, 0].map(highlight::Work::File));
+        d.set_card_open(0, true);
+        assert_eq!(d.highlight_batch(0, 1), [highlight::Work::File(0)]);
     }
 
     #[test]

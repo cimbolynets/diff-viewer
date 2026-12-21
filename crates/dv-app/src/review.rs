@@ -1284,7 +1284,7 @@ impl Review {
         self.hl_job += 1;
         let Some(doc) = self.doc.as_ref().filter(|d| d.highlight_pending()) else { return };
         let (job, serial) = (self.hl_job, self.doc_serial);
-        let diff = std::sync::Arc::new(doc.diff.clone());
+        let diff = doc.diff.clone();
         let lines = diff.lines.len() as u32;
         let (repo, side) = (self.repo.clone(), self.new_side_of_shown());
         cx.spawn(async move |this, cx| {
