@@ -137,7 +137,7 @@ pub fn follow(background: &Background, light: bool, cx: &mut App) {
         // None if its file is gone: plain ground.
         let images = cx.background_executor().spawn(async move {
             let source = Source::load(&wanted.0)?;
-            Some(Images { frost: source.frost(light), soft: source.soft(light), sharp: source.draw(WIDTH, light).image() })
+            Some(Images { frost: source.frost(light), soft: source.soft(light), sharp: source.sharp(light) })
         });
         let images = images.await;
         cx.update(|cx| show(&key, images, cx));
@@ -273,13 +273,13 @@ impl Source {
         }
     }
 
-    /// The background `w` pixels wide.
-    fn draw(&self, w: usize, light: bool) -> Picture {
+    /// The background `w` pixels wide, as `make` makes it of its size and its pixels.
+    fn paint<T>(&self, w: usize, light: bool, make: impl FnOnce(usize, usize, &(dyn Fn(usize, usize) -> [f32; 3] + Sync)) -> T) -> T {
         match self {
             Source::Pattern(p) => {
                 let h = (w as f32 / ASPECT) as usize;
                 let e = 1. / h as f32;
-                Picture::new(w, h, |x, y| patterns::linear(p.at((x as f32 + 0.5) * e, (y as f32 + 0.5) * e, e)))
+                make(w, h, &|x, y| patterns::linear(p.at((x as f32 + 0.5) * e, (y as f32 + 0.5) * e, e)))
             }
             Source::Image(image, tile) => {
                 let tone = Tone::image(light);
@@ -298,7 +298,7 @@ impl Source {
                 };
                 let w = if *tile { w } else { w.min(iw) };
                 let n = step.round().max(1.) as usize;
-                Picture::new(w, h, |x, y| {
+                make(w, h, &|x, y| {
                     let mut sum = [0.; 3];
                     for (dx, dy) in (0..n * n).map(|i| (i % n, i / n)) {
                         let (px, py) = ((x as f32 * step) as usize + dx, (y as f32 * step) as usize + dy);
@@ -311,15 +311,25 @@ impl Source {
         }
     }
 
+    /// The background `w` pixels wide, to be blurred.
+    fn draw(&self, w: usize, light: bool) -> Picture {
+        self.paint(w, light, |w, h, at| Picture::new(w, h, at))
+    }
+
+    /// The background as it is shown, drawn straight to its image.
+    fn sharp(&self, light: bool) -> Arc<RenderImage> {
+        self.paint(WIDTH, light, |w, h, at| image_of(w, h, at))
+    }
+
     /// A small picture of it.
     fn thumb(&self, light: bool) -> Arc<RenderImage> {
         match self {
             Source::Pattern(p) => {
                 let (left, wide) = p.pattern.sample();
                 let e = wide / THUMB_WIDTH as f32;
-                Picture::new(THUMB_WIDTH, THUMB_WIDTH * 4 / 7, |x, y| patterns::linear(p.at(left + (x as f32 + 0.5) * e, (y as f32 + 0.5) * e, e))).image()
+                image_of(THUMB_WIDTH, THUMB_WIDTH * 4 / 7, |x, y| patterns::linear(p.at(left + (x as f32 + 0.5) * e, (y as f32 + 0.5) * e, e)))
             }
-            Source::Image(..) => self.draw(THUMB_WIDTH, light).image(),
+            Source::Image(..) => self.paint(THUMB_WIDTH, light, |w, h, at| image_of(w, h, at)),
         }
     }
 
@@ -360,8 +370,15 @@ impl Picture {
     }
 
     fn blurred(self, r: usize) -> Picture {
-        // Three box blurs are as good as a Gaussian one.
-        (0..3).fold(self, |p, _| p.blurred_across(r).blurred_across(r))
+        // Three box blurs are as good as a Gaussian one: six passes, each across and turned,
+        // from one buffer to the other.
+        let mut to = Picture { w: self.h, h: self.w, rgb: vec![[0.; 3]; self.rgb.len()] };
+        let mut p = self;
+        for _ in 0..6 {
+            p.blur_across_into(r, &mut to);
+            std::mem::swap(&mut p, &mut to);
+        }
+        p
     }
 
     /// As it shows through frosted glass.
@@ -371,12 +388,12 @@ impl Picture {
         p
     }
 
-    /// Each pixel averaged with the `r` on its left and right; on its side, so that doing it
-    /// twice blurs both ways.
-    fn blurred_across(&self, r: usize) -> Picture {
+    /// Each pixel averaged with the `r` on its left and right, into `to` (as large) on its side,
+    /// so that doing it twice blurs both ways.
+    fn blur_across_into(&self, r: usize, to: &mut Picture) {
         let (w, h) = (self.w, self.h);
-        let mut rgb = vec![[0.; 3]; w * h];
-        rows(&mut rgb, h, |x, column| {
+        (to.w, to.h) = (h, w);
+        rows(&mut to.rgb, h, |x, column| {
             for (y, p) in column.iter_mut().enumerate() {
                 let mut sum = [0.; 3];
                 for i in 0..=2 * r {
@@ -386,23 +403,27 @@ impl Picture {
                 *p = sum.map(|v| v / (2 * r + 1) as f32);
             }
         });
-        Picture { w: h, h: w, rgb }
     }
 
     fn image(&self) -> Arc<RenderImage> {
-        let mut bytes = vec![[0u8, 0, 0, 255]; self.w * self.h];
-        rows(&mut bytes, self.w, |y, row| {
-            for (x, out) in row.iter_mut().enumerate() {
-                // Noise of one step hides the steps of a slow gradient.
-                let noise = patterns::hash(x as i32, y as i32);
-                let [r, g, b] = self.rgb[y * self.w + x].map(|v| (patterns::from_linear(v) * 255. + noise).clamp(0., 255.) as u8);
-                // The order GPUI takes.
-                *out = [b, g, r, 255];
-            }
-        });
-        let image = RgbaImage::from_raw(self.w as u32, self.h as u32, bytes.into_flattened()).unwrap_or_default();
-        Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
+        image_of(self.w, self.h, |x, y| self.rgb[y * self.w + x])
     }
+}
+
+/// An image `w` by `h` of pixels in linear RGB.
+fn image_of(w: usize, h: usize, at: impl Fn(usize, usize) -> [f32; 3] + Sync) -> Arc<RenderImage> {
+    let mut bytes = vec![[0u8, 0, 0, 255]; w * h];
+    rows(&mut bytes, w, |y, row| {
+        for (x, out) in row.iter_mut().enumerate() {
+            // Noise of one step hides the steps of a slow gradient.
+            let noise = patterns::hash(x as i32, y as i32);
+            let [r, g, b] = at(x, y).map(|v| (patterns::from_linear(v) * 255. + noise).clamp(0., 255.) as u8);
+            // The order GPUI takes.
+            *out = [b, g, r, 255];
+        }
+    });
+    let image = RgbaImage::from_raw(w as u32, h as u32, bytes.into_flattened()).unwrap_or_default();
+    Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
 }
 
 /// The darkest and the lightest of a pattern, or of any image, behind glass: `0xRRGGBB`.
@@ -445,11 +466,24 @@ mod tests {
     #[test]
     fn blurring_keeps_the_light_and_loses_the_edges() {
         let p = Picture::new(40, 10, |x, _| if x < 20 { [0.; 3] } else { [1.; 3] });
-        let b = p.blurred_across(3).blurred_across(3);
+        let b = p.blurred(3);
         assert_eq!((b.w, b.h), (40, 10));
         let row: Vec<f32> = b.rgb[..40].iter().map(|c| c[0]).collect();
         assert!((row.iter().sum::<f32>() - 20.).abs() < 0.01 && row[0] == 0. && row[39] == 1.);
         assert!(row.windows(2).all(|w| w[1] - w[0] < 0.2), "{row:?}");
+    }
+
+    /// Blurring turns two buffers about, as it would with a new one for each pass.
+    #[test]
+    fn blurring_in_two_buffers_is_blurring_in_new_ones() {
+        let p = || Picture::new(13, 7, |x, y| [x as f32, y as f32, (x * y % 5) as f32]);
+        let each_new = (0..6).fold(p(), |p, _| {
+            let mut to = Picture { w: 0, h: 0, rgb: vec![[0.; 3]; p.rgb.len()] };
+            p.blur_across_into(2, &mut to);
+            to
+        });
+        let b = p().blurred(2);
+        assert_eq!((b.w, b.h, b.rgb), (each_new.w, each_new.h, each_new.rgb));
     }
 
     #[test]
