@@ -308,10 +308,10 @@ pub fn repo_display(stored: u32) -> u32 {
 }
 
 // The thumb spans the diff marks, with a clearer outline while pointing or dragging.
-pub const RULER_THUMB: Tone = t(0xffffff30, 0x1a30454d);
-pub const RULER_THUMB_HOVER: Tone = t(0xffffff57, 0x1a304573);
-pub const RULER_EDGE: Tone = t(0xffffff70, 0x1a3045b3);
-pub const RULER_EDGE_HOVER: Tone = t(0xffffffad, 0x1a3045f2);
+pub const RULER_THUMB: Tone = t(0xffffff30, 0x1a304529);
+pub const RULER_THUMB_HOVER: Tone = t(0xffffff57, 0x1a304540);
+pub const RULER_EDGE: Tone = t(0xffffff70, 0x1a304580);
+pub const RULER_EDGE_HOVER: Tone = t(0xffffffad, 0x1a3045b3);
 pub const RULER_ADD: Tone = role(|r| if r.light { alpha(r.green, 0.8) } else { alpha(r.add, 0.54) });
 pub const RULER_DEL: Tone = role(|r| if r.light { alpha(r.red, 0.8) } else { alpha(r.del, 0.54) });
 /// Matched characters in the command and file palettes.
