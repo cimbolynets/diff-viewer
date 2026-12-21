@@ -599,6 +599,28 @@ fn a_file_asked_for_in_a_comparison_that_failed_is_found_in_the_default_one(cx: 
     });
 }
 
+/// Back to all of the changes before a refresh of them came: they are the ones read then.
+#[gpui::test]
+fn a_refresh_that_comes_once_all_is_shown_again_is_shown(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    std::fs::write(repo.path.join("later.ts"), "later\n").unwrap();
+    git(&repo.path, &["add", "later.ts"]);
+    git(&repo.path, &["commit", "-q", "-m", "later"]);
+    let held = hold("refresh");
+    refresh(&review, cx);
+    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    cx.run_until_parked();
+    review.update(cx, |r, cx| r.select(Selection::All, cx));
+    cx.run_until_parked();
+    release(held, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.shown, Selection::All);
+        assert!(contents(r).contains("later"), "{}", contents(r));
+    });
+}
+
 /// A tab on `feature` with its uncommitted changes.
 fn feature_with_its_changes(repo: &Fixture, cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> Entity<Review> {
     let range = dv_cli::Compare::Range { base: "main".into(), target: None, direct: false };

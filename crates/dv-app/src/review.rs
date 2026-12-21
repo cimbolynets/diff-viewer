@@ -1076,11 +1076,15 @@ impl Review {
                         break 'read;
                     }
                     // Something else is shown now: this is read again when it is shown, and its
-                    // commits are listed now.
+                    // commits are listed now. All of them shown again by now are read again now.
                     if this.doc_serial != serial || this.shown != shown {
-                        this.refresh_all = true;
                         this.comments.stale = true;
-                        this.load_commits(&whole, None, cx);
+                        if this.shown == Selection::All && this.selection == Selection::All {
+                            this.refresh_diff(cx);
+                        } else {
+                            this.refresh_all = true;
+                            this.load_commits(&whole, None, cx);
+                        }
                         break 'read;
                     }
                     // The comments may have changed even if the diff didn't.
