@@ -295,6 +295,8 @@ impl Store {
 
     /// Every comment, by number, each with its branch as that is called now.
     pub fn threads(&self) -> Result<Vec<Thread>> {
+        // Texts no comment holds any more go, once a reading rather than at each text read.
+        self.texts.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, w| w.strong_count() > 0);
         let mut threads = self.dir()?.map_or(Ok(Vec::new()), read_threads)?;
         let first = threads.iter().map(|t| t.messages[0].time).min();
         let renames = first.map_or(Vec::new(), |first| renames(&self.common_dir, first));
@@ -317,14 +319,24 @@ impl Store {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// How many texts [`Store::saved_text`] keeps track of (for tests).
+    #[doc(hidden)]
+    pub fn texts_held(&self) -> usize {
+        self.texts.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
     /// [`Store::saved`], shared: the comments on one copy of a file hold one text.
     pub fn saved_text(&self, t: &Thread) -> Result<Arc<str>> {
-        let mut texts = self.texts.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(text) = texts.get(&t.saved).and_then(Weak::upgrade) {
+        let shared = |texts: &HashMap<String, Weak<str>>| texts.get(&t.saved).and_then(Weak::upgrade);
+        if let Some(text) = shared(&self.texts.lock().unwrap_or_else(|e| e.into_inner())) {
             return Ok(text);
         }
         let text: Arc<str> = self.saved(t)?.into();
-        texts.retain(|_, w| w.strong_count() > 0);
+        let mut texts = self.texts.lock().unwrap_or_else(|e| e.into_inner());
+        // Read meanwhile for another comment: that copy is the one shared.
+        if let Some(text) = shared(&texts) {
+            return Ok(text);
+        }
         texts.insert(t.saved.clone(), Arc::downgrade(&text));
         Ok(text)
     }

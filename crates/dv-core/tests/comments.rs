@@ -80,6 +80,17 @@ fn comments_on_one_copy_of_a_file_share_its_text() {
     assert!(std::sync::Arc::ptr_eq(&one.text, &two.text), "one copy in memory");
 }
 
+/// One no comment holds is let go when the comments are read again.
+#[test]
+fn a_text_no_comment_holds_is_let_go_when_comments_are_read() {
+    let f = Fixture::new();
+    let a = f.comment_on("src/total.rs", 4, 4);
+    let store = f.store();
+    drop(Code::of(&store, &a).unwrap());
+    store.threads().unwrap();
+    assert_eq!(store.texts_held(), 0);
+}
+
 #[test]
 fn a_comment_follows_its_line() {
     let f = Fixture::new();
