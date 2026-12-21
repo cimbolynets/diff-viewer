@@ -37,7 +37,7 @@ impl Review {
     }
 
     /// The first answer of comment `id` not seen yet.
-    fn first_unseen(&self, id: u32) -> Option<u32> {
+    pub(crate) fn first_unseen(&self, id: u32) -> Option<u32> {
         let to = *self.unseen.get(&id)?;
         self.comments.thread(id)?.thread.messages.iter().find(|m| m.agent.is_some() && m.id > to).map(|m| m.id)
     }
@@ -58,7 +58,8 @@ impl Review {
     /// each whole, or of one taller than the screen its end.
     fn answers_on_screen(&self, id: u32, window: &Window, cx: &Context<Self>) -> Vec<u32> {
         let (Some(&to), Some(spans)) = (self.unseen.get(&id), self.message_spans(id, window, cx)) else { return Vec::new() };
-        let (from, till) = (self.scroll_y() + self.head_h(), self.scroll_y() + self.viewport_height());
+        // Under the pinned header, as far as it is there.
+        let (from, till) = (self.scroll_y() + self.header_cover(), self.scroll_y() + self.viewport_height());
         let shown = |top: f32, end: f32| end > from && end <= till + 0.5 && (top >= from - 0.5 || end - top > till - from);
         spans.into_iter().filter(|&(m, ..)| m > to).take_while(|&(_, top, end)| shown(top, end)).map(|(m, ..)| m).collect()
     }

@@ -165,8 +165,8 @@ fn preview(message: &str, color: Hsla, hits: Hits, room: usize) -> Text {
 }
 
 /// A comment as it is listed, with all its answers if `whole`; none if it has none of the `hits`
-/// asked for.
-fn card<'a>(s: &'a Shown, whole: bool, hits: Option<Hits>, width: f32, window: &Window) -> Option<Card<'a>> {
+/// asked for. `new`: its first answer not seen yet, if it has one.
+fn card<'a>(s: &'a Shown, whole: bool, new: Option<u32>, hits: Option<Hits>, width: f32, window: &Window) -> Option<Card<'a>> {
     let t = &s.thread;
     let open = t.is_open();
     let hits_in: Hits = hits.unwrap_or(&|_| Vec::new());
@@ -216,7 +216,8 @@ fn card<'a>(s: &'a Shown, whole: bool, hits: Option<Hits>, width: f32, window: &
             .collect(),
         whole,
         fold,
-        to: found.unwrap_or(last).id,
+        // The message looked for, else where it is to be read from, else its end.
+        to: found.map(|m| m.id).or(new).unwrap_or(last.id),
     })
 }
 
@@ -279,7 +280,7 @@ impl Review {
             let cards: Vec<(Row, f32)> = if unfolded {
                 section.into_iter().filter_map(|at| {
                     let whole = self.comments.is_listed_whole(shown[at].thread.id);
-                    let card = card(&shown[at], whole, hits, width, window)?;
+                    let card = card(&shown[at], whole, self.first_unseen(shown[at].thread.id), hits, width, window)?;
                     Some((Row::Card { at, whole, to: card.to }, card.height() + CARD_GAP))
                 }).collect()
             } else {
@@ -328,7 +329,7 @@ impl Review {
             let (width, window) = (text_width(cx), &*window);
             let row = |ix: usize| match rows[ix] {
                 Row::Section { open, n, unfolded } => self.comment_section(open, n, unfolded, cx),
-                Row::Card { at, whole, .. } => match card(&shown[at], whole, hits, width, window) {
+                Row::Card { at, whole, .. } => match card(&shown[at], whole, self.first_unseen(shown[at].thread.id), hits, width, window) {
                     Some(card) => self.comment_row(&card, cx),
                     None => div().into_any_element(),
                 },

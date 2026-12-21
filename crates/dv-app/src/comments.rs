@@ -121,7 +121,9 @@ pub enum Reveal {
     /// The same for the part of it where this draft is written.
     Writing(u32),
     /// This message of it, and the buttons under the last one: with the commented line a third
-    /// down the view if both fit. Nothing moves if it is in view.
+    /// down the view if both fit. Of a comment with answers not seen yet, all of them too, from
+    /// the first; too tall for that, as many as fit from the first, just under the header, as long
+    /// as the message gone to is in view with them. Nothing moves if what is gone to is in view.
     Go(u32),
 }
 

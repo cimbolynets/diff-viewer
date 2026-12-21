@@ -410,6 +410,19 @@ impl Review {
         Some(spans)
     }
 
+    /// Of comment `thread` gone to at its message `message`, while it has answers not seen yet:
+    /// where the first of that message and those answers starts, where the buttons under its last
+    /// message end, and where `message` ends.
+    fn with_new_answers(&self, thread: u32, message: u32, window: &Window, cx: &Context<Self>) -> Option<(f32, f32, f32)> {
+        let &to = self.unseen.get(&thread)?;
+        let spans = self.message_spans(thread, window, cx)?;
+        let &(_, first, _) = spans.iter().find(|&&(id, _, _)| id > to)?;
+        let &(_, top, end) = spans.iter().find(|&&(id, _, _)| id == message)?;
+        let s = self.comments.thread(thread)?;
+        let foot = self.thread_foot_h(thread, self.card_w(s), window, cx);
+        Some((top.min(first), spans.last()?.2 + foot, end))
+    }
+
     /// The part of `card` that `how` is about: the space under it, and its height. None if that
     /// is all of it.
     fn part_of(&self, card: CardId, how: Reveal, window: &Window, cx: &Context<Self>) -> Option<(f32, f32)> {
@@ -456,40 +469,62 @@ impl Review {
         }
         let Some((mut top, mut h)) = self.card_top(card) else { return false };
         let card_top = top;
-        if let Some((under, part)) = self.part_of(card, how, window, cx) {
-            let end = top + h + if row.is_some() { ux(FOLDED_MARGIN) } else { 0. };
-            (top, h) = (end - under - part, part);
-        }
         let (y, view) = (self.nav_y(), self.viewport_height());
         let head = self.head_h();
         // Buttons in it aren't to be under the diff's own.
         let writing = matches!(how, Reveal::Writing(_));
         let clear = if how == Reveal::Nearest { 0. } else { TOOLS_CLEAR };
-        let fits = |y: f32| top >= y + head && top + h + clear <= y + view;
+        if let Some((under, part)) = self.part_of(card, how, window, cx) {
+            let end = top + h + if row.is_some() { ux(FOLDED_MARGIN) } else { 0. };
+            (top, h) = (end - under - part, part);
+        }
         if let Reveal::Go(message) = how
             && let CardId::Thread(thread) = card
         {
             self.flash = Some(Flash::message(thread, message));
+            // Its answers not seen yet too: they are seen once on screen, from the first on.
+            if let Some((first, end, message_end)) = self.with_new_answers(thread, message, window, cx) {
+                if end - first + clear + 10. <= view - head {
+                    // All of them, and the buttons under the last: placed as one.
+                    (top, h) = (first, end - first);
+                } else {
+                    // Too tall for that: as many as fit from the first, just under the header, as
+                    // long as the message gone to is in view with them.
+                    let from_first = |y: f32| first >= y + self.header_cover_at(y) && message_end <= y + view;
+                    let at = self.scroll_for_top(first);
+                    if from_first(y) {
+                        return true;
+                    }
+                    if from_first(at) {
+                        self.glide_to(at);
+                        return true;
+                    }
+                }
+            }
+        }
+        let fits = |y: f32| top >= y + self.header_cover_at(y) && top + h + clear <= y + view;
+        if fits(y) {
+            return true;
         }
         match how {
-            _ if fits(y) => {}
             Reveal::Nearest | Reveal::Writing(_) => {
                 let foot = clear.max(10.);
                 let down = y + (top + h + foot - (y + view)).max(0.);
                 // Of text too tall for the view, its end: that is where it is typed.
                 let too_tall = h + 10. + foot > view - head;
-                let up = if too_tall && writing { top + h + foot - view } else { top - head - 10. };
+                let up = if too_tall && writing { top + h + foot - view } else { self.scroll_for_top(top - 10.) };
                 self.glide_to(down.min(up));
             }
             Reveal::Go(_) => {
                 let third = (view - head) / 3.;
                 // Its line too, above it.
                 let line = row.map_or(card_top, |r| self.layout.top(r).max(card_top - view / 3.));
-                let with_line = (line - head - third).clamp(0., self.max_scroll());
-                // Else the message itself a third down, higher if its end needs the room; of one
-                // too tall for the view, its start.
-                let alone = || (top - head - third).max(top + h + clear - view).min(top - head - 10.);
-                self.glide_to(if fits(with_line) { with_line } else { alone() });
+                let with_line = self.scroll_for_top(line - third).clamp(0., self.max_scroll());
+                // Else what is gone to a third down, higher if its end needs the room; too tall for
+                // the view, from its start.
+                let alone = self.scroll_for_top(top - third).max(top + h + clear - view).min(self.scroll_for_top(top - 10.));
+                let to = if fits(with_line) { with_line } else { alone };
+                self.glide_to(to);
             }
         }
         true

@@ -302,8 +302,12 @@ impl Review {
     /// The file whose header is pinned at the top, and how far the next file's header has
     /// pushed it up (0 or less).
     pub fn sticky_header(&self) -> (usize, f32) {
+        self.sticky_header_at(self.scroll_y())
+    }
+
+    /// The same as the diff is scrolled to `y`.
+    fn sticky_header_at(&self, y: f32) -> (usize, f32) {
         let Some(doc) = self.doc.as_ref().filter(|d| !d.rows.is_empty()) else { return (0, 0.) };
-        let y = self.scroll_y();
         let first = self.layout.row_at(y);
         let file = if self.one_file { self.view_file } else { doc.file_at_row(first) };
         let push = doc
@@ -317,6 +321,26 @@ impl Review {
             .filter(|&d| d < 0.)
             .unwrap_or(0.);
         (file, push)
+    }
+
+    /// How much of the top of the view the pinned header covers: less while the next file's card
+    /// pushes it up, none past the diff.
+    pub fn header_cover(&self) -> f32 {
+        self.header_cover_at(self.scroll_y())
+    }
+
+    /// The same as the diff is scrolled to `y`.
+    pub fn header_cover_at(&self, y: f32) -> f32 {
+        if self.doc.as_ref().is_none_or(|d| d.rows.is_empty()) {
+            return 0.;
+        }
+        (self.head_h() + self.sticky_header_at(y).1).max(0.)
+    }
+
+    /// Where to scroll for what is at `top` in the content to be just under the pinned header: at
+    /// the top of the view past the diff, where none is.
+    pub fn scroll_for_top(&self, top: f32) -> f32 {
+        if self.header_cover_at(top) == 0. { top } else { top - self.head_h() }
     }
 
     /// Mouse wheel and trackpad, scaled by the speed setting. Sideways (a trackpad swipe,
