@@ -519,7 +519,10 @@ impl Review {
                         .when(!viewed, |d| d.child(crate::file_mark::glyph(f.path())))
                         .child(faded(crate::file_mark::name(r.label.clone(), f.status).flex_1().min_w_0().overflow_hidden().text_ellipsis()))
                         .when(generated, |d| d.child(tag("generated", FG_DIM, NUMBER_BG)))
-                        .children(self.comments.open_in.get(&file).map(|&n| crate::comments_panel::comment_count(n, unseen.contains(&file))))
+                        .children({
+                            let (open, new) = (self.comments.open_in.get(&file).copied().unwrap_or(0), unseen.contains(&file));
+                            (open > 0 || new).then(|| crate::comments_panel::comment_count(open, new).debug_selector(move || format!("tree-comments-{file}")))
+                        })
                         .child(faded(div().flex_none().debug_selector(move || format!("tree-counts-{ix}")).child(counts(r.additions, r.deletions))))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.emit(crate::review::ReviewEvent::Jump(this.look()));

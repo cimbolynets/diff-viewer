@@ -636,7 +636,13 @@ impl Review {
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
-                .child(if t.is_open() { app_icon("message-square").size(px(ux(15.))).flex_none().text_color(c(NOTE_COUNT)) } else { check() })
+                .child({
+                    let icon = if t.is_open() { app_icon("message-square").size(px(ux(15.))).flex_none().text_color(c(NOTE_COUNT)) } else { check() };
+                    // An answer not seen yet: a dot on it.
+                    div().relative().flex_none().flex().child(icon).when(self.unseen.contains_key(&id), |d| {
+                        d.child(crate::ui::unseen_dot().absolute().top(px(-2.)).right(px(-3.)).debug_selector(move || format!("folded-unseen-{id}")))
+                    })
+                })
                 .child(number_tag(format!("#{id}")))
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_MUTED)).child(first_line(&t.messages[0].text)))
                 .children(tag.map(tag_pill))

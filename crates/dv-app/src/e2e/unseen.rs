@@ -208,6 +208,41 @@ fn answers_in_a_window_not_active_are_not_seen(cx: &mut TestAppContext) {
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
 }
 
+/// An answer that resolves its comment (as `dv resolve` gives one) is told of on its file in the
+/// tree and on its folded card too.
+#[gpui::test]
+fn an_answer_that_resolves_its_comment_is_told_of_on_its_file_and_card(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/b.ts", Side::New, (21, 21), "why?");
+    store(&repo).resolve(id, Some("Claude"), Some("Fixed.")).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    assert_eq!(unseen(&review, cx), [id]);
+    let b = review.read_with(cx, |r, _| file_index(r, "src/b.ts"));
+    for name in [format!("tree-comments-{b}"), format!("folded-unseen-{id}")] {
+        assert!(cx.debug_bounds(Box::leak(name.clone().into_boxed_str())).is_some(), "{name}");
+    }
+}
+
+/// An unseen answer's dot in the comments' list moves nothing in its row.
+#[gpui::test]
+fn an_answers_dot_in_the_list_moves_nothing(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/b.ts", Side::New, (21, 21), "why?");
+    store(&repo).resolve(id, Some("Claude"), Some("Fixed.")).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.set_panel(Panel::Comments, cx));
+    cx.run_until_parked();
+    let bounds = |cx: &mut VisualTestContext, name: String| cx.debug_bounds(Box::leak(name.into_boxed_str()));
+    assert!(bounds(cx, format!("comment-row-unseen-{id}")).is_some());
+    let avatar = bounds(cx, format!("comment-row-avatar-{id}")).unwrap();
+    review.update(cx, |r, cx| r.see_all(cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, format!("comment-row-unseen-{id}")).is_none());
+    assert_eq!(bounds(cx, format!("comment-row-avatar-{id}")).unwrap(), avatar);
+}
+
 #[gpui::test]
 fn the_users_reply_sees_the_answers_before_it(cx: &mut TestAppContext) {
     let repo = repo();

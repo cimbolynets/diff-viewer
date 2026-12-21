@@ -103,7 +103,8 @@ impl Card<'_> {
     }
 }
 
-/// A small comment icon with a number.
+/// A small comment icon with the number of comments open, if any; with a dot while an answer to
+/// one, open or resolved, isn't seen.
 pub fn comment_count(n: usize, unseen: bool) -> gpui::Div {
     div()
         .flex_none()
@@ -114,7 +115,7 @@ pub fn comment_count(n: usize, unseen: bool) -> gpui::Div {
         .text_size(tx(SMALL))
         .text_color(c(NOTE_COUNT))
         .child(app_icon("message-square").size(px(12.)))
-        .child(n.to_string())
+        .when(n > 0, |d| d.child(n.to_string()))
         .when(unseen, |d| d.child(crate::ui::unseen_dot().absolute().top(px(-2.)).right(px(-5.))))
 }
 
@@ -435,7 +436,11 @@ impl Review {
             .text_size(tx(SECONDARY))
             .text_color(c(FG_DIM))
             .whitespace_nowrap()
-            .child(number_tag(styled(&card.number)).debug_selector(move || format!("comment-row-number-{id}")))
+            // An answer not seen yet: a dot on its number, that moves nothing.
+            .child(div().relative().flex_none().child(number_tag(styled(&card.number)).debug_selector(move || format!("comment-row-number-{id}"))).when(
+                self.unseen.contains_key(&id),
+                |d| d.child(crate::ui::unseen_dot().absolute().top(px(-2.)).right(px(-3.)).debug_selector(move || format!("comment-row-unseen-{id}"))),
+            ))
             .child(
                 div()
                     .min_w_0()
@@ -446,8 +451,7 @@ impl Review {
             )
             .child(div().flex_1())
             .children(tag.map(tag_pill))
-            .when(!crowded, |d| d.children(t.resolved.as_ref().map(|r| avatar(r.agent.as_deref(), ux(15.), cx))))
-            .when(self.unseen.contains_key(&id), |d| d.child(crate::ui::unseen_dot().debug_selector(move || format!("comment-row-unseen-{id}"))))
+            .when(!crowded, |d| d.children(t.resolved.as_ref().map(|r| avatar(r.agent.as_deref(), ux(15.), cx).debug_selector(move || format!("comment-row-avatar-{id}")))))
             .when(!crowded, |d| d.child(div().flex_none().text_size(tx(SMALL)).debug_selector(move || format!("comment-row-time-{id}")).child(short(time))));
         let text = div().min_w_0().flex_1().line_height(px(ux(H_TEXT))).text_size(tx(TEXT)).text_ellipsis().child(styled(&card.text));
         let text = if card.rows > 1 { text.line_clamp(card.rows) } else { text.overflow_hidden().whitespace_nowrap() };
