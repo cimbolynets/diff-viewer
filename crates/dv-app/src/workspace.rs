@@ -231,8 +231,6 @@ pub struct Workspace {
     pub kept: Option<gpui::EntityId>,
     /// The tab drawn last.
     shown: Option<Entity<Review>>,
-    /// Said while no tab is open (a tab says its own).
-    pub(crate) notice: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -253,11 +251,6 @@ impl Workspace {
             }
         });
         let bounds = cx.observe_window_bounds(window, |this, window, _| this.window = Some(window_state(window)));
-        // A comment of a tab closed since that couldn't be saved: the tab shown says why.
-        let unsaved = cx.observe_global::<crate::comments::Unsaved>(|this, cx| {
-            let why = cx.global::<crate::comments::Unsaved>().why.clone();
-            this.say(why, cx);
-        });
         // Comments written in one tab (closed since, maybe) are read again in the others.
         let written = cx.observe_global::<crate::comments::Written>(|this, cx| {
             let by = cx.global::<crate::comments::Written>().0;
@@ -281,9 +274,11 @@ impl Workspace {
         let quit = cx.on_app_quit(|this, cx| {
             this.save(cx);
             crate::comments::finish_writes();
+            crate::drafts::flush();
             async {}
         });
         crate::agents::load(cx);
+        crate::drafts::prune(cx);
         cx.set_global(crate::ui::Panels { sidebar_open: state.sidebar, sidebar_w: state.sidebar_w, side_w: state.side_panel_w, side_open: state.side_panel });
         let mut ws = Workspace {
             repos: state
@@ -321,8 +316,7 @@ impl Workspace {
             keys: None,
             kept: None,
             shown: None,
-            notice: None,
-            _subscriptions: vec![activation, bounds, quit, layout, gone, written, unsaved],
+            _subscriptions: vec![activation, bounds, quit, layout, gone, written],
         };
         for t in &state.tabs {
             let spec = TabSpec::from_state(t);
@@ -563,10 +557,16 @@ impl Workspace {
         if self.shown.as_ref() == Some(&closed) {
             self.shown = None;
         }
+        let offered = closed.read(cx).comments.writing(cx);
         for tab in &self.tabs {
             tab.update(cx, |r, cx| {
                 if r.in_place_of.as_ref() == Some(&closed) {
                     r.in_place_of = None;
+                    cx.notify();
+                }
+                // What was being written in it is the next of its branch's to show.
+                if offered {
+                    r.comments.stale = true;
                     cx.notify();
                 }
             });
@@ -1343,25 +1343,6 @@ impl Workspace {
             }))).into_any_element()
     }
 
-    /// Says `notice` in the tab shown, or with none, in the window for a while.
-    fn say(&mut self, notice: SharedString, cx: &mut Context<Self>) {
-        if let Some(r) = self.active_review().cloned() {
-            return r.update(cx, |r, cx| r.say(notice, cx));
-        }
-        self.notice = Some(notice.clone());
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
-            this.update(cx, |this, cx| {
-                // Another one since has its own time.
-                this.notice.take_if(|n| *n == notice);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex_1()
@@ -1492,17 +1473,6 @@ impl Render for Workspace {
                     .child(self.render_title_bar(window, cx))
                     .child(body),
             )
-            // A tab says its own.
-            .when_some(self.notice.clone().filter(|_| self.tabs.is_empty()), |d, n| {
-                d.child(div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(crate::ui::toast(
-                    n,
-                    false,
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.notice = None;
-                        cx.notify();
-                    }),
-                )))
-            })
             .when_some(self.settings.clone(), |d, s| d.child(s))
             .when_some(self.switcher.clone(), |d, s| d.child(s))
             .when_some(self.keys.clone(), |d, k| d.child(k))

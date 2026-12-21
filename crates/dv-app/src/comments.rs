@@ -6,6 +6,7 @@ use crate::diff_pane::file_span;
 use crate::review::{LoadState, Review};
 use crate::selection::SelSide;
 use dv_core::comments::{CommentError, Message, NewThread, Side, Store, Thread, branch_of};
+use dv_core::drafts::{self as stored, Drafts, Record, Target as Aim};
 use dv_core::doc::{FileDisplay, NO_ROW};
 use dv_core::follow::{self, Code, Located, Place, Versions, excerpt};
 use dv_core::model::LineKind;
@@ -64,10 +65,17 @@ struct About {
     was: String,
     /// A comment on the lines of the one it answers, should that be deleted.
     instead: Option<DraftOn>,
+    /// The name of a new comment's file, once read ([`stored::name_of`]): kept on disk with
+    /// its text.
+    source: Option<String>,
+    /// That of `instead`'s.
+    instead_source: Option<String>,
 }
 
 pub struct Draft {
     pub id: u32,
+    /// Its text's on disk ([`crate::drafts`]).
+    key: u64,
     about: About,
     pub input: Entity<TextareaState>,
     /// A new comment on what is compared now; else it waits until that is compared again.
@@ -85,11 +93,12 @@ impl Draft {
     }
 }
 
-/// Text of a comment closed with Esc.
+/// Text of a comment closed with Esc: its file is left on disk ([`About::source`]).
 #[derive(Clone)]
 pub struct Kept {
     /// The draft it was.
     draft: u32,
+    key: u64,
     about: About,
     text: String,
     /// Its file, if that was being read: where its lines are is known once that is.
@@ -125,6 +134,8 @@ pub struct Comments {
     next_draft: u32,
     /// Back when the comment is opened again.
     kept: Vec<Kept>,
+    /// Kept ones to open at the next frame ([`Review::take_kept_texts`]).
+    to_open: Vec<u32>,
     /// Their files being read that are waited for, by where each read is: once each.
     watching: HashSet<usize>,
     /// Resolved comments the user opened.
@@ -238,8 +249,20 @@ pub fn finish_writes() {
 }
 
 /// How long quitting waits for comments still being written: a write waits for any other
-/// program writing to the store, and one stuck there would keep the app from quitting.
-const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// program writing to the store, and one stuck there would keep the app from quitting. One not
+/// written by then is offered again at the next start ([`crate::drafts`]).
+const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// [`finish_writes`] of the repository at `repo` only: a test's, the others' going on.
+#[cfg(test)]
+pub fn finish_writes_of(repo: &std::path::Path) {
+    let same = |p: &std::path::Path| p.canonicalize().ok() == repo.canonicalize().ok();
+    let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let (mine, others) = std::mem::take(&mut *writes).into_iter().partition(|w| same(&w.repo));
+    *writes = others;
+    drop(writes);
+    finish(mine, QUIT_WAIT);
+}
 
 fn finish_writes_within(wait: std::time::Duration) {
     finish(std::mem::take(&mut *WRITES.lock().unwrap_or_else(|e| e.into_inner())), wait);
@@ -279,19 +302,11 @@ pub struct Written(pub gpui::EntityId);
 
 impl gpui::Global for Written {}
 
-/// The comments of tabs closed since that couldn't be saved, all of them on the clipboard,
-/// and why the last one wasn't: for the window to say.
-pub struct Unsaved {
-    pub texts: Vec<String>,
-    pub why: gpui::SharedString,
-}
-
-impl gpui::Global for Unsaved {}
-
 /// The draft a change saves, with its text then.
 #[derive(Clone)]
 struct Saving {
     draft: u32,
+    key: u64,
     text: String,
 }
 
@@ -314,36 +329,34 @@ impl Comments {
         std::mem::take(&mut self.kept)
     }
 
-    /// The text not sent, for a tab that is being closed: closed with Esc, and being written.
-    pub fn kept_text(&self, cx: &gpui::App) -> Vec<Kept> {
-        let writing = self.drafts.iter().filter(|d| !d.saving).filter_map(|d| {
-            let text = d.input.read(cx).value().to_string();
-            (!text.trim().is_empty()).then(|| Kept { draft: d.id, about: d.about.clone(), text, capture: d.capture.clone() })
-        });
-        self.kept.iter().cloned().chain(writing).collect()
-    }
-
     pub fn has_kept(&self) -> bool {
         !self.kept.is_empty()
     }
 
     pub fn keep(&mut self, kept: Vec<Kept>) {
-        // Numbered apart from this tab's own.
-        self.next_draft = kept.iter().map(|k| k.draft).max().unwrap_or(0).max(self.next_draft);
-        self.kept = kept;
-        self.settle_kept();
+        for mut k in kept {
+            // Numbered apart from this tab's own.
+            self.next_draft += 1;
+            k.draft = self.next_draft;
+            self.kept.retain(|o| o.key != k.key);
+            self.kept.push(k);
+        }
     }
 
-    /// Kept texts whose file was being read: with the code read, once it is.
-    fn settle_kept(&mut self) {
+    /// Kept texts whose file was being read: with the code read, once it is. The keys of those.
+    fn settle_kept(&mut self) -> Vec<u64> {
+        let mut settled = Vec::new();
         for k in &mut self.kept {
             let Some(read) = k.capture.as_ref().and_then(|c| c.done()) else { continue };
-            if let (Some((code, _)), DraftOn::New { code: none @ None, at, .. }) = (read, &mut k.about.on) {
+            if let (Some((code, _, source)), DraftOn::New { code: none @ None, at, .. }) = (read, &mut k.about.on) {
                 at.written = excerpt(&code.text, code.start, code.end);
                 *none = Some(code);
+                k.about.source = Some(source);
             }
             k.capture = None;
+            settled.push(k.key);
         }
+        settled
     }
 
     /// Reads another repository's comments from now on, if there is another one here.
@@ -670,7 +683,7 @@ impl Review {
         if self.file.is_some() {
             return;
         }
-        self.comments.settle_kept();
+        self.settle_kept_texts(cx);
         let Some(branch) = self.comment_branch() else { return };
         // Unknown while the diff is loading: a change is still made.
         let at = self.versions_shown();
@@ -683,17 +696,20 @@ impl Review {
             _ => HashSet::new(),
         };
         let base = self.old_side.clone();
-        let drafts: Vec<(u32, Code)> = self
+        // Kept texts' files are on disk: read for where their lines are, and let go.
+        let drafts: Vec<(u32, Code, Option<Option<String>>)> = self
             .comments
             .drafts
             .iter()
-            .map(|d| (d.id, d.on()))
-            .chain(self.comments.kept.iter().map(|k| (k.draft, &k.about.on)))
-            .filter_map(|(id, on)| match on {
-                DraftOn::New { code: Some(code), .. } => Some((id, code.clone())),
+            .map(|d| (d.id, d.on(), None))
+            .chain(self.comments.kept.iter().map(|k| (k.draft, &k.about.on, Some(k.about.source.clone()))))
+            .filter_map(|(id, on, source)| match on {
+                DraftOn::New { code: Some(code), .. } => Some((id, code.clone(), source)),
                 _ => None,
             })
             .collect();
+        let kept_dir = Drafts::new(&state_dir);
+        let held = crate::drafts::held(cx.entity_id(), cx);
         let changes = change.is_some();
         let (change, saving) = change.unzip();
         let read_at = at.clone();
@@ -737,23 +753,50 @@ impl Review {
                         Err(e) => return (Err(e), Ok(None)),
                     };
                     let Some(at) = read_at else { return (changed, Ok(None)) };
+                    let drafts: Vec<(u32, Code)> = drafts
+                        .into_iter()
+                        .filter_map(|(id, code, source)| match source {
+                            None => Some((id, code)),
+                            Some(name) => Some((id, Code { text: kept_dir.source(&name?).ok()?, ..code })),
+                        })
+                        .collect();
                     let found = read(&store, &repo, &branch, &own, base.as_deref(), &drafts, &at);
-                    (changed, found.map(|f| Some((store, f))))
+                    drop(drafts);
+                    // The texts kept for the branch that no tab shows, as last written, and which
+                    // of those sent are saved.
+                    crate::drafts::flush();
+                    let waiting: Vec<Waiting> = kept_dir
+                        .of(store.repository(), &branch)
+                        .into_iter()
+                        .filter(|r| !held.contains(&r.key) && !crate::drafts::sending(r.key))
+                        .map(|record| Waiting { files: files_of(&kept_dir, &record), record })
+                        .collect();
+                    let sent: Vec<&Record> = waiting.iter().map(|w| &w.record).filter(|r| r.state == stored::State::Sent).collect();
+                    let delivered: HashSet<u64> = match sent.is_empty() {
+                        true => HashSet::new(),
+                        false => store.threads().map(|t| sent.iter().filter(|r| stored::delivered(r, &t)).map(|r| r.key).collect()).unwrap_or_default(),
+                    };
+                    (changed, found.map(|f| Some((store, f, waiting, delivered))))
                 })
                 .await;
             // Whatever became of this tab.
             if changes && changed.is_ok() {
                 cx.update(|cx| cx.set_global(Written(by)));
             }
-            let lost = saving.clone().flatten().filter(|_| changed.is_err());
-            let why = match &changed {
-                Err(CommentError::Changed(now)) => format!("changed meanwhile to “{}”", now.lines().next().unwrap_or_default()),
-                Err(e) => e.to_string(),
-                Ok(_) => String::new(),
-            };
+            let lost = saving.as_ref().is_some_and(|s| s.is_some()) && changed.is_err();
             let open = this.update(cx, |this, cx| {
                 if let Some(s) = saving.flatten() {
+                    let (draft, key) = (s.draft, s.key);
+                    crate::drafts::end_send(key);
                     this.draft_saved(s, &changed, cx);
+                    // Still to be sent, or sent and gone. Its tab closed, it is kept as the save
+                    // left it.
+                    let c = &this.comments;
+                    match (this.closed, c.drafts.iter().any(|d| d.id == draft) || c.kept.iter().any(|k| k.draft == draft)) {
+                        (true, _) => {}
+                        (false, true) => this.keep_on_disk(key, None, cx),
+                        (false, false) => crate::drafts::remove(key),
+                    }
                 }
                 match (&changed, &found) {
                     (Err(CommentError::Changed(now)), _) => {
@@ -767,28 +810,17 @@ impl Review {
                 if this.comments.generation != generation || this.versions_shown() != at {
                     // A later read may have come before this change.
                     this.comments.stale |= changes;
-                } else if let Ok(Some((store, found))) = found {
+                } else if let Ok(Some((store, found, waiting, delivered))) = found {
                     this.comments.store = Some(store);
                     this.show_comments(found, cx);
+                    this.take_kept_texts(waiting, &delivered, cx);
                 }
                 cx.notify();
                 !this.closed
             });
-            // Its tab closed meanwhile: what wasn't saved goes to the clipboard, with any other
-            // not saved before it, and the window says so.
-            if !open.unwrap_or(false)
-                && let Some(s) = lost
-            {
-                cx.update(|cx| {
-                    let mut texts = cx.try_global::<Unsaved>().map(|u| u.texts.clone()).unwrap_or_default();
-                    texts.push(s.text);
-                    crate::menus::copy(texts.join("\n\n"), cx);
-                    let what = match texts.len() {
-                        1 => "Not saved".to_owned(),
-                        n => format!("{n} comments not saved"),
-                    };
-                    cx.set_global(Unsaved { why: format!("{what}, copied to the clipboard: {why}").into(), texts });
-                });
+            // Its tab closed meanwhile: what wasn't saved, kept with why, is offered to the others.
+            if !open.unwrap_or(false) && lost {
+                cx.update(|cx| cx.set_global(Written(by)));
             }
         })
         .detach();
@@ -845,6 +877,7 @@ impl Review {
             };
             if let DraftOn::New { .. } = about.on {
                 about.instead = Some(about.on.clone());
+                about.instead_source = about.source.take();
             }
             (about.on, about.was) = (edit, s.text);
         }
@@ -882,6 +915,7 @@ impl Review {
             };
             if gone && let Some(instead) = about.instead.take() {
                 about.on = instead;
+                about.source = about.instead_source.take();
                 // Where that is now is still to be found.
                 c.stale = true;
             }
@@ -973,16 +1007,24 @@ impl Review {
         let id = self.add_draft(on, "", None, window, cx);
         // The whole file: what the comment's lines are followed from.
         let rev = if side == Side::Old { at.old } else { at.new };
-        let capture = Arc::new(Capture { repo: self.repo.clone(), rev, path, commit, side, start, end, as_shown, shown, read: Default::default() });
+        let Some(key) = self.comments.draft(id).map(|d| d.key) else { return };
+        let state_dir = crate::persist::dir();
+        let capture = Arc::new(Capture { repo: self.repo.clone(), rev, path, commit, side, start, end, as_shown, shown, key, state_dir, read: Default::default() });
+        crate::drafts::begin_read(key);
         if let Some(d) = self.comments.drafts.iter_mut().find(|d| d.id == id) {
             d.capture = Some(capture.clone());
         }
+        let by = cx.entity_id();
         cx.spawn(async move |this, cx| {
             crate::pause("capture").await;
             let code = cx.background_executor().spawn(async move { capture.read() }).await;
             crate::pause("comment").await;
+            // Its tab closed meanwhile: its text, if it was kept, is offered to the others.
+            if !this.update(cx, |this, _| !this.closed).unwrap_or(false) {
+                return cx.update(|cx| cx.set_global(Written(by)));
+            }
             this.update(cx, |this, cx| {
-                let Some((code, differs)) = code else {
+                let Some((code, differs, source)) = code else {
                     this.keep_text(id, cx);
                     this.say("The file can't be read".into(), cx);
                     this.refresh(cx);
@@ -994,9 +1036,11 @@ impl Review {
                     at.written = excerpt(&code.text, code.start, code.end);
                     *c = Some(code);
                     d.capture = None;
+                    d.about.source = Some(source);
+                    this.keep_draft_on_disk(id, cx);
                 }
                 // Closed with Esc meanwhile.
-                this.comments.settle_kept();
+                this.settle_kept_texts(cx);
                 if differs {
                     this.refresh(cx);
                 }
@@ -1104,16 +1148,27 @@ impl Review {
     }
 
     /// Opens a composer for `on` (a message that says `was`) and types in it.
-    fn add_draft(&mut self, on: DraftOn, was: &str, instead: Option<DraftOn>, window: &mut Window, cx: &mut Context<Self>) -> u32 {
+    fn add_draft(&mut self, on: DraftOn, was: &str, instead: Option<(DraftOn, String)>, window: &mut Window, cx: &mut Context<Self>) -> u32 {
         // Ones left empty go.
         self.comments.drafts.retain(|d| d.saving || !d.input.read(cx).value().trim().is_empty());
         let branch = self.comment_branch().unwrap_or_default();
         let kept = self.comments.kept.iter().position(|k| k.about.branch == branch && same_target(&k.about.on, &on));
-        let (text, was) = kept.map_or_else(|| (was.to_owned(), was.to_owned()), |i| {
+        let (text, was, key) = kept.map_or_else(|| (was.to_owned(), was.to_owned(), stored::new_key()), |i| {
             let k = self.comments.kept.remove(i);
-            (k.text, k.about.was)
+            (k.text, k.about.was, k.key)
         });
-        let placeholder = match on {
+        let (instead, instead_source) = instead.unzip();
+        let about = About { branch, on, was, instead, source: None, instead_source };
+        self.comments.next_draft += 1;
+        let id = self.comments.next_draft;
+        self.new_draft(id, key, about, text, window, cx);
+        self.focus_draft(id, window, cx);
+        id
+    }
+
+    /// A composer for `about`, with `text` in it.
+    fn new_draft(&mut self, id: u32, key: u64, about: About, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = match about.on {
             DraftOn::New { .. } => "Comment",
             DraftOn::Reply(_) => "Reply",
             DraftOn::Edit { .. } => "",
@@ -1123,10 +1178,11 @@ impl Review {
             s.set_value(text, window, cx);
             s
         });
-        self.comments.next_draft += 1;
-        let id = self.comments.next_draft;
         let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change | InputEvent::Focus | InputEvent::Blur => {
+                if matches!(ev, InputEvent::Change) {
+                    this.keep_draft_on_disk(id, cx);
+                }
                 this.comments.serial += 1;
                 this.comments.reveal = matches!(ev, InputEvent::Change).then_some(this.comments.card_of(id)).flatten().map(|c| (c, Reveal::Writing(id)));
                 cx.notify();
@@ -1137,12 +1193,10 @@ impl Review {
             }
             InputEvent::PressEnter { .. } => {}
         });
-        let about = About { branch, on, was, instead };
-        self.comments.drafts.push(Draft { id, about, input, here: true, saving: false, capture: None, _sub: sub });
+        crate::drafts::give(key, &cx.entity(), cx);
+        self.comments.drafts.push(Draft { id, key, about, input, here: true, saving: false, capture: None, _sub: sub });
         self.comments.placed = true;
         self.heights_changed();
-        self.focus_draft(id, window, cx);
-        id
     }
 
     fn focus_draft(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
@@ -1166,28 +1220,38 @@ impl Review {
     fn send_draft(&mut self, id: u32, text: String, cx: &mut Context<Self>) {
         let Some(d) = self.comments.draft(id) else { return };
         let About { branch, on, was, .. } = d.about.clone();
-        let saving = Some(Saving { draft: id, text: text.clone() });
+        let key = d.key;
+        // Kept as sent until it is saved: if the app quits first, it is offered again.
+        let record = self.record(key, Some(stored::State::Sent), cx).map(|(mut r, files)| {
+            r.text = text.clone();
+            crate::drafts::put(r.clone(), files);
+            crate::drafts::begin_send(key);
+            r
+        });
+        let saving = Some(Saving { draft: id, key, text: text.clone() });
+        let dir = crate::persist::dir();
+        let Some(d) = self.comments.draft(id) else { return };
         match on {
             // Its file is being read: read again for this, whatever becomes of the draft.
             DraftOn::New { code: None, uncommitted, .. } => {
                 let Some(capture) = d.capture.clone() else { return };
-                self.change_comments(
-                    move |store| {
-                        let (code, _) = capture.read().ok_or_else(|| CommentError::Unreadable(capture.path.clone()))?;
-                        add(store, &branch, &code, uncommitted, &text).map(|t| Some((t.id, t.last_message)))
-                    },
-                    saving,
-                    cx,
-                )
+                let save = move |store: &Store| {
+                    let (code, _, _) = capture.read().ok_or_else(|| CommentError::Unreadable(capture.path.clone()))?;
+                    add(store, &branch, &code, uncommitted, &text).map(|t| Some((t.id, t.last_message)))
+                };
+                self.change_comments(kept_until_saved(dir, record, save), saving, cx)
             }
             DraftOn::New { code: Some(code), uncommitted, .. } => {
-                self.change_comments(move |store| add(store, &branch, &code, uncommitted, &text).map(|t| Some((t.id, t.last_message))), saving, cx)
+                let save = move |store: &Store| add(store, &branch, &code, uncommitted, &text).map(|t| Some((t.id, t.last_message)));
+                self.change_comments(kept_until_saved(dir, record, save), saving, cx)
             }
             DraftOn::Reply(thread) => {
-                self.change_comments(move |store| store.reply(thread, None, &text).map(|t| Some((thread, t.last_message))), saving, cx)
+                let save = move |store: &Store| store.reply(thread, None, &text).map(|t| Some((thread, t.last_message)));
+                self.change_comments(kept_until_saved(dir, record, save), saving, cx)
             }
             DraftOn::Edit { thread, message } => {
-                self.change_comments(move |store| store.edit(thread, message, &was, &text).map(|_| Some((thread, message))), saving, cx)
+                let save = move |store: &Store| store.edit(thread, message, &was, &text).map(|_| Some((thread, message)));
+                self.change_comments(kept_until_saved(dir, record, save), saving, cx)
             }
         }
     }
@@ -1200,6 +1264,8 @@ impl Review {
         }
         if keep {
             self.keep_text(id, cx);
+        } else if let Some(d) = self.comments.draft(id).filter(|d| !d.saving) {
+            crate::drafts::remove(d.key);
         }
         self.comments.drafts.retain(|d| d.id != id);
         self.heights_changed();
@@ -1212,16 +1278,155 @@ impl Review {
         let Some(i) = self.comments.drafts.iter().position(|d| d.id == id) else { return };
         let d = self.comments.drafts.remove(i);
         let text = d.input.read(cx).value().to_string();
-        if !text.trim().is_empty() {
-            self.comments.kept.push(Kept { draft: d.id, about: d.about, text, capture: d.capture });
-            self.watch_kept(cx);
+        if text.trim().is_empty() {
+            return crate::drafts::remove(d.key);
         }
+        self.comments.kept.push(Kept { draft: d.id, key: d.key, about: d.about, text, capture: d.capture });
+        self.keep_on_disk(d.key, None, cx);
+        // Its file's text is on disk by now.
+        if let Some(k) = self.comments.kept.last_mut().filter(|k| k.capture.is_none()) {
+            lighten(&mut k.about);
+        }
+        self.watch_kept(cx);
     }
 
     /// Takes the texts another tab kept.
     pub fn keep_texts(&mut self, kept: Vec<Kept>, cx: &mut Context<Self>) {
+        let me = cx.entity();
+        for k in &kept {
+            crate::drafts::give(k.key, &me, cx);
+        }
         self.comments.keep(kept);
+        self.settle_kept_texts(cx);
         self.watch_kept(cx);
+    }
+
+    /// Kept texts whose file has been read since: kept on disk with it, which is let go.
+    fn settle_kept_texts(&mut self, cx: &mut Context<Self>) {
+        for key in self.comments.settle_kept() {
+            self.keep_on_disk(key, None, cx);
+            if let Some(k) = self.comments.kept.iter_mut().find(|k| k.key == key) {
+                lighten(&mut k.about);
+            }
+        }
+    }
+
+    /// The repository texts are kept for: that of its comments.
+    fn repository(&self) -> Option<std::path::PathBuf> {
+        if let Some(s) = &self.comments.store {
+            return Some(s.repository().to_owned());
+        }
+        let dir = &self.info.as_ref()?.common_dir;
+        Some(dir.canonicalize().unwrap_or_else(|_| dir.clone()))
+    }
+
+    /// What is kept on disk of text `key` (a draft's, or one kept here) as it is now, as `state`
+    /// (else open or kept, as it is), and copies of the files it is on that are in memory.
+    fn record(&self, key: u64, state: Option<stored::State>, cx: &gpui::App) -> Option<(Record, crate::drafts::Copies)> {
+        let c = &self.comments;
+        let (about, text, now, capture) = match c.drafts.iter().find(|d| d.key == key) {
+            Some(d) => (&d.about, d.input.read(cx).value().to_string(), stored::State::Open, d.capture.as_deref()),
+            None => {
+                let k = c.kept.iter().find(|k| k.key == key)?;
+                (&k.about, k.text.clone(), stored::State::Kept, k.capture.as_deref())
+            }
+        };
+        let target = target_of(about, capture)?;
+        // The files it is on, while they are in memory: kept on disk with it.
+        let instead = match (&about.instead_source, &about.instead) {
+            (Some(name), Some(DraftOn::New { code: Some(code), .. })) => Some((name.clone(), code.text.clone())),
+            _ => None,
+        };
+        let files = own_file(about, capture).into_iter().chain(instead).filter(|(_, text)| !text.is_empty()).collect();
+        let (branch, was, time) = (about.branch.clone(), about.was.clone(), dv_core::comments::now());
+        Some((Record { key, repository: self.repository()?, branch, target, text, was, state: state.unwrap_or(now), time }, files))
+    }
+
+    /// Keeps text `key` on disk as it is now (as `state`); an empty one is forgotten. One being
+    /// saved stays as it was sent.
+    fn keep_on_disk(&self, key: u64, state: Option<stored::State>, cx: &gpui::App) {
+        if self.comments.drafts.iter().any(|d| d.key == key && d.saving) {
+            return;
+        }
+        match self.record(key, state, cx) {
+            Some((r, _)) if r.text.trim().is_empty() => crate::drafts::remove(key),
+            Some((r, files)) => crate::drafts::put(r, files),
+            None => {}
+        }
+    }
+
+    /// [`Review::keep_on_disk`] for draft `id`, or the text kept of it.
+    fn keep_draft_on_disk(&self, id: u32, cx: &gpui::App) {
+        let c = &self.comments;
+        let key = c.drafts.iter().find(|d| d.id == id).map(|d| d.key).or_else(|| c.kept.iter().find(|k| k.draft == id).map(|k| k.key));
+        if let Some(key) = key {
+            self.keep_on_disk(key, None, cx);
+        }
+    }
+
+    /// Its tab is closing: the texts being written in it are put away on disk, to come back when
+    /// their branch is shown again.
+    pub fn put_away_texts(&self, cx: &gpui::App) {
+        for d in &self.comments.drafts {
+            self.keep_on_disk(d.key, Some(stored::State::Kept), cx);
+        }
+    }
+
+    /// Takes the texts kept on disk for the branch shown that no other tab has: those put away
+    /// are kept here, the others opened (being written, or not saved, which is said), and those
+    /// sent are forgotten if they are saved by now.
+    fn take_kept_texts(&mut self, waiting: Vec<Waiting>, delivered: &HashSet<u64>, cx: &mut Context<Self>) {
+        let me = cx.entity();
+        let here: HashSet<u64> = self.comments.drafts.iter().map(|d| d.key).chain(self.comments.kept.iter().map(|k| k.key)).collect();
+        let (mut failed, mut taken) = (Vec::new(), false);
+        for Waiting { record: r, files } in waiting {
+            let key = r.key;
+            let busy = crate::drafts::sending(key) || crate::drafts::reading(key);
+            if here.contains(&key) || busy || crate::drafts::forgotten(key) || !crate::drafts::claim(key, &me, cx) {
+                continue;
+            }
+            if r.state == stored::State::Sent && delivered.contains(&key) {
+                crate::drafts::remove(key);
+                continue;
+            }
+            let why = match &r.state {
+                stored::State::Open | stored::State::Kept => None,
+                stored::State::Sent => Some("the app quit while it was being saved".to_owned()),
+                stored::State::Failed(why) => Some(why.clone()),
+            };
+            self.comments.next_draft += 1;
+            let draft = self.comments.next_draft;
+            let open = r.state != stored::State::Kept;
+            let mut kept = kept_from(r, draft);
+            // To be written on: with the code it was begun on, if that is kept.
+            if open && with_files(&mut kept.about, files) {
+                self.comments.to_open.push(draft);
+                failed.extend(why);
+            }
+            self.comments.kept.push(kept);
+            taken = true;
+        }
+        match failed.as_slice() {
+            [] => {}
+            [why] => self.say(format!("Not saved: {why}").into(), cx),
+            more => self.say(format!("{} comments not saved", more.len()).into(), cx),
+        }
+        if taken {
+            self.comments.stale = true;
+            cx.notify();
+        }
+    }
+
+    /// Opens the texts taken to be written on ([`Review::take_kept_texts`]), with the code they
+    /// were begun on; without focus.
+    pub fn open_taken_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for draft in std::mem::take(&mut self.comments.to_open) {
+            let Some(i) = self.comments.kept.iter().position(|k| k.draft == draft) else { continue };
+            let Kept { key, about, text, .. } = self.comments.kept.remove(i);
+            self.new_draft(draft, key, about, text, window, cx);
+            // Not sent: being written again.
+            self.keep_on_disk(key, None, cx);
+        }
     }
 
     /// Kept texts whose file is still being read are placed again once it is: where their lines
@@ -1247,7 +1452,7 @@ impl Review {
                 for r in &reading {
                     this.comments.watching.remove(&(Arc::as_ptr(r) as usize));
                 }
-                this.comments.settle_kept();
+                this.settle_kept_texts(cx);
                 this.comments.stale = true;
                 cx.notify();
             })
@@ -1362,10 +1567,11 @@ impl Comments {
         })
     }
 
-    /// A new comment on the lines `thread` is on.
-    fn in_place_of(&self, thread: u32) -> Option<DraftOn> {
+    /// A new comment on the lines `thread` is on, and the name of its file's saved copy.
+    fn in_place_of(&self, thread: u32) -> Option<(DraftOn, String)> {
         let s = self.thread(thread)?;
-        Some(DraftOn::New { side: s.thread.side, at: s.at.clone(), code: Some(s.code.clone()), uncommitted: s.thread.uncommitted })
+        let on = DraftOn::New { side: s.thread.side, at: s.at.clone(), code: Some(s.code.clone()), uncommitted: s.thread.uncommitted };
+        Some((on, s.thread.saved.clone()))
     }
 
     /// Slot and end heights from the cards'.
@@ -1390,6 +1596,138 @@ fn same_target(a: &DraftOn, b: &DraftOn) -> bool {
     }
 }
 
+/// `about` with no file's text in it: that is on disk.
+fn lighten(about: &mut About) {
+    for on in std::iter::once(&mut about.on).chain(about.instead.as_mut()) {
+        if let DraftOn::New { code: Some(code), .. } = on {
+            code.text = Arc::from("");
+        }
+    }
+}
+
+/// What is kept on disk of what `about` is for (its file being read by `capture`).
+fn target_of(about: &About, capture: Option<&Capture>) -> Option<Aim> {
+    let new = |on: &DraftOn, source: &Option<String>| -> Option<Aim> {
+        let DraftOn::New { side, code, uncommitted, .. } = on else { return None };
+        let (path, commit, start, end) = match (code, capture) {
+            (Some(c), _) => (c.path.clone(), c.commit.clone(), c.start, c.end),
+            (None, Some(c)) => (c.path.clone(), c.commit.clone().unwrap_or_default(), c.start, c.end),
+            (None, None) => return None,
+        };
+        Some(Aim::New { side: *side, path, start, end, commit, uncommitted: *uncommitted, source: source.clone() })
+    };
+    let instead = || about.instead.as_ref().and_then(|on| new(on, &about.instead_source)).map(Box::new);
+    match about.on {
+        DraftOn::New { .. } => new(&about.on, &own_file(about, capture).map(|(name, _)| name)),
+        DraftOn::Reply(thread) => Some(Aim::Reply { thread, instead: instead() }),
+        DraftOn::Edit { thread, message } => Some(Aim::Edit { thread, message, instead: instead() }),
+    }
+}
+
+/// The file a new comment is on, once read (name, text): read by its capture, if that is
+/// done, though its tab hasn't seen it yet.
+fn own_file(about: &About, capture: Option<&Capture>) -> Option<(String, Arc<str>)> {
+    let DraftOn::New { code, .. } = &about.on else { return None };
+    match (&about.source, code) {
+        (Some(name), Some(code)) => Some((name.clone(), code.text.clone())),
+        _ => capture.and_then(|c| c.done()).flatten().map(|(code, _, name)| (name, code.text)),
+    }
+}
+
+/// A text kept on disk, as one closed with Esc (numbered `draft` here).
+fn kept_from(r: Record, draft: u32) -> Kept {
+    let new_on = |t: &Aim| -> Option<DraftOn> {
+        let Aim::New { side, path, start, end, commit, uncommitted, .. } = t else { return None };
+        let at = Located { path: path.clone(), place: Some(Place::Lines { start: *start, end: *end, changed: false }), written: Vec::new(), now: Vec::new() };
+        let code = Code { commit: commit.clone(), path: path.clone(), side: *side, start: *start, end: *end, text: Arc::from("") };
+        Some(DraftOn::New { side: *side, at, code: Some(code), uncommitted: *uncommitted })
+    };
+    let source = |t: &Aim| if let Aim::New { source, .. } = t { source.clone() } else { None };
+    let (on, instead) = match &r.target {
+        Aim::New { .. } => (new_on(&r.target).expect("a new comment"), None),
+        Aim::Reply { thread, instead } => (DraftOn::Reply(*thread), instead.as_deref()),
+        Aim::Edit { thread, message, instead } => (DraftOn::Edit { thread: *thread, message: *message }, instead.as_deref()),
+    };
+    let about = About { branch: r.branch, on, was: r.was, instead: instead.and_then(new_on), source: source(&r.target), instead_source: instead.and_then(source) };
+    Kept { draft, key: r.key, about, text: r.text, capture: None }
+}
+
+/// A text kept on disk that no tab shows, and the files it is on, read if it is to be written
+/// on ([`files_of`]).
+struct Waiting {
+    record: Record,
+    files: Files,
+}
+
+/// The file a new comment is on, and that of the one an answer would be instead.
+type Files = (Option<Arc<str>>, Option<Arc<str>>);
+
+/// The files text `r` is on, unless it was put away (read when it is opened again).
+fn files_of(drafts: &Drafts, r: &Record) -> Files {
+    if r.state == stored::State::Kept {
+        return (None, None);
+    }
+    let read = |t: &Aim| match t {
+        Aim::New { source: Some(name), .. } => drafts.source(name).ok(),
+        _ => None,
+    };
+    match &r.target {
+        Aim::New { .. } => (read(&r.target), None),
+        Aim::Reply { instead, .. } | Aim::Edit { instead, .. } => (None, instead.as_deref().and_then(read)),
+    }
+}
+
+/// `about` with the code of the files it is on: whether it can be written on (a new comment's
+/// file is kept).
+fn with_files(about: &mut About, (file, instead_file): Files) -> bool {
+    let set = |on: Option<&mut DraftOn>, text: Option<Arc<str>>| match (on, text) {
+        (Some(DraftOn::New { code: Some(code), .. }), Some(text)) => {
+            code.text = text;
+            true
+        }
+        _ => false,
+    };
+    if !set(about.instead.as_mut(), instead_file) {
+        // Its comment deleted, it is gone too: nothing to be written on instead.
+        (about.instead, about.instead_source) = (None, None);
+    }
+    match about.on {
+        DraftOn::New { .. } => set(Some(&mut about.on), file),
+        _ => true,
+    }
+}
+
+/// `save`, of the text kept as `record` while it is saved (in the app's folder `dir`): once
+/// saved, it is forgotten; not saved, it is kept as that, with why (also as the app quits).
+fn kept_until_saved(
+    dir: std::path::PathBuf,
+    record: Option<Record>,
+    save: impl FnOnce(&Store) -> Result<Option<(u32, u32)>, CommentError> + Send + 'static,
+) -> impl FnOnce(&Store) -> Result<Option<(u32, u32)>, CommentError> + Send + 'static {
+    move |store| {
+        let saved = save(store);
+        let Some(mut r) = record else { return saved };
+        let key = r.key;
+        match &saved {
+            Ok(_) => crate::drafts::remove_in(dir, key),
+            Err(e) => {
+                // Changed meanwhile: saved again, it replaces what it says now.
+                if let CommentError::Changed(now) = e {
+                    r.was = now.clone();
+                }
+                let why = match e {
+                    CommentError::Changed(now) => format!("changed meanwhile to “{}”", now.lines().next().unwrap_or_default()),
+                    e => e.to_string(),
+                };
+                (r.state, r.time) = (stored::State::Failed(why), dv_core::comments::now());
+                crate::drafts::put_in(dir, r, Vec::new());
+            }
+        }
+        crate::drafts::end_send(key);
+        saved
+    }
+}
+
 /// Adds the user's comment `text` on `code`.
 fn add(store: &Store, branch: &str, code: &Code, uncommitted: bool, text: &str) -> Result<Thread, CommentError> {
     let Code { commit, path, side, start, end, text: content } = code;
@@ -1410,24 +1748,37 @@ struct Capture {
     as_shown: Option<(AsShown, Option<String>, Option<String>)>,
     /// The comment's lines as the diff shows them (1-based number and text).
     shown: Vec<(usize, String)>,
+    /// The text of the comment ([`crate::drafts`]), and the app's folder it is kept in.
+    key: u64,
+    state_dir: std::path::PathBuf,
     /// What [`Capture::read`] found: the file is read once, for all that want it.
-    read: std::sync::OnceLock<Option<(Code, bool)>>,
+    read: std::sync::OnceLock<Option<Captured>>,
 }
+
+/// The code a comment is on, whether its file differs from what the diff shows, and the name
+/// of a copy of the file ([`stored::name_of`]).
+type Captured = (Code, bool, String);
 
 impl Capture {
     /// The code the comment is on, and whether the file differs from what the diff shows:
     /// changed or gone since it was read, the comment is on what was. Read once; one asking
     /// while it is read waits for it.
-    fn read(&self) -> Option<(Code, bool)> {
-        self.read.get_or_init(|| self.read_now()).clone()
+    fn read(&self) -> Option<Captured> {
+        let read = || {
+            let read = self.read_now();
+            let file = read.as_ref().map(|(code, _, name)| (name.clone(), code.text.clone()));
+            crate::drafts::end_read(self.state_dir.clone(), self.key, file);
+            read
+        };
+        self.read.get_or_init(read).clone()
     }
 
     /// What was read, once it has been.
-    fn done(&self) -> Option<Option<(Code, bool)>> {
+    fn done(&self) -> Option<Option<Captured>> {
         self.read.get().cloned()
     }
 
-    fn read_now(&self) -> Option<(Code, bool)> {
+    fn read_now(&self) -> Option<Captured> {
         let text = |rev: Option<&str>, path: &str| {
             let bytes = self.repo.read_file(rev, path).ok().flatten()?;
             Some(String::from_utf8_lossy(&bytes).into_owned())
@@ -1443,7 +1794,8 @@ impl Capture {
             (None, None) => return None,
         };
         let commit = self.commit.clone().unwrap_or_default();
-        Some((Code { commit, path: self.path.clone(), side: self.side, start: self.start, end: self.end, text: text.into() }, differs))
+        let name = stored::name_of(&text);
+        Some((Code { commit, path: self.path.clone(), side: self.side, start: self.start, end: self.end, text: text.into() }, differs, name))
     }
 }
 

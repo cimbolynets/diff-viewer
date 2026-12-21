@@ -9,6 +9,7 @@ mod beside;
 mod bench_hook;
 mod comment_cards;
 mod comments;
+mod drafts;
 mod comments_panel;
 mod commit_search;
 mod commits_view;
@@ -237,6 +238,7 @@ fn main() {
             server.borrow_mut().take();
             // Also with no window left.
             comments::finish_writes();
+            drafts::flush();
             let stop = dv_navigation::cancel();
             cx.background_executor().spawn(async move { stop() })
         })

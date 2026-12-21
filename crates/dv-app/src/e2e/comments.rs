@@ -1172,9 +1172,10 @@ fn an_edit_begun_before_another_one_doesnt_replace_it_unasked(cx: &mut TestAppCo
     assert!(texts(&review, cx).is_empty());
 }
 
-/// An edit sent as its tab closed that another one overtook: its text isn't lost.
+/// An edit sent as its tab closed that another one overtook: its text is back in the other tab
+/// of its branch, which says why it wasn't saved; saved again, it replaces what it says now.
 #[gpui::test]
-fn an_edit_that_couldnt_be_saved_once_its_tab_closed_isnt_lost(cx: &mut TestAppContext) {
+fn an_edit_that_couldnt_be_saved_once_its_tab_closed_is_back_in_another(cx: &mut TestAppContext) {
     let repo = repo();
     leave(&repo, "src/a.ts", Side::New, (22, 22), "original");
     let (ws, cx) = open(cx, &repo.path);
@@ -1195,13 +1196,17 @@ fn an_edit_that_couldnt_be_saved_once_its_tab_closed_isnt_lost(cx: &mut TestAppC
     store(&repo).edit(1, 1, "original", "concurrent edit").unwrap();
     release(held, cx);
     assert_eq!(threads(&repo)[0].messages[0].text, "concurrent edit");
-    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("intended revision"));
+    assert_eq!(texts(&first, cx), ["intended revision"]);
     first.read_with(cx, |r, _| assert!(r.notice.as_ref().is_some_and(|n| n.contains("concurrent edit")), "{:?}", r.notice));
+    assert!(cx.read_from_clipboard().is_none());
+    save_first(&first, cx);
+    assert_eq!(threads(&repo)[0].messages[0].text, "intended revision");
+    assert!(texts(&first, cx).is_empty());
 }
 
-/// Two of them, with no tab left to say so: both go to the clipboard, and the window says it.
+/// Two of them, with no tab left: both are back when the tab is opened again, which says so.
 #[gpui::test]
-fn every_edit_that_couldnt_be_saved_after_the_last_tab_closed_is_kept(cx: &mut TestAppContext) {
+fn every_edit_that_couldnt_be_saved_after_the_last_tab_closed_is_back(cx: &mut TestAppContext) {
     let repo = repo();
     leave(&repo, "src/a.ts", Side::New, (22, 22), "original");
     leave(&repo, "src/b.ts", Side::New, (20, 20), "original");
@@ -1223,16 +1228,20 @@ fn every_edit_that_couldnt_be_saved_after_the_last_tab_closed_is_kept(cx: &mut T
         store(&repo).edit(id, 1, "original", "concurrent").unwrap();
         release(held, cx);
     }
-    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
-    assert!(copied.contains("intended 1") && copied.contains("intended 2"), "{copied}");
-    let notice = ws.read_with(cx, |w, _| w.notice.clone());
-    assert!(notice.as_ref().is_some_and(|n| n.starts_with("2 comments not saved")), "{notice:?}");
+    cx.simulate_keystrokes("cmd-shift-t");
+    cx.run_until_parked();
+    let review = active(&ws, cx);
+    let mut back = texts(&review, cx);
+    back.sort();
+    assert_eq!(back, ["intended 1", "intended 2"]);
+    review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("2 comments not saved")));
+    assert!(cx.read_from_clipboard().is_none());
 }
 
-/// The window gone, the app still running (and something holding its tabs): an edit that then
-/// can't be saved is kept, as when its tab is closed.
+/// The window closed (and the app quit) as an edit was being saved, which then couldn't be: it
+/// is back when the app starts again, which says why.
 #[gpui::test]
-fn an_edit_that_couldnt_be_saved_after_the_window_closed_is_kept(cx: &mut TestAppContext) {
+fn an_edit_that_couldnt_be_saved_as_the_app_quit_is_back(cx: &mut TestAppContext) {
     let repo = repo();
     leave(&repo, "src/a.ts", Side::New, (22, 22), "original");
     let (ws, cx) = open(cx, &repo.path);
@@ -1240,17 +1249,160 @@ fn an_edit_that_couldnt_be_saved_after_the_window_closed_is_kept(cx: &mut TestAp
     cx.update(|window, cx| review.update(cx, |r, cx| r.edit_message(1, 1, window, cx)));
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("intended");
+    // Made as the app quits, the window long gone.
     let held = hold("write");
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
+    store(&repo).edit(1, 1, "original", "concurrent").unwrap();
+    let state = quit(&repo, &ws, cx);
+    drop((ws, review));
+    let (ws, cx) = start_again(state, cx);
+    let review = active(&ws, cx);
+    assert_eq!(texts(&review, cx), ["intended"]);
+    review.read_with(cx, |r, _| assert!(r.notice.as_ref().is_some_and(|n| n.contains("concurrent")), "{:?}", r.notice));
+    assert!(cx.read_from_clipboard().is_none());
+    save_first(&review, cx);
+    assert_eq!(threads(&repo)[0].messages[0].text, "intended");
+    drop(held);
+}
+
+/// The app closed as it quits, with what it keeps of the comments being written: what it showed.
+fn quit(repo: &Fixture, ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> State {
+    let state = ws.read_with(cx, |w, cx| w.state(cx));
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
-    store(&repo).edit(1, 1, "original", "concurrent").unwrap();
-    held.send(()).unwrap();
+    crate::comments::finish_writes_of(&repo.path);
+    crate::drafts::flush();
+    serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap()
+}
+
+/// The app started again on `state`.
+fn start_again(state: State, cx: &mut VisualTestContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(state, None, window, cx));
+    cx.simulate_resize(size(px(1440.), px(900.)));
     cx.run_until_parked();
-    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
-    assert!(copied.contains("intended"), "{copied:?}");
+    (ws, cx)
+}
+
+fn restart<'a>(repo: &Fixture, ws: Entity<Workspace>, cx: &'a mut VisualTestContext) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let state = quit(repo, &ws, cx);
     drop(ws);
+    start_again(state, cx)
+}
+
+fn kept_on_disk(repo: &Fixture) -> Vec<dv_core::drafts::Record> {
+    crate::drafts::flush();
+    dv_core::drafts::Drafts::new(&repo.path.join(".git/dv-state")).all()
+}
+
+/// A comment being written as the app quits is there when it starts again, on the lines it was
+/// begun on; once saved, nothing of it is kept.
+#[gpui::test]
+fn text_being_written_is_back_after_a_restart(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    comment_on(&active(&ws, cx), cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("half a thought");
+    let (ws, cx) = restart(&repo, ws, cx);
+    let review = active(&ws, cx);
+    assert_eq!(texts(&review, cx), ["half a thought"]);
+    save_first(&review, cx);
+    let t = threads(&repo).remove(0);
+    assert_eq!((t.path.as_str(), t.start, t.end, t.messages[0].text.as_str()), ("src/a.ts", 22, 22, "half a thought"));
+    assert_eq!(store(&repo).saved(&t).unwrap(), read(&repo, "src/a.ts"));
+    assert_eq!(kept_on_disk(&repo), []);
+}
+
+/// One closed with Esc is back where it was put away: on its lines.
+#[gpui::test]
+fn text_put_away_is_back_after_a_restart(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    comment_on(&active(&ws, cx), cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("for later");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let (ws, cx) = restart(&repo, ws, cx);
+    let review = active(&ws, cx);
+    assert!(texts(&review, cx).is_empty(), "put away");
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    assert_eq!(texts(&review, cx), ["for later"]);
+}
+
+/// One thrown away isn't.
+#[gpui::test]
+fn text_thrown_away_is_not_back_after_a_restart(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("never mind");
+    let id = review.read_with(cx, |r, _| r.comments.drafts[0].id);
+    cx.update(|window, cx| review.update(cx, |r, cx| r.cancel_draft(id, false, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(kept_on_disk(&repo), []);
+    let (ws, cx) = restart(&repo, ws, cx);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    assert_eq!(texts(&review, cx), [""]);
+}
+
+/// A comment being written in one tab isn't in another of its branch, until its own is closed:
+/// then it is that one's, put away.
+#[gpui::test]
+fn text_being_written_is_in_one_tab_at_a_time(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let first = active(&ws, cx);
+    comment_on(&first, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("mine");
+    let second = ws.update_in(cx, |w, window, cx| {
+        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state()), true, window, cx);
+        w.tabs.push(tab.clone());
+        w.activate(1, window, cx);
+        tab
+    });
+    cx.run_until_parked();
+    refresh(&second, cx);
+    assert!(texts(&second, cx).is_empty());
+    second.read_with(cx, |r, _| assert!(!r.comments.has_kept()));
+    ws.update_in(cx, |w, window, cx| w.close_tab(0, window, cx));
+    cx.run_until_parked();
+    assert!(texts(&second, cx).is_empty(), "put away");
+    comment_on(&second, cx, "src/a.ts", Side::New, (22, 22));
+    assert_eq!(texts(&second, cx), ["mine"]);
+}
+
+/// Comments being saved as the app quit: offered again as it starts, unless they were saved.
+#[gpui::test]
+fn a_comment_sent_as_the_app_quit_is_back_unless_it_was_saved(cx: &mut TestAppContext) {
+    use dv_core::drafts::{Drafts, Record, State, Target};
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "original");
+    store(&repo).reply(1, None, "made it").unwrap();
+    let repository = store(&repo).repository().to_owned();
+    let sent = |text: &str| Record {
+        key: dv_core::drafts::new_key(),
+        repository: repository.clone(),
+        branch: "feature".into(),
+        target: Target::Reply { thread: 1, instead: None },
+        text: text.into(),
+        was: String::new(),
+        state: State::Sent,
+        time: dv_core::comments::now() - 1,
+    };
+    let (made, lost) = (sent("made it"), sent("lost on the way"));
+    let drafts = Drafts::new(&repo.path.join(".git/dv-state"));
+    drafts.put(&made).unwrap();
+    drafts.put(&lost).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    assert_eq!(texts(&review, cx), ["lost on the way"]);
+    review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("Not saved: the app quit while it was being saved")));
+    assert_eq!(kept_on_disk(&repo).iter().map(|r| (r.key, r.state.clone())).collect::<Vec<_>>(), [(lost.key, State::Open)]);
+    save_first(&review, cx);
+    assert_eq!(threads(&repo)[0].messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["original", "made it", "lost on the way"]);
+    assert_eq!(kept_on_disk(&repo), []);
 }
 
 #[gpui::test]

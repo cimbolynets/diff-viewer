@@ -101,7 +101,9 @@ Right-click the diff, a file or folder in the tree, or a commit for the same and
 ## Review comments
 
 Point at a line and press its plus, or select lines and press C. ⌘↩ saves; esc closes and
-keeps the text for the same lines. A comment is readable by your agent as soon as it is saved:
+keeps the text for the same lines. Text not saved yet outlives its tab and the app: it is back
+when its branch is shown again, saying why if it couldn't be saved. A comment is readable by your
+agent as soon as it is saved:
 
 ```sh
 dv comments                        # the open ones on this branch, with their code (--all, --json)
