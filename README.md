@@ -2,7 +2,8 @@
 
 A native, read-only git diff viewer for macOS, with a command line for agents. It never
 writes to a repository, except `git fetch` when you press Fetch. (In a partial clone git also
-downloads the files a diff needs that aren't there yet, when you open that diff.)
+downloads the files a diff needs that aren't there yet, when you open that diff. With a split
+index, git updates the time of the shared index file whenever it reads it.)
 
 ## Install
 

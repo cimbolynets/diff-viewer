@@ -296,9 +296,14 @@ impl DiffDocument {
 
     /// The whole of one file, every line unchanged: to read it rather than a change to it.
     pub fn of_file(path: &str, text: &str) -> DiffDocument {
-        let mut diff = Diff { text: String::with_capacity(text.len()), ..Diff::default() };
-        let n = count_lines(text);
+        let mut diff = Diff { text: String::with_capacity(text.len().min(parse::MAX_TEXT)), ..Diff::default() };
+        let mut n = count_lines(text);
         for (no, line) in (1..=n).zip(text.split('\n')) {
+            // Past what its offsets reach, the rest isn't shown.
+            if !parse::has_room(&diff, line.len(), 1, parse::MAX_TEXT) {
+                n = no - 1;
+                break;
+            }
             let start = diff.text.len() as u32;
             let cr = line.ends_with('\r');
             diff.text.push_str(line.strip_suffix('\r').unwrap_or(line));
@@ -663,6 +668,10 @@ impl DiffDocument {
             Some(h) => new_first(h) - old_first(h),
             None => f.hunks.last().map_or(0, |h| new_after(h) - old_after(h)),
         };
+        // Past what its offsets reach, nothing more is shown.
+        if !parse::has_room(&self.diff, text.len(), (last - first + 1) as usize, parse::MAX_TEXT) {
+            return 0;
+        }
         let start = self.diff.lines.len() as u32;
         for (new_no, t) in (first..=last).zip(text.split('\n').skip(first as usize - 1)) {
             let (t, cr) = t.strip_suffix('\r').map_or((t, false), |t| (t, true));

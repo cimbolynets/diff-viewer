@@ -198,7 +198,7 @@ impl State {
     /// The saved state, or the default when there is none. A file that can't be read is
     /// kept aside as `<name>.bad` rather than silently overwritten later.
     pub fn load(path: &Path) -> State {
-        let Ok(bytes) = std::fs::read(path) else { return State::default() };
+        let Some(bytes) = read_saved(path) else { return State::default() };
         match serde_json::from_slice(&bytes) {
             Ok(s) => s,
             Err(e) => {
@@ -210,7 +210,7 @@ impl State {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        write_atomic(path, &serde_json::to_vec_pretty(self)?)
+        save_over(path, &serde_json::to_vec_pretty(self)?)
     }
 
     /// Puts `recent` first, dropping an older entry for the same review.
@@ -362,7 +362,7 @@ impl Settings {
     /// The saved settings: a value that doesn't fit takes its default and the others stay;
     /// a file that can't be read at all is kept aside as `<name>.bad`.
     pub fn load(path: &Path) -> Settings {
-        let Ok(bytes) = std::fs::read(path) else { return Settings::default() };
+        let Some(bytes) = read_saved(path) else { return Settings::default() };
         let s = match serde_json::from_slice::<serde_json::Value>(&bytes) {
             Ok(serde_json::Value::Object(saved)) => Settings::from_fields(saved),
             Ok(_) | Err(_) => {
@@ -390,7 +390,7 @@ impl Settings {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        write_atomic(path, &serde_json::to_vec_pretty(self)?)
+        save_over(path, &serde_json::to_vec_pretty(self)?)
     }
 
     pub fn background(&self, light: bool) -> &Background {
@@ -418,6 +418,35 @@ impl Settings {
 
 /// Writes `path` through a temporary file and a rename, so it is never half written. The
 /// temporary name is this process's: two apps saving at once don't mix their writes.
+/// Saved files that are there but couldn't be read: they aren't written over until they are
+/// read, so that what is in them isn't lost.
+static UNREAD: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// The bytes of a saved file; `None` when there is none, or it can't be read (then it isn't
+/// written over until it is).
+fn read_saved(path: &Path) -> Option<Vec<u8>> {
+    let read = std::fs::read(path);
+    let mut unread = UNREAD.lock().unwrap_or_else(|e| e.into_inner());
+    unread.retain(|p| p != path);
+    match read {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            eprintln!("dv: can't read {}: {e}", path.display());
+            unread.push(path.to_owned());
+            None
+        }
+    }
+}
+
+/// Writes `bytes` over the saved file at `path`, unless it is there unread.
+fn save_over(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if UNREAD.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == path) {
+        return Err(std::io::Error::other("it couldn't be read, so it isn't written over"));
+    }
+    write_atomic(path, bytes)
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
@@ -492,6 +521,32 @@ mod tests {
         std::fs::write(&path, r#"{"hidden_files":["test","no-such-kind"],"word_wrap":true}"#).unwrap();
         let s = Settings::load(&path);
         assert!(s.hidden_files.is_empty() && s.word_wrap);
+    }
+
+    #[test]
+    fn a_file_there_that_cant_be_read_isnt_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["workspace.json", "settings.json"] {
+            let path = dir.path().join(name);
+            type Load = fn(&Path) -> bool;
+            type Save = fn(&Path) -> std::io::Result<()>;
+            let (load, save): (Load, Save) = if name == "workspace.json" {
+                (|p| State::load(p) == State::default(), |p| State::default().save(p))
+            } else {
+                (|p| Settings::load(p) == Settings::default(), |p| Settings::default().save(p))
+            };
+            let mine = if name == "workspace.json" { r#"{"sidebar":true,"split":true}"# } else { r#"{"word_wrap":true}"# };
+            std::fs::write(&path, mine).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert!(load(&path), "{name}: the defaults meanwhile");
+            assert!(save(&path).is_err(), "{name}: not written over");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), mine, "{name}: as it was");
+            // Read again once it can be, it is saved again.
+            assert!(!load(&path), "{name}: read");
+            assert!(save(&path).is_ok());
+        }
     }
 
     #[test]

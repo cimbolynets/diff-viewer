@@ -198,6 +198,8 @@ impl Repo {
                 // refresh stat data, even with GIT_OPTIONAL_LOCKS=0. Stat-only changes
                 // still produce no patch output.
                 "-c", "diff.autoRefreshIndex=false",
+                // It would start a daemon, and make files in `.git` for it.
+                "-c", "core.fsmonitor=false",
             ]);
         if converts {
             for c in self.textconv_cache_off()? {
@@ -331,9 +333,12 @@ impl Repo {
             .par_iter()
             .zip(attrs.par_iter())
             .map(|(p, attr)| {
+                let full = top.path().join(OsStr::from_bytes(p));
                 let own = || untracked_patch(top.path(), p, attr.diff, big).unwrap_or_default();
+                // A symlink is the path it holds: nothing to convert, and what it points at isn't opened.
+                let link = full.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
                 // A filter of binary files (Git LFS) takes a while, and says nothing here.
-                let converted = attr.converted || (attr.filtered && !starts_binary(&top.path().join(OsStr::from_bytes(p))));
+                let converted = !link && (attr.converted || (attr.filtered && !starts_binary(&full)));
                 if converted { top.converted_patch(p).unwrap_or_else(|_| own()) } else { own() }
             })
             .collect();
@@ -559,8 +564,19 @@ fn size(value: &str) -> Option<u64> {
 /// Whether the file looks binary by its start, as git tells.
 fn starts_binary(path: &Path) -> bool {
     let mut start = Vec::new();
-    let read = std::fs::File::open(path).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, BINARY_PROBE as u64), &mut start));
+    let read = open_regular(path).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, BINARY_PROBE as u64), &mut start));
     read.is_ok() && start.contains(&0)
+}
+
+/// The regular file at `path`, open to read: a symlink or anything else there (a pipe, which
+/// would wait for a writer) fails instead.
+fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    Ok(file)
 }
 
 /// The content that `patch`, one new file's, adds; `None` for one that is binary.
@@ -598,7 +614,7 @@ const BINARY_PROBE: usize = 8000;
 /// Reads `path`; with `probe`, only the start of a file that is binary by that.
 fn read_probing(path: &Path, probe: bool) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
+    let mut file = open_regular(path)?;
     let mut content = Vec::new();
     if probe {
         Read::take(&mut file, BINARY_PROBE as u64).read_to_end(&mut content)?;

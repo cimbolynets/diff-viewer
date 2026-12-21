@@ -407,3 +407,46 @@ fn filters_dont_run_on_untracked_binaries() {
     assert!(files.iter().any(|f| f.0 == "a.png" && f.4));
     assert!(!ran.exists());
 }
+
+#[test]
+fn an_untracked_link_is_its_target_path_whatever_is_there() {
+    let s = Sandbox::new();
+    let r = s.init("repo");
+    write(&r, ".gitattributes", b"*.txt filter=head\n");
+    write(&r, "a.ts", b"a\n");
+    commit_all(&r, "first", 1_700_000_000);
+    git(&r, &["config", "filter.head.clean", "cat"]);
+    // A link to a pipe: opening it would wait for a writer.
+    let pipe = s.join("pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    symlink(&pipe, r.join("link.txt")).unwrap();
+    let repo = Repo::new(&r);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(repo.diff(&DiffSpec::working_tree("HEAD", false))).ok());
+    let got = rx.recv_timeout(Duration::from_secs(10));
+    if got.is_err() {
+        // Let the read that waits go, then fail.
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&pipe);
+    }
+    let raw = got.expect("the diff came back").unwrap();
+    assert_eq!(summary(&raw), [("link.txt".to_owned(), 'A', 1, 0, false, Some("120000".to_owned()))]);
+}
+
+#[test]
+fn reading_starts_no_file_system_monitor() {
+    let s = Sandbox::new();
+    let r = s.init("repo");
+    write(&r, "a.ts", b"a\n");
+    commit_all(&r, "first", 1_700_000_000);
+    write(&r, "a.ts", b"b\n");
+    write(&r, "new.ts", b"n\n");
+    git(&r, &["config", "core.fsmonitor", "true"]);
+    Repo::new(&r).diff(&DiffSpec::working_tree("HEAD", false)).unwrap();
+    RepoInfo::load(&r).unwrap();
+    let started = r.join(".git/fsmonitor--daemon").exists() || r.join(".git/fsmonitor--daemon.ipc").exists();
+    if started {
+        git_status(&r, &["fsmonitor--daemon", "stop"], &[0, 1]);
+    }
+    assert!(!started, "a daemon was started");
+}

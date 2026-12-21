@@ -8,10 +8,26 @@ pub enum ParseError {
     BadHunkHeader { line: usize },
     #[error("line {line}: hunk content outside of a file")]
     HunkOutsideFile { line: usize },
+    #[error("over 4 GB of text: too large to show")]
+    TooLarge,
 }
+
+/// Text a diff can hold: its lines point into it with `u32` offsets.
+pub const MAX_TEXT: usize = u32::MAX as usize;
 
 /// Parses the output of `git diff` (with `a/` and `b/` prefixes).
 pub fn parse(input: &[u8]) -> Result<Diff, ParseError> {
+    parse_within(input, MAX_TEXT)
+}
+
+/// Whether `diff` can take `text` more bytes of text and `lines` more lines, holding at most
+/// `max` of each.
+pub(crate) fn has_room(diff: &Diff, text: usize, lines: usize, max: usize) -> bool {
+    diff.text.len().saturating_add(text) <= max && diff.lines.len().saturating_add(lines) <= max
+}
+
+/// [`parse`], holding at most `max` bytes of text and lines.
+fn parse_within(input: &[u8], max: usize) -> Result<Diff, ParseError> {
     let mut diff = Diff::default();
     diff.text.reserve(input.len());
     let mut file: Option<FileDiff> = None;
@@ -45,7 +61,7 @@ pub fn parse(input: &[u8]) -> Result<Diff, ParseError> {
                     // and re-process this line as a header line.
                     old_left = 0;
                     new_left = 0;
-                    handle_header_line(raw, idx, &mut diff, &mut file, &mut old_left, &mut new_left, &mut old_no, &mut new_no)?;
+                    handle_header_line(raw, idx, &mut diff, &mut file, &mut old_left, &mut new_left, &mut old_no, &mut new_no, max)?;
                     continue;
                 }
             };
@@ -71,7 +87,7 @@ pub fn parse(input: &[u8]) -> Result<Diff, ParseError> {
                 }
                 LineKind::NoNewline => (0, 0),
             };
-            push_line(&mut diff, f, kind, o, n, body, cr);
+            push_line(&mut diff, f, kind, o, n, body, cr, max)?;
             // A "\ No newline" marker may follow the hunk's last line.
             if old_left == 0
                 && new_left == 0
@@ -80,12 +96,12 @@ pub fn parse(input: &[u8]) -> Result<Diff, ParseError> {
             {
                 let (_, next) = lines.next().unwrap();
                 let next = next.strip_suffix(b"\r").unwrap_or(next);
-                push_line(&mut diff, f, LineKind::NoNewline, 0, 0, &next[1..], false);
+                push_line(&mut diff, f, LineKind::NoNewline, 0, 0, &next[1..], false, max)?;
             }
             continue;
         }
 
-        handle_header_line(raw, idx, &mut diff, &mut file, &mut old_left, &mut new_left, &mut old_no, &mut new_no)?;
+        handle_header_line(raw, idx, &mut diff, &mut file, &mut old_left, &mut new_left, &mut old_no, &mut new_no, max)?;
     }
     if let Some(f) = file.take() {
         diff.files.push(finish_file(f));
@@ -103,6 +119,7 @@ fn handle_header_line(
     new_left: &mut u32,
     old_no: &mut u32,
     new_no: &mut u32,
+    max: usize,
 ) -> Result<(), ParseError> {
     let line = String::from_utf8_lossy(raw);
     if let Some(rest) = line.strip_prefix("diff --git ") {
@@ -130,6 +147,9 @@ fn handle_header_line(
     };
     if let Some(rest) = line.strip_prefix("@@ ") {
         let (h, section) = parse_hunk_header(rest).ok_or(ParseError::BadHunkHeader { line: idx + 1 })?;
+        if !has_room(diff, section.len(), 0, max) {
+            return Err(ParseError::TooLarge);
+        }
         let s = diff.text.len() as u32;
         diff.text.push_str(section);
         let e = diff.text.len() as u32;
@@ -186,17 +206,20 @@ fn handle_header_line(
     Ok(())
 }
 
-fn push_line(diff: &mut Diff, f: &mut FileDiff, kind: LineKind, old_no: u32, new_no: u32, body: &[u8], cr: bool) {
-    let s = diff.text.len() as u32;
-    match std::str::from_utf8(body) {
-        Ok(t) => diff.text.push_str(t),
-        Err(_) => diff.text.push_str(&String::from_utf8_lossy(body)),
+#[allow(clippy::too_many_arguments)]
+fn push_line(diff: &mut Diff, f: &mut FileDiff, kind: LineKind, old_no: u32, new_no: u32, body: &[u8], cr: bool, max: usize) -> Result<(), ParseError> {
+    let text = String::from_utf8_lossy(body);
+    if !has_room(diff, text.len(), 1, max) {
+        return Err(ParseError::TooLarge);
     }
+    let s = diff.text.len() as u32;
+    diff.text.push_str(&text);
     let e = diff.text.len() as u32;
     diff.lines.push(Line { kind, old_no, new_no, text: s..e, cr });
     if let Some(h) = f.hunks.last_mut() {
         h.lines.end = diff.lines.len() as u32;
     }
+    Ok(())
 }
 
 fn finish_file(mut f: FileDiff) -> FileDiff {
@@ -441,6 +464,15 @@ mod tests {
         src.extend_from_slice(b"+cafe\n");
         let d = parse(&src).unwrap();
         assert_eq!(d.line_text(&d.lines[0]), "caf\u{fffd}");
+    }
+
+    #[test]
+    fn a_diff_past_what_its_offsets_reach_is_too_large() {
+        let patch = b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@ f()\n-aaaa\n+bbbb\n";
+        assert!(parse_within(patch, 100).is_ok());
+        // Text that can grow threefold (invalid UTF-8) counts as such.
+        assert!(matches!(parse_within(patch, 10), Err(ParseError::TooLarge)));
+        assert!(matches!(parse_within(b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-\xff\n+b\n", 3), Err(ParseError::TooLarge)));
     }
 
     #[test]
