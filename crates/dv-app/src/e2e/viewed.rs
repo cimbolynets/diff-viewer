@@ -279,3 +279,84 @@ fn a_mark_is_kept_for_the_files_change_in_its_comparison(cx: &mut TestAppContext
     again.read_with(cx, |r, _| assert_eq!(views(r), [View::No, View::Yes, View::No]));
     review.read_with(cx, |r, _| assert_eq!(r.view(b), View::Changed, "the first tab still shows the change before"));
 }
+
+/// What a layout change leaves on screen stays the current file: V marks the one gone to, not the
+/// one that is in the middle of the view now.
+#[gpui::test]
+fn the_file_gone_to_stays_the_current_one_in_another_layout(cx: &mut TestAppContext) {
+    let long = |i: usize, w: &str| lines(12, |l| format!("const {w}{i}_{l} = [{}];", "'words of it', ".repeat(8)));
+    let files: Vec<(String, String, String)> = (10..40).map(|i| (format!("src/f{i}.ts"), long(i, "a"), long(i, "a").replace(&format!("a{i}_6 "), "other "))).collect();
+    let files: Vec<(&str, String, String)> = files.iter().map(|(p, a, b)| (p.as_str(), a.clone(), b.clone())).collect();
+    let repo = Fixture::new(&files);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_resize(gpui::size(px(1300.), px(1000.)));
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.word_wrap = true));
+    focus_diff(&review, cx);
+    for keys in ["s", "alt-z", "cmd-b", "cmd-="] {
+        for to in ["src/f12.ts", "src/f25.ts", "src/f38.ts"] {
+            review.update(cx, |r, cx| r.go_to_file(file_index(r, to), cx));
+            cx.run_until_parked();
+            for way in ["there", "and back"] {
+                cx.simulate_keystrokes(if keys == "cmd-=" && way == "and back" { "cmd--" } else { keys });
+                cx.run_until_parked();
+                review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, to)), "{keys} {way}, at {to}"));
+            }
+        }
+    }
+    // Scrolled on, it is whichever is read.
+    review.update(cx, |r, cx| r.go_to_file(file_index(r, "src/f12.ts"), cx));
+    cx.simulate_keystrokes("s");
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/f20.ts", 6)) - 300.);
+    review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, "src/f20.ts"))));
+}
+
+/// Nothing left to view isn't a failure, and what the filter hides is told: it wasn't seen.
+#[gpui::test]
+fn the_files_the_filter_hides_are_told_once_all_others_are_viewed(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    focus_diff(&review, cx);
+    let mark = |cx: &mut VisualTestContext, path: &str| {
+        review.update(cx, |r, cx| r.toggle_viewed(file_index(r, path), cx));
+        cx.run_until_parked();
+    };
+    mark(cx, "src/a.ts");
+    mark(cx, "src/b.ts");
+    review.update_in(cx, |r, window, cx| r.set_filter_for_script("!c.ts", window, cx));
+    cx.run_until_parked();
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("shift-v");
+    review.read_with(cx, |r, _| assert_eq!((r.notice.as_deref(), r.notice_done), (Some("All files viewed · 1 hidden"), true)));
+    review.update_in(cx, |r, window, cx| r.set_filter_for_script("", window, cx));
+    cx.run_until_parked();
+    mark(cx, "src/c.ts");
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("shift-v");
+    review.read_with(cx, |r, _| assert_eq!((r.notice.as_deref(), r.notice_done), (Some("All files viewed"), true)));
+}
+
+/// The file gone to that another layout, or another width, takes off the screen isn't the current
+/// one any more: V marks one that is in view.
+#[gpui::test]
+fn a_file_the_layout_takes_out_of_view_isnt_marked(cx: &mut TestAppContext) {
+    let changed = |name: &str| (lines(49, |i| format!("{name}{i}")), lines(49, |i| format!("{name} is another {i}")));
+    let (a, b, c) = (changed("a"), changed("b"), changed("c"));
+    let repo = Fixture::new(&[("a.ts", a.0, a.1), ("b.ts", b.0, b.1), ("c.ts", c.0, c.1), ("z.ts", "one\n".into(), "two\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    ws.update(cx, |w, cx| w.set_split(true, cx));
+    cx.run_until_parked();
+    review.update(cx, |r, cx| r.go_to_file(file_index(r, "z.ts"), cx));
+    focus_diff(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, "z.ts"))));
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert!(!on_screen(r, row_of(r, "z.ts", 1)), "out of view");
+        assert_eq!(r.current_file(), Some(file_index(r, "c.ts")));
+    });
+    cx.simulate_keystrokes("v");
+    review.read_with(cx, |r, _| assert_eq!(views(r), [View::No, View::No, View::Yes, View::No]));
+}

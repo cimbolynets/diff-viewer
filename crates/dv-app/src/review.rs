@@ -1744,6 +1744,7 @@ impl Review {
         let cur = self.scroll_y();
         let (row, off) = anchor(&self.layout, cur);
         let target = self.glide.as_ref().map(|g| anchor(&self.layout, g.to));
+        let held = self.held_file();
         let glide = self.glide.take();
         self.rows_changed();
         let y = (self.layout.top(row) + off.min(self.layout.height(row))).clamp(0., self.max_scroll());
@@ -1754,6 +1755,7 @@ impl Review {
             g.to = (self.layout.top(row) + off).clamp(0., self.max_scroll());
             self.glide = Some(g);
         }
+        self.still_at(held);
     }
 
     /// All files in one scroll, or one file at a time (starting with the current one).
@@ -1811,7 +1813,7 @@ impl Review {
     /// of the viewport in place.
     pub fn relayout(&mut self, change: impl FnOnce(&mut DiffDocument)) {
         self.settle_scroll();
-        let anchor = self.line_at_top();
+        let (anchor, held) = (self.line_at_top(), self.held_file());
         let scroll = self.scroll_y();
         let Some(doc) = self.doc.as_mut() else { return };
         change(doc);
@@ -1819,6 +1821,20 @@ impl Review {
         self.set_scroll_y(scroll);
         if let Some(anchor) = anchor {
             self.keep_line(anchor);
+        }
+        self.still_at(held);
+    }
+
+    /// The rows changed: `held`, the file gone to before, is still the current one if any of it
+    /// is in view.
+    fn still_at(&mut self, held: Option<usize>) {
+        let Some((file, doc)) = held.zip(self.doc.as_ref()) else { return };
+        let rows = diff_pane::file_span(doc, file);
+        let (top, end) = (self.layout.top(rows.start), self.layout.top(rows.end));
+        let (from, to) = (self.nav_y(), self.nav_y() + self.viewport_height());
+        // Folded at the top, it is no more than its header.
+        if top < to && (top > from - 0.5 || end > from + self.head_h()) {
+            self.went_to(file);
         }
     }
 
@@ -1996,14 +2012,14 @@ impl Review {
         if self.one_file {
             return Some(self.view_file);
         }
-        if let Some((file, y, header)) = self.nav_file
-            && doc.is_shown(file)
-            && (self.nav_y() - y).abs() < 0.5
-            && (self.layout.top(doc.file_rows[file] as usize) - header).abs() < 0.5
-        {
-            return Some(file);
-        }
-        Some(doc.file_at_row(self.layout.row_at(self.nav_y() + down)))
+        Some(self.held_file().unwrap_or_else(|| doc.file_at_row(self.layout.row_at(self.nav_y() + down))))
+    }
+
+    /// The file last gone to, while the view is where that left it.
+    fn held_file(&self) -> Option<usize> {
+        let (doc, (file, y, header)) = (self.doc.as_ref()?, self.nav_file?);
+        let there = doc.is_shown(file) && (self.nav_y() - y).abs() < 0.5 && (self.layout.top(doc.file_rows[file] as usize) - header).abs() < 0.5;
+        there.then_some(file)
     }
 
     /// Whether `row` is on screen, below the sticky header.
