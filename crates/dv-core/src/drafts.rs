@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn a_text_sent_is_found_saved_where_it_was_sent() {
-        let message = |id: u32, text: &str, time: i64| Message { id, agent: None, text: text.into(), time, edited: None };
+        let message = |id: u32, text: &str, time: i64| Message { id, agent: None, text: text.into(), time, edited: None, reviewed: None };
         let thread = Thread {
             id: 7,
             branch: "feature".into(),

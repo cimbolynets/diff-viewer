@@ -38,6 +38,10 @@ pub struct Message {
     pub time: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited: Option<i64>,
+    /// The last commit of what the user was reviewing, if it isn't the comment's: that one can be a
+    /// single commit of it, or an earlier round's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed: Option<String>,
 }
 
 /// Who resolved a comment, and when.
@@ -372,6 +376,11 @@ impl Store {
 
     /// Adds the user's comment.
     pub fn add(&self, new: &NewThread<'_>) -> Result<Thread> {
+        self.add_on(new, None)
+    }
+
+    /// [`Store::add`], written while reviewing what ends at commit `reviewed`.
+    pub fn add_on(&self, new: &NewThread<'_>, reviewed: Option<&str>) -> Result<Thread> {
         let text = clean(new.text)?;
         let dir = self.dir_or_new()?;
         let _lock = lock(dir)?;
@@ -399,7 +408,7 @@ impl Store {
             saved,
             resolved: None,
             last_message: 1,
-            messages: vec![Message { id: 1, agent: None, text, time: now(), edited: None }],
+            messages: vec![Message { id: 1, agent: None, text, time: now(), edited: None, reviewed: reviewed.filter(|&r| r != new.commit).map(str::to_owned) }],
         };
         // The number first: a crash in between skips one, and never gives one out twice.
         repo.next += 1;
@@ -411,9 +420,18 @@ impl Store {
     /// Answers comment `id`, as the user (`agent` none) or an agent. The user's reply to a
     /// resolved comment opens it again.
     pub fn reply(&self, id: u32, agent: Option<&str>, text: &str) -> Result<Thread> {
+        self.reply_on(id, agent, text, None)
+    }
+
+    /// [`Store::reply`], written while reviewing what ends at commit `reviewed`.
+    pub fn reply_on(&self, id: u32, agent: Option<&str>, text: &str, reviewed: Option<&str>) -> Result<Thread> {
         let text = clean(text)?;
         self.change(id, |t| {
             push(t, agent, text);
+            let commit = t.commit.clone();
+            if let Some(m) = t.messages.last_mut() {
+                m.reviewed = reviewed.filter(|&r| r != commit).map(str::to_owned);
+            }
             if agent.is_none() {
                 t.resolved = None;
             }
@@ -498,7 +516,7 @@ impl Store {
 fn push(t: &mut Thread, agent: Option<&str>, text: String) {
     let id = last_message(t) + 1;
     t.last_message = id;
-    t.messages.push(Message { id, agent: agent.map(str::to_owned), text, time: now(), edited: None });
+    t.messages.push(Message { id, agent: agent.map(str::to_owned), text, time: now(), edited: None, reviewed: None });
 }
 
 /// The last message number given out, also where it wasn't kept yet.

@@ -19,6 +19,7 @@ pub mod parse;
 pub mod process;
 pub mod repo;
 pub mod search;
+pub mod since;
 pub mod snapshot;
 pub mod tree;
 pub mod when;

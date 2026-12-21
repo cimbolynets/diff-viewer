@@ -99,6 +99,32 @@ pub struct Diff {
 }
 
 impl Diff {
+    /// It without the files `gone` says, and what they had.
+    pub fn without(self, gone: impl Fn(&FileDiff) -> bool) -> Diff {
+        let mut out = Diff::default();
+        for mut f in self.files {
+            if gone(&f) {
+                continue;
+            }
+            let from = f.line_range();
+            let of = &self.lines[from.start as usize..from.end as usize];
+            if let Some(first) = f.hunks.first() {
+                // One after another in the text: each hunk's section, then its lines.
+                let end = of.last().map_or(first.section.end, |l| l.text.end).max(f.hunks[f.hunks.len() - 1].section.end);
+                let text = first.section.start..end;
+                let (at, line) = (out.text.len() as u32, out.lines.len() as u32);
+                let moved = |r: &Range<u32>, from: u32, to: u32| r.start - from + to..r.end - from + to;
+                out.text.push_str(&self.text[text.start as usize..text.end as usize]);
+                out.lines.extend(of.iter().map(|l| Line { text: moved(&l.text, text.start, at), ..l.clone() }));
+                for h in &mut f.hunks {
+                    (h.section, h.lines) = (moved(&h.section, text.start, at), moved(&h.lines, from.start, line));
+                }
+            }
+            out.files.push(f);
+        }
+        out
+    }
+
     /// Whether some of `file`'s changed lines end with CRLF and others don't: then a line
     /// ending may be all that changed, and is worth telling.
     pub fn mixed_endings(&self, file: usize) -> bool {

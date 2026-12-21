@@ -253,7 +253,7 @@ mod tests {
     }
 
     fn thread(messages: &[(u32, Option<&str>)]) -> Thread {
-        let message = |&(id, agent): &(u32, Option<&str>)| Message { id, agent: agent.map(str::to_owned), text: format!("m{id}"), time: id as i64, edited: None };
+        let message = |&(id, agent): &(u32, Option<&str>)| Message { id, agent: agent.map(str::to_owned), text: format!("m{id}"), time: id as i64, edited: None, reviewed: None };
         Thread {
             id: 7,
             branch: "f".into(),

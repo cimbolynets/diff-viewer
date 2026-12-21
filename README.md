@@ -44,6 +44,7 @@ dv comments             # the review comments you left on this branch
 | F, ⇧F | fold the file, all files |
 | V, ⇧V | mark the file viewed, go to the next one not viewed |
 | U, ⇧U | next and previous new answer |
+| C, ⇧C | comment on the lines selected, or answer the comment gone to; resolve or reopen it |
 | S, ⌥Z, ⌘+ ⌘− ⌘0 | split or unified, word wrap, text size |
 | ⌘1–⌘9, ⇧⌘T | go to a tab (⌘9: the last one), open the closed one again |
 | ⌃G | go to a line |
@@ -126,7 +127,7 @@ dv resolve 7 'Uses a set now.'     # resolves, saying why
 
 An answer you haven't seen is tagged New on its card and in the list. The Comments tab, the file's
 row in the tree and the header of a folded file count the comments with new answers, and the
-scroll ruler pins them. An answer is seen once it has been on screen for a moment, in the
+scroll ruler pins them; a tab that isn't shown counts its own. An answer is seen once it has been on screen for a moment, in the
 active window; a reply of yours sees what came before it. U and ⇧U go through them in the order
 of the list, and Mark all answers seen (⇧⌘P) clears them.
 
@@ -135,7 +136,8 @@ line over it opens the earlier messages, and the arrow in its corner folds it to
 comments are folded; a reply of yours opens one again. The Comments tab of the side
 panel lists all of the branch's: a click goes to what was said last, and the arrow on a card lists
 its messages, to go to any of them. Search them there (⌃3 again): by what they and their answers
-say, by file or by number; ↩ and ⇧↩ go through what is found.
+say, by file or by number; ↩ and ⇧↩ go through what is found. A path with a line
+in a comment (`src/queue.ts:104`) is a link to it.
 
 A comment belongs to its branch (under its new name too, if you rename it) and to the commit it
 was written on, and is found again by its text: it moves with its lines, through renames, rebases
@@ -208,7 +210,8 @@ it was and on the same line.
 
 ⌘P goes to a file: the changed ones first, then the rest of the repository. A changed file is
 shown in the diff; any other opens whole, as the compared version has it. ⌘↵ opens either whole in a
-tab that stays, ⌥↵ in the editor; a `:` before a number goes to that line of the current file.
+tab that stays, ⌥↵ in the editor; a `:` before a number goes to that line of the current file, and
+after a path to that line of it (`queue.ts:104`).
 The page icon in a changed file's header opens that file the same way, where you were reading
 it (a deleted one as it was). Closing the tab returns to the one it was opened from.
 
