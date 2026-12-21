@@ -40,21 +40,32 @@ pub struct TextSelection {
     pub anchor: TextPos,
     pub head: TextPos,
     pub side: SelSide,
+    /// Whole lines: begun on their numbers.
+    whole: bool,
     keys: [RowKey; 2],
 }
 
 impl TextSelection {
     pub(crate) fn new(doc: &DiffDocument, anchor: TextPos, head: TextPos, side: SelSide) -> TextSelection {
-        TextSelection { anchor, head, side, keys: [row_key(doc, anchor.row), row_key(doc, head.row)] }
+        TextSelection { anchor, head, side, whole: false, keys: [row_key(doc, anchor.row), row_key(doc, head.row)] }
     }
 
     fn with_head(self, doc: &DiffDocument, head: TextPos) -> TextSelection {
         TextSelection { head, keys: [self.keys[0], row_key(doc, head.row)], ..self }
     }
 
-    /// The ends in document order.
+    /// The ends in document order; the end of whole lines is past the text of the last.
     pub fn ordered(&self) -> (TextPos, TextPos) {
-        if self.anchor <= self.head { (self.anchor, self.head) } else { (self.head, self.anchor) }
+        let down = self.anchor <= self.head;
+        let (mut s, mut e) = if down { (self.anchor, self.head) } else { (self.head, self.anchor) };
+        if self.whole {
+            // Dragged on to a file's header, up to it: that is no line.
+            if matches!(self.keys[1], RowKey::Header(_)) && self.anchor.row != self.head.row {
+                if down { e.row -= 1 } else { s.row += 1 }
+            }
+            (s.offset, e.offset) = (0, u32::MAX);
+        }
+        (s, e)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -235,6 +246,11 @@ impl Review {
         }
     }
 
+    /// [`Review::code_x0`] in `file`: one with nothing to show side by side has one column.
+    pub fn code_left(&self, file: usize, side: SelSide) -> f32 {
+        self.code_x0(if self.split_file(file) { side } else { SelSide::Unified })
+    }
+
     /// Whether window point `p` is on a header's path (where a click selects, not folds).
     pub fn on_header_text(&self, p: Point<Pixels>) -> bool {
         self.header_text.borrow().iter().any(|h| h.contains(p))
@@ -278,7 +294,7 @@ impl Review {
                 Some(text) => {
                     let m = metrics();
                     let file = r.file as usize;
-                    let x0 = self.code_x0(if doc.split_file(file) { side } else { SelSide::Unified });
+                    let x0 = self.code_left(file, side);
                     let mut x = (lx - x0).max(0.) + self.file_x(file);
                     let (shown, map) = crate::diff_pane::expand_tabs(text);
                     // Of a wrapped line, the row of it under the pointer.
@@ -342,7 +358,11 @@ impl Review {
             }
             _ => match self.text_sel {
                 Some(s) if keep_side => s.with_head(doc, pos),
-                _ => TextSelection::new(doc, pos, pos, side),
+                _ => {
+                    let at = f32::from(ev.position.x - self.diff_scroll.bounds().origin.x);
+                    let on_number = doc.rows[pos.row as usize].kind == RowKind::Line && at < self.code_left(doc.rows[pos.row as usize].file as usize, side);
+                    TextSelection { whole: on_number, ..TextSelection::new(doc, pos, pos, side) }
+                }
             },
         };
         self.text_sel = Some(sel);
@@ -427,7 +447,9 @@ impl Review {
         let (doc, sel) = (self.doc.as_ref()?, self.text_sel?);
         let ((s, e), row) = (sel.ordered(), sel.head.row as usize);
         let (start, end) = (s.offset, e.offset);
-        let text = row_text(doc, row, sel.side).filter(|_| s.row == e.row)?.get(start as usize..end as usize)?;
+        let text = row_text(doc, row, sel.side).filter(|_| s.row == e.row)?;
+        let end = end.min(text.len() as u32);
+        let text = text.get(start as usize..end as usize)?;
         let at = side_line(doc, row, sel.side).map(|line| Match { line, start, end });
         (!text.trim().is_empty()).then(|| Selected { text: text.to_owned(), row, at })
     }

@@ -630,3 +630,80 @@ fn what_is_said_at_the_end_of_a_line_is_wrapped_with_it(cx: &mut TestAppContext)
     }
     assert!(widths.first().unwrap() < &20 && widths.contains(&48), "{widths:?}");
 }
+
+/// A drag over the line numbers selects whole lines, from the one it starts on to the one it ends
+/// on, either way.
+#[gpui::test]
+fn a_drag_over_line_numbers_takes_every_line_it_is_on(cx: &mut TestAppContext) {
+    let long = |i: usize| if i == 24 { format!("line {i} {}end", "of many words ".repeat(20)) } else { format!("line {i}") };
+    // One that is shown in two columns side by side, and one with nothing removed, in one.
+    let changed = |i: usize| if i == 18 { "other".to_owned() } else { long(i) };
+    let repo = Fixture::new(&[("a.txt", lines(20, |i| format!("line {i}")), lines(40, changed)), ("b.txt", lines(20, |i| format!("line {i}")), lines(40, long))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_resize(size(px(1400.), px(1100.)));
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.word_wrap = true));
+    cx.run_until_parked();
+    for (split, path) in [(false, "a.txt"), (true, "a.txt"), (true, "b.txt")] {
+        review.update(cx, |r, cx| {
+            r.set_split(split, cx);
+            r.go_to_file(file_index(r, path), cx);
+        });
+        cx.run_until_parked();
+        let side = if split { SelSide::New } else { SelSide::Unified };
+        // On the number of line `no`, `down` its row.
+        let number = |cx: &mut VisualTestContext, no: u32, down: f32| {
+            review.read_with(cx, |r, _| {
+                let row = row_of(r, path, no);
+                let (x, y) = (r.code_left(file_index(r, path), side) - metrics().sign_w - 12., r.layout.top(row) - r.scroll_y() + r.layout.height(row) * down);
+                r.diff_scroll.bounds().origin + point(px(x), px(y))
+            })
+        };
+        let drag = |cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>| {
+            cx.simulate_mouse_move(from, None, Modifiers::default());
+            cx.simulate_event(MouseDownEvent { position: from, click_count: 1, button: MouseButton::Left, ..Default::default() });
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+            cx.simulate_event(MouseUpEvent { position: to, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1 });
+            cx.run_until_parked();
+        };
+        let lines_of = |cx: &mut VisualTestContext| {
+            review.read_with(cx, |r, _| {
+                let copied = r.selection_text().unwrap_or_default();
+                let on = r.plus_lines(row_of(r, path, 24), side).map(|(_, _, a, b)| (a, b));
+                (copied.lines().count(), copied.ends_with("end") || copied.ends_with(|c: char| c.is_ascii_digit()), on)
+            })
+        };
+        // To the last row of a line that is wrapped, and from it.
+        for down in [0.1, 0.9] {
+            let (from, to) = (number(cx, 22, 0.5), number(cx, 24, down));
+            drag(cx, from, to);
+            assert_eq!(lines_of(cx), (3, true, Some((22, 24))), "{path}, split: {split}, down to {down}");
+            let (from, to) = (number(cx, 24, down), number(cx, 22, 0.5));
+            drag(cx, from, to);
+            assert_eq!(lines_of(cx), (3, true, Some((22, 24))), "{path}, split: {split}, up from {down}");
+        }
+        // On to a file's header, or up to its own, that isn't one of them.
+        let header = |cx: &mut VisualTestContext, path: &str| {
+            review.read_with(cx, |r, _| {
+                let y = r.layout.top(r.doc.as_ref().unwrap().file_rows[file_index(r, path)] as usize) - r.scroll_y() + 12.;
+                r.diff_scroll.bounds().origin + point(px(r.code_left(file_index(r, path), side) - metrics().sign_w - 12.), px(y))
+            })
+        };
+        if path == "a.txt" {
+            scroll_to(&review, cx, |r| r.layout.top(row_of(r, "a.txt", 36)));
+            let (from, to) = (number(cx, 38, 0.5), header(cx, "b.txt"));
+            drag(cx, from, to);
+            review.read_with(cx, |r, _| assert_eq!(r.selection_text().unwrap_or_default().trim_end(), "line 38\nline 39\nline 40", "split: {split}"));
+            review.update(cx, |r, cx| r.go_to_file(file_index(r, path), cx));
+            cx.run_until_parked();
+        }
+        // A click alone selects nothing.
+        let at = number(cx, 24, 0.5);
+        drag(cx, at, at);
+        review.read_with(cx, |r, _| assert!(r.text_sel.is_none()));
+        // One that starts in the code takes what it is over, as before.
+        let (from, to) = (number(cx, 22, 0.5) + point(px(metrics().sign_w + 12. + 5. * metrics().char_w), px(0.)), number(cx, 24, 0.1));
+        drag(cx, from, to);
+        review.read_with(cx, |r, _| assert_eq!(r.selection_text().as_deref(), Some("22\nline 23\n")));
+    }
+}

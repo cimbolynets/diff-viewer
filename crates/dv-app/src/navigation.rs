@@ -1182,7 +1182,7 @@ impl Review {
         let (shown, map) = crate::diff_pane::expand_tabs(text);
         let at = |o: usize| crate::diff_pane::expanded_offset(text, map.as_deref(), o);
         let (start, end) = (at(range.start), at(range.end));
-        let x0 = self.code_x0(if doc.split_file(file) { side } else { SelSide::Unified });
+        let x0 = self.code_left(file, side);
         let (mut cuts, mut hang) = (vec![0], 0.);
         if let Some(cols) = self.file_wrap_cols(file)
             && let Some(line) = crate::selection::side_line(doc, row, side)
