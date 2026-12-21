@@ -2044,6 +2044,28 @@ impl Review {
         }
     }
 
+    /// Whether a line of `row` was added or removed.
+    pub(crate) fn is_change(&self, row: usize) -> bool {
+        let Some(doc) = &self.doc else { return false };
+        let r = doc.rows[row];
+        let changed = |l: u32| l != NO_ROW && matches!(doc.diff.lines[l as usize].kind, dv_core::model::LineKind::Added | dv_core::model::LineKind::Removed);
+        r.kind == RowKind::Line && (changed(r.index) || changed(r.right))
+    }
+
+    /// The row after those of the hunk that row `row` is in.
+    fn hunk_end(&self, row: usize) -> usize {
+        let Some(doc) = &self.doc else { return row };
+        (row + 1..doc.rows.len()).find(|&r| matches!(doc.rows[r].kind, RowKind::HunkHeader | RowKind::FileHeader)).unwrap_or(doc.rows.len())
+    }
+
+    /// Where the hunk with its header at `row` is gone to: there, or, with so many lines shown over
+    /// its first change that the view would end before it, at the last of those.
+    fn hunk_start(&self, row: usize) -> usize {
+        let Some(first) = (row..self.hunk_end(row)).find(|&r| self.is_change(r)) else { return row };
+        let in_view = self.layout.top(first) + self.layout.height(first) <= self.layout.top(row) - self.head_h() + self.viewport_height();
+        if in_view { row } else { first.saturating_sub(3).max(row) }
+    }
+
     fn step_hunk(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some(doc) = self.doc.as_ref().filter(|d| !d.rows.is_empty()) else { return };
         let cur = if self.one_file {
@@ -2057,14 +2079,33 @@ impl Review {
             self.top_row()
         };
         let is_hunk = |r: usize| doc.rows[r].kind == RowKind::HunkHeader;
+        let (y, view, line) = (self.nav_y(), self.viewport_height(), metrics().line_h);
+        let bottom = |r: usize| self.layout.top(r) + self.layout.height(r);
+        // What the view hasn't room for of the hunk at its top comes first: a page of it, or
+        // further if there is no change in that, but not past where its last one is in view.
+        if forward {
+            let end = self.hunk_end(cur);
+            let mut below = (cur..end).filter(|&r| self.is_change(r) && bottom(r) > y + view + 0.5);
+            if let Some(next) = below.next() {
+                let last = below.next_back().unwrap_or(next);
+                let page = y + (view - self.head_h() - 2. * line).max(line);
+                let next = self.layout.top(next.saturating_sub(3).max(cur)) - self.head_h();
+                self.glide_to(page.max(next).min(bottom((last + 3).min(end - 1)) - view));
+                return cx.notify();
+            }
+        }
         let found = if forward {
             (cur + 1..doc.rows.len()).find(|&r| is_hunk(r))
         } else {
-            (0..cur).rev().find(|&r| is_hunk(r))
+            (0..cur).rev().filter(|&r| is_hunk(r)).find(|&r| self.hunk_start(r) < cur)
         };
         let before = (self.nav_y(), self.view_file);
-        if let Some((r, file)) = found.map(|r| (r, doc.rows[r].file as usize)) {
-            self.scroll_to_row(r);
+        if let Some((hunk, file)) = found.map(|r| (r, doc.rows[r].file as usize)) {
+            self.scroll_to_row(self.hunk_start(hunk));
+            // Of a file that wasn't shown, the rows have their heights only now.
+            if self.view_file != before.1 {
+                self.set_scroll_y(self.layout.top(self.hunk_start(hunk)) - self.head_h());
+            }
             self.went_to(file);
         }
         // Nowhere left to scroll (end of a file or of the diff): the next file instead.

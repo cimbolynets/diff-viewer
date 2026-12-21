@@ -411,6 +411,118 @@ fn j_and_k_step_through_hunks_across_files(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn j_passes_over_no_change(cx: &mut TestAppContext) {
+    // Each file's hunk is taller than the window.
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    focus_diff(&review, cx);
+    shows_every_change(&review, cx, 20);
+}
+
+/// With lines shown over a hunk too: J goes to its change, not to where they start.
+#[gpui::test]
+fn j_goes_to_the_change_under_lines_shown_over_it(cx: &mut TestAppContext) {
+    let repo = nav_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    focus_diff(&review, cx);
+    // Of the first file's gaps, one in part and one whole.
+    review.update(cx, |r, cx| {
+        r.expand(0, 1, false, cx);
+        r.expand(0, 1, false, cx);
+        r.expand(0, 1, false, cx);
+        r.expand(0, 2, true, cx);
+    });
+    cx.run_until_parked();
+    let before = shows_every_change(&review, cx, 14);
+    // And K goes back over the same, no press for nothing.
+    for y in before.windows(2).rev().take(3).map(|w| w[0]) {
+        let from = review.read_with(cx, |r, _| r.nav_y());
+        cx.simulate_keystrokes("k");
+        let to = review.read_with(cx, |r, _| r.nav_y());
+        assert!(to < from, "K from {from} to {to} (J had been at {y})");
+    }
+}
+
+/// A new file's first line, under more comment than the view has room for: J goes on through it,
+/// and K back to it.
+#[gpui::test]
+fn j_and_k_step_over_a_first_line_taller_than_the_window(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", String::new(), lines(80, |i| format!("a {i}"))), ("b.ts", String::new(), lines(80, |i| format!("b {i}")))]);
+    comments::leave(&repo, "a.ts", dv_core::comments::Side::New, (1, 1), &lines(120, |i| format!("Line {i} of a long comment.")));
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    focus_diff(&review, cx);
+    review.read_with(cx, |r, _| assert!(r.is_change(2) && r.layout.height(2) > 2. * r.viewport_height()));
+    let y = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.nav_y(), r.viewport_height()));
+    let (from, view) = y(cx);
+    cx.simulate_keystrokes("j");
+    assert!(y(cx).0 > from && y(cx).0 < from + view, "a page of it, from {from} to {}", y(cx).0);
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "b.ts", 1)) - r.head_h());
+    cx.simulate_keystrokes("k k");
+    review.read_with(cx, |r, _| assert!(r.top_row() <= 2, "K is back at the first hunk, not at row {}", r.top_row()));
+}
+
+/// With one file shown at a time too, a hunk of another file is gone to at its change.
+#[gpui::test]
+fn k_goes_to_the_change_of_another_file(cx: &mut TestAppContext) {
+    let repo = nav_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    ws.update(cx, |w, cx| w.set_one_file(true, cx));
+    focus_diff(&review, cx);
+    let expand = |cx: &mut VisualTestContext, file: usize, gap: usize, times: usize| {
+        review.update(cx, |r, cx| (0..times).for_each(|_| r.expand(file, gap, false, cx)));
+        cx.run_until_parked();
+    };
+    // Lines over the last hunk of the first file, and over the first of the second.
+    expand(cx, 0, 2, 3);
+    expand(cx, 1, 0, 2);
+    review.update(cx, |r, cx| r.go_to_file(1, cx));
+    cx.run_until_parked();
+    let on_change = |cx: &mut VisualTestContext, file: usize, what: &str| {
+        review.read_with(cx, |r, _| {
+            assert_eq!(r.view_file, file, "{what}");
+            assert!((0..r.layout.len()).any(|i| r.is_change(i) && r.row_on_screen(i)), "{what}: a change is on screen");
+        })
+    };
+    cx.simulate_keystrokes("k");
+    on_change(cx, 0, "K into the file before");
+    while review.read_with(cx, |r, _| r.view_file) == 0 {
+        cx.simulate_keystrokes("j");
+    }
+    on_change(cx, 1, "J into the next file");
+}
+
+/// Presses J `n` times: every change was on screen, and each press but the last ones moved the
+/// view. Where it was after each.
+fn shows_every_change(review: &Entity<Review>, cx: &mut VisualTestContext, n: usize) -> Vec<f32> {
+    let see = |r: &Review, seen: &mut std::collections::BTreeSet<usize>| {
+        let (top, bottom) = (r.nav_y() + r.head_h(), r.nav_y() + r.viewport_height());
+        seen.extend((0..r.layout.len()).filter(|&i| r.layout.top(i) >= top - 0.5 && r.layout.top(i) + r.layout.height(i) <= bottom + 0.5));
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    review.read_with(cx, |r, _| see(r, &mut seen));
+    let mut at = Vec::new();
+    for _ in 0..n {
+        cx.simulate_keystrokes("j");
+        review.read_with(cx, |r, _| {
+            see(r, &mut seen);
+            let changes = seen.iter().filter(|&&i| r.is_change(i)).count();
+            assert!(at.last() != Some(&r.nav_y()) || changes == (0..r.layout.len()).filter(|&i| r.is_change(i)).count(), "a press moved nothing");
+            assert!((0..r.layout.len()).any(|i| r.is_change(i) && r.row_on_screen(i)), "a change is on screen");
+            at.push(r.nav_y());
+        });
+    }
+    review.read_with(cx, |r, _| {
+        let missed: Vec<usize> = (0..r.layout.len()).filter(|&i| r.is_change(i) && !seen.contains(&i)).collect();
+        assert!(missed.is_empty(), "{} changed lines never on screen: {missed:?}", missed.len());
+    });
+    at
+}
+
+#[gpui::test]
 fn shift_j_and_shift_k_step_through_files(cx: &mut TestAppContext) {
     let repo = nav_repo();
     let (ws, cx) = open(cx, &repo.path);
