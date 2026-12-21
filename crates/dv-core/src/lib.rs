@@ -7,6 +7,7 @@ pub mod comments;
 pub mod commits;
 pub mod compare;
 pub mod doc;
+pub mod drafts;
 pub mod files;
 pub mod filter;
 pub mod follow;
