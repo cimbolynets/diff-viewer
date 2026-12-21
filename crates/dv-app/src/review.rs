@@ -949,6 +949,7 @@ impl Review {
                         if this.subject.replace(subject).is_none() {
                             this.repo_came = Arrival::now();
                         }
+                        this.follow_checkout(cx);
                         // It can be another repository by now.
                         this.comments.forget_store();
                         if this.file.is_some() {

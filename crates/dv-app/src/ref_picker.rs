@@ -189,7 +189,13 @@ impl Review {
         let Some(item) = p.items.get(ix.unwrap_or(p.selected)).cloned() else { return };
         let side = p.side;
         match item {
-            Item::WorkingTree => self.pick_side(side, None, window, cx),
+            Item::WorkingTree => {
+                // Checked out elsewhere since it was offered.
+                self.follow_checkout(cx);
+                if self.ref_picker.as_ref().is_some_and(|p| p.on_disk) {
+                    self.pick_side(side, None, window, cx);
+                }
+            }
             Item::Ref(i) => {
                 let name = p.refs.as_ref().map(|r| ref_arg(r, i)).unwrap_or_default();
                 self.pick_side(side, Some(name), window, cx);
@@ -217,6 +223,16 @@ impl Review {
                 .detach();
             }
         }
+    }
+
+    /// The working tree is on offer while the branch is checked out, as it is now.
+    pub(crate) fn follow_checkout(&mut self, cx: &mut Context<Self>) {
+        let on_disk = self.subject.as_ref().is_some_and(|s| s.checked_out);
+        let Some(p) = self.ref_picker.as_mut().filter(|p| p.on_disk != on_disk) else { return };
+        p.on_disk = on_disk;
+        let query = p.input.read(cx).value().trim().to_owned();
+        p.refilter(&query);
+        cx.notify();
     }
 
     /// Compares against `rev` on `side` (the working tree when `None`), keeping the other

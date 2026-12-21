@@ -599,6 +599,59 @@ fn a_file_asked_for_in_a_comparison_that_failed_is_found_in_the_default_one(cx: 
     });
 }
 
+/// A tab on `feature` with its uncommitted changes.
+fn feature_with_its_changes(repo: &Fixture, cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> Entity<Review> {
+    let range = dv_cli::Compare::Range { base: "main".into(), target: None, direct: false };
+    let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), branch: Some("feature".into()), compare: range, ..Default::default() };
+    ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
+    cx.run_until_parked();
+    active(ws, cx)
+}
+
+/// Back to uncommitted changes of a branch that is checked out elsewhere by then: those of the
+/// checkout there aren't the branch's.
+#[gpui::test]
+fn back_to_uncommitted_changes_of_a_branch_checked_out_no_more_isnt_taken(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    std::fs::write(repo.path.join("z.ts"), "uncommitted\n").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = feature_with_its_changes(&repo, cx, &ws);
+    let pick = |sel: Selection, cx: &mut VisualTestContext| {
+        review.update(cx, |r, cx| {
+            cx.emit(crate::review::ReviewEvent::Jump(r.look()));
+            r.select(sel, cx);
+        });
+        cx.run_until_parked();
+    };
+    pick(Selection::Wip, cx);
+    assert_eq!(review.read_with(cx, |r, _| r.shown), Selection::Wip);
+    pick(Selection::All, cx);
+    git(&repo.path, &["checkout", "-q", "main"]);
+    refresh(&review, cx);
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_ne!(r.shown, Selection::Wip));
+}
+
+/// The working tree picked for a branch checked out elsewhere since the picker opened isn't taken.
+#[gpui::test]
+fn the_working_tree_of_a_branch_checked_out_no_more_isnt_taken(cx: &mut TestAppContext) {
+    use crate::ref_picker::{Item, PickSide};
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = feature_with_its_changes(&repo, cx, &ws);
+    review.update_in(cx, |r, window, cx| r.open_ref_picker(PickSide::Target, window, cx));
+    cx.run_until_parked();
+    git(&repo.path, &["checkout", "-q", "main"]);
+    refresh(&review, cx);
+    let tree = review.read_with(cx, |r, _| r.ref_picker.as_ref().and_then(|p| p.items.iter().position(|i| matches!(i, Item::WorkingTree))));
+    if let Some(ix) = tree {
+        review.update_in(cx, |r, window, cx| r.confirm_picker(Some(ix), window, cx));
+        cx.run_until_parked();
+    }
+    review.read_with(cx, |r, _| assert_ne!(r.spec().map(|s| s.target), Some(dv_core::Target::WorkingTree)));
+}
+
 #[gpui::test]
 fn asking_for_the_comparison_shown_leaves_its_commit(cx: &mut TestAppContext) {
     let repo = commits_repo();

@@ -307,6 +307,10 @@ impl Review {
         if sel == self.selection {
             return;
         }
+        // Uncommitted changes the comparison doesn't have (of another checkout, say) aren't its.
+        if sel == Selection::Wip && !self.wip_listed() {
+            return;
+        }
         self.selection = sel;
         self.reveal_commit_row(sel);
         // The scope follows the selection while it is "Selected commit".
