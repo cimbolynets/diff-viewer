@@ -675,6 +675,28 @@ fn a_file_asked_for_is_looked_for_in_the_read_queued_after_the_one_on_its_way(cx
     });
 }
 
+/// A file asked for with another comparison while the one shown is read again: shown once that
+/// comparison is, not once the read of the one before is done.
+#[gpui::test]
+fn a_file_asked_for_with_another_comparison_isnt_held_up_by_a_refresh_of_the_one_before(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let held = hold("refresh");
+    review.update(cx, |r, cx| r.refresh_diff(cx));
+    cx.run_until_parked();
+    review.update(cx, |r, cx| {
+        r.set_explicit(DiffSpec::direct("main", "feature"), cx);
+        r.show_file("a.ts".into(), Some(2), cx);
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.loaded_spec, Some(DiffSpec::direct("main", "feature")));
+        assert!(r.pending_target.is_none() && r.notice.is_none(), "{:?} {:?}", r.pending_target, r.notice);
+    });
+    release(held, cx);
+}
+
 /// A file asked for without a comparison, in a tab whose comparison can't be read: it is looked
 /// for in the default one.
 #[gpui::test]

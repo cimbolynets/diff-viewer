@@ -1219,6 +1219,7 @@ impl Review {
         let Some(subject) = &self.subject else { return };
         self.state = LoadState::Failed(format!("No branch {} to compare {} with", subject.base, subject.branch).into());
         self.generation += 1;
+        self.drop_refresh();
         self.select_generation += 1;
         (self.selection, self.shown) = (Selection::All, Selection::All);
         (self.loaded_spec, self.shown_spec, self.doc, self.stash) = (None, None, None, None);
@@ -1239,6 +1240,7 @@ impl Review {
         self.hold_what_is_shown();
         self.loaded_spec = Some(spec.clone());
         self.generation += 1;
+        self.drop_refresh();
         let generation = self.generation;
         self.state = LoadState::Loading;
         self.selection = Selection::All;
@@ -1308,6 +1310,12 @@ impl Review {
             .ok();
         })
         .detach();
+    }
+
+    /// A read of the diff shown again, if on its way, is of no use now: what waits for it doesn't.
+    fn drop_refresh(&mut self) {
+        self.diff_reads += 1;
+        self.diff_reading = false;
     }
 
     /// Takes which commits the sides of the whole comparison are.
