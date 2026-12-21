@@ -143,6 +143,9 @@ pub struct Review {
     initial: Option<Comparison>,
     /// File (and line) to show once the diff is loaded.
     pub(crate) pending_target: Option<(String, Option<u32>)>,
+    /// The pending target was asked for without a comparison: not in this one, it is looked
+    /// for in the default one.
+    pub(crate) pending_default: bool,
     /// A line to go to once its file is read: it is hidden around the hunks.
     pub(crate) pending_line: Option<(usize, u32)>,
     started: bool,
@@ -478,6 +481,7 @@ impl Review {
             branch_override: spec.branch.clone(),
             initial: spec.comparison,
             pending_target: None,
+            pending_default: false,
             pending_line: None,
             started: false,
             sidebar,
@@ -718,7 +722,16 @@ impl Review {
     /// Shows `path` (and `line`, new side) once the diff is loaded (the one being loaded,
     /// if a comparison is on its way).
     pub fn show_file(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
+        self.pending_default = false;
         self.pending_target = Some((path, line));
+        self.apply_pending_target(cx);
+    }
+
+    /// [`Review::show_file`], asked for without a comparison: in the default one if it isn't in
+    /// this one.
+    pub fn show_file_anywhere(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
+        self.pending_target = Some((path, line));
+        self.pending_default = true;
         self.apply_pending_target(cx);
     }
 
@@ -740,6 +753,15 @@ impl Review {
         let files = &doc.diff.files;
         let now = files.iter().position(|f| f.new_path.as_ref() == Some(path));
         let Some(file) = now.or_else(|| files.iter().position(|f| f.path() == path || f.old_path.as_ref() == Some(path))) else {
+            if std::mem::take(&mut self.pending_default)
+                && self.file.is_none()
+                && let Some(preset) = self.subject.as_ref().and_then(|s| s.default_preset())
+                && (self.explicit.is_some() || self.cmp != Comparison::new(preset))
+            {
+                // Looked for again once that diff is there.
+                return self.set_comparison(Comparison::new(preset), cx);
+            }
+            self.pending_default = false;
             let gone = format!("Not in this diff: {path}");
             self.pending_target = None;
             return self.say(gone.into(), cx);

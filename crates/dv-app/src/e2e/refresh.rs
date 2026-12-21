@@ -534,6 +534,17 @@ fn lines_that_could_not_be_shown_are_once_they_can(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_asked_for_without_a_comparison_is_found_in_the_default_one(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::direct("main", "main"));
+    let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), file: Some("a.ts".into()), line: Some(4), ..Default::default() };
+    ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 1, "the same tab");
+    active(&ws, cx).read_with(cx, |r, _| assert!(contents(r).contains("needle") && r.notice.is_none()));
+}
+
+#[gpui::test]
 fn asking_for_the_comparison_shown_leaves_its_commit(cx: &mut TestAppContext) {
     let repo = commits_repo();
     let (ws, cx) = open(cx, &repo.path);

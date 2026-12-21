@@ -64,7 +64,11 @@ impl Workspace {
             review.update(cx, |r, cx| {
                 // In the whole comparison, whichever of its commits was looked at.
                 r.select(crate::commits_view::Selection::All, cx);
-                r.show_file(file, req.line, cx)
+                if req.compare == Compare::Default {
+                    r.show_file_anywhere(file, req.line, cx)
+                } else {
+                    r.show_file(file, req.line, cx)
+                }
             });
         }
     }
