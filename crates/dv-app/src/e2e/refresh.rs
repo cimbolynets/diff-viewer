@@ -651,3 +651,58 @@ fn a_renamed_file_keeps_the_readers_place(cx: &mut TestAppContext) {
         });
     }
 }
+
+/// The output of `git` in `dir`, trimmed.
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[gpui::test]
+fn fetch_takes_the_remote_of_the_branch_reviewed(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", "base\n".into(), "base\nmore\n".into())]);
+    let remotes = tempfile::tempdir().unwrap();
+    for name in ["origin", "fork"] {
+        let bare = remotes.path().join(name);
+        git(remotes.path(), &["clone", "-q", "--bare", repo.path.to_str().unwrap(), bare.to_str().unwrap()]);
+        git(&repo.path, &["remote", "add", name, bare.to_str().unwrap()]);
+        git(&repo.path, &["fetch", "-q", name]);
+    }
+    git(&repo.path, &["checkout", "-q", "main"]);
+    git(&repo.path, &["branch", "-q", "-u", "origin/main", "main"]);
+    git(&repo.path, &["branch", "-q", "-u", "fork/feature", "feature"]);
+    // Both remotes move on.
+    let moved: Vec<String> = ["origin", "fork"]
+        .iter()
+        .map(|name| {
+            let bare = remotes.path().join(name);
+            let sha = git_out(&bare, &["commit-tree", "-p", "feature", "-m", name, "feature^{tree}"]);
+            git(&bare, &["update-ref", "refs/heads/feature", &sha]);
+            sha
+        })
+        .collect();
+    crate::persist::TEST_DIR.set(Some(repo.path.join(".git/dv-state")));
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::settings::init(cx);
+        crate::actions::bind(cx);
+    });
+    let spec = TabSpec { path: repo.path.clone(), branch: Some("feature".into()), ..TabSpec::default() };
+    let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(State::default(), Some(spec), window, cx));
+    cx.run_until_parked();
+    let review = active(&ws, cx);
+    assert_eq!(review.read_with(cx, |r, _| r.subject.as_ref().map(|s| s.remote.clone())).as_deref(), Some("fork"));
+    review.update(cx, |r, cx| r.fetch(cx));
+    cx.run_until_parked();
+    assert_eq!(git_out(&repo.path, &["rev-parse", "refs/remotes/fork/feature"]), moved[1], "fork fetched");
+    assert_ne!(git_out(&repo.path, &["rev-parse", "refs/remotes/origin/feature"]), moved[0], "origin left alone");
+}

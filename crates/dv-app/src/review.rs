@@ -121,7 +121,8 @@ pub enum LoadState {
 pub enum FetchState {
     /// When the remote was last fetched, if known.
     Idle(Option<SystemTime>),
-    Running,
+    /// Fetching that remote.
+    Running(SharedString),
     Failed(SharedString),
 }
 
@@ -1356,13 +1357,15 @@ impl Review {
         cx.notify();
     }
 
-    /// `git fetch` of the remote, then a fresh look at the refs and the diff.
+    /// `git fetch` of the remote the branch reviewed is on, then a fresh look at the refs and
+    /// the diff.
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
-        let Some(remote) = self.info.as_ref().and_then(|i| i.remote.clone()) else { return };
-        if matches!(self.fetch, FetchState::Running) {
+        let Some(info) = self.info.as_ref().filter(|i| i.remote.is_some()) else { return };
+        let Some(remote) = self.subject.as_ref().map(|s| s.remote.clone()).or_else(|| info.remote.clone()) else { return };
+        if matches!(self.fetch, FetchState::Running(_)) {
             return;
         }
-        self.fetch = FetchState::Running;
+        self.fetch = FetchState::Running(remote.clone().into());
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
             let done = cx.background_executor().spawn(async move { repo::fetch(&repo, &remote) }).await;

@@ -345,7 +345,7 @@ impl Review {
         let can_wip = cmp.can_include_wip(&ctx);
         let wip_label = if can_wip && self.dirty > 0 { format!("Include ({} files)", self.dirty) } else { "Include".to_owned() };
         let fetch_note = match &self.fetch {
-            FetchState::Running => format!("Fetching {}…", ctx.remote),
+            FetchState::Running(remote) => format!("Fetching {remote}…"),
             FetchState::Failed(e) => format!("Fetch failed: {e}"),
             FetchState::Idle(Some(t)) => format!("{} fetched {}", ctx.remote, dv_core::when::ago(*t)),
             FetchState::Idle(None) => format!("{} never fetched", ctx.remote),

@@ -1274,7 +1274,7 @@ impl Workspace {
 
     fn render_fetch_button(&self, fetch: &FetchState, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (label, note): (&str, String) = match fetch {
-            FetchState::Running => ("Fetching", String::new()),
+            FetchState::Running(_) => ("Fetching", String::new()),
             FetchState::Failed(_) => ("Fetch", "failed".to_owned()),
             FetchState::Idle(Some(t)) => ("Fetch", dv_core::when::short(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))),
             FetchState::Idle(None) => ("Fetch", String::new()),
