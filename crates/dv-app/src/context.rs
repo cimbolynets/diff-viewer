@@ -229,7 +229,8 @@ impl Review {
     /// The old side of `file` as it is in git, if the new one is on disk: files can change
     /// there after the diff was read.
     fn old_source(&self, file: usize) -> Option<(String, String)> {
-        let rev = match self.shown {
+        // Of the diff shown: another comparison may be on its way.
+        let rev = match self.before().map_or(self.shown, |b| b.sel()) {
             Selection::Wip => self.wip_side.clone()?,
             _ => self.old_side.clone()?,
         };

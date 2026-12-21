@@ -368,3 +368,43 @@ fn a_file_hidden_while_the_palette_lists_it_opens_whole(cx: &mut TestAppContext)
     let opened = active(&ws, cx).read_with(cx, |r, _| (r.file.as_ref().map(|f| f.path.clone()), r.doc.is_some()));
     assert_eq!(opened, (Some("a.ts".to_owned()), true));
 }
+
+/// A commit's text still shown while the working tree's diff loads: the editor isn't offered
+/// for it, as it isn't for the commit itself.
+#[gpui::test]
+fn the_editor_isnt_offered_for_a_commit_still_shown(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(crate::commits_view::Selection::Commit(0), cx));
+    cx.run_until_parked();
+    let offered = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.editor_path(file_index(r, "a.ts")).is_some());
+    assert!(!offered(cx));
+    let held = hold("diff");
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::working_tree("main", false), cx));
+    cx.run_until_parked();
+    assert!(!offered(cx), "for the commit still shown");
+    release(held, cx);
+    assert!(offered(cx), "for the working tree's");
+}
+
+/// A file's tab turning from another revision to the working tree: the editor is offered once
+/// the working tree's text is shown, not for the revision's still shown.
+#[gpui::test]
+fn the_editor_isnt_offered_for_a_revision_still_shown_as_a_file_turns(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::direct("main", "feature~1"));
+    active(&ws, cx).update(cx, |r, cx| r.open_whole(file_index(r, "a.ts"), None, true, cx));
+    cx.run_until_parked();
+    let tab = active(&ws, cx);
+    let offered = |cx: &mut VisualTestContext| tab.read_with(cx, |r, _| r.editor_path(0).is_some());
+    assert!(!offered(cx));
+    let mut file = tab.read_with(cx, |r, _| r.file.clone().unwrap());
+    (file.version.rev, file.version.label) = (None, "working tree".into());
+    let held = hold("file");
+    tab.update(cx, |r, cx| r.turn_to(file, cx));
+    cx.run_until_parked();
+    assert!(!offered(cx), "for the revision still shown");
+    release(held, cx);
+    assert!(offered(cx), "for the working tree's");
+}

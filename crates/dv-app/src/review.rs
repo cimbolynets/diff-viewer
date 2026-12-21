@@ -1948,20 +1948,17 @@ impl Review {
         f.new_path.as_ref().and_then(|p| Some(self.checkout()?.join(p)))
     }
 
-    /// The worktree, when what is shown is its checkout.
+    /// The worktree, when what is shown is its checkout: the text shown, while another is read
+    /// (of another comparison, or a file's other revision).
     fn checkout(&self) -> Option<&Path> {
         let info = self.info.as_ref()?;
         let subject = self.subject.as_ref()?;
-        let target = match &self.file {
-            Some(f) => f.version.rev.clone().map_or(Target::WorkingTree, Target::Rev),
-            None => self.spec()?.target,
-        };
-        let target_is_checkout = match target {
-            Target::WorkingTree => true,
-            Target::Rev(r) => subject.checked_out && (r == subject.revs.branch || r == "HEAD"),
+        let target_is_checkout = match self.version(false)?.rev {
+            None => true,
+            Some(r) => subject.checked_out && (r == subject.revs.branch || r == "HEAD"),
         };
         // A single commit's lines needn't match the file on disk.
-        let on_disk = !matches!(self.shown, Selection::Commit(_));
+        let on_disk = !matches!(self.before().map_or(self.shown, |b| b.sel()), Selection::Commit(_));
         (on_disk && target_is_checkout).then_some(info.root.as_path())
     }
 

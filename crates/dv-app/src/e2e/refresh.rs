@@ -1011,6 +1011,28 @@ fn lines_shown_around_a_commit_while_another_comparison_loads_are_of_that_commit
     release(held, cx);
 }
 
+/// Lines hidden around uncommitted changes, shown while another comparison loads: compared with
+/// the commit the changes are on, not with the comparison's base.
+#[gpui::test]
+fn lines_shown_around_uncommitted_changes_while_another_comparison_loads_are_of_them(cx: &mut TestAppContext) {
+    let base = (1..=150).map(|i| format!("line{i}\n")).collect::<String>();
+    let feature = base.replace("line10\n", "committed10\n");
+    let repo = Fixture::new(&[("a.ts", base, feature.clone())]);
+    write(&repo, "a.ts", &feature.replace("line100\n", "wip100\n"));
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(Selection::Wip, cx));
+    cx.run_until_parked();
+    let held = hold("diff");
+    review.update(cx, |r, cx| {
+        r.set_explicit(DiffSpec::direct("main", "main"), cx);
+        r.expand(file_index(r, "a.ts"), 0, true, cx);
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(contents(r).contains("committed10"), "{:?}", r.notice));
+    release(held, cx);
+}
+
 #[gpui::test]
 fn a_file_opened_while_another_comparison_loads_is_of_the_diff_shown(cx: &mut TestAppContext) {
     let repo = commits_repo();

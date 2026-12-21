@@ -91,6 +91,11 @@ impl ShownBefore {
     pub(crate) fn new_read(&self) -> Option<Option<String>> {
         self.new_read.clone()
     }
+
+    /// Which of the comparison it is: all of it, a commit, or the uncommitted changes.
+    pub(crate) fn sel(&self) -> Selection {
+        self.sel
+    }
 }
 
 impl Review {
