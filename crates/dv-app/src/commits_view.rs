@@ -396,7 +396,8 @@ impl Review {
                         }
                         this.shown = sel;
                         if let Some((side, on)) = side {
-                            (this.wip_side, this.wip_read_on) = (Some(side), on);
+                            (this.wip_side, this.wip_read_on) = (Some(side), on.clone());
+                            this.catch_up_checkout(on, cx);
                         }
                         this.set_doc(doc);
                         this.commit_rows_changed();

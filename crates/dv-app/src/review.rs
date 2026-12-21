@@ -377,6 +377,9 @@ pub struct Review {
     /// ones ([`Read::checkout`]).
     pub(crate) read_on: Option<dv_core::repo::Head>,
     pub(crate) wip_read_on: Option<dv_core::repo::Head>,
+    /// The branch a working tree read found checked out that the repository was read again
+    /// for ([`Review::catch_up_checkout`]).
+    caught_up_to: Option<String>,
     /// Files whose lines around the hunks aren't the old side's, as read: edited since, or
     /// git's doing if a refresh finds the same diff.
     pub(crate) doubted: HashMap<String, u64>,
@@ -644,6 +647,7 @@ impl Review {
             branch_shown: None,
             read_on: None,
             wip_read_on: None,
+            caught_up_to: None,
             doubted: HashMap::new(),
             _subscriptions: subs,
         };
@@ -1128,6 +1132,7 @@ impl Review {
                         Selection::All => this.read_on = read.checkout.clone(),
                         _ => this.wip_read_on = read.checkout.clone(),
                     }
+                    this.catch_up_checkout(read.checkout.clone(), cx);
                     this.finder.refreshed();
                     let moved = if shown == Selection::All {
                         let was = (this.old_side.take(), this.new_side.take());
@@ -1281,6 +1286,7 @@ impl Review {
                         crate::bench_hook::loaded(read.timings, read.doc.rows.len());
                         this.sides_read(&read);
                         this.read_on = read.checkout.clone();
+                        this.catch_up_checkout(read.checkout.clone(), cx);
                         this.shown_spec = Some(commits_spec.clone());
                         this.branch_shown = branch.or_else(|| this.branch_compared());
                         if this.shown == Selection::All {
@@ -1562,6 +1568,22 @@ impl Review {
             }
         }
         self.subject.as_ref().map(|s| s.remote.clone()).or_else(|| info.remote.clone())
+    }
+
+    /// A working tree read found another branch checked out than the repository was read with
+    /// (checked out from a terminal meanwhile, the app in front): the repository is read again,
+    /// for that branch to be compared and take comments. Once for each such branch, should the
+    /// two never agree.
+    pub(crate) fn catch_up_checkout(&mut self, read: Option<dv_core::repo::Head>, cx: &mut Context<Self>) {
+        let (Some(head), Some(info)) = (read, self.info.as_ref()) else { return };
+        let linked = info.linked.as_deref();
+        let on = dv_core::comments::branch_on(&head, linked);
+        if on == dv_core::comments::branch_on(&info.head, linked) {
+            self.caught_up_to = None;
+        } else if self.caught_up_to.as_ref() != Some(&on) {
+            self.caught_up_to = Some(on);
+            self.load_repo(false, cx);
+        }
     }
 
     /// What the fetch control says. When the repository was fetched isn't put down to one

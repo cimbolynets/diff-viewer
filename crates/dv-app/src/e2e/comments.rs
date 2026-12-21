@@ -907,6 +907,25 @@ fn a_comment_belongs_to_the_branch_it_was_begun_on(cx: &mut TestAppContext) {
     assert_eq!(threads(&repo)[0].branch, "feature");
 }
 
+/// Another branch checked out from a terminal, the app in front: the working tree read next (for
+/// another base, say) is that branch's, and comments begun on it go to it.
+#[gpui::test]
+fn comments_on_a_working_tree_read_after_a_checkout_go_to_its_branch(cx: &mut TestAppContext) {
+    let repo = repo();
+    write(&repo, "src/b.ts", "uncommitted\n");
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    git(&repo.path, &["checkout", "-q", "-b", "next"]);
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::working_tree("main", false), cx));
+    cx.run_until_parked();
+    comment_on(&review, cx, "src/b.ts", Side::New, (1, 1));
+    cx.simulate_input("about next");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let saved: Vec<_> = threads(&repo).iter().map(|t| (t.branch.clone(), t.messages[0].text.clone())).collect();
+    assert_eq!(saved, [("next".to_owned(), "about next".to_owned())]);
+}
+
 #[gpui::test]
 fn unfinished_text_waits_while_something_else_is_compared(cx: &mut TestAppContext) {
     let repo = repo();
