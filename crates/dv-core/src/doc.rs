@@ -217,6 +217,9 @@ pub struct DiffDocument {
     /// Syntax highlighting of each line: plain until [`DiffDocument::apply_highlights`]
     /// fills it in.
     pub highlights: Highlights,
+    /// Each file's change as viewed marks know it ([`crate::marks::change_of`]): none until
+    /// [`DiffDocument::find_changes`].
+    pub changes: Vec<String>,
     /// Files not highlighted yet.
     unhighlighted: Vec<bool>,
     /// Revealed runs not highlighted yet.
@@ -319,6 +322,7 @@ impl DiffDocument {
             similarity: None,
             old_mode: None,
             new_mode: None,
+            index: None,
             hunks: vec![hunk],
             additions: 0,
             deletions: 0,
@@ -332,6 +336,13 @@ impl DiffDocument {
 
     /// Prepares `diff` for display: deleted files folded, unified layout, not highlighted yet
     /// (see [`DiffDocument::highlight_batch`]).
+    /// Finds each file's change ([`DiffDocument::changes`]), on every core: off the UI thread.
+    pub fn find_changes(&mut self) {
+        use rayon::prelude::*;
+        let diff = &self.diff;
+        self.changes = diff.files.par_iter().map(|f| crate::marks::change_of(diff, f)).collect();
+    }
+
     pub fn new(diff: Diff) -> DiffDocument {
         let emphasis = worddiff::emphasis(&diff);
         let highlights = Highlights::plain(diff.lines.len());
@@ -356,6 +367,7 @@ impl DiffDocument {
             cards,
             emphasis,
             highlights,
+            changes: Vec::new(),
             unhighlighted,
             unhighlighted_runs: Vec::new(),
             tree_order: order.clone(),

@@ -69,6 +69,8 @@ pub struct FileDiff {
     pub similarity: Option<u8>,
     pub old_mode: Option<String>,
     pub new_mode: Option<String>,
+    /// Its blobs, `<old>..<new>` as git shows them (abbreviated), when the diff says.
+    pub index: Option<String>,
     pub hunks: Vec<Hunk>,
     pub additions: u32,
     pub deletions: u32,

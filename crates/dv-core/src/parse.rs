@@ -139,6 +139,7 @@ fn handle_header_line(
             similarity: None,
             old_mode: None,
             new_mode: None,
+            index: None,
             hunks: Vec::new(),
             additions: 0,
             deletions: 0,
@@ -186,6 +187,8 @@ fn handle_header_line(
     } else if line.starts_with("deleted file mode ") {
         f.status = FileStatus::Deleted;
         f.old_mode = line.strip_prefix("deleted file mode ").map(str::to_owned);
+    } else if let Some(i) = line.strip_prefix("index ") {
+        f.index = i.split(' ').next().map(str::to_owned);
     } else if let Some(m) = line.strip_prefix("old mode ") {
         f.old_mode = Some(m.to_owned());
     } else if let Some(m) = line.strip_prefix("new mode ") {
@@ -451,6 +454,8 @@ mod tests {
         assert_eq!(d.files[2].similarity, Some(92));
         assert!(d.files[3].binary);
         assert_eq!(d.files[4].new_mode.as_deref(), Some("100755"));
+        let index: Vec<_> = d.files.iter().map(|f| f.index.as_deref()).collect();
+        assert_eq!(index, [Some("0000000..e69de29"), None, None, Some("1..2"), None]);
     }
 
     #[test]

@@ -13,6 +13,7 @@ pub mod filter;
 pub mod follow;
 pub mod git;
 pub mod highlight;
+pub mod marks;
 pub mod model;
 pub mod parse;
 pub mod process;

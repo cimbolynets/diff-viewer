@@ -324,6 +324,22 @@ impl Store {
         Ok(threads)
     }
 
+    /// What the app keeps of the review in the repository's folder, `name` being one of the
+    /// files of [`crate::marks`]: the default while there is none.
+    pub fn read_own<T: serde::de::DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
+        let Some(dir) = self.dir()? else { return Ok(T::default()) };
+        match read_json(&dir.join(name)) {
+            Err(e) if e.source.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+            read => Ok(read?),
+        }
+    }
+
+    /// Writes record `name` whole, making the repository's folder if it has none.
+    pub fn write_own<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        let dir = self.dir_or_new()?;
+        Ok(write_json(&dir.join(name), value)?)
+    }
+
     /// The file `t` is on, as it was when commented on.
     pub fn saved(&self, t: &Thread) -> Result<String> {
         let dir = self.dir()?.ok_or(CommentError::Missing(t.id))?;

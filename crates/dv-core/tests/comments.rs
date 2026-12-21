@@ -539,3 +539,24 @@ fn many_branches_dont_slow_reading_comments() {
     assert!(start.elapsed() < std::time::Duration::from_millis(500), "{:?}", start.elapsed());
     println!("{:?}", start.elapsed());
 }
+
+/// What the app keeps of the review lives in the repository's folder beside the comments, and
+/// isn't one of them.
+#[test]
+fn the_review_kept_beside_the_comments_is_none_of_them() {
+    use dv_core::marks::{SEEN_FILE, Seen, VIEWED_FILE, Viewed};
+    let f = Fixture::new();
+    let store = f.store();
+    assert_eq!(store.read_own::<Viewed>(VIEWED_FILE).unwrap(), Viewed::default(), "no folder yet");
+    let mut viewed = Viewed::default();
+    viewed.set("main...feature", None, Some("src/total.rs"), Some("abc"), 100);
+    store.write_own(VIEWED_FILE, &viewed).unwrap();
+    let a = f.comment_on("src/total.rs", 4, 4);
+    let mut seen = Seen::default();
+    seen.see(a.id, 2);
+    store.write_own(SEEN_FILE, &seen).unwrap();
+    let again = f.store();
+    assert_eq!(again.read_own::<Viewed>(VIEWED_FILE).unwrap(), viewed);
+    assert_eq!(again.read_own::<Seen>(SEEN_FILE).unwrap(), seen);
+    assert_eq!(again.threads().unwrap().iter().map(|t| t.id).collect::<Vec<_>>(), [a.id]);
+}
