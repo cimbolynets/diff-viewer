@@ -89,6 +89,14 @@ fn loading(ws: &Entity<Workspace>, cx: &App) -> bool {
     })
 }
 
+/// How long to wait after a step: `wait:<ms>` says, any other step 250 ms.
+fn pause_ms(cmd: &str, arg: &str) -> u64 {
+    match cmd {
+        "wait" if !arg.is_empty() => arg.parse().unwrap_or(0),
+        _ => 250,
+    }
+}
+
 /// The keystroke that types `ch`.
 fn key_name(ch: char) -> String {
     match ch {
@@ -295,6 +303,7 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                     }
                     continue;
                 }
+                let ms = pause_ms(cmd, arg);
                 let arg = arg.to_owned();
                 let ws2 = ws.clone();
                 let result = cx.update(move |window, cx| -> Result<(), String> {
@@ -502,7 +511,6 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                     }
                     eprintln!("dv script: trace {:?}", ys.iter().map(|y| y.round() as i64).collect::<Vec<_>>());
                 }
-                let ms = if cmd == "wait" { step[5..].parse().unwrap_or(0) } else { 250 };
                 if HIDDEN.load(std::sync::atomic::Ordering::Relaxed) {
                     // Frames as a shown window has them, for what is done as it is drawn (a list
                     // read once it is shown).
@@ -673,4 +681,20 @@ fn input(cmd: &str, arg: &str, window: &mut Window, cx: &mut App) -> Result<(), 
     }
     window.refresh();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_says_how_long_to_wait_after_it() {
+        let step = |s: &str| {
+            let (cmd, arg) = s.split_once(':').unwrap_or((s, ""));
+            pause_ms(cmd, arg)
+        };
+        assert_eq!(step("wait:300"), 300);
+        assert_eq!(step("wait"), 250);
+        assert_eq!(step("shot:/tmp/a.png"), 250);
+    }
 }
