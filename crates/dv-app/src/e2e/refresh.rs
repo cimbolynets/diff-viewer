@@ -601,6 +601,39 @@ fn a_preset_picked_after_a_file_was_asked_for_is_what_is_shown(cx: &mut TestAppC
     });
 }
 
+/// A preset asked for that may be there since the repository was read, and another asked for
+/// before that read is done: the later one is shown.
+#[gpui::test]
+fn a_preset_asked_for_while_an_earlier_one_waits_for_the_repository_is_what_is_shown(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    git(&repo.path, &["remote", "add", "origin", "https://example.invalid/r.git"]);
+    git(&repo.path, &["update-ref", "refs/remotes/origin/main", "main"]);
+    std::fs::write(repo.path.join("z.ts"), "wanted\n").unwrap();
+    // As a request does, with the window already active.
+    let ask = |preset, file: &str, cx: &mut VisualTestContext| {
+        let req = dv_cli::OpenRequest {
+            compare: dv_cli::Compare::Preset { preset, direct: false, swapped: false, wip: false },
+            ..Default::default()
+        };
+        let spec = crate::requests::tab_spec(&req, repo.path.clone());
+        ws.update_in(cx, |w, window, cx| w.open(spec, None, false, true, window, cx));
+        active(&ws, cx).update(cx, |r, cx| {
+            r.select(crate::commits_view::Selection::All, cx);
+            r.show_file(file.into(), None, cx);
+        });
+        cx.run_until_parked();
+    };
+    let held = hold("info");
+    ask(dv_core::compare::Preset::RemoteBase, "a.ts", cx);
+    ask(dv_core::compare::Preset::Uncommitted, "z.ts", cx);
+    release(held, cx);
+    active(&ws, cx).read_with(cx, |r, _| {
+        assert_eq!(r.loaded_spec, Some(DiffSpec::working_tree("HEAD", false)), "{:?}", r.notice);
+        assert!(contents(r).contains("wanted") && r.notice.is_none(), "{:?}", r.notice);
+    });
+}
+
 /// A file asked for without a comparison, in a tab whose comparison can't be read: it is looked
 /// for in the default one.
 #[gpui::test]

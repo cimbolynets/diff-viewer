@@ -257,10 +257,10 @@ impl Review {
         self.set_explicit(spec, cx);
     }
 
-    /// Compares exactly `spec` (the Custom state), as picked: a file asked for before goes with
-    /// the comparison it was asked of.
+    /// Compares exactly `spec` (the Custom state), as picked: what was asked for before goes, as
+    /// with [`Review::set_comparison`].
     pub fn set_explicit(&mut self, spec: DiffSpec, cx: &mut Context<Self>) {
-        (self.pending_target, self.pending_default) = (None, false);
+        (self.pending_target, self.pending_default, self.initial) = (None, false, None);
         if self.explicit.as_ref() != Some(&spec) {
             self.explicit = Some(spec);
             self.reload(cx);

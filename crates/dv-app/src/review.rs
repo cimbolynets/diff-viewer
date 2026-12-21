@@ -142,7 +142,7 @@ pub struct Review {
     /// Repository of the saved title, until the repository is read.
     pub title_repo: Option<PathBuf>,
     /// Comparison asked for when the tab was opened, applied once the repository is read.
-    initial: Option<Comparison>,
+    pub(crate) initial: Option<Comparison>,
     /// File (and line) to show once the diff is loaded.
     pub(crate) pending_target: Option<(String, Option<u32>)>,
     /// The pending target was asked for without a comparison: not in this one, it is looked
@@ -725,7 +725,7 @@ impl Review {
         // Asked for after it: a file asked for before goes.
         (self.pending_target, self.pending_default) = (None, false);
         if let Some(e) = &spec.explicit {
-            self.explicit = Some(e.clone());
+            (self.explicit, self.initial) = (Some(e.clone()), None);
             if self.subject.is_some() {
                 self.reload(cx);
             }
@@ -940,8 +940,9 @@ impl Review {
                             Some(e) => e.target == Target::WorkingTree,
                             None => this.cmp.preset == Preset::Uncommitted,
                         } && !subject.checked_out;
-                        // Or asked for since, by a read that this one came after.
-                        if first || this.initial.is_some() {
+                        // Or asked for since, by a read that this one came after. One picked
+                        // since a read was asked for (by a request) stays.
+                        if (first && this.subject.is_none()) || this.initial.is_some() {
                             this.cmp = match this.initial.take() {
                                 Some(c) if subject.is_available(c.preset) => c,
                                 _ => default(),
@@ -1408,10 +1409,10 @@ impl Review {
 
     // ---- comparison ------------------------------------------------------------------
 
-    /// Compares `cmp`, as picked: a file asked for before (from the command line) goes with the
-    /// comparison it was asked of.
+    /// Compares `cmp`, as picked: what was asked for before (a file from the command line, or a
+    /// comparison waiting for the repository to be read) goes.
     pub fn set_comparison(&mut self, cmp: Comparison, cx: &mut Context<Self>) {
-        (self.pending_target, self.pending_default) = (None, false);
+        (self.pending_target, self.pending_default, self.initial) = (None, false, None);
         self.compare(cmp, cx);
     }
 
