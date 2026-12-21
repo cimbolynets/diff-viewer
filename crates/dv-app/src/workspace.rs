@@ -251,13 +251,14 @@ impl Workspace {
             }
         });
         let bounds = cx.observe_window_bounds(window, |this, window, _| this.window = Some(window_state(window)));
-        // Comments written in one tab (closed since, maybe) are read again in the others.
+        // A comment of a tab closed since that couldn't be saved: the tab shown says why.
         let unsaved = cx.observe_global::<crate::comments::Unsaved>(|this, cx| {
             let why = cx.global::<crate::comments::Unsaved>().0.clone();
             if let Some(r) = this.active_review().cloned() {
                 r.update(cx, |r, cx| r.say(why, cx));
             }
         });
+        // Comments written in one tab (closed since, maybe) are read again in the others.
         let written = cx.observe_global::<crate::comments::Written>(|this, cx| {
             let by = cx.global::<crate::comments::Written>().0;
             for tab in this.tabs.iter().filter(|t| t.entity_id() != by) {
