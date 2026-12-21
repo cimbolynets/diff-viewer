@@ -5,6 +5,7 @@
 use crate::doc::DiffDocument;
 use crate::model::{Diff, LineKind};
 use rayon::prelude::*;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchOptions {
@@ -95,22 +96,31 @@ pub fn literal(text: &str, opts: SearchOptions) -> String {
 /// [`search`] on a parsed diff without building a document: `order` is the files' display
 /// order (`FileTree::file_order`), as in [`DiffDocument::order`].
 pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOptions) -> SearchResult {
+    let lines = |fi: u32| diff.files.get(fi as usize).map_or(0..0, |f| f.line_range());
     let mut per_file: Vec<(u32, Vec<Match>)> = Vec::new();
     let mut found = 0;
     // Some files first, then twice as many each time: what is everywhere ends soon, and what is
     // nowhere isn't held up.
     let (mut rest, mut some) = (order, FIRST_FILES);
-    while !rest.is_empty() {
+    while !rest.is_empty() && found <= opts.limit {
         let (files, after) = rest.split_at(some.min(rest.len()));
         (rest, some) = (after, some * 2);
-        let found_in: Vec<(u32, Vec<Match>)> = files
-            .par_iter()
-            .map(|&fi| (fi, matches_in(diff, diff.files.get(fi as usize).map_or(0..0, |f| f.line_range()), re, opts)))
-            .collect();
-        found += found_in.iter().map(|(_, m)| m.len()).sum::<usize>();
-        per_file.extend(found_in.into_iter().filter(|(_, m)| !m.is_empty()));
-        if found > opts.limit {
-            break;
+        let (max, held) = (opts.limit - found, Held::new(opts.limit.saturating_mul(BATCH_HOLDS)));
+        let first: Vec<(u32, Found)> = files.par_iter().map(|&fi| (fi, matches_in(diff, lines(fi), None, re, opts, max, Some(&held)))).collect();
+        for (fi, Found { mut matches, cut }) in first {
+            if found > opts.limit {
+                break;
+            }
+            // One cut short goes on from its last match, as far as the limit goes.
+            if cut && matches.len() <= opts.limit - found {
+                let last = matches.last().copied();
+                let from = last.map_or(lines(fi), |l| l.line..lines(fi).end);
+                matches.extend(matches_in(diff, from, last, re, opts, opts.limit - found - matches.len(), None).matches);
+            }
+            found += matches.len();
+            if !matches.is_empty() {
+                per_file.push((fi, matches));
+            }
         }
     }
     result_of(per_file, opts.limit)
@@ -119,15 +129,52 @@ pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOp
 /// Files searched before looking at how much was found.
 const FIRST_FILES: usize = 128;
 
-/// [`search_diff`] in one file of `doc`, also in the context revealed around its hunks.
-pub fn search_file(doc: &DiffDocument, file: usize, re: &regex::Regex, opts: SearchOptions) -> SearchResult {
-    result_of(vec![(file as u32, matches_in(&doc.diff, doc.lines_of(file), re, opts))], opts.limit)
+/// How many times the limit a batch of files holds at most; past it, a file is cut short.
+const BATCH_HOLDS: usize = 4;
+
+/// Matches a file takes from its batch's [`Held`] at a time.
+const HELD_STEP: usize = 256;
+
+/// How many matches a batch of files holds, against how many it may.
+struct Held {
+    taken: AtomicUsize,
+    most: usize,
 }
 
-/// The matches in `lines`, up to one more than the limit.
-fn matches_in(diff: &Diff, lines: impl Iterator<Item = u32>, re: &regex::Regex, opts: SearchOptions) -> Vec<Match> {
+impl Held {
+    fn new(most: usize) -> Held {
+        Held { taken: AtomicUsize::new(0), most }
+    }
+
+    fn full(&self) -> bool {
+        self.taken.load(Relaxed) >= self.most
+    }
+
+    /// Takes `n` more; whether that is past what may be held.
+    fn take(&self, n: usize) -> bool {
+        n > 0 && self.taken.fetch_add(n, Relaxed) + n > self.most
+    }
+}
+
+/// What [`matches_in`] found, and whether it was cut short for its batch's sake.
+struct Found {
+    matches: Vec<Match>,
+    cut: bool,
+}
+
+/// [`search_diff`] in one file of `doc`, also in the context revealed around its hunks.
+pub fn search_file(doc: &DiffDocument, file: usize, re: &regex::Regex, opts: SearchOptions) -> SearchResult {
+    result_of(vec![(file as u32, matches_in(&doc.diff, doc.lines_of(file), None, re, opts, opts.limit, None).matches)], opts.limit)
+}
+
+/// The matches in `lines` (after match `after`, which is in its first line), up to one more
+/// than `max`; with `held`, its batch's, cut short once the batch holds all it may.
+fn matches_in(diff: &Diff, lines: impl Iterator<Item = u32>, after: Option<Match>, re: &regex::Regex, opts: SearchOptions, max: usize, held: Option<&Held>) -> Found {
+    if held.is_some_and(Held::full) {
+        return Found { matches: Vec::new(), cut: true };
+    }
     let mut out = Vec::new();
-    for li in lines {
+    'lines: for li in lines {
         let line = &diff.lines[li as usize];
         let wanted = match line.kind {
             LineKind::Added => opts.added,
@@ -138,16 +185,23 @@ fn matches_in(diff: &Diff, lines: impl Iterator<Item = u32>, re: &regex::Regex, 
         if !wanted {
             continue;
         }
+        let from = after.filter(|a| a.line == li).map_or(0, |a| a.end as usize);
         for m in re.find_iter(diff.line_text(line)) {
-            if m.start() != m.end() {
+            if m.start() != m.end() && m.start() >= from {
                 out.push(Match { line: li, start: m.start() as u32, end: m.end() as u32 });
-                if out.len() > opts.limit {
-                    return out;
+                if out.len() > max {
+                    break 'lines;
+                }
+                if out.len() % HELD_STEP == 0 && held.is_some_and(|h| h.take(HELD_STEP)) {
+                    return Found { matches: out, cut: true };
                 }
             }
         }
     }
-    out
+    if let Some(h) = held {
+        h.take(out.len() % HELD_STEP);
+    }
+    Found { matches: out, cut: false }
 }
 
 fn result_of(per_file: Vec<(u32, Vec<Match>)>, limit: usize) -> SearchResult {
@@ -209,6 +263,28 @@ mod tests {
             assert_eq!((&r.matches[..], r.more), (&all.matches[..limit], limit < 5));
             assert_eq!(r.files.iter().map(|f| f.count as usize).sum::<usize>(), limit);
             assert_eq!(r.file_of(limit - 1), FileMatches { count: r.files.last().unwrap().count, ..all.file_of(limit - 1) });
+        }
+    }
+
+    #[test]
+    fn files_cut_short_go_on_from_their_last_match_as_far_as_the_limit() {
+        // 20 files of 1,000 matches each: a batch holding four times the limit, files are cut in
+        // a line, at a line's end or in a later line, or before they start, as threads go.
+        for shape in [&[1000][..], &[512, 488], &[300, 212, 488]] {
+            let body: String = shape.iter().map(|&n| format!("+{}\n", "x".repeat(n))).collect();
+            let src: String = (0..20).map(|i| format!("diff --git a/f{i:02} b/f{i:02}\n--- a/f{i:02}\n+++ b/f{i:02}\n@@ -1 +1,{} @@\n-a\n{body}", shape.len())).collect();
+            let d = DiffDocument::new(parse(src.as_bytes()).unwrap());
+            let all = search(&d, "x", SearchOptions::default()).unwrap();
+            assert_eq!(all.matches.len(), 20_000);
+            for _ in 0..5 {
+                for limit in [64, 255, 256, 257, 300, 511, 512, 513, 999, 1000, 1001, 1500, 4000, 19_999] {
+                    let r = search(&d, "x", SearchOptions { limit, ..Default::default() }).unwrap();
+                    assert_eq!((&r.matches[..], r.more), (&all.matches[..limit], true), "{shape:?} {limit}");
+                    assert_eq!(r.by_line.len(), limit);
+                }
+                let r = search(&d, "x", SearchOptions { limit: 20_000, ..Default::default() }).unwrap();
+                assert_eq!((r.matches.len(), r.more), (20_000, false));
+            }
         }
     }
 
