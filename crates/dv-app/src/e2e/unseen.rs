@@ -243,6 +243,40 @@ fn an_answers_dot_in_the_list_moves_nothing(cx: &mut TestAppContext) {
     assert_eq!(bounds(cx, format!("comment-row-avatar-{id}")).unwrap(), avatar);
 }
 
+/// An answer in a folded card opened where it is, at the top of the view, is seen in its moment,
+/// with nothing else drawn meanwhile.
+#[gpui::test]
+fn an_answer_in_a_card_opened_where_it_is_is_seen_in_its_moment(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/b.ts", Side::New, (21, 21), "why?");
+    store(&repo).resolve(id, Some("Claude"), Some("Fixed.")).unwrap();
+    let (ws, cx) = open_active(cx, &repo.path);
+    let review = active(&ws, cx);
+    scroll_to(&review, cx, |r| r.card_top(CardId::Thread(id)).unwrap().0 - r.head_h() - 4.);
+    wait(cx, 2 * SEEN_AFTER.as_millis() as u64);
+    assert_eq!(unseen(&review, cx), [id], "folded");
+    click(cx, &format!("comment-{id}"));
+    assert!(review.read_with(cx, |r, _| r.comments.thread(id).is_some_and(|s| r.comments.expanded(s))));
+    wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
+    assert_eq!(unseen(&review, cx), Vec::<u32>::new());
+}
+
+/// An answer gone to is seen in its moment once it is there, with nothing else drawn meanwhile.
+#[gpui::test]
+fn an_answer_gone_to_is_seen_in_its_moment(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/long.ts", Side::New, (70, 70), "and this?");
+    store(&repo).reply(id, Some("Claude"), "because").unwrap();
+    let (ws, cx) = open_active(cx, &repo.path);
+    let review = active(&ws, cx);
+    focus_diff(&review, cx);
+    wait(cx, 2 * SEEN_AFTER.as_millis() as u64);
+    assert_eq!(unseen(&review, cx), [id], "not on screen");
+    cx.simulate_keystrokes("u");
+    wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
+    assert_eq!(unseen(&review, cx), Vec::<u32>::new());
+}
+
 #[gpui::test]
 fn the_users_reply_sees_the_answers_before_it(cx: &mut TestAppContext) {
     let repo = repo();

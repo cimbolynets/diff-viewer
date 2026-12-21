@@ -624,6 +624,9 @@ impl Review {
             self.relayout(|_| {});
         }
         self.measure_comments(window, cx);
+        // With the cards measured and the diff where this frame shows it: a frame drawn last
+        // is watched too.
+        self.watch_unseen(window, cx);
         // Dragging a selection past the top or bottom edge scrolls toward the pointer.
         if self.drag_autoscroll() {
             window.request_animation_frame();

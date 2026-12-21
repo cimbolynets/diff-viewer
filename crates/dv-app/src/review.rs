@@ -2732,7 +2732,6 @@ impl Render for Review {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.open_taken_texts(window, cx);
         self.want_marks(cx);
-        self.watch_unseen(window, cx);
         if let Some(before) = self.in_place_of.clone() {
             if !self.has_come(cx) {
                 // Its keys, the other's look.
