@@ -907,11 +907,6 @@ impl Review {
         self.branch_override.as_deref()
     }
 
-    /// The branch whose comments it shows, or as it was called last time until it is read.
-    pub fn branch_reviewed(&self) -> &str {
-        self.branch_shown.as_deref().or(self.branch_override.as_deref()).unwrap_or(&self.branch)
-    }
-
     /// Directory name, for a tab whose repository isn't read yet.
     pub fn spec_name(&self) -> String {
         self.repo.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()

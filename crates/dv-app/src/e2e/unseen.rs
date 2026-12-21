@@ -724,17 +724,17 @@ fn tabs_behind_say_where_answers_wait(cx: &mut TestAppContext) {
     store(&second).reply(2, Some("Claude"), "done").unwrap();
     tell(&ws, cx, &second);
     assert_eq!(on_tab(cx, 1), Some(1));
-    leave_on_main(&second);
+    leave_on(&second, "main");
     tell(&ws, cx, &second);
     assert_eq!(on_tab(cx, 1), Some(1), "of feature, not of main");
 }
 
-/// A comment on `main`, answered.
-fn leave_on_main(repo: &Fixture) {
+/// A comment on `branch`, answered.
+fn leave_on(repo: &Fixture, branch: &str) {
     let git = dv_core::Repo::new(&repo.path);
     let commit = dv_core::repo::resolve(&git, "main").unwrap().unwrap();
     let new = dv_core::comments::NewThread {
-        branch: "main",
+        branch,
         commit: &commit,
         uncommitted: false,
         path: "src/a.ts",
@@ -746,4 +746,47 @@ fn leave_on_main(repo: &Fixture) {
     };
     let id = store(repo).add(&new).unwrap().id;
     store(repo).reply(id, Some("Claude"), "there").unwrap();
+}
+
+/// So does the only comparison there is, behind a file's tab.
+#[gpui::test]
+fn the_only_comparison_says_where_answers_wait_behind_a_file(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    let (ws, cx) = open_active(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.open_file(file_index(r, "src/b.ts"), None, cx));
+    cx.run_until_parked();
+    store(&repo).reply(1, Some("Claude"), "because").unwrap();
+    tell(&ws, cx, &repo);
+    assert_eq!((on_tab(cx, 0), on_tab(cx, 1)), (Some(1), None));
+}
+
+/// A tab not read yet counts the answers of the branch it will show, whatever its title says.
+#[gpui::test]
+fn a_tab_not_read_yet_counts_the_answers_of_what_it_compares(cx: &mut TestAppContext) {
+    let (first, second) = (repo(), repo());
+    let state = |repo: &Fixture| repo.path.join(".git/dv-state");
+    std::fs::create_dir_all(state(&first)).unwrap();
+    std::os::unix::fs::symlink(state(&first), state(&second)).unwrap();
+    leave(&second, "src/a.ts", Side::New, (22, 22), "why?");
+    store(&second).reply(1, Some("Claude"), "because").unwrap();
+    // With main checked out, feature is what is compared.
+    git(&second.path, &["checkout", "-q", "main"]);
+    let (ws, cx) = open_active(cx, &first.path);
+    let spec = TabSpec { path: second.path.clone(), explicit: Some(DiffSpec::merge_base("main", "feature")), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.background_tab(spec, window, cx));
+    ws.update(cx, |w, cx| w.refresh_repos(cx));
+    cx.run_until_parked();
+    assert_eq!(on_tab(cx, 1), Some(1));
+    // Renamed since: the comments go with the branch.
+    let spec = TabSpec { path: second.path.clone(), branch: Some("feature".into()), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.background_tab(spec, window, cx));
+    git(&second.path, &["checkout", "-q", "--detach", "feature"]);
+    leave_on(&second, "HEAD");
+    let spec = TabSpec { path: second.path.clone(), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.background_tab(spec, window, cx));
+    ws.update(cx, |w, cx| w.refresh_repos(cx));
+    cx.run_until_parked();
+    assert_eq!((on_tab(cx, 2), on_tab(cx, 3)), (Some(1), Some(1)));
 }

@@ -1167,7 +1167,7 @@ impl Workspace {
             let temporary = r.temporary;
             let just_kept = self.kept == Some(t.entity_id());
             let file = r.file.as_ref().map(|f| f.path.clone());
-            let (waiting, answers) = if on { (0, 0) } else { self.waiting_in(r, cx) };
+            let (waiting, answers) = if on { (0, 0) } else { self.waiting_in(t.entity_id(), r, cx) };
             let dragged = DraggedTab { ix: i, color, file: file.clone(), project: project.clone(), name: name.clone(), temporary };
             glass::tab(div()
                 .id(crate::diff_pane::eid("tab", i))

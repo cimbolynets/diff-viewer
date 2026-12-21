@@ -11,10 +11,11 @@ use crate::comments::CardId;
 use crate::review::Review;
 use crate::ui::NEW_FADES;
 use crate::workspace::Workspace;
-use dv_core::Repo;
 use dv_core::comments::{Store, Thread};
+use dv_core::compare::Subject;
 use dv_core::doc::FileDisplay;
-use gpui::{App, Context, Window};
+use dv_core::repo::RepoInfo;
+use gpui::{App, Context, Entity, EntityId, Window};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -33,6 +34,8 @@ pub struct Behind {
     /// The repository (its common folder) of each directory a tab is of.
     repositories: HashMap<PathBuf, PathBuf>,
     threads: HashMap<PathBuf, Vec<Thread>>,
+    /// The branch that each tab not read yet is to show the comments of.
+    branches: HashMap<EntityId, String>,
     reads: u64,
 }
 
@@ -41,10 +44,16 @@ impl Workspace {
     pub(crate) fn read_answers(&mut self, cx: &mut Context<Self>) {
         self.behind.reads += 1;
         let read = self.behind.reads;
-        let repos: Vec<Repo> = self.tabs.iter().map(|t| t.read(cx)).filter(|r| r.file.is_none()).map(|r| r.repo.clone()).collect();
-        if repos.len() < 2 {
+        // The only one is shown.
+        if self.tabs.len() < 2 {
             return;
         }
+        let of = |t: &Entity<Review>| {
+            let r = t.read(cx);
+            let unread = r.branch_shown.is_none().then(|| (r.branch_override().map(str::to_owned), r.explicit.clone()));
+            r.file.is_none().then(|| (t.entity_id(), r.repo.clone(), unread))
+        };
+        let tabs: Vec<_> = self.tabs.iter().filter_map(of).collect();
         let dir = crate::persist::dir();
         cx.spawn(async move |this, cx| {
             let behind = cx
@@ -52,7 +61,14 @@ impl Workspace {
                 .spawn(async move {
                     let mut behind = Behind { reads: read, ..Behind::default() };
                     let mut found = HashMap::new();
-                    for repo in repos {
+                    let mut infos: HashMap<PathBuf, Option<RepoInfo>> = HashMap::new();
+                    for (tab, repo, unread) in tabs {
+                        if let Some((branch, explicit)) = unread
+                            && let Some(info) = infos.entry(repo.path().to_owned()).or_insert_with(|| RepoInfo::load(repo.path()).ok())
+                            && let Ok(subject) = branch.map_or_else(|| Subject::detect(info), |b| Subject::for_branch(info, &b))
+                        {
+                            behind.branches.insert(tab, crate::comments::branch_compared(info, &subject, explicit.as_ref()));
+                        }
                         if behind.repositories.contains_key(repo.path()) {
                             continue;
                         }
@@ -81,11 +97,12 @@ impl Workspace {
         .detach();
     }
 
-    /// How many comments of `tab`, one behind, have answers not seen yet, and how many answers.
-    pub(crate) fn waiting_in(&self, tab: &Review, cx: &App) -> (usize, usize) {
+    /// How many comments of tab `id`, one behind, have answers not seen yet, and how many answers.
+    pub(crate) fn waiting_in(&self, id: EntityId, tab: &Review, cx: &App) -> (usize, usize) {
         let common = self.behind.repositories.get(tab.spec_path()).filter(|_| tab.file.is_none());
         let Some((threads, kept)) = common.and_then(|c| Some((self.behind.threads.get(c)?, crate::marks::of(c, cx)?))) else { return (0, 0) };
-        let own = threads.iter().filter(|t| t.branch == tab.branch_reviewed() || tab.comments.thread(t.id).is_some());
+        let branch = tab.branch_shown.as_ref().or_else(|| self.behind.branches.get(&id));
+        let own = threads.iter().filter(|t| branch == Some(&t.branch) || tab.comments.thread(t.id).is_some());
         own.map(|t| kept.seen.unseen(t).count()).filter(|&n| n > 0).fold((0, 0), |(comments, answers), n| (comments + 1, answers + n))
     }
 }
