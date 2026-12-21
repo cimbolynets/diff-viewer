@@ -350,6 +350,8 @@ pub struct Review {
     reading_repo: bool,
     /// The same for refreshes of the diff shown.
     diff_reads: u64,
+    /// The latest of them is on its way.
+    diff_reading: bool,
     /// Bumped by each read of the commits: only the latest counts.
     pub(crate) commit_reads: u64,
     /// Read the diff again once it is loaded: it was asked for meanwhile.
@@ -611,6 +613,7 @@ impl Review {
             repo_reads: 0,
             reading_repo: false,
             diff_reads: 0,
+            diff_reading: false,
             commit_reads: 0,
             read_again: false,
             text_system: None,
@@ -713,6 +716,8 @@ impl Review {
 
     /// Re-targets an open tab: a new comparison and/or a file to show.
     pub fn apply(&mut self, spec: &TabSpec, cx: &mut Context<Self>) {
+        // Asked for after it: a file asked for before goes.
+        (self.pending_target, self.pending_default) = (None, false);
         if let Some(e) = &spec.explicit {
             self.explicit = Some(e.clone());
             if self.subject.is_some() {
@@ -749,6 +754,12 @@ impl Review {
         self.apply_pending_target(cx);
     }
 
+    /// The default comparison's preset, if it isn't the one shown.
+    fn default_elsewhere(&self) -> Option<Preset> {
+        let preset = self.subject.as_ref()?.default_preset()?;
+        (self.explicit.is_some() || self.cmp != Comparison::new(preset)).then_some(preset)
+    }
+
     /// Goes to the pending target once the comparison is settled and its diff shown (and
     /// laid out: render tries again). A hidden file is shown.
     pub fn apply_pending_target(&mut self, cx: &mut Context<Self>) {
@@ -759,18 +770,34 @@ impl Review {
             Some(_) => !self.reading_file && (!self.reading_repo || self.subject.is_none() && self.nav.landed.is_some()),
             None => self.subject.is_some() && self.initial.is_none(),
         };
+        if self.pending_target.is_none() || !settled {
+            return;
+        }
+        // The comparison couldn't be read: a file asked for without one is in the default one.
+        if matches!(self.state, LoadState::Failed(_)) && self.file.is_none() {
+            if std::mem::take(&mut self.pending_default)
+                && let Some(preset) = self.default_elsewhere()
+            {
+                return self.set_comparison(Comparison::new(preset), cx);
+            }
+            self.pending_target = None;
+            return;
+        }
         let (Some((path, line)), Some(doc)) = (&self.pending_target, &self.doc) else { return };
-        if !settled || !matches!(self.state, LoadState::Ready) {
+        if !matches!(self.state, LoadState::Ready) {
             return;
         }
         // The file at that path now; else one it was the path of (deleted, or renamed since).
         let files = &doc.diff.files;
         let now = files.iter().position(|f| f.new_path.as_ref() == Some(path));
         let Some(file) = now.or_else(|| files.iter().position(|f| f.path() == path || f.old_path.as_ref() == Some(path))) else {
+            // The comparison read again may have it.
+            if self.reading_repo || self.diff_reading {
+                return;
+            }
             if std::mem::take(&mut self.pending_default)
                 && self.file.is_none()
-                && let Some(preset) = self.subject.as_ref().and_then(|s| s.default_preset())
-                && (self.explicit.is_some() || self.cmp != Comparison::new(preset))
+                && let Some(preset) = self.default_elsewhere()
             {
                 // Looked for again once that diff is there.
                 return self.set_comparison(Comparison::new(preset), cx);
@@ -962,6 +989,8 @@ impl Review {
                         cx.emit(ReviewEvent::DiffLoaded);
                     }
                 }
+                // A file asked for while it was read, unless a read of the diff is on its way.
+                this.apply_pending_target(cx);
                 cx.notify();
             })
             .ok();
@@ -1021,6 +1050,7 @@ impl Review {
             }
         };
         self.diff_reads += 1;
+        self.diff_reading = true;
         let (generation, serial, read_no) = (self.generation, self.doc_serial, self.diff_reads);
         let repo = self.repo.clone();
         let around = self.texts_shown();
@@ -1036,45 +1066,58 @@ impl Review {
                 .await;
             crate::pause("refresh").await;
             this.update(cx, |this, cx| {
-                // A later read begun meanwhile, or another comparison.
-                if this.diff_reads != read_no || this.generation != generation {
+                // A later read begun meanwhile.
+                if this.diff_reads != read_no {
                     return;
                 }
-                // Something else is shown now: this is read again when it is shown, and its
-                // commits are listed now.
-                if this.doc_serial != serial || this.shown != shown {
-                    this.refresh_all = true;
+                this.diff_reading = false;
+                'read: {
+                    // Another comparison.
+                    if this.generation != generation {
+                        break 'read;
+                    }
+                    // Something else is shown now: this is read again when it is shown, and its
+                    // commits are listed now.
+                    if this.doc_serial != serial || this.shown != shown {
+                        this.refresh_all = true;
+                        this.comments.stale = true;
+                        this.load_commits(&whole, None, cx);
+                        break 'read;
+                    }
+                    // The comments may have changed even if the diff didn't.
                     this.comments.stale = true;
-                    return this.load_commits(&whole, None, cx);
+                    cx.notify();
+                    let (read, around) = match loaded {
+                        Ok(r) => r,
+                        Err(e) => {
+                            this.not_refreshed(&load_reason(e), cx);
+                            break 'read;
+                        }
+                    };
+                    this.branch_shown = this.branch_compared();
+                    this.finder.refreshed();
+                    let moved = if shown == Selection::All {
+                        let was = (this.old_side.take(), this.new_side.take());
+                        this.sides_read(&read);
+                        this.shown_spec = Some(whole.clone());
+                        was != (this.old_side.clone(), this.new_side.clone())
+                    } else {
+                        this.wip_side.replace(read.old_side.clone()) != Some(read.old_side)
+                    };
+                    if around.values().any(|(_, same)| !same) || !this.doc.as_ref().is_some_and(|d| d.same_patch(&read.doc)) {
+                        this.replace_doc(read.doc, &around);
+                    } else if moved {
+                        this.drop_texts();
+                    } else {
+                        this.forget_failed_texts();
+                    }
+                    // The range may have other commits, or the same ones may be pushed now.
+                    let ends = (shown == Selection::All).then_some(read.ends);
+                    this.load_commits(&whole, ends, cx);
+                    this.commit_rows_changed();
                 }
-                // The comments may have changed even if the diff didn't.
-                this.comments.stale = true;
-                cx.notify();
-                let (read, around) = match loaded {
-                    Ok(r) => r,
-                    Err(e) => return this.not_refreshed(&load_reason(e), cx),
-                };
-                this.branch_shown = this.branch_compared();
-                this.finder.refreshed();
-                let moved = if shown == Selection::All {
-                    let was = (this.old_side.take(), this.new_side.take());
-                    this.sides_read(&read);
-                    this.shown_spec = Some(whole.clone());
-                    was != (this.old_side.clone(), this.new_side.clone())
-                } else {
-                    this.wip_side.replace(read.old_side.clone()) != Some(read.old_side)
-                };
-                if around.values().any(|(_, same)| !same) || !this.doc.as_ref().is_some_and(|d| d.same_patch(&read.doc)) {
-                    this.replace_doc(read.doc, &around);
-                } else if moved {
-                    this.drop_texts();
-                } else {
-                    this.forget_failed_texts();
-                }
-                // The range may have other commits, or the same ones may be pushed now.
-                let ends = (shown == Selection::All).then_some(read.ends);
-                this.load_commits(&whole, ends, cx);
-                this.commit_rows_changed();
+                // A file asked for meanwhile is looked for in what was read.
+                this.apply_pending_target(cx);
             })
             .ok();
         })

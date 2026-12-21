@@ -544,6 +544,61 @@ fn a_file_asked_for_without_a_comparison_is_found_in_the_default_one(cx: &mut Te
     active(&ws, cx).read_with(cx, |r, _| assert!(contents(r).contains("needle") && r.notice.is_none()));
 }
 
+/// The comparison there is read again when its tab is shown: what is asked for is looked for in
+/// that read, not in the one before.
+#[gpui::test]
+fn a_file_asked_for_is_looked_for_in_the_comparison_read_again(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    std::fs::write(repo.path.join("a.ts"), "base\nedited now\n").unwrap();
+    active(&ws, cx).update(cx, |r, _| r.stale = true);
+    let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), file: Some("a.ts".into()), line: Some(2), ..Default::default() };
+    ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
+    cx.run_until_parked();
+    active(&ws, cx).read_with(cx, |r, _| {
+        assert!(contents(r).contains("edited now"), "{}", contents(r));
+        assert!(r.notice.is_none() && r.pending_target.is_none());
+    });
+}
+
+/// A comparison asked for after a file is what is shown, whatever was asked for before.
+#[gpui::test]
+fn a_comparison_asked_for_after_a_file_is_what_is_shown(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let held = hold("diff");
+    active(&ws, cx).update(cx, |r, cx| r.load_doc(DiffSpec::direct("main", "main"), cx));
+    let ask = |compare, file: Option<&str>| dv_cli::OpenRequest { path: Some(repo.path.clone()), compare, file: file.map(str::to_owned), line: file.map(|_| 2), ..Default::default() };
+    let range = dv_cli::Compare::Range { base: "main".into(), target: Some("main".into()), direct: true };
+    ws.update_in(cx, |w, window, cx| w.handle_request(ask(dv_cli::Compare::Default, Some("a.ts")), window, cx));
+    ws.update_in(cx, |w, window, cx| w.handle_request(ask(range, None), window, cx));
+    release(held, cx);
+    active(&ws, cx).read_with(cx, |r, _| {
+        assert_eq!(r.loaded_spec, Some(DiffSpec::direct("main", "main")));
+        assert!(r.pending_target.is_none());
+    });
+}
+
+/// A file asked for without a comparison, in a tab whose comparison can't be read: it is looked
+/// for in the default one.
+#[gpui::test]
+fn a_file_asked_for_in_a_comparison_that_failed_is_found_in_the_default_one(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let range = dv_cli::Compare::Range { base: "main".into(), target: Some("missing".into()), direct: true };
+    let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), compare: range, ..Default::default() };
+    ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
+    cx.run_until_parked();
+    assert!(active(&ws, cx).read_with(cx, |r, _| matches!(r.state, crate::review::LoadState::Failed(_))));
+    let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), file: Some("a.ts".into()), line: Some(2), ..Default::default() };
+    ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
+    cx.run_until_parked();
+    active(&ws, cx).read_with(cx, |r, _| {
+        assert!(r.doc.is_some() && contents(r).contains("needle"));
+        assert!(r.pending_target.is_none());
+    });
+}
+
 #[gpui::test]
 fn asking_for_the_comparison_shown_leaves_its_commit(cx: &mut TestAppContext) {
     let repo = commits_repo();
