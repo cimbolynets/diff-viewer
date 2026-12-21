@@ -106,7 +106,7 @@ fn each_look_has_its_own_background_behind_the_glass(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-,");
     cx.run_until_parked();
     // The dark look is in effect: its backgrounds are offered, and only those.
-    assert!(cx.debug_bounds("background-paper").is_none());
+    assert!(cx.debug_bounds("background-koi").is_none());
     click(cx, "background-skyline");
     assert_eq!(backgrounds(cx), (light, pattern(Pattern::Skyline)));
     let skyline = drawn(cx).unwrap();
@@ -116,11 +116,11 @@ fn each_look_has_its_own_background_behind_the_glass(cx: &mut TestAppContext) {
     click(cx, "background-for-light");
     assert_eq!(cx.debug_bounds("background-for-dark").unwrap().origin, section);
     assert!(cx.debug_bounds("background-skyline").is_none());
-    click(cx, "background-paper");
-    assert_eq!(backgrounds(cx), (pattern(Pattern::Paper), pattern(Pattern::Skyline)));
+    click(cx, "background-koi");
+    assert_eq!(backgrounds(cx), (pattern(Pattern::Koi), pattern(Pattern::Skyline)));
     assert_eq!(drawn(cx).unwrap().2, skyline.2);
     let saved = std::fs::read_to_string(crate::persist::dir().join("settings.json")).unwrap();
-    for pattern in ["paper", "skyline"] {
+    for pattern in ["koi", "skyline"] {
         assert!(saved.contains(&format!("\"pattern\": \"{pattern}\"")), "{saved}");
     }
     set_appearance(cx, Appearance::Light);

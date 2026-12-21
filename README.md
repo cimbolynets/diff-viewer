@@ -228,9 +228,9 @@ In `editor`, `{file}` and `{line}` are filled in. An app picked instead is in `e
 its bundle identifier (`dev.zed.Zed`), and goes first; without either, files open in their
 default app. Repositories, tabs and the window frame are kept in `workspace.json` next to it.
 
-The background is what shows through the glass. The light and the dark look have one each: a
-pattern made for that look (13 for either, composed for what the diff leaves to see: the top bar
-and the panels on the left), an image of yours, or the desktop. Add images with
+The background shows through the glass. For each look you can choose a built-in pattern,
+an image of yours, or the desktop. The 13 patterns for each look are drawn for the top bar
+and the panels on the left. Add images with
 "Add image…" or by dropping them on the settings: anything macOS can read, HEIC and SVG
 included. The app keeps its own copies in `backgrounds` next to `settings.json`. Images up to
 640 px are repeated as tiles, larger ones fill the window, and all are toned for the look so

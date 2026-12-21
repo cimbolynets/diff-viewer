@@ -32,19 +32,19 @@ pub enum Pattern {
     Beacon,
     Sakura,
     // Light.
-    Paper,
-    Silk,
-    Marble,
-    Clouds,
+    Koi,
+    Rooftops,
+    Orrery,
+    Regatta,
+    Mesa,
+    Glacier,
+    Viaduct,
+    Opal,
     Mist,
     Blossom,
     Birch,
-    Balloons,
     Canopy,
-    Watercolour,
-    Shapes,
     Scales,
-    Halftone,
 }
 
 /// Width of a background over its height.
@@ -70,19 +70,19 @@ impl Pattern {
         Pattern::Sakura,
     ];
     pub const LIGHT: [Pattern; 13] = [
-        Pattern::Paper,
-        Pattern::Silk,
-        Pattern::Marble,
-        Pattern::Clouds,
+        Pattern::Koi,
+        Pattern::Rooftops,
+        Pattern::Orrery,
+        Pattern::Regatta,
+        Pattern::Mesa,
+        Pattern::Glacier,
+        Pattern::Viaduct,
+        Pattern::Opal,
         Pattern::Mist,
         Pattern::Blossom,
         Pattern::Birch,
-        Pattern::Balloons,
         Pattern::Canopy,
-        Pattern::Watercolour,
-        Pattern::Shapes,
         Pattern::Scales,
-        Pattern::Halftone,
     ];
 
     /// What it is drawn with, `0xRRGGBB`.
@@ -101,19 +101,19 @@ impl Pattern {
             Pattern::Alpine => &[0x192c2c, 0xc5c499, 0x375d50, 0x081910, 0xffe6bc, 0x04090d],
             Pattern::Beacon => &[0x070d1d, 0x393455, 0xd68368, 0xe9e1b8, 0x273b53, 0xbb4336],
             Pattern::Sakura => &[0x2d0c23, 0x120c19, 0x100710, 0x9d3553, 0xffc575, 0xf9a3ac],
-            Pattern::Paper => &[0xf4efe5, 0xd9cfbd],
-            Pattern::Silk => &[0xfbf1e8, 0xf0d9cf, 0xd3a9a4],
-            Pattern::Marble => &[0xf5f4f2, 0xdcdfe3, 0x8d949e, 0xc7a264],
-            Pattern::Clouds => &[0x7db4ea, 0xcbe4f8, 0xffffff, 0xd2dcec],
-            Pattern::Mist => &[0xfbe3d6, 0xf7d0d0, 0xc9d3e8, 0x8fa9c9, 0xfff0d8, 0xff9d7a],
-            Pattern::Blossom => &[0xdcebf7, 0xfbf3ee, 0x7b5a50, 0xf7b3c4, 0xd9587f, 0xfff4f5],
-            Pattern::Birch => &[0xb9d3bd, 0xd6dfc4, 0xfdfcf8, 0xc9cac6, 0x4f4b48, 0x8fb551, 0xe9b949],
-            Pattern::Balloons => &[0xa9d4f3, 0xfde3cb, 0xffffff, 0xea6a50, 0x3f8fa8, 0xf7c65a, 0xf6efe2, 0x8a5a3c],
-            Pattern::Canopy => &[0xeaf6d2, 0xf6f8df, 0xfffbe0, 0xc3e08c, 0x8fc25e, 0x5f9e4c],
-            Pattern::Watercolour => &[0xfbf8f2, 0xf2a594, 0xf3cf84, 0x8ccbc0, 0x9db8ec, 0xc7a3d8],
-            Pattern::Shapes => &[0xf5ecdc, 0xee8d6f, 0xf0c25f, 0x7fb3b0, 0x8b9fcb, 0xf3c9bd],
-            Pattern::Scales => &[0xf0f4f3, 0x5c92bd, 0xbfdbe8],
-            Pattern::Halftone => &[0xfcf4e6, 0xff8f78, 0xf7bd86],
+            Pattern::Koi => &[0x80bede, 0xeaf6fa, 0xfffcf1, 0xf34c21, 0xf59a32, 0x273857],
+            Pattern::Rooftops => &[0xf6dfd0, 0xfff3d8, 0x874859, 0xd07b59, 0xf5c382, 0x6387aa, 0x47536d],
+            Pattern::Orrery => &[0xfff5db, 0xe8e4ed, 0x4c5680, 0x253457, 0xd39944, 0xf9d990, 0xb26453],
+            Pattern::Regatta => &[0x81beef, 0xf6e3c9, 0x499ace, 0x21517f, 0xfffff9, 0xee5946],
+            Pattern::Mesa => &[0xffcc97, 0xffe9bc, 0xeba16d, 0xc45d3f, 0x8f3841, 0xfff8dd],
+            Pattern::Glacier => &[0x82b2da, 0xe1f4ff, 0xfffdfa, 0xa2c5e0, 0x4c70a2, 0x344d7e],
+            Pattern::Viaduct => &[0xc0e0ec, 0xfff4d9, 0x9db5c8, 0x5a7790, 0x365365, 0xce4932],
+            Pattern::Opal => &[0xf6f0ff, 0xa599ef, 0x71c6f3, 0xffc5cd, 0xfffbe1],
+            Pattern::Mist => &[0xffe8cb, 0xf3b5a9, 0xb4a4c6, 0x6573a5, 0xfff4ca, 0xf7714c],
+            Pattern::Blossom => &[0xf1e4f6, 0xfff5e7, 0x75454e, 0xf398af, 0xc43765, 0xfff9f3],
+            Pattern::Birch => &[0xb6cadd, 0xfdeedb, 0xfffcf3, 0xcdc0bb, 0x5a4b4d, 0xe6a23e, 0xbc632f],
+            Pattern::Canopy => &[0xe6f4d8, 0xfcf5e8, 0xfff8d8, 0xaacd93, 0x619e75, 0x337862],
+            Pattern::Scales => &[0xfffaf1, 0x264c87, 0xaacfea],
         }
     }
 
@@ -121,7 +121,16 @@ impl Pattern {
     pub const fn sample(self) -> (f32, f32) {
         match self {
             // What stands in the top bar.
-            Pattern::Peaks | Pattern::Mist => (0.72, 0.80),
+            Pattern::Peaks => (0.72, 0.80),
+            Pattern::Koi => (0.915, 0.32),
+            Pattern::Rooftops => (0.788, 0.39),
+            Pattern::Orrery => (0.89, 0.34),
+            Pattern::Regatta => (0.91, 0.39),
+            Pattern::Mesa => (0.79, 0.46),
+            Pattern::Glacier => (0.81, 0.48),
+            Pattern::Viaduct => (0.68, 0.54),
+            Pattern::Opal => (0.59, 0.64),
+            Pattern::Mist => (0.90, 0.36),
             Pattern::Solstice => (BAR_FOCUS - 0.20, 0.40),
             Pattern::Alpine => (BAR_FOCUS - 0.16, 0.32),
             Pattern::Beacon => (BAR_FOCUS - 0.165, 0.30),
@@ -129,13 +138,12 @@ impl Pattern {
             Pattern::Tides | Pattern::Prism => (0., 0.76),
             Pattern::Skyline => (0.90, 0.45),
             Pattern::Lanterns => (0.88, 0.60),
-            Pattern::Balloons => (0.88, 0.52),
             Pattern::Stars => (0.25, 1.10),
             // Enough of the rest to tell what it is.
-            Pattern::Paper | Pattern::Shapes | Pattern::Scales | Pattern::Halftone => (0., 0.45),
+            Pattern::Scales => (0., 0.45),
             Pattern::Birch | Pattern::Blossom | Pattern::Canopy => (0., 0.60),
-            Pattern::Abyss | Pattern::Silk | Pattern::Watercolour => (0., 0.90),
-            Pattern::Aurora | Pattern::Marble | Pattern::Clouds => (0., 1.25),
+            Pattern::Abyss => (0., 0.90),
+            Pattern::Aurora => (0., 1.25),
             Pattern::Midnight => (0., ASPECT),
         }
     }
@@ -487,58 +495,250 @@ impl Painter {
                 }
                 mix(col, c[2], 0.22 * glow(x, y, 0.014, 0.16, 0.29))
             }
-            Pattern::Paper => {
-                let tooth = 0.5 * (noise(x * 160., y * 160.) - 0.5) + 0.35 * (fbm(x * 14., y * 14.) - 0.5) + 0.5 * (fbm(x * 1.5, y * 1.5) - 0.5);
-                // Fibres, every way.
-                let fibre = scattered(x, y, 0.07, 5).fold(0_f32, |f, (id, dx, dy)| {
-                    let a = hash(id, 1) * TAU;
-                    let (u, v) = (dx * a.cos() + dy * a.sin(), dy * a.cos() - dx * a.sin());
-                    let bend = v + 10. * (hash(id, 2) - 0.5) * u * u;
-                    f.max(smooth(0.0007 + e, 0.0003, bend.abs()) * smooth(0.03, 0.018, u.abs()) * hash(id, 3))
-                });
-                mix(c[0], c[1], (0.18 + 0.5 * tooth + 0.5 * fibre).clamp(0., 1.))
+            Pattern::Koi => {
+                // Reflected light in the pond, with broad ripples behind the panels.
+                let (u, v) = warp(x, y, 3., 0.048, 5.);
+                let mut pond = mix(c[0], c[1], 0.13 + 0.72 * noise(u * 5., v * 3.));
+                for (cx, cy, r) in [(0.23, 0.39, 0.18), (0.50, 0.84, 0.31), (0.22, 0.06, 0.082), (0.56, 0.09, 0.067), (1.22, 0.048, 0.11)] {
+                    let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+                    let rim = (d - r).abs().min((d - 0.78 * r).abs());
+                    pond = mix(pond, c[2], 0.88 * smooth(0.073 * r + e, 0., rim));
+                }
+                let mut col = mix(pond, c[1], 0.22 * smooth(0.04, 0.14, y));
+                if y > 0.14 {
+                    return col;
+                }
+                // The fish turn as they swim. From nose to tail, bend the centre line.
+                for (cx, cy, len, turn, colour) in [
+                    (0.056, 0.028, 0.093, 3.31_f32, c[4]), (0.53, 0.033, 0.111, -0.23, c[3]),
+                    (0.76, 0.025, 0.095, 0.32, c[4]), (1.04, 0.038, 0.138, 3.02, c[3]),
+                    (1.23, 0.033, 0.086, 0.24, c[4]), (1.55, 0.084, 0.092, 3.30, c[3]),
+                ] {
+                    let (dx, dy) = ((x - cx) / len, (y - cy) / len);
+                    let t = 0.5 + dx * turn.cos() + dy * turn.sin();
+                    if !(0.0..1.0).contains(&t) {
+                        continue;
+                    }
+                    let side = dy * turn.cos() - dx * turn.sin() - 0.052 * (TAU * t).sin();
+                    let edge = e / len;
+                    let fins = (0.056 - (t - 0.26 - side.abs() * 0.86).abs()).min(0.18 - side.abs());
+                    let tail = (0.048 - (side.abs() - 0.50 * (t - 0.77)).abs()).min(0.99 - t);
+                    col = mix(col, colour, 0.76 * smooth(-edge, edge, fins.max(tail)));
+                    let width = 0.30 * (t * (0.85 - t)).max(0.).sqrt() * (1.25 - 1.28 * t);
+                    let marking = smooth(0.42, 0.56, noise(t * 7., side * 6. + cx * 24.)).max(smooth(0.25, 0.16, t));
+                    let eye = ((t - 0.105).powi(2) + (side.abs() - 0.062).powi(2)).sqrt();
+                    let body = mix(mix(c[2], colour, marking), c[5], smooth(0.015 + edge, 0.015 - edge, eye));
+                    col = mix(col, body, smooth(-edge, edge, width - side.abs()));
+                }
+                col
             }
-            Pattern::Silk => {
-                // A curtain: folds of every width, swaying a little on the way down.
-                let hang = x + 0.07 * (noise(x * 1.7, y * 0.9) - 0.5) + 0.020 * (noise(x * 6., y * 1.8 + 4.) - 0.5);
-                let wave = |p: f32, k: f32| (TAU * p * k + 2.5 * noise(p * k * 0.5, k)).sin();
-                let fold = 0.55 * wave(hang, 4.7) + 0.35 * wave(hang + 0.3, 9.1) + 0.18 * wave(hang, 17.3);
-                let steep = (fold * 0.5 + 0.5).clamp(0., 1.);
-                let col = mix(c[2], c[1], smooth(0., 0.55, steep));
-                let col = mix(col, c[0], smooth(0.45, 0.95, steep));
-                mix(col, [1., 0., 0.01], 0.55 * smooth(0.80, 1.0, steep))
-            }
-            Pattern::Marble => {
-                let vein = |scale: f32, seed: f32, sharp: f32| {
-                    let (u, v) = warp(x + 0.22 * y, y * 0.7, scale, 0.36 / scale, seed);
-                    (1. - (noise(u * scale * 1.5 + seed, v * scale * 0.7) - 0.5).abs() * sharp).clamp(0., 1.).powi(3)
+            Pattern::Rooftops => {
+                // A row of canal houses, mirrored in the water below the quay.
+                let sky = mix(c[0], c[1], smooth(0., 0.084, y));
+                if y > 0.10 {
+                    let ripple = 0.022 * (y * 28.).sin() + 0.009 * (y * 51.).sin();
+                    let glow = noise((x + ripple) * 7., y * 1.5);
+                    let reflection = mix(c[5], c[3], smooth(0.20, 0.80, glow));
+                    let water = mix(reflection, c[1], 0.34 + 0.50 * noise(x * 3., y * 5.));
+                    return mix(water, c[0], 0.24 * smooth(0.1, 0.38, y));
+                }
+                let street = x / 0.054;
+                let id = street.floor() as usize;
+                let u = (street.fract() - 0.5) * 0.054;
+                // Clock tower above the quay, with a steep copper spire.
+                if id == 19 {
+                    let spire = (y - 0.003) * 0.47;
+                    let stone = mix(c[6], c[2], smooth(0.040, 0.042, y));
+                    let tower = mix(sky, stone, smooth(-e, e, spire.min(0.017) - u.abs()));
+                    let face = (u * u + (y - 0.056).powi(2)).sqrt();
+                    let dial = mix(tower, c[1], smooth(0.011 + e, 0.011 - e, face));
+                    let hands = segment(u, y, (0., 0.056), (-0.004, 0.053)).0.min(segment(u, y, (0., 0.056), (0.006, 0.051)).0);
+                    return mix(dial, c[6], smooth(0.001 + e, 0.001 - e, hands).max(smooth(0.092, 0.096, y)));
+                }
+                let height = 0.013 + 0.027 * hash(id as i32, 1);
+                let peak = match id % 3 {
+                    0 => u.abs() * 0.91,
+                    1 => 0.006 * (u.abs() / 0.008).floor(),
+                    _ => 0.017 * smooth(0.006, 0.020, u.abs()),
                 };
-                let cloud = mix(c[0], c[1], smooth(0.35, 0.75, fbm(x * 3. + 8., y * 1.1)));
-                let col = mix(cloud, c[2], 0.65 * vein(1.9, 3., 11.) * noise(x * 2.3, y * 2.3 + 6.) * 1.4);
-                let col = mix(col, c[2], 0.32 * vein(4.2, 19., 16.));
-                mix(col, c[3], 0.85 * smooth(0.5, 1., vein(1.8, 44., 22.)) * smooth(0.3, 0.55, noise(x * 1.9 + 5., y * 1.2)))
+                let roof = height + peak;
+                let wall = c[2 + (id * 3 + id / 5) % 4];
+                let pane = (0.0033 - ((u + 0.008).rem_euclid(0.016) - 0.008).abs()).min(0.0048 - ((y - height) % 0.017 - 0.010).abs());
+                let trim = if id % 4 == 2 { c[6] } else { c[1] };
+                let face = mix(wall, trim, 0.67 * smooth(-e, e, pane) * smooth(0.004, 0.009, y - roof));
+                let house = mix(c[6], face, smooth(-e, e, y - roof - 0.003));
+                let chimney = (0.003 - (u - 0.016).abs()).min(y - height - 0.003);
+                let col = mix(sky, c[6], smooth(-e, e, chimney));
+                let col = mix(col, house, smooth(-e, e, y - roof));
+                mix(col, c[6], smooth(0.092, 0.096, y))
             }
-            Pattern::Clouds => {
-                let sky = mix(c[0], c[1], smooth(-0.1, 0.9, y));
-                // A bank along the top, and a tower of them on the left.
-                let more = 0.10 * smooth(0.22, 0.02, y) + 0.13 * smooth(0.60, 0.05, x) - 0.06;
-                let (u, v) = warp(x, y * 1.5, 4., 0.07, 33.);
-                let puff = 0.72 * fbm(u * 3.6, v * 3.6) + 0.28 * fbm(u * 12., v * 12.) + more;
-                let shade = 0.72 * fbm(u * 3.6, v * 3.6 - 0.16) + 0.28 * fbm(u * 12., v * 12. - 0.22) + more;
-                mix(sky, mix(c[2], c[3], smooth(-0.02, 0.13, shade - puff)), smooth(0.50, 0.62, puff))
+            Pattern::Orrery => {
+                // A gilded planetarium on ivory. Wide orbital paths sweep down the left.
+                let mut col = mix(c[0], c[1], 0.38 + 0.36 * (x * 7. + y * 4.).cos());
+                let radius = ((x - 0.72).powi(2) + (y - 0.67).powi(2)).sqrt();
+                let orbit = ((radius * 9.).fract() - 0.5).abs() / 9.;
+                let quiet = smooth(0.06, 0.17, y);
+                col = mix(col, c[4], (0.68 - 0.44 * quiet) * smooth(0.001 + e + 0.026 * quiet, 0., orbit));
+                if y > 0.17 {
+                    for (cx, cy, r, hue) in [(0.23, 0.32, 0.059, c[2]), (0.43, 0.76, 0.095, c[6]), (0.107, 0.9, 0.045, c[4])] {
+                        let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+                        col = mix(col, hue, 0.16 * smooth(r + 0.016, r - 0.016, d));
+                    }
+                    return col;
+                }
+                col = scattered(x, y, 0.069, 7).fold(col, |col, (id, dx, dy)| {
+                    let r = 0.004 + 0.006 * hash(id, 4);
+                    let star = dx.abs().max(dy.abs()) + 3. * dx.abs().min(dy.abs());
+                    mix(col, c[2], 0.76 * (1. - quiet) * smooth(r + e, r - e, star))
+                });
+                for (cx, cy, r, hue) in [
+                    (0.041, 0.029, 0.014, c[4]), (0.49, 0.027, 0.015, c[6]), (0.78, 0.037, 0.020, c[2]),
+                    (1.06, 0.034, 0.026, c[4]), (1.29, 0.026, 0.012, c[2]), (1.53, 0.080, 0.025, c[6]),
+                ] {
+                    let (dx, dy) = (x - cx, y - cy);
+                    if dx.abs() > r * 2. {
+                        continue;
+                    }
+                    let disc = (dx * dx + dy * dy).sqrt();
+                    let band = dy + 0.33 * dx;
+                    let light = smooth(r, -r, dx + 0.4 * dy);
+                    let stripes = 0.10 * (band / r * 21.).cos();
+                    let body = mix(c[3], hue, 0.38 + 0.51 * light + stripes);
+                    col = mix(col, body, smooth(r + e, r - e, disc));
+                    if r > 0.024 && (band > 0. || disc > r) {
+                        let ring = ((dx * dx + (band * 4.).powi(2)).sqrt() - r * 1.68).abs();
+                        col = mix(col, c[3], smooth(0.003 + e, 0.003 - e, ring));
+                        col = mix(col, c[5], smooth(0.0017 + e, 0.0017 - e, ring));
+                    }
+                }
+                col
+            }
+            Pattern::Regatta => {
+                let sea = 0.052;
+                if y > sea {
+                    // The hulls break up in the water. Just broad strokes of light reach the panels.
+                    let ripple = (x * 9. + y * 24.).sin() + 0.32 * (y * 51.).sin();
+                    let light = 0.5 + 0.5 * (x * 16. + ripple).sin();
+                    let water = mix(c[2], c[0], 0.17 + 0.64 * light);
+                    let foam = smooth(0.6, 0.8, noise(x * 47., y * 560.)) * smooth(0.14, sea, y);
+                    return mix(water, c[4], 0.58 * smooth(sea, 0.21, y) + 0.38 * foam);
+                }
+                let mut col = mix(c[0], c[1], smooth(0., 0.064, y));
+                for (cx, h, sail) in [(0.56, 0.019, c[4]), (0.72, 0.031, c[5]), (0.97, 0.023, c[4]), (1.09, 0.046, c[5]), (1.26, 0.026, c[4])] {
+                    let (u, v, edge) = ((x - cx) / h, (sea - y) / h, e / h);
+                    if u.abs() > 0.7 {
+                        continue;
+                    }
+                    let bow = 0.06 + 0.21 * u * u;
+                    let hull = smooth(edge, -edge, (v - bow).abs() - 0.048) * smooth(0.56, 0.46, u.abs());
+                    col = mix(col, c[3], hull);
+                    let width = if u < 0. { 0.40 * (1. - v) } else { 0.49 * (0.94 - v * v) };
+                    let cloth = (width - u.abs()).min(u.abs() - 0.023).min(v - 0.16 - 0.16 * u.abs());
+                    col = mix(col, if u < 0. { c[4] } else { sail }, smooth(-edge, edge, cloth));
+                }
+                col
+            }
+            Pattern::Mesa => {
+                let sky = mix(c[0], c[1], smooth(0., 0.09, y));
+                let sun = ((x - 1.048).powi(2) + (y - 0.042).powi(2)).sqrt();
+                let mut col = mix(sky, c[5], smooth(0.032 + e, 0.032 - e, sun));
+                // Flat sandstone towers, one wall catching the late sun.
+                if y < 0.30 {
+                    for (cx, width, top) in [(0.47, 0.085, 0.036), (0.77, 0.027, 0.025), (0.85, 0.008, 0.041), (0.95, 0.040, 0.014), (1.21, 0.075, 0.028), (1.48, 0.07, 0.034)] {
+                        let dx = x - cx;
+                        let wall = width + 0.10 * (y - top) + 0.9 * (y - 0.049).max(0.);
+                        let rock = (wall - dx.abs()).min(y - top) + 0.003 * (noise(x * 240., y * 30.) - 0.5);
+                        let lit = smooth(-e, e, dx * (1.048 - cx).signum() - 0.31 * width);
+                        col = mix(col, mix(c[3], c[2], lit), smooth(-e, e, rock) * smooth(0.30, 0.090, y));
+                    }
+                }
+                // Rust-coloured foothills fading into the sand below.
+                for i in 0..3 {
+                    let k = i as f32;
+                    let valley = smooth(0.89, 0., x);
+                    let ridge = 0.064 + 0.019 * k + valley * (0.13 + 0.24 * k) + (0.013 + 0.070 * valley) * (x * 11. + 2. * k).sin();
+                    let sand = mix(c[4], c[1], 0.09 * k + 0.69 * smooth(0.06, 0.26, y));
+                    col = mix(col, sand, smooth(-e, e, y - ridge));
+                }
+                col
+            }
+            Pattern::Glacier => {
+                let mut col = mix(c[0], c[1], smooth(0., 0.09, y));
+                // The snow line crosses the folds of the mountains.
+                if y < 0.15 {
+                    for (cx, summit, slope) in [(0.12, 0.030, 0.35), (0.46, 0.021, 0.44), (0.82, 0.013, 0.37), (1.25, 0.023, 0.35), (1.04, 0.007, 0.52), (1.54, 0.015, 0.48)] {
+                        let dx = x - cx;
+                        let ridge = summit + slope * dx.abs() + 0.021 * (fbm(x * 54., cx * 42.) - 0.5);
+                        let fold = dx + 0.31 * (y - summit) + 0.012 * (noise(y * 90., cx) - 0.5);
+                        let snow = smooth(0.045, 0.022, y - summit + 0.038 * (fbm(fold * 93., y * 24.) - 0.5));
+                        let face = if fold > 0. { mix(c[4], c[3], snow) } else { mix(c[3], c[2], snow) };
+                        col = mix(col, face, smooth(-e, e, y - ridge));
+                    }
+                }
+                let ice = x + 0.42 * y + 0.034 * (y * 13.).sin();
+                let blue = mix(c[1], c[3], 0.62 * smooth(0.5, 0., (ice * 4.).fract()));
+                let foot = 0.083 + 0.016 * (x * 19.).sin() + 0.006 * noise(x * 85., 3.);
+                let moraine = mix(c[5], blue, smooth(0.07, 0.17, y));
+                mix(col, moraine, smooth(-e, e, y - foot))
+            }
+            Pattern::Viaduct => {
+                let mut col = mix(c[0], c[1], smooth(0., 0.087, y));
+                for i in 0..4 {
+                    let k = i as f32;
+                    let depth = smooth(0.8, 0.07, x);
+                    let slope = (x * 14. + 2.4 * k).sin() + 0.40 * (x * 32. + k).sin();
+                    let hill = 0.045 + 0.014 * k + depth * (0.09 + 0.21 * k) + slope * (0.021 + 0.056 * depth);
+                    let haze = mix(c[3], c[1], 0.33 + 0.47 * smooth(0., 0.08 + 0.26 * depth, y - hill));
+                    col = mix(col, mix(c[2], haze, 0.32 * k), smooth(-e, e, y - hill));
+                }
+                if y < 0.13 {
+                    // The arches of the railway bridge and a red express crossing it.
+                    let arch = (x - 0.77).rem_euclid(0.056) - 0.028;
+                    let opening = (arch * arch + (0.070 - y).max(0.).powi(2)).sqrt();
+                    let stone = (opening - 0.023).min(y - 0.039);
+                    col = mix(col, c[4], smooth(-e, e, stone) * smooth(0.13, 0.080, y));
+                    if (0.77..1.075).contains(&x) && y < 0.039 {
+                        let carriage = (x - 0.77) % 0.061;
+                        let nose = 1.075 - x - 0.72 * (0.036 - y);
+                        let body = (0.0077 - (y - 0.030).abs()).min(nose).min(carriage - 0.0015);
+                        let window = (0.0025 - (y - 0.029).abs()).min(0.003 - (carriage % 0.010 - 0.005).abs());
+                        let train = mix(c[5], c[1], smooth(-e, e, window));
+                        col = mix(col, train, smooth(-e, e, body));
+                    }
+                }
+                col
+            }
+            Pattern::Opal => {
+                // Iridescent ribbons with a bright edge, opening into broad folds on the left.
+                let mut col = mix(c[0], c[2], 0.43 * glow(x, y, 0.27, 0.02, 0.37));
+                for i in 0..3 {
+                    let k = i as f32;
+                    let bend = x * (7.5 + k) + 2.1 * k;
+                    let edge = 0.02 + 0.028 * k + 0.046 * bend.sin() + (0.075 + 0.26 * k) * smooth(0.78, 0.03, x);
+                    let d = y - edge;
+                    let hue = mix(c[i + 1], c[4], 0.45 + 0.40 * (bend * 0.61).cos());
+                    let fold = mix(hue, c[0], smooth(0., 0.13 + 0.27 * k, d));
+                    col = mix(col, fold, smooth(-e, e, d));
+                    col = mix(col, c[4], 0.78 * smooth(0.004 + e, 0., d.abs()));
+                }
+                col
             }
             Pattern::Mist => {
-                let mut col = mix(c[0], c[1], smooth(-0.1, 0.5, y));
-                // The sun, in the top bar.
-                let d = ((x - 1.12).powi(2) + (y - 0.060).powi(2)).sqrt();
-                col = mix(col, c[4], 0.60 * (-(d / 0.20).powi(2)).exp());
-                col = mix(col, c[5], 0.95 * smooth(0.034 + e, 0.034 - e, d));
-                for i in 0..6 {
-                    let k = i as f32 / 5.;
-                    let ridge = 0.24 + 0.60 * k - (0.34 - 0.1 * k) * (fbm(x * (2.0 + 0.8 * k) + 9.3 * i as f32, 5.7 * i as f32) - 0.42);
-                    let hill = mix(mix(c[1], c[2], smooth(0., 0.45, k)), c[3], smooth(0.35, 1., k) * 0.9);
-                    let hill = mix(hill, c[0], 0.75 * smooth(0., 0.24, y - ridge) * (1. - 0.6 * k));
-                    col = mix(col, hill, smooth(-e, e, y - ridge));
+                // Dawn in a pass. The sun peeks over the saddle between two lavender ridges.
+                let d = ((x - 1.08).powi(2) + (y - 0.042).powi(2)).sqrt();
+                let sky = mix(c[1], c[0], 0.75 * smooth(0.16, 0., y));
+                let haze = mix(sky, c[4], 0.95 * (-(d / 0.25).powi(2)).exp());
+                let mut col = mix(haze, c[5], smooth(0.031 + e, 0.031 - e, d));
+                let pass = glow(x, 0., 1.08, 0., 0.16);
+                for i in 0..5 {
+                    let k = i as f32 / 4.;
+                    let valley = smooth(0.83, 0.05, x);
+                    let height = 0.036 + 0.068 * k + valley * (0.095 + 0.61 * k);
+                    let slope = fbm(x * (5. - 2. * k) + i as f32 * 7., 8.3 * k) - 0.5;
+                    let ridge = height + slope * (0.08 + 0.28 * valley) + 0.028 * pass;
+                    let hill = mix(c[2], c[3], k);
+                    let fog = 0.31 + 0.63 * smooth(0., 0.06 + 0.20 * valley, y - ridge);
+                    col = mix(col, mix(hill, c[0], fog), smooth(-e, e, y - ridge));
                 }
                 col
             }
@@ -621,7 +821,7 @@ impl Painter {
                     let d = (u * u + (v * 1.9).powi(2)).sqrt();
                     if hash(id, 1) < 0.5 { mix(col, c[3], 0.85 * (0.15 + 0.85 * light(x - dx, y - dy)) * smooth(r + e, r - e, d)) } else { col }
                 });
-                if night { mix(flowers, ground, smooth(0.09, 0.17, y)) } else { flowers }
+                if night { mix(flowers, ground, smooth(0.09, 0.17, y)) } else { mix(flowers, sky, 0.74 * smooth(0.065, 0.21, y)) }
             }
             Pattern::Birch => {
                 let mut col = mix(c[0], c[1], smooth(0., 1., y + 0.2 * (noise(x * 3., y) - 0.5)));
@@ -650,36 +850,11 @@ impl Painter {
                         col = mix(col, mix(bark, c[1], 0.50 * (1. - k)), smooth(1. + e / half, 1. - e / half, u.abs()));
                     }
                 }
-                leaves(col, x, y, e, 0.026, 3, &[c[5], c[6], c[5]], |px, py| {
+                let col = leaves(col, x, y, e, 0.026, 3, &[c[5], c[6], c[5]], |px, py| {
                     let reach = 0.075 * smooth(0.40, 0.75, noise(px * 5., 5.)) + 0.16 * smooth(0.55, 0., px) * smooth(0.35, 0.8, noise(px * 8., 8.));
                     0.8 * smooth(reach + 0.015, reach - 0.015, py)
-                }, (0.46, 1.6), 0.95)
-            }
-            Pattern::Balloons => {
-                let mut col = mix(c[0], c[1], smooth(0., 0.85, y));
-                let (u, v) = warp(x, y * 2.2, 2.4, 0.10, 33.);
-                col = mix(col, c[2], 0.75 * smooth(0.50, 0.75, fbm(u * 2.6, v * 2.6)));
-                // Small ones far off in the top bar, two close by on the left.
-                for (k, (cx, cy, r, gores)) in
-                    [(0.700, 0.034, 0.012, 5.), (0.965, 0.052, 0.013, 5.), (1.265, 0.040, 0.016, 6.), (1.110, 0.036, 0.0235, 7.), (0.395, 0.700, 0.105, 7.), (0.130, 0.330, 0.175, 8.)].into_iter().enumerate()
-                {
-                    let (dx, k2) = (x - cx, (y - cy) / r);
-                    let half = if k2 < 0. { (1. - k2 * k2).max(0.).sqrt() } else { (k2 / 1.45 * TAU / 4.).clamp(0., TAU / 4.).cos().powf(0.85) } * r;
-                    let soft = e.max(r * 0.004);
-                    // The near ones in haze: their edges show between the panels.
-                    let solid = if r > 0.1 { 0.55 } else { 0.97 };
-                    if k2 < 1.28 && half > 0. {
-                        let a = (dx / half).clamp(-1., 1.).asin() / (TAU / 2.) + 0.5;
-                        let gore = (a * gores).floor() as usize;
-                        let hue = c[3 + (gore + k) % 2 * 2 + (k % 2)];
-                        let round = 0.10 * (1. - (dx / half + 0.35).powi(2));
-                        col = mix(col, lift(hue, round - 0.02), smooth(half + soft, half - soft, dx.abs()) * solid);
-                    }
-                    let basket = smooth(0.15 * r + soft, 0.15 * r - soft, dx.abs()) * smooth(0.12 * r + soft, 0.12 * r - soft, (k2 - 1.62).abs() * r);
-                    let ropes = smooth(0.0006 + soft, 0., (dx.abs() - 0.15 * r).abs()) * smooth(0., 0.01, k2 - 1.25) * smooth(1.6, 1.59, k2);
-                    col = mix(col, c[7], basket.max(0.7 * ropes) * if r > 0.1 { 0.15 } else { solid });
-                }
-                col
+                }, (0.46, 1.6), 0.95);
+                mix(col, c[2], 0.42 * smooth(0.055, 0.20, y))
             }
             Pattern::Canopy => {
                 let lean = x + 0.30 * y;
@@ -689,69 +864,19 @@ impl Painter {
                 let col = mix(sky, c[2], 0.85 * shaft * smooth(1.1, 0.1, y));
                 let reach = |px: f32, k: f32| 0.035 + 0.055 * noise(px * 5. + k, 5.) + 0.75 * smooth(0.50, 0.0, px) * (0.25 + noise(px * 7. + k, 8.));
                 let col = leaves(col, x, y, e, 0.075, 2, &[c[3], c[4]], |px, py| 0.55 * smooth(reach(px, 3.) + 0.05, reach(px, 3.), py), (0.40, 1.3), 0.45);
-                leaves(col, x, y, e, 0.055, 3, &[c[4], c[5], c[4]], |px, py| 0.85 * smooth(reach(px, 0.), reach(px, 0.) - 0.03, py), (0.42, 1.3), 0.92)
-            }
-            Pattern::Watercolour => {
-                let grain = 0.018 * (noise(x * 150., y * 150.) - 0.5);
-                let s = 0.135;
-                let mut col = c[0];
-                // Brushed on at the top and left to run: far on the left, little elsewhere.
-                for i in (x / s).floor() as i32 - 1..=(x / s).floor() as i32 + 1 {
-                    let seed = i as f32 * 3.7 + 1.;
-                    let at = (i as f32 + 0.5 + 0.3 * (hash(i, 1) - 0.5)) * s;
-                    let half = s * (0.50 + 0.18 * hash(i, 2)) + 0.030 * (noise(y * 5. + seed, seed) - 0.5) + 0.006 * (noise(y * 40., seed) - 0.5);
-                    let run = 0.030 + 0.030 * hash(i, 3) + (0.45 + 0.6 * hash(i, 4)) * smooth(0.62, 0.15, at);
-                    let drip = smooth(0.60, 0.78, noise(x * 48. + seed, seed)) * (0.030 + 0.25 * smooth(0.62, 0.15, at)) * hash(i, 5).max(0.4);
-                    let inside = (half - (x - at).abs()).min(run + drip + 0.010 * (noise(x * 30., seed) - 0.5) - y);
-                    let body = smooth(-e, 0.0025 + e, inside) * (0.46 + 0.30 * (fbm(x * 6. + seed, y * 4.) - 0.2));
-                    // Pigment gathers where it dries last: at the edge.
-                    let rim = (-((inside - 0.003) / 0.0035).powi(2)).exp();
-                    col = mix(col, c[1 + i.rem_euclid(5) as usize], (body + 0.22 * rim).min(0.85));
-                }
-                lift(col, grain)
-            }
-            Pattern::Shapes => {
-                // One row of them is the top bar.
-                let s = 0.0785;
-                let (i, j) = ((x / s).floor() as i32, (y / s).floor() as i32);
-                let id = i * 7_919 + j * 104_729;
-                let (mut u, mut v) = (x / s - i as f32, y / s - j as f32);
-                for _ in 0..(hash(id, 1) * 4.) as i32 {
-                    (u, v) = (v, 1. - u);
-                }
-                let hue = |k: i32| c[(hash(id, k) * 6.) as usize % 6];
-                let (ground, shape) = (hue(2), hue(3));
-                let w = e / s;
-                let from = |a: f32, b: f32| ((u - a).powi(2) + (v - b).powi(2)).sqrt();
-                let inside = match (hash(id, 4) * 6.) as i32 {
-                    0 => smooth(1. + w, 1. - w, from(0., 0.)),
-                    1 => smooth(0.5 + w, 0.5 - w, from(0.5, 0.)).max(smooth(0.5 + w, 0.5 - w, from(0.5, 1.))),
-                    2 => smooth(0.36 + w, 0.36 - w, from(0.5, 0.5)),
-                    3 => smooth(-w, w, u - v),
-                    4 => smooth(1. + w, 1. - w, from(0., 0.)) * smooth(0.5 - w, 0.5 + w, from(0., 0.)),
-                    _ => smooth(0.5 + w, 0.5 - w, u),
-                };
-                // Quieter below it.
-                mix(mix(ground, shape, inside), c[0], if j > 0 { 0.38 } else { 0. })
+                let col = leaves(col, x, y, e, 0.055, 3, &[c[4], c[5], c[4]], |px, py| 0.85 * smooth(reach(px, 0.), reach(px, 0.) - 0.03, py), (0.42, 1.3), 0.92);
+                // Keep the sunlit foliage in the bar. Under the file list only its shadows remain.
+                let light = mix(c[1], c[2], shaft * 0.6);
+                mix(col, light, 0.82 * smooth(0.055, 0.16, y))
             }
             Pattern::Scales => {
-                let size = 0.042;
+                let size = 0.051;
                 let (cx, cy, d) = scale(x, y, size);
                 let (r, e) = (d / size, e / size);
                 let ring = [0.94, 0.68, 0.42].iter().map(|&at| smooth(0.045 + e, 0.045 - e, (r - at).abs())).fold(0., f32::max);
                 // Deep at the top and on the left.
                 let deep = smooth(0.55, 0., cy).max(smooth(0.8, 0., cx)) * (0.45 + 0.75 * noise(cx * 4., cy * 2. + 4.));
-                mix(mix(c[0], c[2], (0.25 + 0.75 * deep) * (0.4 + 0.6 * smooth(1., 0.1, r))), c[1], ring * (0.25 + 0.6 * deep) * (0.35 + 0.65 * smooth(0.16, 0.09, cy)))
-            }
-            Pattern::Halftone => {
-                let (s, co) = (0.4_f32.sin(), 0.4_f32.cos());
-                let step = 0.0165;
-                let (u, v) = ((x * co + y * s) / step, (y * co - x * s) / step);
-                let d = ((u - u.round()).powi(2) + (v - v.round()).powi(2)).sqrt();
-                // Full at the top and on the left, thinning out from there.
-                let swell = (1.05 - y / 0.20).max(0.95 - x / 0.72) + 0.55 * (fbm(x * 2.2 + 8., y * 2.2 + 3.) - 0.5);
-                let r = 0.50 * smooth(-0.25, 1.1, swell);
-                mix(c[0], mix(c[2], c[1], smooth(0.2, 0.95, swell + 0.5 * (x - 0.6))), smooth(r + e / step, r - e / step, d) * (0.45 + 0.55 * smooth(0.16, 0.09, y)))
+                mix(mix(c[0], c[2], (0.25 + 0.75 * deep) * (0.4 + 0.6 * smooth(1., 0.1, r))), c[1], ring * (0.25 + 0.6 * deep) * (0.12 + 0.88 * smooth(0.19, 0.08, cy)))
             }
         }
     }
