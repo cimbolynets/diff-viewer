@@ -746,10 +746,13 @@ impl Review {
         let current = self.highlights().1;
         // Files whose "more lines below" strip is on screen or within a screen of it: read them
         // to learn whether anything is hidden there, before a strip that hides nothing shows.
-        let to_read: Vec<usize> = self
-            .layout
-            .visible((y - h).max(0.), h * 3., 0)
-            .filter(|&ix| !self.one_file || doc.rows[ix].file as usize == self.view_file)
+        // Of one file, its rows only: the others' take no room, so a screen ends past all of them.
+        let mut near = self.layout.visible((y - h).max(0.), h * 3., 0);
+        if self.one_file {
+            let span = file_span(doc, self.view_file);
+            near = near.start.max(span.start)..near.end.min(span.end);
+        }
+        let to_read: Vec<usize> = near
             .filter(|&ix| self.trailing.binary_search(&(ix as u32)).is_ok())
             .map(|ix| doc.rows[ix].file as usize)
             .filter(|f| !self.file_texts.contains_key(f) && !self.texts_reading.contains(f))

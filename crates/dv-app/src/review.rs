@@ -1636,6 +1636,8 @@ impl Review {
     /// Shown again: what changed for every tab while it was out of sight.
     pub(crate) fn come_into_sight(&mut self, split: bool, one_file: bool, cx: &mut Context<Self>) {
         self.hidden = false;
+        // Wrapped as it is now by the layout for these, if one is needed: not laid out again for it.
+        self.wrap = crate::settings::settings(cx).word_wrap;
         self.set_split(split, cx);
         self.set_one_file(one_file, cx);
         self.settings_changed(cx);
