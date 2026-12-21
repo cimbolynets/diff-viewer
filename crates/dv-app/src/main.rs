@@ -33,6 +33,7 @@ mod found;
 mod glass;
 mod history;
 mod language_servers;
+mod markdown;
 mod marks;
 mod unseen;
 mod viewed;

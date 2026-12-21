@@ -2452,3 +2452,57 @@ fn text_put_away_in_a_tab_given_another_branch_is_in_a_tab_of_its_own(cx: &mut T
     comment_on(&feature, cx, "src/a.ts", Side::New, (22, 22));
     assert_eq!(texts(&feature, cx), ["mine"]);
 }
+
+/// Everything a message can have in it.
+pub(super) const RICH: &str = "## Why it is built by hand\n\nThere are **two reasons**, see [the docs](https://example.com/a):\n\n1. `warnings` has no `toString()`, so joining it gives `[object Object]`, which nobody can read in a terminal of the usual width\n2. each needs a frame:\n   - one\n   - two\n\n```ts\nconst messages = warnings.map(\n\t(warning) => `${warning.message}` + generateCodeFrame(css, warning.loc) + somethingLongEnoughToWrap,\n)\n```\n\n> Said before,\n> on two lines.\n>\n> - and a list\n\n| File | Lines | Why |\n|:--|--:|---|\n| `css.ts` | 12 | the warnings are joined here and nowhere else, as it was before the change |\n| `utils.ts` | 1,204 | same |\n\n- [x] covered\n- [ ] not covered\n\n---\n\nDone.";
+
+/// A message is as high as it was measured, at any width: nothing under it moves once it is drawn.
+#[gpui::test]
+fn a_message_with_everything_in_it_is_as_high_as_measured(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), RICH);
+    store(&repo).reply(1, Some("Claude"), RICH).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for w in [1440., 1000., 760.] {
+        cx.simulate_resize(size(px(w), px(3000.)));
+        cx.run_until_parked();
+        scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/a.ts", 22)));
+        cx.run_until_parked();
+        let spans = cx.update(|window, cx| review.update(cx, |r, cx| r.message_spans(1, window, cx))).expect("shown");
+        for (id, from, to) in spans {
+            let drawn = cx.debug_bounds(Box::leak(format!("message-1-{id}").into_boxed_str())).expect("drawn");
+            assert!((f32::from(drawn.size.height) - (to - from)).abs() < 0.6, "message {id} at {w}: measured {}, drawn {}", to - from, drawn.size.height);
+        }
+    }
+}
+
+/// Each link of a message is its own: pressed and let go on it, it opens its page.
+#[gpui::test]
+fn a_link_in_a_message_opens_its_page(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "See [the docs](https://a.example) and then [the fix, which is told of with so many words that it has to go on in the next row, or in more of them](https://b.example)");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.simulate_resize(size(px(760.), px(900.)));
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/a.ts", 22)));
+    let [docs, fix, more] = ["message-link-0-0", "message-link-1-0", "message-link-1-1"].map(|n| cx.debug_bounds(n).unwrap_or_else(|| panic!("no {n}")).center());
+    let press = |cx: &mut VisualTestContext, at, button, up| {
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+        cx.simulate_event(gpui::MouseDownEvent { position: at, button, modifiers: gpui::Modifiers::default(), click_count: 1, first_mouse: false });
+        cx.simulate_mouse_move(up, button, gpui::Modifiers::default());
+        cx.simulate_event(gpui::MouseUpEvent { position: up, button, modifiers: gpui::Modifiers::default(), click_count: 1 });
+        cx.run_until_parked();
+    };
+    let left = gpui::MouseButton::Left;
+    press(cx, docs, gpui::MouseButton::Right, docs);
+    press(cx, docs, left, fix);
+    let away = gpui::point(docs.x, docs.y + px(200.));
+    press(cx, docs, left, away);
+    press(cx, away, left, docs);
+    assert_eq!(cx.opened_url(), None, "none of these is a click on it");
+    press(cx, docs, left, docs);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://a.example"));
+    press(cx, more, left, more);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://b.example"), "in its second row too");
+}

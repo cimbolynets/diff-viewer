@@ -515,6 +515,19 @@ pub fn highlight_file_head_in(diff: &Diff, file: usize, limit: u32, text: Option
     FileSpans { first_line: range.start, spans, counts }
 }
 
+/// The spans of each line of `text`, code in the language called `lang` (by its name, or its
+/// files' extension); `None` for one that isn't known.
+pub fn snippet(lang: &str, text: &str) -> Option<Vec<Vec<Span>>> {
+    let named = syntax_for(&format!("a.{lang}"), None).or_else(|| SYNTAXES.find_syntax_by_token(lang));
+    let mut side = Side::new(named.filter(|s| s.name != "Plain Text")?);
+    let line = |l: &str| {
+        let mut spans = Vec::new();
+        side.line(l, &mut spans);
+        spans
+    };
+    Some(text.split('\n').map(line).collect())
+}
+
 /// Highlights `files` of `diff` in parallel.
 pub fn highlight_files(diff: &Diff, files: &[u32]) -> Vec<FileSpans> {
     files.par_iter().map(|&f| highlight_file(diff, f as usize)).collect()
@@ -523,6 +536,19 @@ pub fn highlight_files(diff: &Diff, files: &[u32]) -> Vec<FileSpans> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snippet_is_highlighted_by_the_name_of_its_language() {
+        for lang in ["ts", "TypeScript", "typescript", "rust", "rs", "python", "bash", "sh", "json", "yaml", "html", "css", "diff", "javascript", "sql", "go"] {
+            assert!(snippet(lang, "a").is_some(), "{lang}");
+        }
+        for lang in ["", "text", "nothing"] {
+            assert_eq!(snippet(lang, "let a = 1;"), None, "{lang}");
+        }
+        let lines = snippet("rust", "// one\nlet a = 1;").unwrap();
+        assert_eq!(lines[0], [Span { start: 0, end: 6, style: Style::Comment }]);
+        assert_eq!(lines[1][0], Span { start: 0, end: 3, style: Style::Keyword });
+    }
 
     /// A syntax can go round between its rules at one place for good (Svelte's, after a line
     /// comment in an expression): highlighting goes on past it.

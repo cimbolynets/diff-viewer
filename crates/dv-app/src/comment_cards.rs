@@ -14,7 +14,7 @@ use dv_core::follow::{CodeLine, Place};
 use dv_core::when::short as age;
 use gpui::{
     AnyElement, ClickEvent, Context, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, StyledText, TextRun, Window, div, font, img, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, StyledImage, TextRun, Window, div, font, img, prelude::FluentBuilder, px,
 };
 use gpui_component::input::Textarea;
 use gpui_component::{Icon, IconName};
@@ -53,43 +53,6 @@ const FIELD_PAD_Y: f32 = 8.;
 /// Rows of text a field shows before it scrolls.
 const FIELD_ROWS: (usize, usize) = (3, 14);
 
-/// A message as it is drawn: `code` in the code font, without its backticks.
-pub fn message_text(text: &str) -> (SharedString, Vec<TextRun>) {
-    let (ui, mono) = (font(UI_FONT), code_font());
-    let run = |len: usize, code: bool| TextRun {
-        len,
-        font: if code { mono.clone() } else { ui.clone() },
-        color: c(FG),
-        background_color: code.then(|| ca(CODE_SPAN_BG)),
-        underline: None,
-        strikethrough: None,
-    };
-    let mut out = String::with_capacity(text.len());
-    let mut runs = Vec::new();
-    for (i, line) in text.split('\n').enumerate() {
-        if i > 0 {
-            out.push('\n');
-            runs.push(run(1, false));
-        }
-        let mut rest = line;
-        // Pairs of single backticks with something between them.
-        while let Some((before, code, after)) = rest.split_once('`').and_then(|(b, r)| {
-            let (code, after) = r.split_once('`')?;
-            (!code.trim().is_empty()).then_some((b, code, after))
-        }) {
-            runs.push(run(before.len(), false));
-            runs.push(run(code.len(), true));
-            out.push_str(before);
-            out.push_str(code);
-            rest = after;
-        }
-        runs.push(run(rest.len(), false));
-        out.push_str(rest);
-    }
-    runs.retain(|r| r.len > 0);
-    (out.into(), runs)
-}
-
 /// Rows `text` takes at `width`, `size` large.
 pub fn text_rows(text: SharedString, runs: &[TextRun], width: f32, size: gpui::Pixels, window: &Window) -> usize {
     let lines = window.text_system().shape_text(text, size, runs, Some(px(width.max(1.))), None);
@@ -98,7 +61,8 @@ pub fn text_rows(text: SharedString, runs: &[TextRun], width: f32, size: gpui::P
 
 /// Width of a message's text in a card `w` wide.
 fn message_w(w: f32) -> f32 {
-    w - 2. - 2. * 14. - ux(AVATAR) - 10.
+    // Whole, as the text in it is laid out.
+    (w - 2. - 2. * 14. - ux(AVATAR) - 10.).floor()
 }
 
 /// Where a card goes in its row: from the row's content edge, and its width.
@@ -320,8 +284,7 @@ impl Review {
         if let Some(d) = self.comments.edit_of(thread, m.id) {
             return frame + 4. + self.field_rows_h(d, message_w(w), window, cx) + ux(EDIT_BUTTONS_H);
         }
-        let (text, runs) = message_text(&m.text);
-        frame + text_rows(text, &runs, message_w(w), tx(13.), window) as f32 * ux(TEXT_H)
+        frame + crate::markdown::read(&m.text).height(message_w(w), window.text_system())
     }
 
     fn composer_h(&self, d: &Draft, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
@@ -688,7 +651,7 @@ impl Review {
                 .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
                 .child(if t.is_open() { app_icon("message-square").size(px(ux(15.))).flex_none().text_color(c(NOTE_COUNT)) } else { check() })
                 .when(numbered, |d| d.child(number_tag(number)))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_MUTED)).child(first_line(&t.messages[0].text)))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_MUTED)).child(crate::markdown::read(&t.messages[0].text).title()))
                 // Answers not seen yet: before the tag of its lines, which stays where it is as this
                 // one comes and goes.
                 .children(new.map(|(n, shows)| crate::ui::fading(crate::ui::new_tag(n).debug_selector(move || format!("folded-unseen-{id}")), shows)))
@@ -885,10 +848,8 @@ impl Review {
                     div().h(px(ux(EDIT_BUTTONS_H))).flex().items_end().justify_end().gap(px(8.)).children(self.draft_buttons(d, "Save", cx)),
                 )
             }
-            None => {
-                let (text, runs) = message_text(&m.text);
-                div().line_height(px(ux(TEXT_H))).child(StyledText::new(text).with_runs(runs))
-            }
+            // Measured with it, so known by now.
+            None => div().children(self.text_system.as_ref().map(|text| crate::markdown::read(&m.text).view(key, message_w(self.card_w(s)), text))),
         };
         div()
             .group(group)
@@ -1027,34 +988,4 @@ fn has_head(s: &Shown, in_diff: bool) -> bool {
 
 fn on_commit(sha: &str) -> String {
     format!("written on {}", crate::commits_view::short(sha))
-}
-
-pub fn first_line(text: &str) -> String {
-    text.lines().next().unwrap_or_default().replace('`', "")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::message_text;
-
-    #[test]
-    fn code_in_messages_loses_its_backticks() {
-        let parts = |text: &str| {
-            let (shown, runs) = message_text(text);
-            let mut at = 0;
-            let mut code = Vec::new();
-            for r in &runs {
-                if r.background_color.is_some() {
-                    code.push(shown[at..at + r.len].to_owned());
-                }
-                at += r.len;
-            }
-            assert_eq!(at, shown.len(), "runs cover the text");
-            (shown.to_string(), code)
-        };
-        assert_eq!(parts("plain"), ("plain".into(), vec![]));
-        assert_eq!(parts("use `cap(x)` in `é`\nnot ` alone"), ("use cap(x) in é\nnot ` alone".into(), vec!["cap(x)".into(), "é".into()]));
-        assert_eq!(parts("```\ncode\n```").0, "```\ncode\n```");
-        assert_eq!(parts(""), (String::new(), vec![]));
-    }
 }

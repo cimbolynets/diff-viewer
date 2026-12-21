@@ -1,7 +1,8 @@
 //! The Comments tab of the side panel: a search field over the branch's comments, each on a
 //! card of its own: the open ones first, then the resolved ones, the latest first.
 
-use crate::comment_cards::{avatar, lines_of, message_text, number_tag, tag_pill, text_rows};
+use crate::comment_cards::{avatar, lines_of, number_tag, tag_pill, text_rows};
+use crate::markdown::read;
 use crate::comments::{CardId, Shown};
 use crate::commits_view::Panel;
 use crate::diff_pane::eid;
@@ -139,10 +140,17 @@ fn clip(runs: &[TextRun], range: Range<usize>, marks: &[Range<usize>]) -> Vec<Te
 /// The start of a message on one line, or the part around its first match when that is more
 /// than `room` chars in.
 fn preview(message: &str, color: Hsla, hits: Hits, room: usize) -> Text {
-    let (text, mut runs) = message_text(message);
-    let text = text.replace('\n', " ");
+    let (text, code) = read(message).line();
+    let run = |len: usize, code: bool| TextRun { len, font: font(UI_FONT), color, background_color: code.then(|| ca(CODE_SPAN_BG)), underline: None, strikethrough: None };
     // Code is told by its background alone: text is cut to its space as if it were all in one font.
-    runs.iter_mut().for_each(|r| (r.color, r.font) = (color, font(UI_FONT)));
+    let mut runs = Vec::new();
+    let mut at = 0;
+    for r in code {
+        runs.extend([run(r.start - at, false), run(r.len(), true)]);
+        at = r.end;
+    }
+    runs.push(run(text.len() - at, false));
+    runs.retain(|r| r.len > 0);
     let marks = hits(&text);
     let from = match marks.first() {
         Some(m) if text[..m.end].chars().count() > room => text[..m.start].char_indices().rev().nth(BEFORE_HIT - 1).map_or(0, |(i, _)| i),
@@ -170,7 +178,7 @@ fn card<'a>(s: &'a Shown, whole: bool, new: Option<u32>, hits: Option<Hits>, wid
     let number = format!("#{}", t.id);
     let (place_hits, number_hits) = (hits_in(&place), hits_in(&number));
     // The message looked for: the latest one.
-    let found = hits.and_then(|hits| t.messages.iter().rev().find(|m| !hits(&message_text(&m.text).0.replace('\n', " ")).is_empty()));
+    let found = hits.and_then(|hits| t.messages.iter().rev().find(|m| !hits(&read(&m.text).line().0).is_empty()));
     if hits.is_some() && found.is_none() && place_hits.is_empty() && number_hits.is_empty() {
         return None;
     }

@@ -557,6 +557,15 @@ fn an_answer_at_the_top_of_the_view_after_the_diff_is_seen(cx: &mut TestAppConte
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
 }
 
+/// Whether the answers of comment `id` are in view together at one place, but not with the buttons
+/// under them.
+fn only_the_buttons_too_much(review: &Entity<Review>, cx: &mut VisualTestContext, id: u32) {
+    let spans = cx.update(|window, cx| review.update(cx, |r, cx| r.message_spans(id, window, cx).unwrap()));
+    let h = spans.last().unwrap().2 - spans[1].1;
+    let room = review.read_with(cx, |r, _| r.viewport_height() - r.head_h());
+    assert!(h <= room && h + 90. > room, "the answers are {h} high, the view {room}");
+}
+
 /// Answers of comment `id` gone to from the list: whether all are seen in their moment.
 fn gone_to_from_the_list(review: &Entity<Review>, cx: &mut VisualTestContext, id: u32) {
     review.update(cx, |r, cx| r.set_panel(Panel::Comments, cx));
@@ -571,10 +580,11 @@ fn gone_to_from_the_list(review: &Entity<Review>, cx: &mut VisualTestContext, id
 #[gpui::test]
 fn answers_after_the_diff_too_tall_with_their_buttons_are_seen_once_gone_to(cx: &mut TestAppContext) {
     let repo = repo();
-    let id = answered_on_a_file_gone(&repo, true, 15);
+    let id = answered_on_a_file_gone(&repo, true, 14);
     let (ws, cx) = open_active(cx, &repo.path);
     let review = active(&ws, cx);
     gone_to_from_the_list(&review, cx, id);
+    only_the_buttons_too_much(&review, cx, id);
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
 }
 
@@ -583,11 +593,12 @@ fn answers_after_the_diff_too_tall_with_their_buttons_are_seen_once_gone_to(cx: 
 fn answers_in_the_diff_too_tall_with_their_buttons_are_seen_once_gone_to(cx: &mut TestAppContext) {
     let repo = repo();
     let id = leave(&repo, "src/long.ts", Side::New, (40, 40), "Why is this here?");
-    store(&repo).reply(id, Some("Claude"), &long_answer(15)).unwrap();
+    store(&repo).reply(id, Some("Claude"), &long_answer(14)).unwrap();
     store(&repo).reply(id, Some("Claude"), "And it is gone now.").unwrap();
     let (ws, cx) = open_active(cx, &repo.path);
     let review = active(&ws, cx);
     gone_to_from_the_list(&review, cx, id);
+    only_the_buttons_too_much(&review, cx, id);
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
 }
 

@@ -27,6 +27,8 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 gpui-component = "=1.0.0"
 gpui-kit-assets = "=1.0.0"
+# Comments (the version gpui-component is built with).
+markdown = "1.0.0"
 gpui_platform_macos = { version = "=0.3.0", optional = true }
 # Backgrounds and avatars (the version GPUI draws with).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
