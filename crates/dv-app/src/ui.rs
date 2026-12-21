@@ -257,7 +257,7 @@ pub fn segments() -> Div {
 
 const SEGMENTS_GAP: f32 = 2.;
 const SEGMENTS_PAD: f32 = 2.;
-const SEGMENT_PAD: f32 = 9.;
+pub const SEGMENT_PAD: f32 = 9.;
 
 /// How wide [`segments`] of [`segment`]s saying `says` are, none of them cut off.
 pub fn segments_width<'a>(says: impl IntoIterator<Item = &'a str>, window: &Window) -> f32 {

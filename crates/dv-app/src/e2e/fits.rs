@@ -293,10 +293,27 @@ fn counts_end_in_line_with_and_without_removed_lines(cx: &mut TestAppContext) {
 fn no_preset_is_cut_off_where_a_line_of_their_own_has_room(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (_ws, cx) = open(cx, &repo.path);
+    presets_fit(cx, 1240);
+}
+
+/// How many files aren't committed takes room too.
+#[gpui::test]
+fn the_number_of_uncommitted_files_cuts_no_preset_off(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    for i in 0..12 {
+        std::fs::write(repo.path.join(format!("new{i}.ts")), "x\n").unwrap();
+    }
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    assert_eq!(review.read_with(cx, |r, _| r.dirty), 12);
+    presets_fit(cx, 1240);
+}
+
+/// Beside both panels, in windows `from` wide, where the presets have room in a line of their own.
+fn presets_fit(cx: &mut VisualTestContext, from: usize) {
     let presets = ["preset-0", "preset-1", "preset-2", "preset-3", "preset-4", "preset-custom"];
-    // Beside both panels, from where the presets have room in a line of their own.
     for font in [13., 14.] {
-        for window in (1240..=1920).step_by(8) {
+        for window in (from..=1920).step_by(8) {
             sized(cx, font, window as f32, 300.);
             let track = cx.debug_bounds("presets").unwrap();
             for preset in presets {
@@ -453,3 +470,16 @@ fn a_folded_files_header_counts_new_answers_where_its_path_keeps_room(cx: &mut T
     }
 }
 
+/// Of a branch that isn't checked out, the preset has no number: the files are another branch's.
+#[gpui::test]
+fn another_branchs_uncommitted_files_are_not_counted(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    std::fs::write(repo.path.join("new.ts"), "x\n").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    assert!(cx.debug_bounds("preset-uncommitted-count").is_some());
+    git(&repo.path, &["checkout", "-q", "main"]);
+    let spec = TabSpec { path: repo.path.clone(), branch: Some("feature".into()), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.open(spec, None, true, true, window, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preset-uncommitted-count").is_none());
+}

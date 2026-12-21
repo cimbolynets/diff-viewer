@@ -62,8 +62,14 @@ impl Review {
         };
         // Room for any one of them, the one in use in view.
         let presets_least = ux(110.);
+        // How many files are uncommitted, of the branch itself: not of what is checked out instead.
+        let uncommitted_files = if subject.is_available(Preset::Uncommitted) { self.dirty } else { 0 };
         // And for all of them.
-        let presets_full = crate::ui::segments_width(Preset::ALL.iter().chain([&Preset::Custom]).map(|p| p.label()), window) + 1.;
+        let presets_full = crate::ui::segments_width(Preset::ALL.iter().chain([&Preset::Custom]).map(|p| p.label()), window) + 1.
+            + if uncommitted_files > 0 { 16. + uncommitted_files.to_string().len() as f32 * MONO_CH * metrics().ui } else { 0. };
+        // Short of a little room in a line of their own, they move closer together.
+        let own_line = room - crate::diff_pane::CARD_INSET - 16. - CONTROL_H - 2. - 2. * 10.;
+        let pad = crate::ui::SEGMENT_PAD - ((presets_full - own_line) / (2. * (Preset::ALL.len() + 1) as f32)).clamp(0., 4.);
         let presets = segments().id("presets").debug_selector(|| "presets".into()).min_w(px(presets_least)).overflow_x_scroll().track_scroll(&self.preset_scroll);
         let presets = presets.on_scroll(cx.listener(move |this, _, _, _| this.presets_scrolled.set(Some(used)))).children(Preset::ALL.iter().map(|&p| {
             let on = !explicit && cmp.preset == p;
@@ -71,12 +77,15 @@ impl Review {
             segment(eid("preset", p as usize), p.label(), on, enabled)
                 .debug_selector(move || format!("preset-{}", p as usize))
                 .flex_none()
+                .px(px(pad))
+                .when(p == Preset::Uncommitted && uncommitted_files > 0, |d| d.child(uncommitted(uncommitted_files).debug_selector(|| "preset-uncommitted-count".into())))
                 .when(enabled, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_preset(p, cx))))
         }));
         let presets = presets.child(
             segment("preset-custom", "Custom", custom_on, true)
                 .debug_selector(|| "preset-custom".into())
                 .flex_none()
+                .px(px(pad))
                 .tip("Pick base and target refs")
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_ref_picker(PickSide::Base, window, cx))),
         );

@@ -337,6 +337,8 @@ pub struct Review {
     /// header was then: the current file while the view stays there (a short file at the
     /// end can't scroll its header to the top).
     nav_file: Option<(usize, f32, f32)>,
+    /// The file the tree was last scrolled to.
+    pub(crate) followed: Option<String>,
     /// The file just gone to, while it is outlined.
     pub(crate) flash: Option<crate::flash::Flash>,
     /// Changes whenever the search's or the find bar's matches do.
@@ -662,6 +664,7 @@ impl Review {
             palette_diff: None,
             in_place_of: None,
             nav_file: None,
+            followed: None,
             flash: None,
             results_serial: 0,
             stale: false,
@@ -1235,7 +1238,11 @@ impl Review {
         let around = self.revealed();
         let (view_file, find_file) = (now(self.view_file), self.find.as_ref().and_then(|f| now(f.file)));
         let views = std::mem::take(&mut self.views);
+        let (side, followed) = (self.side_scroll.offset(), self.followed.take());
         self.set_doc(doc);
+        // The panel lists nearly the same.
+        self.side_scroll.set_offset(side);
+        self.followed = followed;
         // As they were of the same files: those that change since are unfolded.
         if !views.is_empty() {
             self.views = was.iter().map(|w| w.and_then(|f| views.get(f).copied()).unwrap_or_default()).collect();
@@ -2283,6 +2290,7 @@ impl Review {
         // The files beside a file stay where they are.
         if self.file.is_none() || self.showing_results() {
             self.side_scroll.set_offset(point(px(0.), px(0.)));
+            self.followed = None;
         }
         // With no document, nothing is found.
         let found = self.doc.as_ref().map_or_else(|| Ok(SearchResult::default()), |doc| search(doc, &self.query, self.search_opts));

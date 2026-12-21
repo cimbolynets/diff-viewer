@@ -466,7 +466,26 @@ impl Review {
         ))
     }
 
+    /// Scrolls the tree to the file being read, once that is another one that is out of view.
+    fn follow_file(&mut self) {
+        let (Some(doc), Some(file)) = (&self.doc, self.current_file()) else { return };
+        let view = f32::from(self.side_scroll.bounds().size.height);
+        if view <= 0. || self.followed.as_deref() == Some(doc.diff.files[file].path()) {
+            return;
+        }
+        self.followed = Some(doc.diff.files[file].path().to_owned());
+        // In a folder that is closed, it has no row.
+        let Some(ix) = self.tree_rows.iter().position(|r| matches!(r.kind, TreeRowKind::File { file: f } if f == file)) else { return };
+        let (y, top, h) = (self.side_y(&self.tree_layout), self.tree_layout.top(ix), ux(H_TREE));
+        // Its folders are pinned over the top.
+        let pinned = (self.tree_rows[ix].depth as f32 * h).min(view * 0.4);
+        if top < y + pinned || top + h > y + view {
+            self.side_scroll.set_offset(gpui::point(px(0.), px(-(top - view * 0.4).max(0.))));
+        }
+    }
+
     fn render_tree(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.follow_file();
         let pinned = self.render_pinned_dirs(&self.tree_rows, &self.tree_layout, cx);
         let Some(doc) = &self.doc else { return div().into_any_element() };
         let (current, serial) = (self.current_file(), self.doc_serial);
@@ -536,6 +555,8 @@ impl Review {
                         .child(faded(div().flex_none().debug_selector(move || format!("tree-counts-{ix}")).child(counts(r.additions, r.deletions))))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.emit(crate::review::ReviewEvent::Jump(this.look()));
+                            // Its row stays under the pointer, also one that is cut off.
+                            this.followed = this.doc.as_ref().map(|d| d.diff.files[file].path().to_owned());
                             this.go_to_file(file, cx)
                         }))
                         .into_any_element()

@@ -458,6 +458,7 @@ impl Review {
         if panel != self.panel {
             self.panel = panel;
             self.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.followed = None;
             self.rerun_commit_search(cx);
             cx.notify();
         }

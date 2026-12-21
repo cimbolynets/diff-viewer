@@ -466,3 +466,167 @@ fn hunks_are_highlighted_as_in_their_files_first_and_later_and_in_a_commit(cx: &
     assert_eq!(review.read_with(cx, |r, _| r.shown), crate::commits_view::Selection::Commit(0));
     check(cx, "the commit", &["src/a.ts"]);
 }
+
+/// The rows of a wrapped line go on under its first character: what is pointed at there, and where
+/// a name is drawn, is what is seen.
+#[gpui::test]
+fn a_wrapped_line_is_pointed_at_where_it_is_drawn(cx: &mut TestAppContext) {
+    let long = |word: &str| format!("fn a() {{\n\t\tlet {word} = call(first_argument, second_argument, third_argument, fourth_argument, fifth_argument);\n}}\n");
+    let repo = Fixture::new(&[("a.rs", long("one"), long("other"))]);
+    let (ws, cx) = open(cx, &repo.path);
+    cx.simulate_resize(size(px(1300.), px(700.)));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.set_split(true, cx));
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("alt-z");
+    assert!(review.read_with(cx, |r, _| r.wrap));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let row = row_of(r, "a.rs", 2);
+        let side = SelSide::New;
+        let text = crate::selection::row_text(r.doc.as_ref().unwrap(), row, side).unwrap().to_owned();
+        let m = crate::theme::metrics();
+        let (origin, first) = (r.diff_scroll.bounds().origin, r.boxes(row, side, &(2..3))[0]);
+        let mut rows = std::collections::BTreeSet::new();
+        for (i, _) in text.char_indices().skip(2) {
+            let b = r.boxes(row, side, &(i..i + 1))[0];
+            rows.insert(b.y as i32);
+            assert!(b.x >= first.x - 0.5, "{i}: {b:?} is left of the line's first character");
+            let p = origin + gpui::point(px(b.x + b.w * 0.25), px(b.y - r.nav_y() + m.line_h / 2.));
+            assert_eq!(r.pos_at(p, side, true).unwrap().offset as usize, i, "at {b:?}");
+        }
+        assert!(rows.len() > 2, "it is wrapped");
+        assert_eq!(r.layout.height(row), rows.len() as f32 * m.line_h);
+    });
+}
+
+/// A diff of 80 files in eight folders, more than the tree has room for.
+fn many_files(cx: &mut TestAppContext) -> (Fixture, Entity<Workspace>, &mut VisualTestContext) {
+    let files: Vec<(String, String, String)> = (10..90).map(|i| (format!("src/part{}/f{i}.ts", i / 10), String::new(), lines(30, |l| format!("{i} {l}")))).collect();
+    let files: Vec<(&str, String, String)> = files.iter().map(|(p, a, b)| (p.as_str(), a.clone(), b.clone())).collect();
+    let repo = Fixture::new(&files);
+    let (ws, cx) = open(cx, &repo.path);
+    (repo, ws, cx)
+}
+
+/// The tree has the file being read in view, and stays where it is scrolled to meanwhile.
+#[gpui::test]
+fn the_tree_follows_the_file_being_read(cx: &mut TestAppContext) {
+    let (_repo, ws, cx) = many_files(cx);
+    let review = active(&ws, cx);
+    let tree_y = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| f32::from(-r.side_scroll.offset().y));
+    let in_view = |cx: &mut VisualTestContext, what: &str| {
+        review.read_with(cx, |r, _| {
+            let file = r.current_file().unwrap();
+            let ix = r.tree_rows.iter().position(|t| matches!(t.kind, dv_core::tree::TreeRowKind::File { file: f } if f == file)).unwrap();
+            let (y, view) = (f32::from(-r.side_scroll.offset().y), f32::from(r.side_scroll.bounds().size.height));
+            let (top, h) = (r.tree_layout.top(ix), r.tree_layout.height(ix));
+            // Its two folders are pinned over the top.
+            assert!(top >= y + r.tree_rows[ix].depth as f32 * h && top + h <= y + view, "{what}: row at {top}, the tree at {y}, {view} high");
+        });
+    };
+    assert_eq!(tree_y(cx), 0.);
+    for path in ["src/part8/f85.ts", "src/part4/f40.ts", "src/part1/f11.ts"] {
+        scroll_to(&review, cx, |r| r.layout.top(row_of(r, path, 20)));
+        in_view(cx, path);
+    }
+    // A file beside it is in view already: the tree doesn't move for it.
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/part5/f55.ts", 20)));
+    let y = tree_y(cx);
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/part5/f56.ts", 20)));
+    assert_eq!(tree_y(cx), y);
+    // Looked through by hand, it stays there until another file is read.
+    review.update(cx, |r, cx| {
+        r.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    scroll_to(&review, cx, |r| r.scroll_y() + 5.);
+    assert_eq!(tree_y(cx), 0.);
+    // Back from another list, it is at the file again.
+    for panel in [crate::commits_view::Panel::Commits, crate::commits_view::Panel::Files] {
+        review.update(cx, |r, cx| r.set_panel(panel, cx));
+        cx.run_until_parked();
+    }
+    in_view(cx, "back from the commits");
+}
+
+/// A file clicked in the tree is seen there already: its row stays under the pointer.
+#[gpui::test]
+fn a_file_cut_off_in_the_tree_stays_there_when_clicked(cx: &mut TestAppContext) {
+    let (_repo, ws, cx) = many_files(cx);
+    let review = active(&ws, cx);
+    // At the bottom of the view, half of it cut off.
+    let (row, name) = review.update(cx, |r, cx| {
+        let view = f32::from(r.side_scroll.bounds().size.height);
+        let row = (0..r.tree_rows.len()).find(|&i| r.tree_layout.top(i) > view && matches!(r.tree_rows[i].kind, dv_core::tree::TreeRowKind::File { .. })).unwrap();
+        r.side_scroll.set_offset(point(px(0.), px(view - r.tree_layout.top(row) - r.tree_layout.height(row) / 2.)));
+        cx.notify();
+        (row, format!("tree-row-{row}"))
+    });
+    cx.run_until_parked();
+    let y = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.side_scroll.offset().y);
+    let (before, at) = (y(cx), cx.debug_bounds(Box::leak(name.into_boxed_str())).unwrap());
+    cx.simulate_click(at.origin + point(px(60.), px(4.)), Modifiers::default());
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(matches!(r.tree_rows[row].kind, dv_core::tree::TreeRowKind::File { file } if r.current_file() == Some(file)), "gone to"));
+    assert_eq!(y(cx), before);
+}
+
+/// What is read again leaves the tree where it is, and what lists the files anew has the file being
+/// read in view.
+#[gpui::test]
+fn the_tree_keeps_its_place_when_the_diff_is_read_again(cx: &mut TestAppContext) {
+    let (repo, ws, cx) = many_files(cx);
+    let review = active(&ws, cx);
+    let y = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| f32::from(-r.side_scroll.offset().y));
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/part7/f75.ts", 20)));
+    let there = y(cx);
+    assert!(there > 100.);
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    write(&repo, "src/part2/f20.ts", "other\n");
+    git(&repo.path, &["commit", "-q", "-am", "other"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert!(contents(r).contains("other"), "read again"));
+    assert_eq!(y(cx), there);
+    // A search lists its hits from the first; without it, the files are back.
+    review.update_in(cx, |r, window, cx| r.set_query_text("75 1", window, cx));
+    cx.run_until_parked();
+    assert_eq!(y(cx), 0.);
+    review.update_in(cx, |r, window, cx| r.set_query_text("", window, cx));
+    cx.run_until_parked();
+    assert!(y(cx) > 100., "at the file being read");
+}
+
+/// What is drawn after a line's text wraps with it: what is pointed at there is what is seen.
+#[gpui::test]
+fn what_is_said_at_the_end_of_a_line_is_wrapped_with_it(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.txt", "x\n".into(), "one two three four five six seven eight nine ten\r\nx\nlast".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.word_wrap = true));
+    let mut widths = std::collections::BTreeSet::new();
+    for w in (560..1100).step_by(4) {
+        cx.simulate_resize(size(px(w as f32), px(700.)));
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| {
+            let Some(cols) = r.file_wrap_cols(0).filter(|&n| n >= 12) else { return };
+            widths.insert(cols);
+            let (doc, row) = (r.doc.as_ref().unwrap(), row_of(r, "a.txt", 1));
+            let line = crate::selection::side_line(doc, row, SelSide::Unified).unwrap() as usize;
+            // As it is drawn: with the sign at its end.
+            let drawn = crate::diff_pane::shown_text(doc, line).into_owned();
+            assert!(drawn.ends_with('␍'));
+            let start = drawn.find("ten").unwrap();
+            let k = crate::wrap::breaks(&drawn, cols).iter().filter(|&&b| b <= start).count();
+            let at = r.boxes(row, SelSide::Unified, &(start..start + 3))[0];
+            assert_eq!(at.y, r.layout.top(row) + k as f32 * metrics().line_h, "at {cols} columns");
+            let p = r.diff_scroll.bounds().origin + point(px(at.x + 2.), px(at.y - r.nav_y() + 5.));
+            assert_eq!(r.pos_at(p, SelSide::Unified, true).unwrap().offset as usize, start, "at {cols} columns");
+            // What git says of the last line takes the one row it is drawn in.
+            let note = row_of(r, "a.txt", 3) + 1;
+            assert!(r.layout.height(note) < 2. * metrics().line_h, "at {cols} columns");
+        });
+    }
+    assert!(widths.first().unwrap() < &20 && widths.contains(&48), "{widths:?}");
+}
