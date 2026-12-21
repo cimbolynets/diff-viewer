@@ -195,7 +195,11 @@ type Made = (Result<Arc<Store>, CommentError>, Result<Option<(u32, u32)>, Commen
 /// A change to the comments that is made once: where it was asked for, or at quit if it wasn't
 /// by then.
 #[derive(Clone)]
-struct Write(Arc<Mutex<Option<Make>>>);
+struct Write {
+    /// The repository whose comments it changes: the changes to one are made in turn.
+    repo: std::path::PathBuf,
+    make: Arc<Mutex<Option<Make>>>,
+}
 
 type Make = Box<dyn FnOnce() + Send>;
 
@@ -203,11 +207,11 @@ type Make = Box<dyn FnOnce() + Send>;
 static WRITES: Mutex<Vec<Write>> = Mutex::new(Vec::new());
 
 impl Write {
-    fn new(make: impl FnOnce() + Send + 'static) -> Write {
-        let w = Write(Arc::new(Mutex::new(Some(Box::new(make)))));
+    fn new(repo: std::path::PathBuf, make: impl FnOnce() + Send + 'static) -> Write {
+        let w = Write { repo, make: Arc::new(Mutex::new(Some(Box::new(make)))) };
         let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
         // Those made go; one being made is locked.
-        writes.retain(|w| match w.0.try_lock() {
+        writes.retain(|w| match w.make.try_lock() {
             Ok(make) => make.is_some(),
             Err(std::sync::TryLockError::WouldBlock) => true,
             Err(std::sync::TryLockError::Poisoned(_)) => false,
@@ -218,7 +222,7 @@ impl Write {
 
     /// Makes it, unless it was made; while another thread makes it, waits for that.
     fn run(&self) {
-        let mut make = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut make = self.make.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(make) = make.take() {
             make();
         }
@@ -236,18 +240,36 @@ pub fn finish_writes() {
 const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn finish_writes_within(wait: std::time::Duration) {
-    let writes = std::mem::take(&mut *WRITES.lock().unwrap_or_else(|e| e.into_inner()));
-    if writes.is_empty() {
-        return;
+    finish(std::mem::take(&mut *WRITES.lock().unwrap_or_else(|e| e.into_inner())), wait);
+}
+
+/// Makes `writes`, waiting at most `wait` for them: those to one repository in the order they
+/// were asked for, the repositories' side by side, so that one stuck doesn't hold up another's.
+fn finish(writes: Vec<Write>, wait: std::time::Duration) {
+    let mut by_repo: Vec<Vec<Write>> = Vec::new();
+    for w in writes {
+        match by_repo.iter_mut().find(|ws| ws[0].repo == w.repo) {
+            Some(ws) => ws.push(w),
+            None => by_repo.push(vec![w]),
+        }
     }
     let (done, made) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for w in writes {
-            w.run();
+    let repos = by_repo.len();
+    for ws in by_repo {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            for w in ws {
+                w.run();
+            }
+            done.send(()).ok();
+        });
+    }
+    let end = std::time::Instant::now() + wait;
+    for _ in 0..repos {
+        if made.recv_timeout(end.saturating_duration_since(std::time::Instant::now())).is_err() {
+            break;
         }
-        done.send(()).ok();
-    });
-    made.recv_timeout(wait).ok();
+    }
 }
 
 /// Comments were written, by the tab with this id (gone, maybe): the others read them again.
@@ -677,7 +699,7 @@ impl Review {
         let made: Arc<Mutex<Option<Made>>> = Arc::default();
         let write = change.map(|f| {
             let (made, open) = (made.clone(), open.clone());
-            Write::new(move || {
+            Write::new(self.repo.path().to_owned(), move || {
                 let result = match open() {
                     Ok(s) => {
                         let changed = f(&s);
@@ -1426,17 +1448,47 @@ mod tests {
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let h = held.clone();
-        let w = super::Write::new(move || {
+        let w = super::Write::new("/r".into(), move || {
             wait.recv_timeout(std::time::Duration::from_secs(10)).ok();
             h.store(false, std::sync::atomic::Ordering::SeqCst);
         });
         let start = std::time::Instant::now();
-        super::finish_writes_within(std::time::Duration::from_millis(100));
+        // These alone: a test's of the app's own are left to it.
+        super::finish(vec![w.clone()], std::time::Duration::from_millis(100));
         assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
         go.send(()).unwrap();
         // Made all the same once it can be.
         w.run();
         assert!(!held.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// One stuck (another program writing to its comments) doesn't keep another repository's
+    /// from being made.
+    #[test]
+    fn a_write_stuck_at_quit_doesnt_hold_up_another_repositorys() {
+        use std::sync::mpsc::channel;
+        let (go, wait) = channel::<()>();
+        let (ready, started) = channel::<()>();
+        let stuck = super::Write::new("/a".into(), move || {
+            ready.send(()).ok();
+            wait.recv_timeout(std::time::Duration::from_secs(10)).ok();
+        });
+        let busy = std::thread::spawn({
+            let stuck = stuck.clone();
+            move || stuck.run()
+        });
+        started.recv().unwrap();
+        let (done, made) = channel::<&str>();
+        let (one, two) = (done.clone(), done.clone());
+        let after = super::Write::new("/a".into(), move || one.send("a, after").unwrap());
+        let other = super::Write::new("/b".into(), move || two.send("b").unwrap());
+        super::finish(vec![stuck, after.clone(), other], std::time::Duration::from_millis(250));
+        assert_eq!(made.try_recv(), Ok("b"));
+        go.send(()).ok();
+        busy.join().unwrap();
+        // One of the same repository waits its turn.
+        after.run();
+        assert_eq!(made.try_recv(), Ok("a, after"));
     }
 
     #[test]
