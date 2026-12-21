@@ -294,6 +294,47 @@ fn commits_made_while_one_is_shown_are_listed(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert_eq!((r.shown, subjects(r)), (Selection::All, vec!["change".to_owned()])));
 }
 
+#[gpui::test]
+fn a_refresh_overtaken_by_a_commit_shown_is_made_for_the_whole_later(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    write(&repo, "a.ts", "base\nfourth\n");
+    git(&repo.path, &["commit", "-q", "-am", "four"]);
+    let held = hold("refresh");
+    review.update(cx, |r, cx| r.refresh(cx));
+    cx.run_until_parked();
+    // A commit, shown before the refresh is done.
+    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    cx.run_until_parked();
+    release(held, cx);
+    review.update(cx, |r, cx| r.select(Selection::All, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert_eq!(subjects(r), ["change", "two", "three", "four"]);
+        assert!(contents(r).contains("fourth"));
+    });
+}
+
+#[gpui::test]
+fn uncommitted_changes_committed_on_their_way_give_way_to_the_whole(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    write(&repo, "a.ts", "base\nuncommitted\n");
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    let held = hold("select");
+    review.update(cx, |r, cx| r.select(Selection::Wip, cx));
+    cx.run_until_parked();
+    git(&repo.path, &["commit", "-q", "-am", "four"]);
+    refresh(&review, cx);
+    release(held, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.dirty, 0);
+        assert_eq!((r.shown, r.selection), (Selection::All, Selection::All));
+        assert_eq!(subjects(r).last().map(String::as_str), Some("four"));
+    });
+}
+
 /// With no file to show there is no list to wait for: these used to redraw without end.
 #[gpui::test]
 fn a_file_asked_for_where_no_file_is_shown(cx: &mut TestAppContext) {

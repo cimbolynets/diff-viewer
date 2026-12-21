@@ -954,6 +954,15 @@ impl Review {
             return;
         }
         let Some(whole) = self.loaded_spec.clone() else { return };
+        // Uncommitted changes on their way may be committed or undone by now: read again, if
+        // anything is still uncommitted.
+        if self.selection == Selection::Wip && self.shown != Selection::Wip {
+            self.select_generation += 1;
+            self.selection = self.shown;
+            if self.dirty > 0 {
+                self.select(Selection::Wip, cx);
+            }
+        }
         let shown = self.shown;
         // The whole comparison is read again when it is shown.
         self.refresh_all |= shown != Selection::All;
@@ -984,9 +993,16 @@ impl Review {
                 .await;
             crate::pause("refresh").await;
             this.update(cx, |this, cx| {
-                // Something else was shown, or a later read begun meanwhile.
-                if this.diff_reads != read_no || this.generation != generation || this.doc_serial != serial || this.shown != shown {
+                // A later read begun meanwhile, or another comparison.
+                if this.diff_reads != read_no || this.generation != generation {
                     return;
+                }
+                // Something else is shown now: this is read again when it is shown, and its
+                // commits are listed now.
+                if this.doc_serial != serial || this.shown != shown {
+                    this.refresh_all = true;
+                    this.comments.stale = true;
+                    return this.load_commits(&whole, None, cx);
                 }
                 // The comments may have changed even if the diff didn't.
                 this.comments.stale = true;
