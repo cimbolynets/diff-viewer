@@ -57,6 +57,8 @@ pub struct Source {
     pub comparison: bool,
     /// The keys are about a comment.
     pub comment: bool,
+    /// Of the worktree: a path can be written with it.
+    pub root: Option<std::path::PathBuf>,
     /// The file that a line is of.
     pub current: Option<(usize, String)>,
 }
@@ -388,12 +390,12 @@ impl Command {
 
 pub enum PaletteEvent {
     /// A changed file.
-    File(usize),
+    File(usize, Option<u32>),
     /// Another file of the version.
-    Other(String),
+    Other(String, Option<u32>),
     /// A file, whole in a tab that stays; of the changed ones, which.
-    NewTab(String, Option<usize>),
-    OpenInEditor(String),
+    NewTab(String, Option<usize>, Option<u32>),
+    OpenInEditor(String, Option<u32>),
     /// Of the file that was current when it opened.
     Line(usize, u32),
     Command(Command),
@@ -428,6 +430,10 @@ pub struct Palette {
     others_asked: bool,
     items: Vec<Item>,
     mode: Mode,
+    /// The line asked for with a file's name.
+    line: Option<u32>,
+    /// The one whose path was typed, of the items.
+    exact: Option<usize>,
     selected: usize,
     done: bool,
     scroll: ScrollHandle,
@@ -474,6 +480,8 @@ impl Palette {
             others_asked: false,
             items: Vec::new(),
             mode,
+            line: None,
+            exact: None,
             selected: 0,
             done: false,
             scroll: ScrollHandle::new(),
@@ -488,9 +496,20 @@ impl Palette {
     pub fn refilter(&mut self, text: &str, cx: &mut Context<Self>) {
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.fill(text);
-        self.selected = 0;
-        self.settle_selection(1);
+        self.select_first();
         self.load(cx);
+    }
+
+    /// The file whose path was typed, else the first of the list.
+    fn first(&self) -> usize {
+        self.exact.or_else(|| self.items.iter().position(|i| !matches!(i, Item::Heading(..)))).unwrap_or(0)
+    }
+
+    fn select_first(&mut self) {
+        self.selected = self.first();
+        if self.exact.is_some() {
+            self.reveal_selected();
+        }
     }
 
     /// Lists the version's files, the first time they are looked through.
@@ -502,6 +521,7 @@ impl Palette {
         let repo = self.source.repo.clone();
         cx.spawn(async move |this, cx| {
             let listed = cx.background_executor().spawn(async move { repo.list_files(rev.as_deref()) }).await;
+            crate::pause("palette-files").await;
             this.update(cx, |this, cx| {
                 this.others = listed.unwrap_or_default().into_iter().filter(|p| !this.status.contains_key(p)).collect();
                 this.loaded(cx);
@@ -511,19 +531,41 @@ impl Palette {
         .detach();
     }
 
-    /// Lists again, with what was read since; the selection stays.
+    /// Lists again, with what was read since; what was gone on to stays selected.
     fn loaded(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().to_string();
+        let gone_on = self.selected != self.first();
         self.fill(&text);
-        self.selected = self.selected.min(self.items.len().saturating_sub(1));
-        self.settle_selection(1);
+        if gone_on {
+            self.selected = self.selected.min(self.items.len().saturating_sub(1));
+            self.settle_selection(1);
+        } else {
+            self.select_first();
+        }
         cx.notify();
     }
 
     fn fill(&mut self, text: &str) {
         let (mode, query) = Mode::of(text);
-        let q: Vec<char> = query.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+        let letters = |query: &str| query.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect::<Vec<char>>();
+        let q = letters(query);
         self.mode = mode;
+        (self.line, self.exact) = (None, None);
+        if mode == Mode::Files {
+            // `a.ts:73`, unless that is all in a name.
+            let (path, line) = crate::mentions::split(query);
+            let path = crate::mentions::inside(path, self.source.root.as_deref());
+            self.items = self.files(&letters(path));
+            if !self.items.is_empty() {
+                self.line = line;
+                self.exact = self.items.iter().position(|i| match i {
+                    Item::File { entry, .. } => self.source.changed[*entry].path == path,
+                    Item::Other { path: other, .. } => self.others[*other] == path,
+                    _ => false,
+                });
+                return;
+            }
+        }
         self.items = match mode {
             Mode::Commands => self.commands(&q),
             Mode::Files => self.files(&q),
@@ -571,10 +613,10 @@ impl Palette {
             Some(item @ (Item::File { .. } | Item::Other { .. })) if how != How::Here => {
                 let path = path.expect("a file's").clone();
                 let changed = if let Item::File { entry, .. } = item { Some(self.source.changed[*entry].file) } else { None };
-                if how == How::NewTab { PaletteEvent::NewTab(path, changed) } else { PaletteEvent::OpenInEditor(path) }
+                if how == How::NewTab { PaletteEvent::NewTab(path, changed, self.line) } else { PaletteEvent::OpenInEditor(path, self.line) }
             }
-            Some(Item::File { entry, .. }) => PaletteEvent::File(self.source.changed[*entry].file),
-            Some(Item::Other { path, .. }) => PaletteEvent::Other(self.others[*path].clone()),
+            Some(Item::File { entry, .. }) => PaletteEvent::File(self.source.changed[*entry].file, self.line),
+            Some(Item::Other { path, .. }) => PaletteEvent::Other(self.others[*path].clone(), self.line),
             Some(Item::Command { cmd, .. }) => PaletteEvent::Command(*cmd),
             Some(Item::Line(n)) => match &self.source.current {
                 Some((file, _)) => PaletteEvent::Line(*file, *n),
@@ -618,11 +660,15 @@ impl Palette {
         }
         self.selected = (self.selected as isize + delta).rem_euclid(n as isize) as usize;
         self.settle_selection(delta);
+        self.reveal_selected();
+        cx.notify();
+    }
+
+    fn reveal_selected(&mut self) {
         let layout = self.layout();
         // The heading over the first one of its kind comes into view with it.
         let first = self.selected.checked_sub(1).filter(|&i| matches!(self.items[i], Item::Heading(..))).unwrap_or(self.selected);
         popup::reveal(&self.scroll, &layout, first, self.selected);
-        cx.notify();
     }
 
     fn layout(&self) -> Layout {
@@ -644,7 +690,10 @@ impl Palette {
             return popup::label(text, n).into_any_element();
         }
         let row = popup::row(eid("palette", ix), ix == self.selected)
+            .when(ix == self.selected, |d| d.debug_selector(|| "palette-selected".to_owned()))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.pick(ix, if ev.modifiers().platform { How::NewTab } else { How::Here }, cx)));
+        // Where in the file selected.
+        let line = self.line.filter(|_| ix == self.selected).map(|n| popup::aside(format!("Line {n}")));
         match &self.items[ix] {
             Item::Heading(..) => row.into_any_element(),
             Item::Command { cmd, hits } => row
@@ -653,13 +702,13 @@ impl Palette {
                 .into_any_element(),
             Item::File { entry, hits } => {
                 let f = &self.source.changed[*entry];
-                row.child(file_row(Some(f.status), &f.path, hits)).child(counts(f.additions as u64, f.deletions as u64)).into_any_element()
+                row.child(file_row(Some(f.status), &f.path, hits)).children(line).child(counts(f.additions as u64, f.deletions as u64)).into_any_element()
             }
             Item::Line(n) => {
                 let name = self.source.current.as_ref().map_or("", |(_, p)| p.rsplit('/').next().unwrap_or(p));
                 row.child(div().flex_1().child(format!("Line {n}"))).child(popup::aside(name.to_owned())).into_any_element()
             }
-            Item::Other { path, hits } => row.child(file_row(None, &self.others[*path], hits)).into_any_element(),
+            Item::Other { path, hits } => row.child(file_row(None, &self.others[*path], hits)).children(line).into_any_element(),
         }
     }
 }

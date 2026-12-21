@@ -237,6 +237,7 @@ impl Review {
                 self.heights_changed();
             }
             self.comments.measured = Some(key(self));
+            self.follow_mentions(cx);
         }
         if let Some((card, how)) = self.comments.reveal
             && self.viewport_height() > 1.
@@ -897,7 +898,15 @@ impl Review {
                 )
             }
             // Measured with it, so known by now.
-            None => div().children(self.text_system.as_ref().map(|text| crate::markdown::read(&m.text).view(key, message_w(self.card_w(s)), text))),
+            None => div().children(self.text_system.as_ref().map(|text| {
+                let read = crate::markdown::read(&m.text);
+                let files = read.paths().filter_map(|p| Some((p.clone(), self.mentioned(p)?))).collect();
+                let review = cx.entity().downgrade();
+                let go = move |file: &str, line: u32, whole: bool, cx: &mut gpui::App| {
+                    review.update(cx, |r, cx| r.go_to_mention(file, line, whole, cx)).ok();
+                };
+                read.view(key, message_w(self.card_w(s)), &crate::markdown::Leads { files: std::rc::Rc::new(files), go: std::rc::Rc::new(go) }, text)
+            })),
         };
         div()
             .group(group)

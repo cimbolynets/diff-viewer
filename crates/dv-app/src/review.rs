@@ -215,6 +215,7 @@ pub struct Review {
     pub pending_match: Option<(u64, Match)>,
     /// Bumped whenever another document is shown (file indices change meaning).
     pub doc_serial: u64,
+    pub leads: crate::mentions::Leads,
     /// How each file of the diff is marked viewed ([`crate::viewed`]): none known, no file is.
     pub views: Vec<dv_core::marks::View>,
     /// The comments with answers not seen yet ([`crate::unseen`]), and how far each is seen.
@@ -573,6 +574,7 @@ impl Review {
             patches_loading: None,
             pending_match: None,
             doc_serial: 0,
+            leads: Default::default(),
             views: Vec::new(),
             unseen: HashMap::new(),
             unseen_serial: 0,
@@ -2551,6 +2553,7 @@ impl Review {
             changed: self.doc.as_ref().filter(|_| self.file.is_none()).map(Palette::file_entries).unwrap_or_default(),
             comparison: self.file.is_none(),
             comment: self.held_comment().is_some(),
+            root: self.info.as_ref().map(|i| i.root.clone()),
             current,
         };
         // Its files are this diff's: another one may have replaced it meanwhile, where they are
@@ -2580,10 +2583,13 @@ impl Review {
                 at
             };
             match ev {
-                PaletteEvent::File(f) => {
+                PaletteEvent::File(f, line) => {
                     if let Some(f) = now(this, *f, cx) {
                         cx.emit(ReviewEvent::Jump(this.look()));
-                        this.go_to_file(f, cx)
+                        match line {
+                            Some(line) => this.go_to_line(f, *line, cx),
+                            None => this.go_to_file(f, cx),
+                        }
                     }
                 }
                 PaletteEvent::Line(file, line) => {
@@ -2592,26 +2598,26 @@ impl Review {
                         this.go_to_line(file, *line, cx)
                     }
                 }
-                PaletteEvent::OpenInEditor(path) => this.edit(path, None, cx),
+                PaletteEvent::OpenInEditor(path, line) => this.edit(path, *line, cx),
                 // As the header's button opens it: a deleted one as it was.
-                PaletteEvent::NewTab(_, Some(f)) => {
+                PaletteEvent::NewTab(_, Some(f), line) => {
                     if let Some(f) = now(this, *f, cx) {
-                        this.open_whole(f, None, true, cx)
+                        this.open_whole(f, *line, true, cx)
                     }
                 }
-                PaletteEvent::NewTab(path, None) => match (this.changed_at(path), version.clone()) {
+                PaletteEvent::NewTab(path, None, line) => match (this.changed_at(path), version.clone()) {
                     // Changed since it was listed.
-                    (Some(f), _) => this.open_whole(f, None, true, cx),
-                    (None, Some(version)) => cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: None, keep: true }),
+                    (Some(f), _) => this.open_whole(f, *line, true, cx),
+                    (None, Some(version)) => cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: *line, keep: true }),
                     (None, None) => {}
                 },
                 // Changed, but hidden.
-                PaletteEvent::Other(path) if this.file.is_none() && this.doc.as_ref().is_some_and(|d| d.diff.files.iter().any(|f| f.path() == path)) => {
-                    this.show_file(path.clone(), None, cx)
+                PaletteEvent::Other(path, line) if this.file.is_none() && this.doc.as_ref().is_some_and(|d| d.diff.files.iter().any(|f| f.path() == path)) => {
+                    this.show_file(path.clone(), *line, cx)
                 }
-                PaletteEvent::Other(path) => {
+                PaletteEvent::Other(path, line) => {
                     if let Some(version) = version.clone() {
-                        cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: None, keep: false });
+                        cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: *line, keep: false });
                     }
                 }
                 PaletteEvent::Command(c) => c.run(this, window, cx),
@@ -2627,7 +2633,7 @@ impl Review {
     }
 
     /// The file of the diff shown at `path`: one there now, else the one deleted from it.
-    fn changed_at(&self, path: &str) -> Option<usize> {
+    pub(crate) fn changed_at(&self, path: &str) -> Option<usize> {
         let files = &self.doc.as_ref().filter(|_| self.file.is_none())?.diff.files;
         files.iter().position(|f| f.new_path.as_deref() == Some(path)).or_else(|| {
             let mut gone = files.iter().enumerate().filter_map(|(i, f)| (f.new_path.is_none() && f.old_path.as_deref() == Some(path)).then_some(i));

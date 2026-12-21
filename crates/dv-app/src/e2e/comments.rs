@@ -2842,3 +2842,41 @@ fn an_answer_gone_to_is_shown_with_its_lines(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// A place an answer tells is a link to it, if it is in one file: a changed one, or another.
+#[gpui::test]
+fn a_place_in_an_answer_is_gone_to(cx: &mut TestAppContext) {
+    let same = lines(90, |i| format!("s{i}"));
+    let long = |w: &str| lines(200, |i| if i == 150 { w.to_owned() } else { format!("l{i}") });
+    let repo = Fixture::new(&[
+        ("src/a.ts", lines(20, |i| format!("a{i}")), lines(20, |i| if i == 3 { "new".into() } else { format!("a{i}") })),
+        ("src/long.ts", long("old"), long("new")),
+        ("src/same.ts", same.clone(), same.clone()),
+        ("one/twice.ts", same.clone(), same.clone()),
+        ("two/twice.ts", same.clone(), same),
+    ]);
+    leave(&repo, "src/a.ts", Side::New, (3, 3), "why?");
+    let answer = "See `long.ts:150`, src/same.ts:70 and [a](https://a.b/c.ts:1), not twice.ts:3, gone.ts:4 or long.ts\n\n| where |\n|---|\n| **long.ts:100-120** |";
+    store(&repo).reply(1, Some("Claude"), answer).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let shown = |cx: &mut VisualTestContext, n: usize| cx.debug_bounds(Box::leak(format!("message-link-{n}-0").into_boxed_str())).is_some();
+    // The page, and the two places in the text; the one in the table is the first of its cell.
+    assert!(shown(cx, 0) && shown(cx, 1) && shown(cx, 2) && !shown(cx, 3));
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.mentioned("long.ts").as_deref(), Some("src/long.ts"));
+        assert_eq!(r.mentioned("src/same.ts").as_deref(), Some("src/same.ts"));
+        assert_eq!((r.mentioned("twice.ts"), r.mentioned("gone.ts")), (None, None));
+    });
+    let height = review.read_with(cx, |r, _| r.card_top(CardId::Thread(1)));
+    click(cx, "message-link-1-0");
+    review.read_with(cx, |r, _| assert!(on_screen(r, row_of(r, "src/long.ts", 150)), "gone to"));
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert_eq!(review.read_with(cx, |r, _| r.card_top(CardId::Thread(1))), height, "back, and nothing moved");
+    click(cx, "message-link-2-0");
+    active(&ws, cx).read_with(cx, |r, _| {
+        assert_eq!(r.file.as_ref().map(|f| f.path.as_str()), Some("src/same.ts"));
+        assert!(on_screen(r, row_of(r, "src/same.ts", 70)));
+    });
+}

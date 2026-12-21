@@ -2,6 +2,7 @@
 //! nothing that was written is left out, and nothing is loaded for it (an image is its text).
 //! How high a message is, is worked out before it is drawn: cards are measured first.
 
+use crate::mentions::{self, Mention};
 use crate::theme::*;
 use crate::ui::{TipExt, check_box};
 use dv_core::highlight::{Span, Style, snippet};
@@ -48,6 +49,8 @@ struct Ink {
     strike: bool,
     code: bool,
     link: bool,
+    /// A place in a file ([`Flow::places`]).
+    place: bool,
 }
 
 /// Text in one flow.
@@ -57,6 +60,25 @@ struct Flow {
     parts: Vec<(usize, Ink)>,
     /// What leads to a page, and which.
     links: Vec<(Range<usize>, SharedString)>,
+    /// The places in files it tells.
+    places: Vec<Mention>,
+}
+
+/// Goes to a file's line, in a tab of its own if asked to.
+type Go = Rc<dyn Fn(&str, u32, bool, &mut gpui::App)>;
+
+/// The files that the places in a message are in, by what it calls them, and what goes to one.
+#[derive(Clone)]
+pub struct Leads {
+    pub files: Rc<HashMap<String, String>>,
+    pub go: Go,
+}
+
+/// What a link goes to.
+#[derive(Clone)]
+enum Goal {
+    Page(SharedString),
+    Place { file: String, line: u32, go: Go },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,7 +177,7 @@ fn blocks_of(text: &str) -> Vec<Block> {
 }
 
 fn plain(text: &str) -> What {
-    What::Text(Flow { text: text.to_owned(), parts: vec![(text.len(), Ink::default())], links: Vec::new() })
+    What::Text(Flow { text: text.to_owned(), parts: vec![(text.len(), Ink::default())], ..Flow::default() }.with_places())
 }
 
 /// What blocks are in.
@@ -301,10 +323,26 @@ impl Reader<'_> {
 fn flow_of(nodes: &[Node]) -> Flow {
     let mut flow = Flow::default();
     flow.add(nodes, Ink::default());
-    flow
+    flow.with_places()
 }
 
 impl Flow {
+    /// With the places in it found, each a part of its own.
+    fn with_places(mut self) -> Flow {
+        self.places = mentions::find(&self.text, &self.code());
+        self.places.retain(|p| !self.links.iter().any(|(l, _)| l.start < p.at.end && p.at.start < l.end));
+        for place in &self.places {
+            let (mut at, mut parts) = (0, Vec::new());
+            for &(len, ink) in &self.parts {
+                let (a, b) = (place.at.start.clamp(at, at + len), place.at.end.clamp(at, at + len));
+                parts.extend([(a - at, ink), (b - a, Ink { place: true, ..ink }), (at + len - b, ink)].into_iter().filter(|p| p.0 > 0));
+                at += len;
+            }
+            self.parts = parts;
+        }
+        self
+    }
+
     fn put(&mut self, text: &str, ink: Ink) {
         if text.is_empty() {
             return;
@@ -363,12 +401,16 @@ impl Flow {
         }
     }
 
-    fn runs(&self, tone: Tone) -> Vec<TextRun> {
+    /// With the places that lead somewhere (all others are just text) drawn as links.
+    fn runs(&self, tone: Tone, leads: impl Fn(&Mention) -> bool) -> Vec<TextRun> {
         let (ui, mono) = (font(UI_FONT), code_font());
+        let mut at = 0;
         self.parts
             .iter()
             .map(|&(len, ink)| {
-                let color = c(if ink.link { FG_ACTIVE } else { tone });
+                at += len;
+                let link = ink.link || ink.place && self.places.iter().any(|p| p.at.contains(&(at - 1)) && leads(p));
+                let color = c(if link { FG_ACTIVE } else { tone });
                 let mut font = if ink.code { mono.clone() } else { ui.clone() };
                 if ink.bold {
                     font.weight = FontWeight::SEMIBOLD;
@@ -381,7 +423,7 @@ impl Flow {
                     font,
                     color,
                     background_color: None,
-                    underline: ink.link.then(|| UnderlineStyle { thickness: px(1.), color: Some(color.opacity(0.4)), wavy: false }),
+                    underline: link.then(|| UnderlineStyle { thickness: px(1.), color: Some(color.opacity(0.4)), wavy: false }),
                     strikethrough: ink.strike.then(|| StrikethroughStyle { thickness: px(1.), color: Some(color) }),
                 }
             })
@@ -389,7 +431,7 @@ impl Flow {
     }
 
     fn rows(&self, w: f32, text: &WindowTextSystem) -> usize {
-        rows(&self.text, &self.runs(FG), w, tx(TEXT), text)
+        rows(&self.text, &self.runs(FG, |_| false), w, tx(TEXT), text)
     }
 
     /// The words of it, each drawn as in it.
@@ -410,21 +452,29 @@ impl Flow {
 
     /// How wide it is in one row.
     fn width(&self, text: &WindowTextSystem) -> f32 {
-        let lines = text.shape_text(self.text.clone().into(), tx(TEXT), &self.runs(FG), None, None);
+        let lines = text.shape_text(self.text.clone().into(), tx(TEXT), &self.runs(FG, |_| false), None, None);
         lines.map_or(0., |l| l.iter().map(|l| f32::from(l.width())).fold(0., f32::max)).ceil()
     }
 
     /// It, `w` wide; `id` is its own.
-    fn view(&self, id: (usize, usize), w: f32, tone: Tone, text: &WindowTextSystem) -> gpui::Div {
-        let runs = self.runs(tone);
+    fn view(&self, id: (usize, usize), w: f32, tone: Tone, leads: &Leads, text: &WindowTextSystem) -> gpui::Div {
+        let runs = self.runs(tone, |p| leads.files.contains_key(&p.path));
+        let pages = self.links.iter().map(|(at, page)| (at.clone(), Goal::Page(page.clone())));
+        let mut goals: Vec<(Range<usize>, Goal)> = pages.collect();
+        for p in &self.places {
+            // Code that is one place comes before what is in it.
+            if let Some(file) = leads.files.get(&p.path) && !goals.iter().any(|(at, _)| at.contains(&p.at.start)) {
+                goals.push((p.at.clone(), Goal::Place { file: file.clone(), line: p.line, go: leads.go.clone() }));
+            }
+        }
         // Each row of a link is a button over it.
-        let lines = if self.links.is_empty() { None } else { text.shape_text(self.text.clone().into(), tx(TEXT), &runs, Some(px(w.max(1.))), None).ok() };
+        let lines = if goals.is_empty() { None } else { text.shape_text(self.text.clone().into(), tx(TEXT), &runs, Some(px(w.max(1.))), None).ok() };
         let links = lines.into_iter().flat_map(|lines| {
-            let link = |(i, (range, page)): (usize, &(Range<usize>, SharedString))| {
+            let link = |(i, (range, goal)): (usize, &(Range<usize>, Goal))| {
                 let rows = boxes(lines.iter().map(|l| &***l), range, px(ux(ROW)));
-                rows.into_iter().enumerate().map(|(k, at)| link_button((id, i, k), at, page.clone())).collect::<Vec<_>>()
+                rows.into_iter().enumerate().map(|(k, at)| link_button((id, i, k), at, goal.clone())).collect::<Vec<_>>()
             };
-            self.links.iter().enumerate().flat_map(link).collect::<Vec<_>>()
+            goals.iter().enumerate().flat_map(link).collect::<Vec<_>>()
         });
         let styled = StyledText::new(self.text.clone()).with_runs(runs);
         let code = self.code();
@@ -446,10 +496,12 @@ impl Flow {
 
     fn code(&self) -> Vec<Range<usize>> {
         let mut at = 0;
-        let mut out = Vec::new();
+        let mut out: Vec<Range<usize>> = Vec::new();
         for &(len, ink) in &self.parts {
-            if ink.code {
-                out.push(at..at + len);
+            match out.last_mut().filter(|r| r.end == at) {
+                Some(last) if ink.code => last.end += len,
+                _ if ink.code => out.push(at..at + len),
+                _ => {}
             }
             at += len;
         }
@@ -463,9 +515,9 @@ fn rows(text: &str, runs: &[TextRun], w: f32, size: gpui::Pixels, system: &Windo
     lines.map_or(1, |l| l.iter().map(|l| l.wrap_boundaries().len() + 1).sum())
 }
 
-/// The button over a row of a link, that opens `page`: `id` is the text's it is in, which of its
+/// The button over a row of a link, that goes to `goal`: `id` is the text's it is in, which of its
 /// links it is of, and which row of that.
-fn link_button(id: ((usize, usize), usize, usize), at: Bounds<Pixels>, page: SharedString) -> AnyElement {
+fn link_button(id: ((usize, usize), usize, usize), at: Bounds<Pixels>, goal: Goal) -> AnyElement {
     let ((block, cell), link, row) = id;
     div()
         .id(SharedString::from(format!("message-link-{block}-{cell}-{link}-{row}")))
@@ -476,10 +528,16 @@ fn link_button(id: ((usize, usize), usize, usize), at: Bounds<Pixels>, page: Sha
         .w(at.size.width)
         .h(at.size.height)
         .cursor_pointer()
-        .tip(page.clone())
-        .on_click(move |_, _, cx| {
+        .tip(match &goal {
+            Goal::Page(page) => page.clone(),
+            Goal::Place { file, line, .. } => format!("{file}:{line}").into(),
+        })
+        .on_click(move |ev, _, cx| {
             cx.stop_propagation();
-            cx.open_url(&page)
+            match &goal {
+                Goal::Page(page) => cx.open_url(page),
+                Goal::Place { file, line, go } => go(file, *line, ev.modifiers().platform, cx),
+            }
         })
         .into_any_element()
 }
@@ -583,6 +641,14 @@ impl Columns {
 }
 
 impl Block {
+    fn flows(&self) -> Vec<&Flow> {
+        match &self.what {
+            What::Text(f) => vec![f],
+            What::Table { rows, .. } => rows.iter().flatten().collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn lay(&self, w: f32, text: &WindowTextSystem) -> Laid {
         let w = w - ux(self.x);
         let h = match &self.what {
@@ -599,12 +665,12 @@ impl Block {
         Laid { h, columns: None }
     }
 
-    fn view(&self, id: usize, w: f32, laid: &Laid, text: &WindowTextSystem) -> gpui::Div {
+    fn view(&self, id: usize, w: f32, laid: &Laid, leads: &Leads, text: &WindowTextSystem) -> gpui::Div {
         let (x, inner) = (ux(self.x), w - ux(self.x));
         let gap = ux(self.gap);
         let tone = if self.quotes.is_empty() { FG } else { FG_MUTED };
         let body = match &self.what {
-            What::Text(flow) => flow.view((id, 0), inner, tone, text),
+            What::Text(flow) => flow.view((id, 0), inner, tone, leads, text),
             What::Code { text, spans } => div()
                 .w(px(inner))
                 .px(px(ux(CODE_PAD.0)))
@@ -635,7 +701,7 @@ impl Block {
                                     Some(AlignKind::Center) => d.justify_center(),
                                     _ => d,
                                 })
-                                .child(cell.view((id, 1 + r * row.len() + i), cells[r][i].min(w), tone, text))
+                                .child(cell.view((id, 1 + r * row.len() + i), cells[r][i].min(w), tone, leads, text))
                         }),
                     )
                 })))
@@ -684,13 +750,13 @@ impl Read {
 
     /// It, `w` wide; `id` is its own. Its blocks have their heights, and are made once in view: a
     /// line can have many long messages under it.
-    pub fn view(self: Rc<Self>, id: usize, w: f32, text: &WindowTextSystem) -> AnyElement {
+    pub fn view(self: Rc<Self>, id: usize, w: f32, leads: &Leads, text: &WindowTextSystem) -> AnyElement {
         let laid = self.lay(w, text);
         let block = |i: usize| {
-            let (read, laid, h) = (self.clone(), laid.clone(), ux(self.blocks[i].gap) + laid[i].h);
+            let (read, laid, leads, h) = (self.clone(), laid.clone(), leads.clone(), ux(self.blocks[i].gap) + laid[i].h);
             let make = move |at: Bounds<Pixels>, window: &mut gpui::Window, cx: &mut gpui::App| {
                 window.content_mask().bounds.intersects(&at).then(|| {
-                    let mut block = read.blocks[i].view(id * 1000 + i, w, &laid[i], window.text_system()).into_any_element();
+                    let mut block = read.blocks[i].view(id * 1000 + i, w, &laid[i], &leads, window.text_system()).into_any_element();
                     block.prepaint_as_root(at.origin, at.size.map(gpui::AvailableSpace::Definite), window, cx);
                     block
                 })
@@ -698,6 +764,11 @@ impl Read {
             canvas(make, |_, block, window, cx| block.into_iter().for_each(|mut b| b.paint(window, cx))).flex_none().w(px(w)).h(px(h))
         };
         div().flex().flex_col().w(px(w)).text_size(tx(TEXT)).text_color(c(FG)).children((0..self.blocks.len()).map(block)).into_any_element()
+    }
+
+    /// The paths of the places in files it tells.
+    pub fn paths(&self) -> impl Iterator<Item = &String> {
+        self.blocks.iter().flat_map(Block::flows).flat_map(|f| &f.places).map(|p| &p.path)
     }
 
     /// Its first line.
@@ -736,7 +807,7 @@ fn line_of(blocks: &[Block]) -> (String, Vec<Range<usize>>) {
         }
         match &b.what {
             What::Text(f) => flow(&mut out, f),
-            What::Code { text, .. } => flow(&mut out, &Flow { text: text.clone(), parts: vec![(text.len(), Ink { code: true, ..Ink::default() })], links: Vec::new() }),
+            What::Code { text, .. } => flow(&mut out, &Flow { text: text.clone(), parts: vec![(text.len(), Ink { code: true, ..Ink::default() })], ..Flow::default() }),
             What::Table { rows, .. } => {
                 for (i, cell) in rows.iter().flatten().enumerate() {
                     if i > 0 {

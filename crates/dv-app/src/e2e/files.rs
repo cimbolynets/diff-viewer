@@ -452,3 +452,84 @@ fn the_editor_isnt_offered_for_a_revision_still_shown_as_a_file_turns(cx: &mut T
     release(held, cx);
     assert!(offered(cx), "for the working tree's");
 }
+
+/// `path:line`, as compilers and agents write it, goes to that line: of a changed file in the diff,
+/// of another in its own tab.
+#[gpui::test]
+fn a_line_after_the_path_is_gone_to_from_the_palette(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[
+        ("src/a.ts", lines(200, |i| format!("a{i}")), lines(200, |i| if i == 150 { "new".into() } else { format!("a{i}") })),
+        ("src/same.ts", lines(200, |i| format!("s{i}")), lines(200, |i| format!("s{i}"))),
+    ]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let landed = |r: &Review, path: &str, no: u32| {
+        let doc = r.doc.as_ref().unwrap();
+        let row = doc.line_numbered(file_index(r, path), false, no).and_then(|l| doc.line_row(l)).unwrap_or_else(|| panic!("{path}:{no} isn't shown"));
+        assert!(on_screen(r, row as usize), "{path}:{no}");
+    };
+    let root = repo.path.canonicalize().unwrap();
+    for (query, no) in [("a.ts:150", 150), ("src/a.ts:20:7", 20), (&*format!("{}/src/a.ts:180-190", root.display()), 180)] {
+        go_to(cx, query);
+        diff.read_with(cx, |r, _| landed(r, "src/a.ts", no));
+        assert_eq!(tabs(&ws, cx).1, 0);
+    }
+    // Being typed, the line isn't looked for in the names.
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("a.ts:");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    diff.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(0)));
+    go_to(cx, "same.ts:120");
+    assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "same.ts".into()], 1));
+    active(&ws, cx).read_with(cx, |r, _| landed(r, "src/same.ts", 120));
+    // In a tab of its own.
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("src/a.ts:90");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    active(&ws, cx).read_with(cx, |r, _| {
+        assert_eq!(r.file.as_ref().unwrap().name(), "a.ts");
+        landed(r, "src/a.ts", 90)
+    });
+}
+
+/// A file's whole path is that file, also one that didn't change, before changed ones like it.
+#[gpui::test]
+fn a_whole_path_is_that_file_in_the_palette(cx: &mut TestAppContext) {
+    let same = || lines(120, |i| format!("s{i}"));
+    let changed = || (same(), lines(120, |i| if i == 3 { "new".into() } else { format!("s{i}") }));
+    let names: Vec<String> = (0..30).map(|i| format!("packages/p{i}/src/index.ts")).collect();
+    let mut files: Vec<(&str, String, String)> = names.iter().map(|n| { let (a, b) = changed(); (n.as_str(), a, b) }).collect();
+    files.push(("src/index.ts", same(), same()));
+    let repo = Fixture::new(&files);
+    let (ws, cx) = open(cx, &repo.path);
+    let root = repo.path.canonicalize().unwrap();
+    for query in ["src/index.ts:100".to_owned(), format!("{}/src/index.ts:100", root.display())] {
+        ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+        cx.simulate_keystrokes("cmd-p");
+        cx.simulate_input(&query);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("palette-selected").is_some(), "in view");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        active(&ws, cx).read_with(cx, |r, _| {
+            assert_eq!(r.file.as_ref().map(|f| f.path.as_str()), Some("src/index.ts"), "{query}");
+            assert!(on_screen(r, row_of(r, "src/index.ts", 100)));
+        });
+    }
+    // Once the reader went on to another, that one stays selected as the files are listed.
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    let held = hold("palette-files");
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("src/index.ts");
+    cx.simulate_keystrokes("down");
+    release(held, cx);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    active(&ws, cx).read_with(cx, |r, _| assert!(r.file.is_none(), "one of the changed ones"));
+}

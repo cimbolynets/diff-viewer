@@ -37,6 +37,7 @@ mod markdown;
 mod marks;
 mod unseen;
 mod viewed;
+mod mentions;
 mod menus;
 mod navigation;
 mod navigation_settings;
