@@ -1391,6 +1391,17 @@ fn is_file_tab(tab: &Entity<Review>, cx: &gpui::App) -> bool {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Answers under the settings or the keys aren't seen; once those close, they wait anew.
+        let covered = self.settings.is_some() || self.keys.is_some();
+        if let Some(r) = self.active_review().cloned() {
+            r.update(cx, |r, cx| {
+                if r.covered != covered {
+                    r.covered = covered;
+                    r.seeing.clear();
+                    cx.notify();
+                }
+            });
+        }
         // Whatever changes around it: the window, or what else the title bar shows.
         if self.tabs_scrolled != Some((self.active, self.tabs.len())) {
             self.tabs_scrolled = None;

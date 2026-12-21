@@ -2,6 +2,7 @@
 
 use super::comments::{leave, repo, store, tell};
 use super::*;
+use crate::comments::CardId;
 use crate::commits_view::Panel;
 use crate::unseen::SEEN_AFTER;
 use dv_core::comments::Side;
@@ -15,6 +16,11 @@ fn open_active<'a>(cx: &'a mut TestAppContext, repo: &Path) -> (Entity<Workspace
     cx.run_until_parked();
     assert!(cx.update(|window, _| window.is_window_active()));
     (ws, cx)
+}
+
+/// A repository of its own, for another tab.
+fn repo_without_comments() -> Fixture {
+    Fixture::new(&[("x.ts", lines(5, |i| format!("x{i}")), lines(5, |i| format!("y{i}")))])
 }
 
 fn unseen(review: &Entity<Review>, cx: &mut VisualTestContext) -> Vec<u32> {
@@ -94,6 +100,92 @@ fn an_answer_gone_from_the_screen_before_the_moment_is_not_seen(cx: &mut TestApp
     wait(cx, 400);
     assert_eq!(unseen(&review, cx), [id]);
     wait(cx, SEEN_AFTER.as_millis() as u64);
+    assert_eq!(unseen(&review, cx), Vec::<u32>::new());
+}
+
+/// In one-file mode an answer in another file isn't on screen, wherever its card would be.
+#[gpui::test]
+fn an_answer_in_a_file_not_shown_is_not_seen(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/b.ts", Side::New, (21, 21), "why?");
+    store(&repo).reply(id, Some("Claude"), "because").unwrap();
+    let (ws, cx) = open_active(cx, &repo.path);
+    let review = active(&ws, cx);
+    ws.update(cx, |w, cx| w.set_one_file(true, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(r.view_file, file_index(r, "src/a.ts")));
+    wait(cx, 2 * SEEN_AFTER.as_millis() as u64);
+    assert_eq!(unseen(&review, cx), [id]);
+}
+
+/// Of a card whose answer is above the screen, the buttons under it on screen don't see it; the
+/// answer itself on screen does.
+#[gpui::test]
+fn an_answer_is_seen_for_its_text_not_its_cards_foot(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/long.ts", Side::New, (40, 40), "why?");
+    store(&repo).reply(id, Some("Claude"), "because").unwrap();
+    let (ws, cx) = open_active(cx, &repo.path);
+    let review = active(&ws, cx);
+    let card = |r: &Review| r.card_top(CardId::Thread(id)).unwrap();
+    let foot = |r: &Review| {
+        let (top, h) = card(r);
+        top + h - 12. - r.head_h()
+    };
+    scroll_to(&review, cx, foot);
+    review.read_with(cx, |r, _| assert_eq!(r.scroll_y(), foot(r), "only the card's last pixels show"));
+    wait(cx, 2 * SEEN_AFTER.as_millis() as u64);
+    assert_eq!(unseen(&review, cx), [id]);
+    scroll_to(&review, cx, |r| card(r).0 - r.head_h() - 10.);
+    wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
+    assert_eq!(unseen(&review, cx), Vec::<u32>::new());
+}
+
+/// Its tab left and come back to, an answer has its moment again: whether the one it had went
+/// by meanwhile or not.
+#[gpui::test]
+fn an_answer_in_a_tab_left_and_come_back_to_waits_its_moment_again(cx: &mut TestAppContext) {
+    let repo = repo();
+    let other = repo_without_comments();
+    let id = leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    store(&repo).reply(id, Some("Claude"), "because").unwrap();
+    let (ws, cx) = open_active(cx, &repo.path);
+    let review = active(&ws, cx);
+    let spec = TabSpec { path: other.path.clone(), ..TabSpec::default() };
+    let go = |tab: usize, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| ws.update(cx, |w, cx| w.activate(tab, window, cx)));
+        cx.run_until_parked();
+    };
+    wait(cx, 400);
+    cx.update(|window, cx| ws.update(cx, |w, cx| w.open(spec, None, true, true, window, cx)));
+    cx.run_until_parked();
+    assert!(active(&ws, cx) != review);
+    wait(cx, 200);
+    go(0, cx);
+    wait(cx, 100);
+    assert_eq!(unseen(&review, cx), [id], "on screen for half a second in all");
+    go(1, cx);
+    wait(cx, 2000);
+    go(0, cx);
+    wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
+    assert_eq!(unseen(&review, cx), Vec::<u32>::new());
+}
+
+/// Under the settings, answers aren't seen; once those close, they are.
+#[gpui::test]
+fn answers_under_the_settings_are_not_seen(cx: &mut TestAppContext) {
+    let repo = repo();
+    let id = leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    store(&repo).reply(id, Some("Claude"), "because").unwrap();
+    let (ws, cx) = open_active(cx, &repo.path);
+    let review = active(&ws, cx);
+    cx.update(|window, cx| ws.update(cx, |w, cx| w.open_settings(window, cx)));
+    cx.run_until_parked();
+    wait(cx, 2 * SEEN_AFTER.as_millis() as u64);
+    assert_eq!(unseen(&review, cx), [id]);
+    cx.update(|window, cx| ws.update(cx, |w, cx| w.close_settings(window, cx)));
+    cx.run_until_parked();
+    wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
 }
 

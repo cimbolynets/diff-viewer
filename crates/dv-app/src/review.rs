@@ -218,8 +218,7 @@ pub struct Review {
     pub unseen: HashMap<u32, u32>,
     /// Bumped when `unseen` changes.
     pub unseen_serial: u64,
-    /// The comments whose answers are on screen, by the last message they had when they came
-    /// there, each with the token of its wait to be seen.
+    /// The answers on screen, by comment and message, each with the token of its wait to be seen.
     pub seeing: HashMap<(u32, u32), u64>,
     pub seeing_token: u64,
     /// Bumped whenever highlighting restarts: an older job stops taking work.
@@ -279,6 +278,8 @@ pub struct Review {
     /// Another tab is shown: what changes the layout of every tab waits for this one to be
     /// shown again ([`Review::come_into_sight`]).
     pub(crate) hidden: bool,
+    /// Under what the window shows over its tab (the settings, say): its answers aren't seen.
+    pub(crate) covered: bool,
     /// Closed: a comment it was saving that can't be is the window's to tell of.
     pub(crate) closed: bool,
     /// The ⌘F bar.
@@ -625,6 +626,7 @@ impl Review {
             laid_out_for: None,
             diff_laid_out_for: None,
             hidden: false,
+            covered: false,
             closed: false,
             find: None,
             ref_picker: None,
@@ -1768,6 +1770,8 @@ impl Review {
     /// Shown again: what changed for every tab while it was out of sight.
     pub(crate) fn come_into_sight(&mut self, split: bool, one_file: bool, cx: &mut Context<Self>) {
         self.hidden = false;
+        // Answers on screen have their moment again.
+        self.seeing.clear();
         // Wrapped as it is now by the layout for these, if one is needed: not laid out again for it.
         self.wrap = crate::settings::settings(cx).word_wrap;
         self.set_split(split, cx);

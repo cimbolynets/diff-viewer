@@ -385,6 +385,31 @@ impl Review {
         after(&c.end).map(|y| (self.layout.total() + self.hidden_message_h() + y + CARD_GAP, h(&card) - CARD_GAP))
     }
 
+    /// Where each message of comment `thread` is in the diff's content, its top and its end, as
+    /// [`Self::part_of`] measures them: none while its card is folded or not placed.
+    pub(crate) fn message_spans(&self, thread: u32, window: &Window, cx: &Context<Self>) -> Option<Vec<(u32, f32, f32)>> {
+        let s = self.comments.thread(thread).filter(|s| self.comments.expanded(s))?;
+        let card = CardId::Thread(thread);
+        let (top, h) = self.card_top(card)?;
+        let after_diff = self.comments.end.contains(&card);
+        let w = self.card_w(s);
+        // From its end up: its margin, border and foot, then each message.
+        let mut end = top + h + if after_diff { -CARD_FOOT } else { ux(FOLDED_MARGIN) } - 1. - ux(MARGIN) - self.thread_foot_h(thread, w, window, cx);
+        let mut spans: Vec<(u32, f32, f32)> = s
+            .thread
+            .messages
+            .iter()
+            .rev()
+            .map(|m| {
+                let h = self.message_h(thread, m, w, window, cx);
+                end -= h;
+                (m.id, end, end + h)
+            })
+            .collect();
+        spans.reverse();
+        Some(spans)
+    }
+
     /// The part of `card` that `how` is about: the space under it, and its height. None if that
     /// is all of it.
     fn part_of(&self, card: CardId, how: Reveal, window: &Window, cx: &Context<Self>) -> Option<(f32, f32)> {
