@@ -6,7 +6,7 @@ use crate::ref_picker::PickSide;
 use crate::review::{Review, app_icon, kbd};
 use crate::glass::{self, Glass};
 use crate::theme::*;
-use crate::ui::{CONTROL_H, TAG_RADIUS, TipExt, button, heading, icon_button, icon_button_if, segment, segments, text_button, uncommitted};
+use crate::ui::{CONTROL_H, TipExt, button, heading, icon_button, icon_button_if, segment, segments, text_button, uncommitted};
 use dv_core::compare::{Comparison, Loc, Preset, Side};
 use gpui::{
     Anchor, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -189,7 +189,8 @@ impl Review {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(TAG_RADIUS))
+                // Round as the capsule it is in.
+                .rounded_full()
                 .bg(bg)
                 .text_color(fg)
                 .text_size(tx(SMALL))
