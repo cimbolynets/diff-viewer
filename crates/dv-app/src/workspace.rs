@@ -767,7 +767,14 @@ impl Workspace {
                 self.remember(review, cx);
             }
             ReviewEvent::ComparisonChanged => self.remember(review, cx),
-            ReviewEvent::Fetched => self.refresh_repos(cx),
+            ReviewEvent::Fetched => {
+                // The others of its repository read what it changed when they are shown.
+                let repo = review.read(cx).info.as_ref().map(|i| i.common_dir.clone());
+                for tab in self.tabs.iter().filter(|t| *t != review) {
+                    tab.update(cx, |r, _| r.stale |= r.info.as_ref().map(|i| &i.common_dir) == repo.as_ref());
+                }
+                self.refresh_repos(cx);
+            }
             ReviewEvent::LayoutChanged => {}
             ReviewEvent::DiffLoaded => {
                 if is_active {
@@ -1330,11 +1337,11 @@ impl Workspace {
     fn render_fetch_button(&self, fetch: &FetchState, at: Option<std::time::SystemTime>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (label, note): (&str, String) = match (fetch, at) {
             (FetchState::Running(_), _) => ("Fetching", String::new()),
-            (FetchState::Failed(_), _) => ("Fetch", "failed".to_owned()),
+            (FetchState::Failed(..), _) => ("Fetch", "failed".to_owned()),
             (FetchState::Idle, Some(t)) => ("Fetch", dv_core::when::short(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))),
             (FetchState::Idle, None) => ("Fetch", String::new()),
         };
-        let failed = matches!(fetch, FetchState::Failed(_));
+        let failed = matches!(fetch, FetchState::Failed(..));
         glass::capsule(button("fetch")
             .tip_keys("Fetch", Some("⌘R"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

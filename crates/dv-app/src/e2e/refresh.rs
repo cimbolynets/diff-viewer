@@ -922,6 +922,45 @@ fn a_failed_fetch_says_why(cx: &mut TestAppContext) {
     assert_eq!(said, format!("Fetch failed: '{}' does not appear to be a git repository", gone.display()));
 }
 
+/// A fetch that failed, then one from a terminal that didn't: the failure isn't said any more.
+#[gpui::test]
+fn a_fetch_made_since_one_failed_ends_its_note(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    git(&repo.path, &["remote", "add", "origin", &repo.path.join("no-such-remote.git").display().to_string()]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.fetch(cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(r.fetch_note().starts_with("Fetch failed"), "{}", r.fetch_note()));
+    git(&repo.path, &["remote", "set-url", "origin", &repo.path.display().to_string()]);
+    git(&repo.path, &["fetch", "-q", "origin"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.fetch_note(), "origin fetched just now"));
+}
+
+/// A fetch in one tab: the others of its repository have it once they are shown.
+#[gpui::test]
+fn a_fetch_in_one_tab_is_known_in_the_others(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    git(&repo.path, &["remote", "add", "origin", &repo.path.display().to_string()]);
+    let (ws, cx) = open(cx, &repo.path);
+    let first = active(&ws, cx);
+    let second = ws.update_in(cx, |w, window, cx| {
+        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state()), true, window, cx);
+        w.tabs.push(tab.clone());
+        w.activate(1, window, cx);
+        tab
+    });
+    cx.run_until_parked();
+    second.read_with(cx, |r, _| assert_eq!(r.fetch_note(), "origin never fetched"));
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    first.update(cx, |r, cx| r.fetch(cx));
+    cx.run_until_parked();
+    ws.update_in(cx, |w, window, cx| w.activate(1, window, cx));
+    cx.run_until_parked();
+    second.read_with(cx, |r, _| assert_eq!(r.fetch_note(), "origin fetched just now"));
+}
+
 /// A tab on `feature` with its uncommitted changes.
 fn feature_with_its_changes(repo: &Fixture, cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> Entity<Review> {
     let range = dv_cli::Compare::Range { base: "main".into(), target: None, direct: false };

@@ -121,7 +121,8 @@ pub enum FetchState {
     Idle,
     /// Fetching that remote.
     Running(SharedString),
-    Failed(SharedString),
+    /// Why, and when.
+    Failed(SharedString, SystemTime),
 }
 
 pub struct Review {
@@ -987,6 +988,12 @@ impl Review {
                             this.repo_came = Arrival::now();
                         }
                         this.follow_checkout(cx);
+                        // Fetched since a fetch failed (from a terminal, say): that is over.
+                        if let FetchState::Failed(_, at) = this.fetch
+                            && this.fetched().is_some_and(|t| t > at)
+                        {
+                            this.fetch = FetchState::Idle;
+                        }
                         // It can be another repository by now.
                         this.comments.forget_store();
                         if this.file.is_some() {
@@ -1604,7 +1611,7 @@ impl Review {
     pub(crate) fn fetch_note(&self) -> String {
         match (&self.fetch, self.fetch_remote(), self.fetched()) {
             (FetchState::Running(remote), ..) => format!("Fetching {remote}…"),
-            (FetchState::Failed(e), ..) => format!("Fetch failed: {e}"),
+            (FetchState::Failed(e, _), ..) => format!("Fetch failed: {e}"),
             (FetchState::Idle, Some(remote), Some(t)) => format!("{remote} fetched {}", dv_core::when::ago(t)),
             (FetchState::Idle, Some(remote), None) => format!("{remote} never fetched"),
             (FetchState::Idle, None, _) => "Never fetched".to_owned(),
@@ -1636,9 +1643,9 @@ impl Review {
                         this.say_done(fetch_result(&remote, fetched).into(), cx);
                         FetchState::Idle
                     }
-                    Err(e) => FetchState::Failed(e.reason().into()),
+                    Err(e) => FetchState::Failed(e.reason().into(), SystemTime::now()),
                 };
-                if let FetchState::Failed(e) = &this.fetch {
+                if let FetchState::Failed(e, _) = &this.fetch {
                     this.say(format!("Fetch failed: {e}").into(), cx);
                 }
                 this.load_repo(false, cx);
