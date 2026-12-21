@@ -73,7 +73,7 @@ fn rows(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
     active(ws, cx).read_with(cx, |r, cx| r.listed_revisions(cx))
 }
 
-/// Whether there is one to step to, back and forward.
+/// Whether there is one to step to, older and newer.
 fn steps(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (bool, bool) {
     active(ws, cx).read_with(cx, |r, cx| r.placed(cx).map_or((false, false), |p| (p.steps[0].is_some(), p.steps[1].is_some())))
 }
@@ -86,18 +86,18 @@ fn a_file_is_stepped_through_its_versions_in_the_comparison(cx: &mut TestAppCont
     let one = &sha(&repo.path, "feature~4")[..7];
     assert_eq!((chip(&ws, cx), change(&ws, cx), steps(&ws, cx)), ("Target feature".into(), "two".into(), (true, false)));
     // "App two" is what it is in feature, and the commits after that didn't change it.
-    keys(cx, "alt-up");
+    keys(cx, "alt-down");
     assert_eq!((chip(&ws, cx), change(&ws, cx), steps(&ws, cx)), (format!("{one} App one"), "one".into(), (true, true)));
-    click(cx, "revision-prev");
+    click(cx, "revision-older");
     assert_eq!((chip(&ws, cx), change(&ws, cx), steps(&ws, cx)), ("Base main".into(), "base".into(), (false, true)));
-    keys(cx, "alt-up");
+    keys(cx, "alt-down");
     assert_eq!(chip(&ws, cx), "Base main");
-    click(cx, "revision-next");
-    keys(cx, "alt-down alt-down");
+    click(cx, "revision-newer");
+    keys(cx, "alt-up alt-up");
     assert_eq!((chip(&ws, cx), change(&ws, cx)), ("Target feature".into(), "two".into()));
     // All in the one tab, and the way back is to where it was opened.
     assert_eq!((active(&ws, cx), tabs(&ws, cx)), (tab.clone(), 2));
-    keys(cx, "alt-up");
+    keys(cx, "alt-down");
     keys(cx, "cmd-[");
     assert!(active(&ws, cx).read_with(cx, |r, _| r.file.is_none()));
     keys(cx, "cmd-]");
@@ -124,7 +124,7 @@ fn the_reader_and_the_tree_stay_where_they_are(cx: &mut TestAppContext) {
     scroll_to(&tab, cx, |r| r.layout.top(row_of(r, "src/app.ts", 110)));
     let before = at(cx);
     assert!(before.1.is_some());
-    for key in ["alt-up", "alt-up", "alt-down", "alt-down"] {
+    for key in ["alt-down", "alt-down", "alt-up", "alt-up"] {
         keys(cx, key);
         assert_eq!(at(cx), before, "{key}: {}", chip(&ws, cx));
     }
@@ -134,12 +134,12 @@ fn the_reader_and_the_tree_stay_where_they_are(cx: &mut TestAppContext) {
         cx.notify();
     });
     cx.run_until_parked();
-    keys(cx, "alt-up");
+    keys(cx, "alt-down");
     assert_eq!(tab.read_with(cx, |r, _| r.side_scroll.offset().y), px(0.));
     assert!(bounds(cx, "explorer:docs/page03.md").is_some());
     // A folder that was closed stays closed.
     click(cx, "explorer-fold");
-    keys(cx, "alt-down");
+    keys(cx, "alt-up");
     assert_eq!(listed(cx, &["docs/", "src/", "src/app.ts"]), ["docs/", "src/"]);
 }
 
@@ -149,15 +149,16 @@ fn a_renamed_file_is_followed(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let tab = open_file(&ws, cx, "src/new.ts", version(Some("feature")));
     scroll_to(&tab, cx, |_| 0.);
-    keys(cx, "alt-up");
+    keys(cx, "alt-down");
     assert_eq!((shown(&ws, cx), steps(&ws, cx)), (("src/old.ts".into(), "main".into()), (false, true)));
     assert_eq!(listed(cx, &["src/old.ts", "src/new.ts"]), ["src/old.ts"]);
-    keys(cx, "alt-down");
+    keys(cx, "alt-up");
     assert_eq!(shown(&ws, cx), ("src/new.ts".into(), "feature".into()));
     // Through the pop-up too, whichever commit is picked.
     keys(cx, "cmd-l");
     cx.simulate_input("docs");
-    keys(cx, "enter");
+    // More docs, then Docs.
+    keys(cx, "down enter");
     assert_eq!((shown(&ws, cx).0, chip(&ws, cx)), ("src/old.ts".into(), format!("{} Docs", &sha(&repo.path, "feature~3")[..7])));
 }
 
@@ -168,25 +169,26 @@ fn a_revision_is_picked_from_the_list(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     open_file(&ws, cx, "src/app.ts", version(Some("feature")));
     click(cx, "revision");
-    let all = ["Base main", "● App one", "Docs", "Rename", "● App two", "More docs"];
-    assert_eq!(rows(&ws, cx), [&all[..], &["> Target feature", "working tree"]].concat());
+    // The newest first.
+    let all = ["More docs", "● App two", "Rename", "Docs", "● App one", "Base main"];
+    assert_eq!(rows(&ws, cx), [&["working tree", "> Target feature"], &all[..]].concat());
     // The one shown is selected, and is the one to go from.
-    keys(cx, "up up enter");
+    keys(cx, "down down enter");
     let four = &sha(&repo.path, "feature~1")[..7];
     assert_eq!((chip(&ws, cx), change(&ws, cx), rows(&ws, cx).len()), (format!("{four} App two"), "two".into(), 0));
     keys(cx, "cmd-l");
-    assert_eq!(rows(&ws, cx)[4], "> ● App two");
+    assert_eq!(rows(&ws, cx)[3], "> ● App two");
     // Steps go on with it open.
-    keys(cx, "alt-up");
-    assert_eq!((chip(&ws, cx).ends_with("App one"), rows(&ws, cx)[1].as_str()), (true, "> ● App one"));
+    keys(cx, "alt-down");
+    assert_eq!((chip(&ws, cx).ends_with("App one"), rows(&ws, cx)[6].as_str()), (true, "> ● App one"));
     keys(cx, "escape");
     assert_eq!((rows(&ws, cx).len(), chip(&ws, cx).ends_with("App one")), (0, true));
     // The keys are the file's again.
-    keys(cx, "alt-up");
+    keys(cx, "alt-down");
     assert_eq!(chip(&ws, cx), "Base main");
     // What is picked is gone to: the way back is to what was shown.
     click(cx, "revision");
-    click(cx, "revision-6");
+    click(cx, "revision-1");
     assert_eq!(chip(&ws, cx), "Target feature");
     keys(cx, "cmd-[");
     assert_eq!((chip(&ws, cx), change(&ws, cx)), ("Base main".into(), "base".into()));
@@ -244,7 +246,7 @@ fn a_revision_without_the_file(cx: &mut TestAppContext) {
     let card = bounds(cx, "file-card").unwrap();
     assert_eq!(steps(&ws, cx), (false, false), "it has one version");
     keys(cx, "cmd-l");
-    keys(cx, "home up enter");
+    keys(cx, "home down enter");
     keys(cx, "cmd-l");
     cx.simulate_input("base");
     keys(cx, "enter");
@@ -253,7 +255,7 @@ fn a_revision_without_the_file(cx: &mut TestAppContext) {
     // Where the file was, nothing moved.
     assert_eq!(bounds(cx, "no-lines"), Some(card));
     assert_eq!(listed(cx, &["src/app.ts", "src/added.ts"]), ["src/app.ts"]);
-    keys(cx, "alt-down");
+    keys(cx, "alt-up");
     assert_eq!((shown(&ws, cx).1, bounds(cx, "no-lines")), ("feature".into(), None));
     tab.read_with(cx, |r, _| assert_eq!(contents(r), "added();\n"));
     // It isn't faded in, nor the tree beside it, as a tab's first file is.
@@ -271,7 +273,7 @@ fn all_the_files_are_stepped_through_every_commit(cx: &mut TestAppContext) {
     let files = ["src/added.ts", "src/app.ts", "src/new.ts", "src/old.ts"];
     let mut seen = Vec::new();
     while steps(&ws, cx).0 {
-        keys(cx, "alt-up");
+        keys(cx, "alt-down");
         let says = chip(&ws, cx);
         seen.push((says.split_once(' ').unwrap().1.to_owned(), listed(cx, &files)));
     }
@@ -279,10 +281,10 @@ fn all_the_files_are_stepped_through_every_commit(cx: &mut TestAppContext) {
     let (old, new) = (["src/app.ts", "src/old.ts"], ["src/app.ts", "src/new.ts"]);
     assert_eq!(seen, [of("App two", &files[..3]), of("Rename", &new), of("Docs", &old), of("App one", &old), of("main", &old)]);
     // Those that a commit changed are marked as that did it.
-    keys(cx, "alt-down");
+    keys(cx, "alt-up");
     let marks = |cx: &mut VisualTestContext| active(&ws, cx).read_with(cx, |r, _| r.explorer.as_ref().unwrap().marked());
     assert_eq!(marks(cx), ["src/app.ts"]);
-    keys(cx, "alt-down alt-down");
+    keys(cx, "alt-up alt-up");
     assert_eq!(marks(cx), ["src/new.ts"]);
     // A file opened from there is of that commit.
     click(cx, "explorer:src/new.ts");
@@ -291,22 +293,66 @@ fn all_the_files_are_stepped_through_every_commit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_revision_is_in_the_bar_while_the_files_arent_beside_it(cx: &mut TestAppContext) {
+fn a_files_card_has_its_head_level_with_the_panel_which_stays_where_it_is(cx: &mut TestAppContext) {
+    let repo = project();
+    let (ws, cx) = open(cx, &repo.path);
+    // A comparison's bar is over its files, beside the panel, level with the panel's head.
+    let [panel, presets] = ["side-panel", "presets"].map(|n| bounds(cx, n).unwrap());
+    assert!(presets.left() > panel.right() && (presets.top() - panel.top()).abs() < px(12.), "{presets:?} {panel:?}");
+    open_file(&ws, cx, "src/app.ts", version(Some("feature")));
+    // The panel stays; the file's card is level with it, with the path in its head.
+    let [beside, card, head] = ["side-panel", "file-card", "file-head"].map(|n| bounds(cx, n).unwrap());
+    assert_eq!((beside, card.top()), (panel, panel.top()));
+    assert!(head.top() - card.top() <= px(1.) && head.left() > card.left() && head.right() < card.right(), "{head:?} {card:?}");
+    assert!(bounds(cx, "presets").is_none());
+}
+
+#[gpui::test]
+fn a_files_tab_has_no_comparison_layout_to_change(cx: &mut TestAppContext) {
+    let repo = project();
+    let (ws, cx) = open(cx, &repo.path);
+    let looks = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| (w.split, w.one_file));
+    let was = looks(cx);
+    let tab = open_file(&ws, cx, "src/app.ts", version(Some("feature")));
+    // The pairs stay where they are, dimmed; neither they nor their key change anything.
+    for pair in ["layout-scroll", "layout-file", "view-unified", "view-split"] {
+        assert!(bounds(cx, pair).is_some(), "{pair}");
+        click(cx, pair);
+    }
+    keys(cx, "s");
+    assert_eq!(looks(cx), was);
+    let commands = |cx: &mut VisualTestContext| tab.read_with(cx, |r, cx| r.palette.as_ref().unwrap().read(cx).listed_commands());
+    keys(cx, "cmd-shift-p");
+    assert!(!commands(cx).iter().any(|c| c.starts_with("Layout") || c.ends_with(" view")), "{:?}", commands(cx));
+    keys(cx, "escape");
+    // In the comparison's tab they do.
+    keys(cx, "cmd-1");
+    click(cx, "view-split");
+    click(cx, "layout-file");
+    assert_eq!(looks(cx), (true, true));
+    keys(cx, "s");
+    assert_eq!(looks(cx), (false, true));
+}
+
+#[gpui::test]
+fn the_revision_is_in_the_files_head_while_the_files_arent_beside_it(cx: &mut TestAppContext) {
     let repo = project();
     let (ws, cx) = open(cx, &repo.path);
     let tab = open_file(&ws, cx, "src/app.ts", version(Some("feature")));
     let (panel, at) = (bounds(cx, "side-panel").unwrap(), bounds(cx, "revision").unwrap());
     assert!(panel.contains(&at.center()));
     keys(cx, "cmd-b");
-    let [chip_at, prev, next] = ["revision", "revision-prev", "revision-next"].map(|n| bounds(cx, n).unwrap());
-    assert!(chip_at.bottom() <= panel.top() && chip_at.right() < prev.left() && prev.right() < next.left(), "{chip_at:?} {panel:?}");
+    // In the head of the file's card, up to the newer as listed.
+    let [head, chip_at, newer, older] = ["file-head", "revision", "revision-newer", "revision-older"].map(|n| bounds(cx, n).unwrap());
+    assert!(head.contains(&chip_at.center()) && head.contains(&older.center()), "{chip_at:?} {head:?}");
+    assert!(chip_at.right() < newer.left() && newer.right() < older.left(), "{chip_at:?} {newer:?} {older:?}");
     // The steps stay under the pointer, however long what the chip says is.
-    click(cx, "revision-prev");
-    assert_eq!((chip(&ws, cx).ends_with("App one"), bounds(cx, "revision-prev"), bounds(cx, "revision-next")), (true, Some(prev), Some(next)));
+    click(cx, "revision-older");
+    assert_eq!((chip(&ws, cx).ends_with("App one"), bounds(cx, "revision-newer"), bounds(cx, "revision-older")), (true, Some(newer), Some(older)));
     keys(cx, "cmd-l");
     let list = bounds(cx, "revisions").unwrap();
     assert!(list.top() >= chip_at.bottom() && list.right() <= px(1440.), "{list:?}");
-    keys(cx, "down enter");
+    keys(cx, "up enter");
     assert!(chip(&ws, cx).ends_with("Docs"));
     // Beside a list of what was found elsewhere too.
     keys(cx, "cmd-b");
@@ -318,7 +364,7 @@ fn the_revision_is_in_the_bar_while_the_files_arent_beside_it(cx: &mut TestAppCo
     click(cx, "found-0");
     assert_ne!(active(&ws, cx), tab);
     assert_eq!(shown(&ws, cx).0, "src/lib/util.ts");
-    assert!(!panel.contains(&bounds(cx, "revision").unwrap().center()));
+    assert!(bounds(cx, "file-head").unwrap().contains(&bounds(cx, "revision").unwrap().center()));
 }
 
 #[gpui::test]
@@ -326,10 +372,10 @@ fn the_tab_keeps_its_comparison(cx: &mut TestAppContext) {
     let repo = project();
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::merge_base("feature~3", "feature~1"));
     open_file(&ws, cx, "src/app.ts", version(Some("feature~1")));
-    let all = ["Base feature~3", "Rename", "● App two", "> Target feature~1", "working tree"];
+    let all = ["working tree", "> Target feature~1", "● App two", "Rename", "Base feature~3"];
     keys(cx, "cmd-l");
     assert_eq!(rows(&ws, cx), all);
-    keys(cx, "escape alt-up");
+    keys(cx, "escape alt-down");
     assert_eq!((chip(&ws, cx), change(&ws, cx)), ("Base feature~3".into(), "one".into()));
     let state = ws.read_with(cx, |w, cx| w.state(cx));
     let state = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
@@ -337,7 +383,7 @@ fn the_tab_keeps_its_comparison(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.run_until_parked();
     assert_eq!((chip(&ws, cx), change(&ws, cx), steps(&ws, cx)), ("Base feature~3".into(), "one".into(), (false, true)));
-    keys(cx, "alt-down cmd-l");
+    keys(cx, "alt-up cmd-l");
     assert_eq!(rows(&ws, cx), all);
 }
 
@@ -357,13 +403,13 @@ fn a_branch_from_the_sidebar_goes_through_its_commits(cx: &mut TestAppContext) {
     pick(cx, &at("main"), 2);
     assert_eq!(chip(&ws, cx), "main");
     keys(cx, "cmd-l");
-    assert_eq!(rows(&ws, cx), ["Base", "Later on main", "> main"]);
-    keys(cx, "escape alt-up");
+    assert_eq!(rows(&ws, cx), ["> main", "Later on main", "Base"]);
+    keys(cx, "escape alt-down");
     assert_eq!(chip(&ws, cx), format!("{} Base", &sha(&repo.path, "main~1")[..7]));
     // What is on disk comes after the commits of the branch checked out.
     pick(cx, &at("feature"), 2);
     assert_eq!((chip(&ws, cx), steps(&ws, cx)), ("working tree".into(), (true, false)));
-    keys(cx, "alt-up");
+    keys(cx, "alt-down");
     assert_eq!((chip(&ws, cx), steps(&ws, cx)), ("Target feature".into(), (true, false)));
 }
 
@@ -373,7 +419,8 @@ fn a_file_of_a_commit_is_among_the_others(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
     keys(cx, "ctrl-2");
-    click(cx, "commit-row-4");
+    // Under the newest, More docs.
+    click(cx, "commit-row-2");
     let two = sha(&repo.path, "feature~1");
     diff.update(cx, |r, cx| r.open_file(file_index(r, "src/app.ts"), None, cx));
     cx.run_until_parked();
@@ -382,7 +429,7 @@ fn a_file_of_a_commit_is_among_the_others(cx: &mut TestAppContext) {
     let before = Version::of(format!("{two}^"), &format!("{}^", &two[..7]), true);
     open_file(&ws, cx, "src/app.ts", before);
     assert_eq!((chip(&ws, cx), change(&ws, cx)), (format!("{} Rename", &sha(&repo.path, "feature~2")[..7]), "one".into()));
-    keys(cx, "alt-down");
+    keys(cx, "alt-up");
     assert_eq!((chip(&ws, cx), change(&ws, cx)), ("Target feature".into(), "two".into()));
 }
 
@@ -391,14 +438,14 @@ fn new_commits_are_listed_when_the_repository_is_read_again(cx: &mut TestAppCont
     let repo = project();
     let (ws, cx) = open(cx, &repo.path);
     let tab = open_file(&ws, cx, "src/app.ts", version(Some("feature")));
-    keys(cx, "alt-up cmd-l");
+    keys(cx, "alt-down cmd-l");
     write(&repo.path, "src/app.ts", &app("three"));
     commit(&repo.path, "App three");
     refresh(&tab, cx);
     // Also while they are listed; what is shown stays.
-    assert_eq!(rows(&ws, cx), ["Base main", "> ● App one", "Docs", "Rename", "● App two", "More docs", "● App three", "Target feature", "working tree"]);
+    assert_eq!(rows(&ws, cx), ["working tree", "Target feature", "● App three", "More docs", "● App two", "Rename", "Docs", "> ● App one", "Base main"]);
     assert_eq!(change(&ws, cx), "one");
-    keys(cx, "escape alt-down alt-down");
+    keys(cx, "escape alt-up alt-up");
     assert_eq!((chip(&ws, cx), change(&ws, cx)), ("Target feature".into(), "three".into()));
 }
 
@@ -423,10 +470,10 @@ fn steps_dont_wait_for_the_file(cx: &mut TestAppContext) {
     cx.update(|window, cx| ws.update(cx, |w, cx| w.open(spec, None, true, false, window, cx)));
     cx.run_until_parked();
     assert_eq!((chip(&ws, cx), steps(&ws, cx)), ("main".into(), (false, false)));
-    keys(cx, "alt-up cmd-l");
+    keys(cx, "alt-down cmd-l");
     assert!(bounds(cx, "revisions").is_some() && rows(&ws, cx).is_empty());
     release(held, cx);
     // Before all of them, it isn't one of them.
     assert_eq!(steps(&ws, cx), (false, false));
-    assert_eq!(rows(&ws, cx), ["Base feature~4", "Docs", "Rename", "● App two", "More docs", "> Target feature", "working tree"]);
+    assert_eq!(rows(&ws, cx), ["working tree", "> Target feature", "More docs", "● App two", "Rename", "Docs", "Base feature~4"]);
 }

@@ -2,16 +2,17 @@
 //! two-face), reduced to the few styles the diff colors: the roles GitHub's themes have, given
 //! out as its VS Code theme does (github-vscode-theme, `theme-syntax.js`).
 //!
-//! A diff shows pieces of files, so each hunk is highlighted from the start of its syntax,
-//! line by line; the old and new side keep separate parse states, context lines advance
-//! both. Only non-plain spans are emitted.
+//! A diff shows pieces of files. Given a file's new side, each hunk is highlighted from where
+//! the parser is at its first line there (the lines above it are read, not shown); without it,
+//! from the start of its syntax. Within a hunk the old and new side keep separate parse states,
+//! context lines advance both. Only non-plain spans are emitted.
 
 use crate::model::{Diff, LineKind};
 use rayon::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::LazyLock;
-use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::parsing::{ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -42,6 +43,10 @@ pub struct Span {
 /// Lines longer than this are left plain (and don't move the parse state): minified code
 /// would cost far more than it shows, as only the start of a line is drawn.
 const MAX_LINE: usize = 4096;
+
+/// A file's text longer than this isn't read to where its hunks are (that costs about a
+/// second a megabyte): they start afresh.
+const MAX_TEXT: usize = 1 << 20;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
@@ -178,17 +183,33 @@ impl Side {
         Side { parse: ParseState::new(syntax), stack: ScopeStack::new() }
     }
 
+    /// What `text` (one line, without its newline) does to the scopes, by offset; nothing for a
+    /// line too long to parse, or one the syntax gives up on (all after it is plain then).
+    fn ops(&mut self, text: &str) -> Option<Vec<(usize, ScopeStackOp)>> {
+        if text.len() > MAX_LINE {
+            return None;
+        }
+        match self.parse.parse_line(&format!("{text}\n"), &SYNTAXES) {
+            Ok(ops) => Some(ops),
+            Err(_) => {
+                self.parse = ParseState::new(SYNTAXES.find_syntax_plain_text());
+                None
+            }
+        }
+    }
+
+    /// Reads `text` (one line) without highlighting it: a line above a hunk.
+    fn read(&mut self, text: &str) {
+        for (_, op) in self.ops(text).unwrap_or_default() {
+            if self.stack.apply(&op).is_err() {
+                self.stack = ScopeStack::new();
+            }
+        }
+    }
+
     /// Highlights `text` (one line, without its newline) into `out`.
     fn line(&mut self, text: &str, out: &mut Vec<Span>) {
-        if text.len() > MAX_LINE {
-            return;
-        }
-        let line = format!("{text}\n");
-        let Ok(ops) = self.parse.parse_line(&line, &SYNTAXES) else {
-            // A syntax the parser gives up on: the rest of the hunk is plain.
-            self.parse = ParseState::new(SYNTAXES.find_syntax_plain_text());
-            return;
-        };
+        let Some(ops) = self.ops(text) else { return };
         let n = text.len();
         let mut at = 0;
         // `out` holds earlier lines' spans too: only this line's merge.
@@ -286,6 +307,13 @@ pub enum Work {
 }
 
 impl Work {
+    /// The file it is of.
+    pub fn file(&self) -> usize {
+        match self {
+            Work::File(f) | Work::Lines { file: f, .. } => *f as usize,
+        }
+    }
+
     /// How many lines it covers.
     pub fn len(&self, diff: &Diff) -> u32 {
         match self {
@@ -298,22 +326,81 @@ impl Work {
     }
 }
 
-/// Highlights `work` of `diff` in parallel.
-pub fn highlight_work(diff: &Diff, work: &[Work]) -> Vec<FileSpans> {
+/// Highlights `work` of `diff` in parallel. `text` gives the new sides of the files
+/// [`texts_wanted`] names, by path: their lines are highlighted from the file's start (see
+/// [`highlight_file_head_in`]).
+pub fn highlight_work_in<'t>(diff: &Diff, work: &[Work], text: &(dyn Fn(&str) -> Option<&'t str> + Sync)) -> Vec<FileSpans> {
     work.par_iter()
-        .map(|w| match w {
-            Work::File(f) => highlight_file(diff, *f as usize),
-            Work::Lines { file, lines } => highlight_lines(diff, *file as usize, lines.clone()),
+        .map(|w| {
+            let t = wants_text(diff, w).then(|| diff.files[w.file()].new_path.as_deref().and_then(text)).flatten();
+            match w {
+                Work::File(f) => highlight_file_head_in(diff, *f as usize, u32::MAX, t),
+                Work::Lines { file, lines } => highlight_lines_in(diff, *file as usize, lines.clone(), t),
+            }
         })
         .collect()
 }
 
-/// Highlights `lines` of `diff`, consecutive lines of file `file`.
-fn highlight_lines(diff: &Diff, file: usize, lines: std::ops::Range<u32>) -> FileSpans {
+/// Highlights `work` of `diff` in parallel, each hunk from the start of its syntax.
+pub fn highlight_work(diff: &Diff, work: &[Work]) -> Vec<FileSpans> {
+    highlight_work_in(diff, work, &|_| None)
+}
+
+/// The paths of the files whose new sides [`highlight_work_in`] wants for `work`: those with
+/// lines below their first one.
+pub fn texts_wanted<'d>(diff: &'d Diff, work: &[Work]) -> Vec<&'d str> {
+    let mut paths: Vec<&str> = work.iter().filter(|w| wants_text(diff, w)).filter_map(|w| diff.files[w.file()].new_path.as_deref()).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+/// Whether `w` has lines below its file's first one: those its new side's text, read from the
+/// start, highlights as the file has them.
+fn wants_text(diff: &Diff, w: &Work) -> bool {
+    let f = &diff.files[w.file()];
+    f.new_path.is_some()
+        && match w {
+            Work::File(_) => f.hunks.iter().any(|h| first_new(h) > 1),
+            Work::Lines { lines, .. } => diff.lines.get(lines.start as usize).is_some_and(|l| l.new_no > 1),
+        }
+}
+
+/// The first line of the new side at or below hunk `h` (one that only removes is between two).
+fn first_new(h: &crate::model::Hunk) -> u32 {
+    if h.new_count == 0 { h.new_start + 1 } else { h.new_start }
+}
+
+/// `text` in lines, if it is the new side `diff` shows of file `f`: each line its hunks have
+/// there is at its number (a file on disk may have changed since). Too long, it is no use.
+fn lines_if_fits<'a>(diff: &Diff, f: &crate::model::FileDiff, text: &'a str) -> Option<Vec<&'a str>> {
+    if text.len() > MAX_TEXT {
+        return None;
+    }
+    let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    let fits = f.hunks.iter().flat_map(|h| h.lines.clone()).all(|li| {
+        let line = &diff.lines[li as usize];
+        !matches!(line.kind, LineKind::Context | LineKind::Added)
+            || (line.new_no as usize).checked_sub(1).and_then(|i| lines.get(i)).is_some_and(|t| *t == diff.line_text(line).trim_end_matches('\r'))
+    });
+    fits.then_some(lines)
+}
+
+/// Highlights `lines` of `diff`, consecutive unchanged lines of file `file`, from where they
+/// are in `text`, the file's new side (without it, from the start of its syntax).
+pub fn highlight_lines_in(diff: &Diff, file: usize, lines: std::ops::Range<u32>, text: Option<&str>) -> FileSpans {
     let f = &diff.files[file];
     let mut spans = Vec::new();
     let mut counts = Vec::with_capacity((lines.end - lines.start) as usize);
-    let mut side = syntax_for(f.path(), first_line(diff, f)).map(Side::new);
+    let texts = text.and_then(|t| lines_if_fits(diff, f, t));
+    let mut side = syntax_for(f.path(), texts.as_ref().and_then(|t| t.first().copied()).or_else(|| first_line(diff, f))).map(Side::new);
+    // Read down to where they start, if that is where they are.
+    if let (Some(side), Some(texts), Some(first)) = (side.as_mut(), &texts, diff.lines.get(lines.start as usize)) {
+        let above = (first.new_no as usize).saturating_sub(1);
+        if texts.get(above).is_some_and(|t| *t == diff.line_text(first).trim_end_matches('\r')) {
+            texts[..above].iter().for_each(|t| side.read(t));
+        }
+    }
     for li in lines.clone() {
         let before = spans.len();
         if let Some(side) = side.as_mut() {
@@ -336,15 +423,40 @@ pub fn highlight_file(diff: &Diff, file: usize) -> FileSpans {
     highlight_file_head(diff, file, u32::MAX)
 }
 
-/// Highlights the first `limit` lines of file `file` of `diff`.
+/// Highlights the first `limit` lines of file `file` of `diff`, each hunk from the start of
+/// its syntax.
 pub fn highlight_file_head(diff: &Diff, file: usize, limit: u32) -> FileSpans {
+    highlight_file_head_in(diff, file, limit, None)
+}
+
+/// Highlights the first `limit` lines of file `file` of `diff`. Given `text`, the file's new
+/// side, each hunk is highlighted from where the parser is at its first line there: its lines
+/// above are read (between hunks, as the hunk before left them); else from the syntax's start.
+pub fn highlight_file_head_in(diff: &Diff, file: usize, limit: u32, text: Option<&str>) -> FileSpans {
     let f = &diff.files[file];
     let range = f.line_range();
     let mut spans = Vec::new();
     let mut counts = Vec::with_capacity((range.end - range.start).min(limit) as usize);
-    let syntax = syntax_for(f.path(), first_line(diff, f));
+    let texts = text.and_then(|t| lines_if_fits(diff, f, t));
+    let syntax = syntax_for(f.path(), texts.as_ref().and_then(|t| t.first().copied()).or_else(|| first_line(diff, f)));
+    // Where the parser is in the new side, and the first line of it not read yet.
+    let mut above = syntax.filter(|_| texts.is_some()).map(Side::new);
+    let mut next = 1;
     for h in &f.hunks {
-        let mut sides = syntax.map(|s| (Side::new(s), Side::new(s)));
+        if counts.len() as u32 >= limit {
+            break;
+        }
+        let mut sides = syntax.map(|s| match (above.as_mut(), &texts) {
+            (Some(side), Some(texts)) => {
+                for n in next..first_new(h) {
+                    if let Some(t) = texts.get(n as usize - 1) {
+                        side.read(t);
+                    }
+                }
+                (side.clone(), side.clone())
+            }
+            _ => (Side::new(s), Side::new(s)),
+        });
         for li in h.lines.clone() {
             if counts.len() as u32 >= limit {
                 break;
@@ -365,6 +477,11 @@ pub fn highlight_file_head(diff: &Diff, file: usize, limit: u32) -> FileSpans {
             }
             counts.push((spans.len() - before) as u32);
         }
+        // The new side goes on below as the hunk leaves it.
+        if let (Some(above), Some((_, new))) = (above.as_mut(), sides) {
+            *above = new;
+        }
+        next = first_new(h) + h.new_count;
     }
     FileSpans { first_line: range.start, spans, counts }
 }
@@ -400,6 +517,60 @@ mod tests {
                 out.iter().map(|s| (t[s.start as usize..s.end as usize].to_owned(), s.style)).collect()
             })
             .collect()
+    }
+
+    /// A class with a method added between two: the hunk starts in its body.
+    const CLASS_OLD: &str = "export class Templates {\n  constructor(private storage: Storage) {}\n\n  async getMetadata(taskId: string): Promise<Response> {\n    await this.requireApp(taskId);\n    return toResponse(await this.getTemplate(taskId));\n  }\n}\n";
+    const CLASS_NEW: &str = "export class Templates {\n  constructor(private storage: Storage) {}\n\n  readTemplate(template: Template): Promise<Buffer> {\n    return this.storage.downloadBlob(template.blobPath);\n  }\n\n  async getMetadata(taskId: string): Promise<Response> {\n    await this.requireApp(taskId);\n    return toResponse(await this.getTemplate(taskId));\n  }\n}\n";
+    const CLASS_PATCH: &str = "diff --git a/src/templates.ts b/src/templates.ts\nindex 1111111..2222222 100644\n--- a/src/templates.ts\n+++ b/src/templates.ts\n@@ -3,6 +3,10 @@ export class Templates {\n \n+  readTemplate(template: Template): Promise<Buffer> {\n+    return this.storage.downloadBlob(template.blobPath);\n+  }\n+\n   async getMetadata(taskId: string): Promise<Response> {\n     await this.requireApp(taskId);\n     return toResponse(await this.getTemplate(taskId));\n   }\n }\n";
+
+    /// The styled pieces of each of `file`'s lines in `diff` (by index into its lines), as `spans` has them.
+    fn pieces_of(diff: &Diff, spans: &FileSpans) -> Vec<(u32, Vec<(String, Style)>)> {
+        let mut at = 0;
+        spans
+            .counts
+            .iter()
+            .enumerate()
+            .map(|(k, &n)| {
+                let li = spans.first_line + k as u32;
+                let text = diff.line_text(&diff.lines[li as usize]);
+                let mine = &spans.spans[at..at + n as usize];
+                at += n as usize;
+                (li, mine.iter().map(|s| (text[s.start as usize..s.end as usize].to_owned(), s.style)).collect())
+            })
+            .collect()
+    }
+
+    /// The lines of the new side of `pieces` that aren't styled as `whole` (the file highlighted
+    /// from its start) has them.
+    fn unlike_whole(diff: &Diff, pieces: &[(u32, Vec<(String, Style)>)], whole: &[Vec<(String, Style)>]) -> Vec<String> {
+        pieces
+            .iter()
+            .filter(|(li, _)| matches!(diff.lines[*li as usize].kind, LineKind::Context | LineKind::Added))
+            .filter(|(li, p)| *p != whole[diff.lines[*li as usize].new_no as usize - 1])
+            .map(|(li, _)| diff.line_text(&diff.lines[*li as usize]).to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_hunk_is_highlighted_from_where_it_is_in_its_file() {
+        let diff = crate::parse::parse(CLASS_PATCH.as_bytes()).unwrap();
+        let lines: Vec<&str> = CLASS_NEW.lines().collect();
+        let whole = styled("src/templates.ts", &lines);
+        // On its own, a method reads as code outside the class.
+        let alone = pieces_of(&diff, &highlight_file(&diff, 0));
+        assert!(!unlike_whole(&diff, &alone, &whole).is_empty(), "the case shows the difference");
+        // From the file's start, as in the file.
+        let read = pieces_of(&diff, &highlight_file_head_in(&diff, 0, u32::MAX, Some(CLASS_NEW)));
+        assert_eq!(unlike_whole(&diff, &read, &whole), Vec::<String>::new());
+        // Its unchanged lines shown on their own too.
+        let range = diff.files[0].line_range();
+        let tail = range.end - 3..range.end;
+        let shown = pieces_of(&diff, &highlight_lines_in(&diff, 0, tail, Some(CLASS_NEW)));
+        assert_eq!(unlike_whole(&diff, &shown, &whole), Vec::<String>::new());
+        // A text that isn't the diff's (a file changed on disk since) is no help, and no harm.
+        let other = pieces_of(&diff, &highlight_file_head_in(&diff, 0, u32::MAX, Some(CLASS_OLD)));
+        assert_eq!(other, alone);
     }
 
     fn has(pieces: &[(String, Style)], text: &str, style: Style) -> bool {

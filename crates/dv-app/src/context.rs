@@ -131,17 +131,21 @@ pub fn trailing_rows(doc: &DiffDocument, done: &std::collections::HashSet<usize>
 impl Review {
     /// Revision and path of `file`'s new side as the diff shows it; `None` rev: the worktree.
     fn text_source(&self, file: usize) -> Option<(Option<String>, String)> {
-        let doc = self.doc.as_ref()?;
-        let path = doc.diff.files[file].new_path.clone()?;
-        let rev = match self.shown {
+        let path = self.doc.as_ref()?.diff.files[file].new_path.clone()?;
+        Some((self.new_side_of_shown()?, path))
+    }
+
+    /// Where the new side of what is shown is read from: a revision, or `None` for the working
+    /// tree; not known (yet) when `None` itself.
+    pub(crate) fn new_side_of_shown(&self) -> Option<Option<String>> {
+        Some(match self.shown {
             Selection::Commit(i) => match &self.commits {
                 crate::commits_view::CommitsState::Ready(c) => Some(c.list.get(i)?.sha.clone()),
                 _ => return None,
             },
             Selection::Wip => None,
             Selection::All => self.new_side.clone()?,
-        };
-        Some((rev, path))
+        })
     }
 
     /// The files whose hidden lines are shown, as they were read: path and mark.

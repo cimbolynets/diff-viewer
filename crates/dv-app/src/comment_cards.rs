@@ -55,7 +55,7 @@ const FIELD_ROWS: (usize, usize) = (3, 14);
 
 /// A message as it is drawn: `code` in the code font, without its backticks.
 pub fn message_text(text: &str) -> (SharedString, Vec<TextRun>) {
-    let (ui, mono) = (font(UI_FONT), font(MONO_FONT));
+    let (ui, mono) = (font(UI_FONT), code_font());
     let run = |len: usize, code: bool| TextRun {
         len,
         font: if code { mono.clone() } else { ui.clone() },
@@ -188,7 +188,7 @@ fn card_box(id: gpui::ElementId, at: Span, margin: f32, h: f32) -> gpui::Statefu
 /// Lines of code in a card, the commented ones marked: numbers in `number_w`, then `gap`.
 fn snippet(lines: &[CodeLine], number_w: f32, gap: f32) -> gpui::Div {
     let m = metrics();
-    div().flex_none().py(px(SNIPPET_PAD)).bg(c(WINDOW_BG)).font_family(MONO_FONT).text_size(px(m.code)).whitespace_nowrap().children(lines.iter().map(|l| {
+    div().flex_none().py(px(SNIPPET_PAD)).bg(c(WINDOW_BG)).in_code_font().text_size(px(m.code)).whitespace_nowrap().children(lines.iter().map(|l| {
         let (text, _) = crate::diff_pane::expand_tabs(&l.text[..l.text.floor_char_boundary(dv_core::doc::MAX_DISPLAY_BYTES)]);
         div()
             .h(px(m.line_h))

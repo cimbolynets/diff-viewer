@@ -253,6 +253,8 @@ pub struct Review {
     pub revisions: Option<crate::revisions::Followed>,
     pub revision_picker: Option<crate::revision_picker::RevisionPicker>,
     pub(crate) revision_chip: crate::ui::Bounds,
+    /// Where the comparison's options are, for what they open to be under them.
+    pub(crate) compare_options_at: crate::ui::Bounds,
     /// Settings that shape scrolling and the layout (copied from the global on change).
     pub wrap: bool,
     pub smooth: bool,
@@ -377,6 +379,20 @@ pub struct Stash {
     pub side: (Panel, f32),
 }
 
+/// Loads a document with `load`, its first screen highlighted: each hunk from where it is in its
+/// file's new side at `rev` (none: on disk), which git gets ready to read meanwhile.
+pub(crate) fn load_with_head<T, E>(repo: &Repo, rev: Option<&str>, load: impl FnOnce() -> Result<(DiffDocument, T), E>) -> Result<(DiffDocument, T), E> {
+    std::thread::scope(|s| {
+        let texts = s.spawn(|| dv_core::snapshot::Texts::open(repo, rev).ok());
+        let loaded = load();
+        let mut texts = texts.join().expect("git thread panicked");
+        loaded.map(|(mut doc, t)| {
+            doc.highlight_head_in(FIRST_SCREEN_LINES, |paths| texts.as_mut().map(|t| t.read(paths)).unwrap_or_default());
+            (doc, t)
+        })
+    })
+}
+
 /// Reads `spec`'s diff, its first screen highlighted.
 pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec) -> Result<Read, dv_core::doc::LoadError> {
     let join = "git thread panicked";
@@ -399,19 +415,16 @@ pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec) -> Result<Read, dv_core::d
         }
     }
     let spec = &spec;
+    let new_side = match &spec.target {
+        Target::Rev(t) => Some(t.clone()),
+        Target::WorkingTree => None,
+    };
     std::thread::scope(|s| {
         let merge_base = s.spawn(|| merge_base(repo, spec));
-        let loaded = DiffDocument::load(repo, spec).map(|(mut doc, timings)| {
-            doc.highlight_head(FIRST_SCREEN_LINES);
-            (doc, timings)
-        });
+        let loaded = load_with_head(repo, new_side.as_deref(), || DiffDocument::load(repo, spec));
         let merge_base = merge_base.join().expect(join);
         let (doc, timings) = loaded?;
         let ends = (base.unwrap_or_else(|| spec.base.clone()), target.unwrap_or_default());
-        let new_side = match &spec.target {
-            Target::Rev(t) => Some(t.clone()),
-            Target::WorkingTree => None,
-        };
         Ok(Read { doc, old_side: merge_base.clone().unwrap_or_else(|| ends.0.clone()), merge_base, new_side, ends, timings })
     })
 }
@@ -533,6 +546,7 @@ impl Review {
             revisions: None,
             revision_picker: None,
             revision_chip: Default::default(),
+            compare_options_at: Default::default(),
             wrap: crate::settings::settings(cx).word_wrap,
             smooth: crate::settings::settings(cx).smooth_scroll,
             scroll_x: HashMap::new(),
@@ -1202,8 +1216,9 @@ impl Review {
 
     /// Highlights what the document still shows plain, in the background: a few hundred
     /// lines from the current file first, then the rest in larger batches, always
-    /// continuing from wherever the view is. Restarted when lines are added (a snapshot of
-    /// the diff is what the job reads).
+    /// continuing from wherever the view is; each hunk from where it is in its file, whose
+    /// new side is read for it. Restarted when lines are added (a snapshot of the diff is
+    /// what the job reads).
     pub(crate) fn highlight(&mut self, cx: &mut Context<Self>) {
         const FIRST: u32 = 400;
         const BATCH: u32 = 8_000;
@@ -1212,7 +1227,10 @@ impl Review {
         let (job, serial) = (self.hl_job, self.doc_serial);
         let diff = std::sync::Arc::new(doc.diff.clone());
         let lines = diff.lines.len() as u32;
+        let (repo, side) = (self.repo.clone(), self.new_side_of_shown());
         cx.spawn(async move |this, cx| {
+            // What the new sides are read through, from the first batch that wants one on.
+            let mut reader: Option<dv_core::snapshot::Texts> = None;
             let mut max = FIRST;
             loop {
                 let batch = this
@@ -1226,14 +1244,20 @@ impl Review {
                     .flatten();
                 let Some(batch) = batch else { break };
                 max = BATCH;
-                let d = diff.clone();
-                let (batch, spans) = cx
+                let (d, repo, side, mut texts) = (diff.clone(), repo.clone(), side.clone(), reader.take());
+                let (batch, spans, read) = cx
                     .background_executor()
                     .spawn(async move {
-                        let spans = dv_core::highlight::highlight_work(&d, &batch);
-                        (batch, spans)
+                        let wanted = dv_core::highlight::texts_wanted(&d, &batch);
+                        if texts.is_none() && !wanted.is_empty() && let Some(rev) = &side {
+                            texts = dv_core::snapshot::Texts::open(&repo, rev.as_deref()).ok();
+                        }
+                        let read = texts.as_mut().map(|t| t.read(&wanted)).unwrap_or_default();
+                        let spans = dv_core::highlight::highlight_work_in(&d, &batch, &|p| read.get(p).map(String::as_str));
+                        (batch, spans, texts)
                     })
                     .await;
+                reader = read;
                 let applied = this.update(cx, |this, cx| {
                     // A newer job's lines are the same lines: keep what was done.
                     let Some(doc) = this.doc.as_mut().filter(|_| this.doc_serial == serial) else { return false };
@@ -2199,8 +2223,8 @@ impl Review {
                 .on_action(cx.listener(|this, _: &ShowCommits, window, cx| this.show_panel_of_file(Panel::Commits, window, cx)))
                 .on_action(cx.listener(|this, _: &ShowComments, window, cx| this.show_panel_of_file(Panel::Comments, window, cx)))
                 .on_action(cx.listener(|this, _: &CollapseAllFolders, _, cx| this.fold_explorer(cx)))
-                .on_action(cx.listener(|this, _: &PrevCommit, _, cx| this.step_revision(false, cx)))
-                .on_action(cx.listener(|this, _: &NextCommit, _, cx| this.step_revision(true, cx)))
+                .on_action(cx.listener(|this, _: &PrevCommit, _, cx| this.step_revision(true, cx)))
+                .on_action(cx.listener(|this, _: &NextCommit, _, cx| this.step_revision(false, cx)))
                 .on_action(cx.listener(|this, _: &CompareOptions, window, cx| this.toggle_revisions(window, cx)));
         }
         el.on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
@@ -2374,6 +2398,8 @@ impl Render for Review {
         }
         let side_open = crate::ui::panels(cx).side_open;
         let (doc_shows, repo_shows) = (self.doc_came.opacity(window, cx), self.repo_came.opacity(window, cx));
+        // A comparison's versions are over its files; a file's are in the head of its card.
+        let bar = self.file.is_none().then(|| self.render_compare_bar(window, cx).into_any_element());
         let body = div()
             .flex()
             .flex_1()
@@ -2387,9 +2413,18 @@ impl Render for Review {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .opacity(doc_shows)
-                    .children((self.file.is_none() && !side_open).then(|| self.render_commit_header(cx)).flatten())
-                    .child(self.render_diff_pane(window, cx)),
+                    .children(bar.map(|b| div().flex_none().opacity(repo_shows).child(b)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            // A file's card is there before its lines: they fade in in it.
+                            .when(self.file.is_none(), |d| d.opacity(doc_shows))
+                            .children((self.file.is_none() && !side_open).then(|| self.render_commit_header(cx)).flatten())
+                            .child(self.render_diff_pane(doc_shows, window, cx)),
+                    ),
             );
         let root = div()
             .relative()
@@ -2414,12 +2449,7 @@ impl Render for Review {
                     cx.notify();
                 }
             }));
-        let bar = match self.file.clone() {
-            Some(f) => self.render_file_bar(&f, cx).into_any_element(),
-            None => self.render_compare_bar(cx).into_any_element(),
-        };
         self.register_actions(root, cx)
-            .child(div().flex_none().opacity(repo_shows).child(bar))
             .child(body)
             .child(self.render_status_bar())
             .when_some(self.notice.clone(), |el, n| {

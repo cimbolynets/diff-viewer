@@ -17,16 +17,20 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How long ⌘ points at a name before it is looked up: other shortcuts are pressed over code too.
-const REST: Duration = Duration::from_millis(75);
-/// And before what was found shows, the first time.
-const PEEK: Duration = Duration::from_millis(190);
+/// How long the pointer rests on a name before it is looked up: on its way it passes over others.
+const REST: Duration = Duration::from_millis(150);
+/// And before what was found shows.
+const PEEK: Duration = Duration::from_millis(450);
 /// A lookup that is over by then shows nothing while it runs.
 const SOON: Duration = Duration::from_millis(250);
+/// How long what shows beside a name waits for the pointer that left it for no other name: it
+/// may be on its way there.
+const GRACE: Duration = Duration::from_millis(300);
 /// How often what a lookup is busy with is drawn again.
 const TICK: Duration = Duration::from_millis(100);
-/// Lines of a definition shown beside a name, with the comment over it.
-const PEEK_LINES: u32 = 12;
+/// Lines of a definition shown beside a name, with the comment over it: all of them, up to this
+/// many.
+const PEEK_MOST: u32 = 500;
 const PEEK_COMMENT: u32 = 4;
 /// Longer files are shown plain there.
 const PEEK_HIGHLIGHT: u32 = 20_000;
@@ -56,7 +60,8 @@ impl Name {
         self.spot.text.get(self.spot.range.clone()).unwrap_or_default()
     }
 
-    fn is_at(&self, hit: &Hit) -> bool {
+    /// Whether `hit` is this name itself: it is where it is defined.
+    pub(crate) fn is_at(&self, hit: &Hit) -> bool {
         hit.path == self.spot.path && hit.line == self.spot.line && (hit.start..hit.end).contains(&self.spot.range.start)
     }
 }
@@ -124,10 +129,53 @@ pub enum Shows {
 pub struct Beside {
     pub name: Name,
     pub shows: Shows,
-    /// Until it is dismissed, rather than while ⌘ points at the name.
+    /// Until it is dismissed, rather than while the pointer is on the name.
     pub stays: bool,
-    /// It was there long enough to show; the link under the name is there before.
+    /// The pointer rested on the name long enough for it to show.
     pub visible: bool,
+    /// ⌘ is held over the name: it is a link, which a click goes to the definition of.
+    pub link: bool,
+    pub view: PeekView,
+}
+
+/// The card of a definition as it is used: where it was drawn, scrolled, its text selected.
+#[derive(Clone, Default)]
+pub struct PeekView {
+    pub scroll: gpui::UniformListScrollHandle,
+    /// The card, and its lines, as drawn.
+    pub card_at: crate::ui::Bounds,
+    pub code_at: crate::ui::Bounds,
+    /// From where a drag over its text began to where it is.
+    pub sel: Option<(PeekPos, PeekPos)>,
+    selecting: bool,
+    /// The pointer is on it.
+    on_card: bool,
+    /// How far its lines are scrolled sideways, and how far they can be, as drawn.
+    pub x: f32,
+    pub x_max: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Where in its bar's thumb a drag took it.
+    pub grab: f32,
+    /// A press on it is held: it stays, wherever the pointer goes, till let go.
+    held: bool,
+}
+
+/// A place in the text of a definition's card: a line of it (from 0), and a byte offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PeekPos {
+    pub line: u32,
+    pub offset: u32,
+}
+
+/// What `sel` covers of `line` (`len` long) of a card's text.
+pub fn selected_in(sel: Option<(PeekPos, PeekPos)>, line: u32, len: usize) -> Option<Range<u32>> {
+    let (a, b) = sel?;
+    let (s, e) = if a <= b { (a, b) } else { (b, a) };
+    if s == e || line < s.line || line > e.line {
+        return None;
+    }
+    let from = if line == s.line { s.offset.min(len as u32) } else { 0 };
+    let to = if line == e.line { e.offset.min(len as u32) } else { len as u32 };
+    Some(from..to.max(from))
 }
 
 #[derive(Default)]
@@ -141,6 +189,8 @@ pub struct Navigation {
     asked: u64,
     /// Asked for, until a server is there for it.
     waiting: Option<(Name, Action)>,
+    /// The card that shows waits for the pointer that left its name (asked as then).
+    leaving: Option<u64>,
 }
 
 /// The name at `offset` of `text`: not a number. `dollar`: in names, as in JavaScript.
@@ -165,7 +215,7 @@ fn peek_lines(text: &[&str], at: u32) -> Range<u32> {
     let from = at - above;
     let mut to = at + 1;
     let mut last = to;
-    while let Some(l) = line(to).filter(|_| to - from < PEEK_LINES) {
+    while let Some(l) = line(to).filter(|_| to - from < PEEK_MOST) {
         if !l.trim().is_empty() {
             let deeper = indent(l) > indent(own);
             let closes = indent(l) == indent(own) && l.trim_start().starts_with([')', ']', '}']);
@@ -463,7 +513,8 @@ impl Review {
 
     /// Whether names in `path` can be looked up, or could be.
     pub fn knows(&self, path: &str, cx: &gpui::App) -> bool {
-        let s = crate::settings::settings(cx).navigation;
+        let none = crate::persist::Navigation::default();
+        let s = cx.try_global::<crate::persist::Settings>().map_or(&none, |s| &s.navigation);
         dv_navigation::bundled(path) && s.is_on(crate::persist::Navigation::TYPESCRIPT)
             || s.servers.iter().any(|o| o.matches(path) && s.is_on(&o.language))
             || Known::of(path).is_some_and(|k| s.is_on(k.language()))
@@ -540,20 +591,37 @@ impl Review {
 
     // ---- pointing ----------------------------------------------------------------------
 
-    /// The pointer is at `p`, with ⌘ held or not.
+    /// The pointer is at `p`, with ⌘ held or not (`link`). A name it rests on has its definition
+    /// shown beside it; ⌘ makes the name a link.
     pub fn point(&mut self, p: Point<Pixels>, link: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.nav.pointer = Some(p);
-        if self.nav.beside.as_ref().is_some_and(|b| b.stays) {
+        if self.nav.beside.as_ref().is_some_and(|b| b.stays || b.view.held) {
             return;
         }
-        let name = if link { self.link_at(p, cx) } else { None };
+        let name = self.link_at(p, cx);
         if self.nav.beside.as_ref().map(|b| &b.name) == name.as_ref() {
+            self.nav.leaving = None;
+            if let Some(b) = self.nav.beside.as_mut().filter(|b| b.link != link) {
+                b.link = link;
+                cx.notify();
+            }
             return;
         }
-        // From name to name there is no wait.
-        let visible = self.nav.beside.as_ref().is_some_and(|b| b.visible);
+        // On the way from the name to its card, and on that, the card stays.
+        if self.on_way_to_card(p) {
+            if let Some(b) = self.nav.beside.as_mut().filter(|b| b.link) {
+                b.link = false;
+                cx.notify();
+            }
+            return;
+        }
+        // Over no other name, it waits a moment: the pointer may be on its way there.
+        if name.is_none() && self.card_drawn() {
+            return self.hide_soon(cx);
+        }
+        // Each name is rested on: passing over names shows nothing.
         self.nav.asked += 1;
-        self.nav.beside = name.map(|name| Beside { name, shows: Shows::Nothing, stays: false, visible });
+        self.nav.beside = name.map(|name| Beside { name, shows: Shows::Nothing, stays: false, visible: false, link, view: PeekView::default() });
         cx.notify();
         if self.nav.beside.is_none() {
             return;
@@ -565,6 +633,198 @@ impl Review {
             this.update_in(cx, |this, window, cx| this.look_at_pointed(asked, window, cx)).ok();
         })
         .detach();
+    }
+
+    /// Whether the card beside a name is drawn.
+    fn card_drawn(&self) -> bool {
+        self.nav.beside.as_ref().is_some_and(|b| b.visible && b.view.card_at.get().is_some())
+    }
+
+    /// Whether `p` is on the card beside a name, or on the way there from the name: across the
+    /// gap between them, as wide as the name where it starts and as the card where it ends.
+    fn on_way_to_card(&self, p: Point<Pixels>) -> bool {
+        let Some(b) = self.nav.beside.as_ref().filter(|b| b.visible) else { return false };
+        let Some(card) = b.view.card_at.get() else { return false };
+        if card.contains(&p) {
+            return true;
+        }
+        let Some(name) = self.name_box(&b.name) else { return false };
+        let (from, to) = if card.top() >= name.bottom() { (name.bottom(), card.top()) } else { (name.top(), card.bottom()) };
+        if from == to || p.y < from.min(to) || p.y > from.max(to) {
+            return false;
+        }
+        let t = (p.y - from) / (to - from);
+        let (left, right) = (name.left() + (card.left() - name.left()) * t, name.right() + (card.right() - name.right()) * t);
+        left <= p.x && p.x <= right
+    }
+
+    /// Where `name` is in the window.
+    fn name_box(&self, name: &Name) -> Option<gpui::Bounds<Pixels>> {
+        let (row, side) = self.row_of_spot(&name.spot)?;
+        let at = *self.boxes(row, side, &name.spot.range).first()?;
+        let origin = self.diff_scroll.bounds().origin + gpui::point(px(at.x), px(at.y - self.scroll_y()));
+        Some(gpui::Bounds::new(origin, gpui::size(px(at.w), px(crate::theme::metrics().line_h))))
+    }
+
+    /// Takes the card that shows away in a moment, unless the pointer is back on its name, on
+    /// its way there, or on the card by then.
+    fn hide_soon(&mut self, cx: &mut Context<Self>) {
+        let asked = self.nav.asked;
+        if self.nav.leaving.replace(asked) == Some(asked) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(GRACE).await;
+            this.update(cx, |this, cx| {
+                if this.nav.leaving != Some(asked) || this.nav.asked != asked {
+                    return;
+                }
+                this.nav.leaving = None;
+                let on_card = this.nav.beside.as_ref().is_some_and(|b| b.view.on_card);
+                let back = on_card
+                    || this.nav.pointer.is_some_and(|p| this.on_way_to_card(p) || this.link_at(p, cx).as_ref() == this.nav.beside.as_ref().map(|b| &b.name));
+                if !back {
+                    this.nav.beside = None;
+                    this.nav.asked += 1;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The pointer left the code for `p`: onto the card beside a name, which takes it, or away.
+    pub fn left_code(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.nav.beside.as_ref().is_some_and(|b| b.view.held || b.view.card_at.get().is_some_and(|c| c.contains(&p))) {
+            return;
+        }
+        self.point_away(cx);
+    }
+
+    /// The pointer is on the card beside a name, or left it for `p`: back over the code it is
+    /// followed again; anywhere else the card goes.
+    pub fn on_card(&mut self, over: bool, p: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(b) = self.nav.beside.as_mut() {
+            b.view.on_card = over;
+            if b.view.held {
+                return;
+            }
+        }
+        if over {
+            self.nav.leaving = None;
+        } else if self.diff_scroll.bounds().contains(&p) {
+            self.point(p, false, window, cx);
+        } else {
+            self.point_away(cx);
+        }
+    }
+
+    // ---- the card's text -------------------------------------------------------------
+
+    /// The definition whose lines the card beside a name shows.
+    fn card_peek(&self) -> Option<&Peek> {
+        match &self.nav.beside.as_ref()?.shows {
+            Shows::Answer(a) if a.results.definitions.len() == 1 => a.peek.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The place in the card's text at `p`; with `inside`, only over its lines.
+    fn card_pos(&self, p: Point<Pixels>, inside: bool) -> Option<PeekPos> {
+        let view = &self.nav.beside.as_ref()?.view;
+        let code = view.code_at.get().filter(|c| !inside || c.contains(&p))?;
+        let peek = self.card_peek()?;
+        let m = crate::theme::metrics();
+        let scrolled = f32::from(view.scroll.0.borrow().base_handle.offset().y);
+        let last = peek.lines.len().saturating_sub(1) as f32;
+        let line = ((f32::from(p.y - code.top()) - scrolled) / m.line_h).floor().clamp(0., last) as u32;
+        let text = peek.doc.display_text((peek.lines.start + line) as usize);
+        let col = (f32::from(p.x - code.left()) - m.gutter_w - crate::beside::PEEK_GAP + view.x) / m.char_w;
+        Some(PeekPos { line, offset: crate::selection::offset_at_col(text, col) as u32 })
+    }
+
+    /// A press on the card: over its lines it selects, a word with a double click and the line
+    /// with a triple.
+    pub fn card_press(&mut self, ev: &gpui::MouseDownEvent, cx: &mut Context<Self>) {
+        let at = self.card_pos(ev.position, true);
+        let text = at.and_then(|at| self.card_peek().map(|p| p.doc.display_text((p.lines.start + at.line) as usize).to_owned()));
+        let Some(b) = self.nav.beside.as_mut() else { return };
+        b.view.sel = at.zip(text).map(|(at, text)| match ev.click_count {
+            2 => {
+                let word = crate::selection::word_at(&text, at.offset as usize);
+                (PeekPos { offset: word.start as u32, ..at }, PeekPos { offset: word.end as u32, ..at })
+            }
+            n if n >= 3 => (PeekPos { offset: 0, ..at }, PeekPos { offset: text.len() as u32, ..at }),
+            _ => (at, at),
+        });
+        b.view.selecting = b.view.sel.is_some() && ev.click_count == 1;
+        // One selection at a time.
+        self.clear_selection();
+        cx.notify();
+    }
+
+    pub fn card_drag(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(head) = self.nav.beside.as_ref().filter(|b| b.view.selecting).and_then(|_| self.card_pos(p, false)) else { return };
+        if let Some((_, h)) = self.nav.beside.as_mut().and_then(|b| b.view.sel.as_mut()).filter(|(_, h)| *h != head) {
+            *h = head;
+            cx.notify();
+        }
+    }
+
+    /// A press anywhere on the card: it stays till let go.
+    pub fn hold_card(&mut self) {
+        if let Some(b) = self.nav.beside.as_mut() {
+            b.view.held = true;
+        }
+    }
+
+    /// The press on the card was let go at `p`, on it or off it; off it, the pointer left it.
+    pub fn card_release(&mut self, p: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = self.nav.beside.as_mut().filter(|b| b.view.held) else { return };
+        (b.view.selecting, b.view.held) = (false, false);
+        if !b.view.on_card {
+            self.on_card(false, p, window, cx);
+        }
+    }
+
+    /// A swipe sideways over the card, or a wheel with shift, scrolls its long lines; up and
+    /// down are its list's.
+    pub fn card_wheel(&mut self, ev: &gpui::ScrollEvent, cx: &mut Context<Self>) {
+        if let Some(dx) = crate::smooth::sideways(ev) {
+            self.set_card_x(self.nav.beside.as_ref().map_or(0., |b| b.view.x) - dx, cx);
+        }
+    }
+
+    /// Scrolls the card's lines sideways to `x` (clamped).
+    pub fn set_card_x(&mut self, x: f32, cx: &mut Context<Self>) {
+        let Some(b) = self.nav.beside.as_mut() else { return };
+        let x = x.clamp(0., b.view.x_max.get());
+        if x != b.view.x {
+            b.view.x = x;
+            cx.notify();
+        }
+    }
+
+    /// The text selected in the card beside a name.
+    pub fn card_selection_text(&self) -> Option<String> {
+        let sel = self.nav.beside.as_ref()?.view.sel;
+        let peek = self.card_peek()?;
+        let (a, b) = sel?;
+        let (s, e) = if a <= b { (a, b) } else { (b, a) };
+        let lines: Vec<&str> = (s.line..=e.line)
+            .filter_map(|l| {
+                let text = peek.doc.display_text((peek.lines.start + l) as usize);
+                selected_in(sel, l, text.len()).map(|r| &text[r.start as usize..r.end as usize])
+            })
+            .collect();
+        (s != e).then(|| lines.join("\n"))
+    }
+
+    pub fn clear_card_selection(&mut self) {
+        if let Some(b) = self.nav.beside.as_mut() {
+            (b.view.sel, b.view.selecting) = (None, false);
+        }
     }
 
     /// The name under `p`, if a click there with ⌘ goes to its definition.
@@ -611,11 +871,21 @@ impl Review {
                 beside.shows = Shows::Discovering;
                 return;
             }
-            Way::Needs(_) | Way::Never => {
+            // What a click shows too: what the server needs, to allow or install it from there.
+            Way::Needs(need) => {
+                if !matches!(&beside.shows, Shows::Needs(was) if *was == need) {
+                    beside.shows = Shows::Needs(need);
+                    cx.notify();
+                }
+                return;
+            }
+            Way::Never => {
                 beside.shows = Shows::Nothing;
                 return;
             }
         };
+        // Allowed from its card, it says it is looking meanwhile, as a click's does.
+        let allowed = matches!(beside.shows, Shows::Needs(_));
         beside.shows = Shows::Previewing;
         self.look_up(backend, &name.clone(), Action::Definition, window, cx, move |this, found, _, cx| {
             let Some(beside) = this.nav.beside.as_mut().filter(|_| this.nav.asked == asked) else { return };
@@ -637,6 +907,9 @@ impl Review {
             this.mark_preview();
             cx.notify();
         });
+        if let Some(b) = self.nav.beside.as_mut().filter(|_| allowed) {
+            b.shows = Shows::Looking;
+        }
     }
 
     // ---- going -------------------------------------------------------------------------
@@ -644,7 +917,7 @@ impl Review {
     fn show_beside(&mut self, name: &Name, shows: Shows, cx: &mut Context<Self>) {
         self.nav.asked += 1;
         let visible = !matches!(shows, Shows::Looking);
-        self.nav.beside = Some(Beside { name: name.clone(), shows, stays: true, visible });
+        self.nav.beside = Some(Beside { name: name.clone(), shows, stays: true, visible, link: false, view: PeekView::default() });
         self.mark_preview();
         if !visible {
             self.show_after(SOON, cx);
@@ -669,6 +942,13 @@ impl Review {
     }
 
     /// Takes away what stays beside a name.
+    /// What a server needs isn't to be given now: what asked for it goes, whether a click or a
+    /// rest asked.
+    pub fn not_now(&mut self, cx: &mut Context<Self>) {
+        self.nav.waiting = None;
+        self.close_beside(cx);
+    }
+
     pub fn dismiss_beside(&mut self, cx: &mut Context<Self>) -> bool {
         self.nav.waiting = None;
         let gone = self.nav.beside.take_if(|b| b.stays).is_some();
@@ -691,7 +971,7 @@ impl Review {
 
     /// Whether ⌘ is held over a name.
     pub fn points_at_name(&self) -> bool {
-        self.nav.beside.as_ref().is_some_and(|b| !b.stays)
+        self.nav.beside.as_ref().is_some_and(|b| !b.stays && b.link)
     }
 
     /// R: where it is used.
@@ -745,6 +1025,11 @@ impl Review {
                 Shows::Previewing => {
                     b.stays = true;
                     b.shows = Shows::Looking;
+                    return cx.notify();
+                }
+                // A rest's lookup, once its server was allowed: the click finishes it.
+                Shows::Looking if !b.stays => {
+                    b.stays = true;
                     return cx.notify();
                 }
                 Shows::Looking if self.nav.waiting.is_none() => return,
@@ -814,7 +1099,8 @@ impl Review {
     /// A server was found or installed, or is being; or the settings changed: goes on with what was
     /// asked for.
     pub fn servers_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(&self.nav.beside, Some(b) if matches!(b.shows, Shows::Discovering)) {
+        // What the pointer rests on waits for the server to be found, or allowed from its card.
+        if matches!(&self.nav.beside, Some(b) if matches!(b.shows, Shows::Discovering) || !b.stays && matches!(b.shows, Shows::Needs(_))) {
             return self.look_at_pointed(self.nav.asked, window, cx);
         }
         let Some((name, action)) = self.nav.waiting.clone() else { return };
@@ -922,7 +1208,7 @@ impl Review {
         match &self.text_system {
             // Where characters of other widths are, only the text system knows.
             Some(ts) if !text.is_ascii() => {
-                let run = gpui::TextRun { len: text.len(), font: gpui::font(MONO_FONT), ..Default::default() };
+                let run = gpui::TextRun { len: text.len(), font: crate::theme::code_font(), ..Default::default() };
                 f32::from(ts.shape_line(text.to_owned().into(), px(m.code), &[run], None).width())
             }
             _ => crate::wrap::columns(text) as f32 * m.char_w,
@@ -977,8 +1263,10 @@ mod tests {
         assert_eq!(show("fn a(\n    b: u32,\n) {\n    b\n}\nfn c() {}", 0), "fn a(\n    b: u32,\n) {\n    b\n}");
         assert_eq!(show("def a():\n    return 1\n\nb = 2", 0), "def a():\n    return 1", "without the empty line after it");
         let long = format!("// 1\n// 2\n// 3\n// 4\n// 5\nfn a() {{\n{}}}", "    x();\n".repeat(50));
-        assert_eq!(show(&long, 5).lines().count(), PEEK_LINES as usize);
+        assert_eq!(show(&long, 5).lines().count(), 56, "all of it, however long");
         assert!(show(&long, 5).starts_with("// 2\n"), "the end of a long comment");
+        let longer = format!("fn a() {{\n{}}}", "    x();\n".repeat(2000));
+        assert_eq!(show(&longer, 0).lines().count(), PEEK_MOST as usize, "up to a limit");
         assert_eq!(peek_lines(&["a"], 9), 9..9);
     }
 

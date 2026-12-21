@@ -1,8 +1,10 @@
 //! Loads the benchmark fixture through dv-core and prints its size and core timings.
 
+use dv_core::highlight;
 use dv_core::model::FileStatus;
 use dv_core::search::{SearchOptions, search};
 use dv_core::tree::FileTree;
+use dv_core::snapshot::Texts;
 use dv_core::{DiffDocument, DiffSpec, Layout, Repo, RepoInfo, RowKind, Target, commits};
 use std::collections::HashSet;
 use std::time::Instant;
@@ -37,6 +39,7 @@ fn main() {
         total.as_secs_f64() * 1e3,
         highlight.as_secs_f64() * 1e3
     );
+    highlight_timings(&repo, &spec);
     let t = Instant::now();
     let r = search(&doc, dv_bench::SEARCH_QUERY, SearchOptions::default()).unwrap();
     println!("search {:?}: {} matches in {} files, {:.1} ms", dv_bench::SEARCH_QUERY, r.matches.len(), r.files.len(), t.elapsed().as_secs_f64() * 1e3);
@@ -70,6 +73,73 @@ fn main() {
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
+}
+
+/// Highlighting from each file's start, its new side read as the app reads it (batch by batch),
+/// against each hunk on its own; the first screen both ways, read with it; the files that cost
+/// the most.
+fn highlight_timings(repo: &Repo, spec: &DiffSpec) {
+    let rev = match &spec.target {
+        Target::Rev(t) => Some(t.as_str()),
+        Target::WorkingTree => None,
+    };
+    let (mut doc, _) = DiffDocument::load(repo, spec).expect("load fixture");
+    let t = Instant::now();
+    while doc.highlight_pending() {
+        let batch = doc.highlight_batch(0, 8_000);
+        let spans = highlight::highlight_work(&doc.diff, &batch);
+        doc.apply_highlights(&batch, spans);
+    }
+    println!("highlight in the app's batches, hunks alone {:.0} ms", ms(t));
+    let (mut doc, _) = DiffDocument::load(repo, spec).expect("load fixture");
+    let mut texts = Texts::open(repo, rev).expect("texts");
+    let (t, mut reading, mut read) = (Instant::now(), 0., 0usize);
+    while doc.highlight_pending() {
+        let batch = doc.highlight_batch(0, 8_000);
+        let r = Instant::now();
+        let got = texts.read(&highlight::texts_wanted(&doc.diff, &batch));
+        reading += ms(r);
+        read += got.values().map(String::len).sum::<usize>();
+        let spans = highlight::highlight_work_in(&doc.diff, &batch, &|p| got.get(p).map(String::as_str));
+        doc.apply_highlights(&batch, spans);
+    }
+    println!("highlight in the app's batches, from files' starts {:.0} ms, of it reading {:.0} ms ({:.1} MB)", ms(t), reading, read as f64 / 1e6);
+    for with in [false, true, false, true] {
+        let t = Instant::now();
+        let d = if with {
+            std::thread::scope(|s| {
+                let texts = s.spawn(|| Texts::open(repo, rev).ok());
+                let (mut d, _) = DiffDocument::load(repo, spec).expect("load fixture");
+                let mut texts = texts.join().unwrap();
+                d.highlight_head_in(150, |p| texts.as_mut().map(|t| t.read(p)).unwrap_or_default());
+                d
+            })
+        } else {
+            let (mut d, _) = DiffDocument::load(repo, spec).expect("load fixture");
+            d.highlight_head(150);
+            d
+        };
+        let files = d.diff.files.len();
+        println!("load and first screen (150 lines) {}: {:.1} ms ({files} files)", if with { "from files' starts" } else { "hunks alone" }, ms(t));
+    }
+    let all: Vec<highlight::Work> = (0..doc.diff.files.len() as u32).map(highlight::Work::File).collect();
+    let got = texts.read(&highlight::texts_wanted(&doc.diff, &all));
+    let mut costs: Vec<(f64, f64, usize)> = (0..doc.diff.files.len())
+        .filter_map(|f| {
+            let text = got.get(doc.diff.files[f].new_path.as_ref()?)?;
+            let t = Instant::now();
+            highlight::highlight_file_head_in(&doc.diff, f, u32::MAX, None);
+            let alone = ms(t);
+            let t = Instant::now();
+            highlight::highlight_file_head_in(&doc.diff, f, u32::MAX, Some(text));
+            Some((ms(t), alone, f))
+        })
+        .collect();
+    costs.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (with, alone, f) in costs.iter().take(3) {
+        let path = doc.diff.files[*f].path();
+        println!("  costliest from its start: {path} ({} KB): {with:.1} ms, hunks alone {alone:.1} ms", got[path].len() / 1024);
+    }
 }
 
 fn commit_timings(repo: &Repo, base: &str, target: &str) {

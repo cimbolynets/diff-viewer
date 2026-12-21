@@ -178,8 +178,8 @@ fn the_comments_are_listed_once_and_only_those_in_view_are_made(cx: &mut TestApp
     let review = active(&ws, cx);
     cx.simulate_keystrokes("ctrl-3");
     assert_eq!(review.read_with(cx, |r, _| r.comments.shown.len()), 300);
-    assert!(cx.debug_bounds("comment-row-1").is_some());
-    assert!(cx.debug_bounds("comment-row-300").is_none(), "far down the list, not made");
+    assert!(cx.debug_bounds("comment-row-300").is_some(), "the newest, at the top");
+    assert!(cx.debug_bounds("comment-row-1").is_none(), "far down the list, not made");
     let made = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.comments.lists_made);
     let before = made(cx);
     for i in 0..5 {

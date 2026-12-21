@@ -4,6 +4,7 @@
 
 use crate::backdrop::Background;
 use crate::file_mark::Kind;
+use crate::fonts::CodeFont;
 use crate::themes::ColorTheme;
 use dv_core::compare::{Comparison, Preset};
 use dv_core::{DiffSpec, Target};
@@ -230,7 +231,11 @@ pub struct Settings {
     /// Bundle identifier of the app that opens files, rather than the command.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor_app: Option<String>,
-    /// The diff's text, in points.
+    /// The code's font.
+    pub code_font: CodeFont,
+    /// It draws such as `=>` as one sign, where it can.
+    pub ligatures: bool,
+    /// The code's text, in points.
     pub code_font_size: f32,
     /// Everything else's text, in points.
     pub ui_font_size: f32,
@@ -243,6 +248,8 @@ pub struct Settings {
     /// Kinds of files left out of every diff.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hidden_files: Vec<Kind>,
+    /// The comments panel lists the oldest first; the newest otherwise.
+    pub oldest_comments_first: bool,
     /// Light or dark.
     pub appearance: Appearance,
     /// The colours.
@@ -333,12 +340,15 @@ impl Default for Settings {
         Settings {
             editor: None,
             editor_app: None,
+            code_font: CodeFont::Menlo,
+            ligatures: true,
             code_font_size: 12.,
             ui_font_size: 13.,
             word_wrap: false,
             scroll_speed: 1.5,
             smooth_scroll: false,
             hidden_files: Vec::new(),
+            oldest_comments_first: false,
             appearance: Appearance::System,
             theme: ColorTheme::GitHub,
             background_light: Background::default_for(true),
@@ -567,6 +577,20 @@ mod tests {
         }
         let s = parse(r#"{"code_font_size": 15, "appearance": "purple"}"#);
         assert_eq!((s.code_font_size, s.appearance), (15., Appearance::System));
+    }
+
+    #[test]
+    fn the_code_is_in_menlo_with_ligatures_unless_set() {
+        let parse = |j: &str| Settings::from_fields(serde_json::from_str(j).unwrap());
+        let s = parse(r#"{"code_font_size": 15}"#);
+        assert_eq!((s.code_font, s.ligatures), (CodeFont::Menlo, true));
+        for f in CodeFont::ALL {
+            let s = parse(&format!(r#"{{"code_font": "{}", "ligatures": false}}"#, f.family()));
+            assert_eq!((s.code_font, s.ligatures), (f, false));
+            assert_eq!(parse(&serde_json::to_string(&s).unwrap()), s);
+        }
+        let s = parse(r#"{"code_font_size": 15, "code_font": "Comic Mono"}"#);
+        assert_eq!((s.code_font_size, s.code_font), (15., CodeFont::Menlo));
     }
 
     #[test]

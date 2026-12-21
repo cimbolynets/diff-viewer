@@ -91,8 +91,8 @@ fn what_is_on_a_comments_card_fits_in_it(cx: &mut TestAppContext) {
         for (card, reply, time) in [("comment-row-1", "comment-row-more-1", "comment-row-time-1"), ("comment-row-2", "comment-row-more-2", "comment-row-time-2")] {
             let [card, reply, time] = [card, reply, time].map(|n| cx.debug_bounds(n).unwrap());
             assert!(panel.left() < card.left() && card.right() < panel.right(), "{font} px, {side} wide: {card:?} {panel:?}");
-            let field = cx.debug_bounds("comment-search").unwrap();
-            assert_eq!((card.left(), card.right()), (field.left(), field.right()), "in line with the search field");
+            let [field, order] = ["comment-search", "comment-order"].map(|n| cx.debug_bounds(n).unwrap());
+            assert_eq!((card.left(), card.right()), (field.left(), order.right()), "in line with the search field and its button");
             assert!(time.right() < card.right() && reply.right() < card.right(), "{font} px, {side} wide: {time:?} {reply:?} {card:?}");
             assert!(reply.bottom() < card.bottom() - px(4.), "{font} px, {side} wide: {reply:?} {card:?}");
         }
@@ -121,6 +121,11 @@ fn the_comparison_bar_fits_half_a_screen(cx: &mut TestAppContext) {
         let button = right_of(cx, "compare-options");
         assert!(button <= window, "{font} px: the options end at {button} of {window}");
     }
+    // Too narrow beside both panels for a line: the refs and the swap under the presets, all in view.
+    sized(cx, 14., 960., 300.);
+    let [panel, presets, swap, options] = ["side-panel", "presets", "swap", "compare-options"].map(|n| cx.debug_bounds(n).unwrap());
+    assert!(presets.left() > panel.right() && options.top() < presets.bottom() && swap.top() >= presets.bottom(), "{presets:?} {swap:?} {options:?}");
+    assert!(swap.right() <= px(960.) && options.right() <= px(960.), "{swap:?} {options:?}");
 }
 
 #[gpui::test]
@@ -282,6 +287,24 @@ fn counts_end_in_line_with_and_without_removed_lines(cx: &mut TestAppContext) {
     let mono = gpui::font(crate::theme::MONO_FONT);
     let width = cx.update(|window, _| crate::ui::text_width("+1", mono, crate::theme::tx(crate::theme::SMALL), window));
     assert!((added.size.width - width).abs() < px(1.), "nothing after the number: {added:?}, {width:?}");
+}
+
+#[gpui::test]
+fn no_preset_is_cut_off_where_a_line_of_their_own_has_room(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let presets = ["preset-0", "preset-1", "preset-2", "preset-3", "preset-4", "preset-custom"];
+    // Beside both panels, from where the presets have room in a line of their own.
+    for font in [13., 14.] {
+        for window in (1240..=1920).step_by(8) {
+            sized(cx, font, window as f32, 300.);
+            let track = cx.debug_bounds("presets").unwrap();
+            for preset in presets {
+                let at = cx.debug_bounds(preset).unwrap();
+                assert!(track.left() <= at.left() && at.right() <= track.right(), "{font} px, {window} wide: {preset} {at:?} cut off in {track:?}");
+            }
+        }
+    }
 }
 
 #[gpui::test]

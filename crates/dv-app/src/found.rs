@@ -17,7 +17,7 @@ use dv_core::snapshot::{Occurrences, occurrences};
 use dv_navigation::{Action, Backend, Hit};
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, font, point, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder, px,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -658,7 +658,7 @@ impl Review {
         if let Progress::Note(note) = &list.progress {
             return crate::ui::note(note.clone()).into_any_element();
         }
-        let mono = font(MONO_FONT);
+        let mono = code_font();
         let diff = self.doc.as_ref().filter(|_| self.file.is_none());
         let status = |file: Option<usize>| -> Option<FileStatus> { Some(diff?.diff.files.get(file?)?.status) };
         let row_el = |ix: usize| -> AnyElement {

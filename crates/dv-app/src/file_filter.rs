@@ -346,7 +346,7 @@ impl Review {
             let on = !self.filter.hidden.contains(&kind);
             popup::row(kind.label(), false)
                 .debug_selector(move || format!("kind-{}", kind.label()))
-                .h(px(ux(popup::ROW_H)))
+                .h(px(ux(popup::MENU_ROW_H)))
                 .child(
                     div()
                         .size(px(14.))
@@ -360,7 +360,7 @@ impl Review {
                         .when(on, |d| d.bg(c(ACCENT)).child(Icon::new(IconName::Check).size(px(11.)).text_color(c(ON_ACCENT)))),
                 )
                 .child(div().flex_1().min_w_0().text_color(c(if on { FG } else { FG_MUTED })).child(kind.label()))
-                .child(popup::aside(dv_core::doc::fmt_thousands(n as u64)))
+                .child(popup::aside(dv_core::doc::fmt_thousands(n as u64)).text_size(tx(popup::MENU_ASIDE)))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     crate::settings::update(cx, |s| {
                         s.hidden_files.retain(|&k| k != kind);
@@ -373,9 +373,10 @@ impl Review {
         let width = ux(250.).min(panels.side_w - glass::GAP - 20.);
         let menu = glass::popover(
             popup::frame("filter-menu", width)
+                .text_size(tx(popup::MENU_TEXT))
                 .on_action(cx.listener(|this, _: &crate::actions::Dismiss, window, cx| this.close_filter(window, cx)))
                 .on_action(cx.listener(|this, _: &crate::actions::PaletteConfirm, window, cx| this.close_filter(window, cx)))
-                .child(popup::search(&self.filter_input, true, clear))
+                .child(popup::menu_search(&self.filter_input, clear))
                 .child(div().flex().flex_col().p(px(6.)).children(rows)),
         );
         Some(

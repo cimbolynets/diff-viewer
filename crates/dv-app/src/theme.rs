@@ -1,5 +1,6 @@
 //! Colors, fonts and sizes. Colours are made from the theme in effect (`themes.rs`).
 
+use crate::fonts::CodeFont;
 use crate::themes::{ColorTheme, Roles};
 use dv_core::highlight::Style;
 use dv_core::model::{FileStatus, LineKind};
@@ -113,6 +114,31 @@ impl Hex for Tone {
     }
 }
 
+/// The sRGB color of OKLCH lightness `l`, chroma `c` and hue `h` (in degrees): as colorful as it
+/// can be up to `c`, at that lightness and hue.
+pub fn oklch(l: f64, c: f64, h: f64) -> u32 {
+    let linear = |c: f64| {
+        let (a, b) = (c * h.to_radians().cos(), c * h.to_radians().sin());
+        let lms = [l + 0.3963377774 * a + 0.2158037573 * b, l - 0.1055613458 * a - 0.0638541728 * b, l - 0.0894841775 * a - 1.2914855480 * b].map(|v| v.powi(3));
+        [
+            4.0767416621 * lms[0] - 3.3077115913 * lms[1] + 0.2309699292 * lms[2],
+            -1.2684380046 * lms[0] + 2.6097574011 * lms[1] - 0.3413193965 * lms[2],
+            -0.0041960863 * lms[0] - 0.7034186147 * lms[1] + 1.7076147010 * lms[2],
+        ]
+    };
+    let mut chroma = c;
+    while chroma > 0. && linear(chroma).iter().any(|v| !(-1e-4..=1. + 1e-4).contains(v)) {
+        chroma -= 0.002;
+    }
+    let encode = |v: f64| {
+        let v = v.clamp(0., 1.);
+        let s = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1. / 2.4) - 0.055 };
+        (s * 255.).round() as u32
+    };
+    let [r, g, b] = linear(chroma.max(0.)).map(encode);
+    r << 16 | g << 8 | b
+}
+
 pub fn c(x: impl Hex) -> Hsla {
     rgb(x.hex()).into()
 }
@@ -123,6 +149,7 @@ pub fn ca(x: impl Hex) -> Hsla {
 }
 
 pub const UI_FONT: &str = ".SystemUIFont";
+/// The interface's monospace font: refs, hashes, counts. Code is in [`code_font`].
 pub const MONO_FONT: &str = "Menlo";
 
 // Surfaces.
@@ -306,10 +333,13 @@ pub const STATUS_BAR_H: f32 = 26.;
 /// Between the panels and the status bar.
 pub const PANEL_FOOT: f32 = 4.;
 
-/// Sizes that follow the font-size settings, shared by layout and rendering. Set by
-/// `settings::apply`; read with [`metrics`].
+/// The code's font and the sizes that follow the font settings, shared by layout and
+/// rendering. Set by `settings::apply`; read with [`metrics`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metrics {
+    pub font: CodeFont,
+    /// Whether the font draws such as `=>` as one sign, where it can.
+    pub ligatures: bool,
     /// The diff's text size.
     pub code: f32,
     /// Width of one character of the diff's font.
@@ -332,6 +362,8 @@ impl Metrics {
         let line_h = (code * 5. / 3.).round();
         let ui = ui_font / 13.;
         Metrics {
+            font: CodeFont::Menlo,
+            ligatures: true,
             code,
             char_w,
             line_h,
@@ -362,6 +394,26 @@ pub fn metrics() -> Metrics {
 pub fn set_metrics(m: Metrics) {
     METRICS.set(m);
 }
+
+/// The font code is drawn in, its ligatures off when the setting says so.
+pub fn code_font() -> gpui::Font {
+    static NO_LIGATURES: std::sync::LazyLock<gpui::FontFeatures> = std::sync::LazyLock::new(gpui::FontFeatures::disable_ligatures);
+    let m = metrics();
+    gpui::Font {
+        features: if m.ligatures { gpui::FontFeatures::default() } else { NO_LIGATURES.clone() },
+        ..gpui::font(m.font.family())
+    }
+}
+
+/// Text in the code's font ([`code_font`]); its weight and slant are left as they are.
+pub trait CodeText: gpui::Styled + Sized {
+    fn in_code_font(self) -> Self {
+        let font = code_font();
+        self.font_family(font.family).font_features(font.features)
+    }
+}
+
+impl<T: gpui::Styled> CodeText for T {}
 
 /// An interface length (designed at 13 pt), such as a list row's height, scaled with the
 /// interface font size.
@@ -593,6 +645,15 @@ pub fn set_mode(theme: ColorTheme, light: bool, ui: f32, code: f32, cx: &mut App
 mod tests {
     use super::*;
     use dv_core::Match;
+
+    #[test]
+    fn oklch_is_srgb_within_its_gamut() {
+        assert_eq!(oklch(0.75, 0.12, 255.), 0x79b1f9);
+        assert_eq!(oklch(0.56, 0.13, 255.), 0x3a75bf);
+        assert_eq!((oklch(1., 0., 0.), oklch(0., 0., 0.)), (0xffffff, 0x000000));
+        // Too colorful for sRGB: as colorful as it can be there.
+        assert_eq!(oklch(0.9, 0.4, 100.), 0xfbdf0a);
+    }
 
     const STYLES: [Style; 8] = [
         Style::Keyword,

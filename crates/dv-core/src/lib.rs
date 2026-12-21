@@ -14,6 +14,7 @@ pub mod git;
 pub mod highlight;
 pub mod model;
 pub mod parse;
+pub mod process;
 pub mod repo;
 pub mod search;
 pub mod snapshot;

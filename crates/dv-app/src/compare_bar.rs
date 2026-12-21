@@ -9,8 +9,8 @@ use crate::theme::*;
 use crate::ui::{CONTROL_H, TAG_RADIUS, TipExt, button, heading, icon_button, icon_button_if, segment, segments, text_button, uncommitted};
 use dv_core::compare::{Comparison, Loc, Preset, Side};
 use gpui::{
-    ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, deferred, div, prelude::FluentBuilder, px,
+    Anchor, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, IconName};
 
@@ -36,15 +36,13 @@ pub fn preset_key(p: Preset) -> &'static str {
 }
 
 impl Review {
-    pub fn render_compare_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let bar = div()
-            .h(px(COMPARE_BAR_H))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .px(px(16.));
-        let Some(subject) = &self.subject else { return bar };
+    pub fn render_compare_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Over the files, from their cards' edge, beside the panels.
+        let bar = div().flex_none().pl(px(crate::diff_pane::CARD_INSET)).pr(px(16.));
+        let line = || div().h(px(COMPARE_BAR_H)).flex().items_center().gap(px(10.));
+        let Some(subject) = &self.subject else { return bar.child(line()) };
+        let p = crate::ui::panels(cx);
+        let room = f32::from(window.viewport_size().width) - if p.sidebar_open { p.sidebar_w } else { 0. } - if p.side_open { p.side_w } else { 0. };
         let ctx = subject.ref_context();
         let cmp = self.cmp;
         let explicit = self.explicit.is_some();
@@ -56,12 +54,17 @@ impl Review {
             self.presets_scrolled.set(None);
             self.preset_scroll.scroll_to_item(used);
         }
-        // In a narrow window the refs are cut short first, then the presets scroll.
+        // In a narrow window the refs are cut short first, then the bar takes two lines: the
+        // presets scroll only where even a line of their own is too narrow for them.
         let gives_way = |mut el: gpui::Div| {
             el.style().flex_shrink = Some(100.);
             el
         };
-        let presets = segments().id("presets").debug_selector(|| "presets".into()).min_w(px(110.)).overflow_x_scroll().track_scroll(&self.preset_scroll);
+        // Room for any one of them, the one in use in view.
+        let presets_least = ux(110.);
+        // And for all of them.
+        let presets_full = crate::ui::segments_width(Preset::ALL.iter().chain([&Preset::Custom]).map(|p| p.label()), window) + 1.;
+        let presets = segments().id("presets").debug_selector(|| "presets".into()).min_w(px(presets_least)).overflow_x_scroll().track_scroll(&self.preset_scroll);
         let presets = presets.on_scroll(cx.listener(move |this, _, _, _| this.presets_scrolled.set(Some(used)))).children(Preset::ALL.iter().map(|&p| {
             let on = !explicit && cmp.preset == p;
             let enabled = subject.is_available(p);
@@ -112,12 +115,19 @@ impl Review {
             let badge = if wip { 16. + (dirty.len() as f32 + 0.5) * MONO_CH * metrics().ui } else { 0. };
             reserve(label, loc).min(max_w).max(reserve(label, None).min(max_w) + badge)
         };
-        // How narrow a chip may get: a few characters of the ref.
-        let least = |label: &str, loc: Option<Loc>, max_w: f32, wip: bool| {
-            let fixed = px(ux(46.)) + px(37. + if loc.is_some() { 62. } else { 0. });
+        // How narrow a chip may get: a few characters of the ref, after what it is (unless `bare`).
+        let least = |label: &str, loc: Option<Loc>, max_w: f32, wip: bool, bare: bool| {
+            let fixed = px(if bare { 0. } else { ux(46.) }) + px(37. + if loc.is_some() { 62. } else { 0. });
             fixed + px(ref_w(label, loc, max_w, wip).min(ux(44.)))
         };
-        let (base_least, target_least) = (least(&base_label, base_loc, 190., false), least(&target_label, target_loc, 210., wip));
+        let in_line = |bare: bool| {
+            let refs = least(&base_label, base_loc, 190., false, bare) + least(&target_label, target_loc, 210., wip, bare);
+            f32::from(refs) + presets_full + 5. + ux(34.) + 2. * CONTROL_H + 6. * 10. + crate::diff_pane::CARD_INSET + 16.
+        };
+        // Too narrow beside the panels for all of it in a line: the presets and the options over
+        // the refs, which don't say which they are (".." does).
+        let two_lines = room < in_line(false);
+        let (base_least, target_least) = (least(&base_label, base_loc, 190., false, two_lines), least(&target_label, target_loc, 210., wip, two_lines));
         let chip = |id: &'static str, side: PickSide, title: &'static str, label: String, loc: Option<Loc>, max_w: f32, wip: bool| {
             let width = ref_w(&label, loc, max_w, wip);
             div()
@@ -141,7 +151,8 @@ impl Review {
                         .whitespace_nowrap()
                         .cursor_pointer()
                         .hover(|s| s.bg(ca(HOVER)))
-                        .child(heading(title))
+                        .when(!two_lines, |d| d.child(heading(title)))
+                        .when(two_lines, |d| d.tip(title))
                         .child(
                             div()
                                 .w(px(width))
@@ -197,17 +208,13 @@ impl Review {
             icon_button_if(id, app_icon(icon), enabled).debug_selector(move || id.to_owned()).tip_keys(tip, keys)
         };
         let can_swap = self.can_swap();
-        bar.child(glass::capsule(presets))
-            .child(div().flex_none().w(px(1.)).h(px(22.)).mx(px(2.)).bg(ca(HAIRLINE)))
-            .child(
-                gives_way(div())
+        let presets = glass::capsule(presets);
+        let base = gives_way(div())
                     .relative()
                     .min_w(base_least)
                     .child(glass::capsule(chip("base-chip", PickSide::Base, "Base", base_label, base_loc, 190., false).child(loc_toggle("base-loc", base_loc, true))))
-                    .children(base_picker),
-            )
-            .child(
-                glass::capsule(div()
+                    .children(base_picker);
+        let range = glass::capsule(div()
                     .w(px(ux(34.)))
                     .rounded_full()
                     .flex_none()
@@ -217,28 +224,40 @@ impl Review {
                     .text_size(tx(TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(FG))
-                    .child(if op { "..." } else { ".." })),
-            )
-            .child(
-                gives_way(div())
+                    .child(if op { "..." } else { ".." }));
+        let target = gives_way(div())
                     .relative()
                     .min_w(target_least)
                     .child(glass::capsule(chip("target-chip", PickSide::Target, "Target", target_label, target_loc, 210., wip).child(loc_toggle("target-loc", target_loc, false))))
-                    .children(target_picker),
-            )
-            .child(
-                glass::capsule(toolbar_button("swap", "arrow-left-right", can_swap, "Swap base and target", None)
-                    .when(can_swap, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.swap(cx))))),
-            )
-            .child(
-                glass::capsule(toolbar_button("compare-options", "sliders-horizontal", true, "Compare options", Some("⌘L"))
-                    .when(self.compare_open, |d| d.bg(ca(HOVER_STRONG)))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_compare(cx)))),
-            )
+                    .children(target_picker);
+        let swap = glass::capsule(toolbar_button("swap", "arrow-left-right", can_swap, "Swap base and target", None)
+            .when(can_swap, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.swap(cx)))));
+        let options = glass::capsule(toolbar_button("compare-options", "sliders-horizontal", true, "Compare options", Some("⌘L"))
+            .relative()
+            .when(self.compare_open, |d| d.bg(ca(HOVER_STRONG)))
+            .child(crate::ui::measured(&self.compare_options_at, cx.entity_id()))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_compare(cx))));
+        if two_lines {
+            // Swapping goes with what it swaps.
+            return bar
+                .child(line().child(presets).child(div().flex_1()).child(options))
+                .child(line().h(px(CONTROL_H + 10.)).items_start().child(base).child(range).child(target).child(swap));
+        }
+        bar.child(
+            line()
+                .child(presets)
+                .child(div().flex_none().w(px(1.)).h(px(22.)).mx(px(2.)).bg(ca(HAIRLINE)))
+                .child(base)
+                .child(range)
+                .child(target)
+                .child(swap)
+                .child(options),
+        )
     }
 
     pub fn render_compare_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(subject) = &self.subject else { return div() };
+        let Some(at) = self.compare_options_at.get() else { return div() };
         let ctx = subject.ref_context();
         let cmp = self.cmp;
         let sides = cmp.sides(&ctx);
@@ -358,9 +377,6 @@ impl Review {
         let panel = glass::popover(div()
             .id("compare-popover")
             .occlude()
-            .absolute()
-            .top(px(COMPARE_BAR_H - 2.))
-            .left(px(484.))
             .w(px(600.))
             .flex()
             .flex_col()
@@ -447,6 +463,7 @@ impl Review {
                     .inset_0()
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.toggle_compare(cx))),
             )
-            .child(panel)
+            // Under the options, as far right as they are, in the window.
+            .child(anchored().anchor(Anchor::TopRight).position(at.bottom_right() + point(px(0.), px(4.))).snap_to_window_with_margin(px(8.)).child(panel))
     }
 }

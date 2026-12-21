@@ -343,6 +343,11 @@ impl Workspace {
         self.tabs.get(self.active)
     }
 
+    /// Whether the tab is a comparison's: a file's has no layout of files, nor sides, to change.
+    fn shows_comparison(&self, cx: &gpui::App) -> bool {
+        self.active_review().is_some_and(|r| r.read(cx).file.is_none())
+    }
+
     /// The tab the window shows: the active one, or the one that keeps its place until it has come.
     #[cfg(all(test, feature = "dev-tools"))]
     pub fn drawn_tab(&self, cx: &gpui::App) -> Option<Entity<Review>> {
@@ -1213,8 +1218,11 @@ impl Workspace {
             .child(div().flex_1())
             .children(fetch)
             .when(!self.tabs.is_empty(), |d| {
+                // There in a file's tab too, dimmed, for the bar not to move.
+                let compares = self.shows_comparison(cx);
                 let seg = |id: &'static str, icon: &str, on: bool, tip: &'static str, keys: Option<&'static str>| {
-                    segment(id, app_icon(icon).size(px(15.)), on, true)
+                    segment(id, app_icon(icon).size(px(15.)), on, compares)
+                        .debug_selector(move || id.into())
                         .w(px(30.))
                         .px(px(0.))
                         .tip_keys(tip, keys)
@@ -1225,11 +1233,11 @@ impl Workspace {
                         .ml(px(6.))
                         .child(
                             seg("layout-scroll", "layout-scroll", !self.one_file, "All files in one scroll", None)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_one_file(false, cx))),
+                                .when(compares, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_one_file(false, cx)))),
                         )
                         .child(
                             seg("layout-file", "layout-file", self.one_file, "One file at a time", None)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_one_file(true, cx))),
+                                .when(compares, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_one_file(true, cx)))),
                         )),
                 )
                 .child(
@@ -1237,11 +1245,11 @@ impl Workspace {
                         .ml(px(6.))
                         .child(
                             seg("view-unified", "view-unified", !self.split, "Unified", Some("S"))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_split(false, cx))),
+                                .when(compares, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_split(false, cx)))),
                         )
                         .child(
                             seg("view-split", "view-split", self.split, "Side by side", Some("S"))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_split(true, cx))),
+                                .when(compares, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_split(true, cx)))),
                         )),
                 )
             })
@@ -1369,7 +1377,7 @@ impl Render for Workspace {
             .on_action(|_: &TextSmaller, _, cx| crate::settings::step_text(Some(false), cx))
             .on_action(|_: &TextReset, _, cx| crate::settings::step_text(None, cx))
             .on_action(|_: &ToggleWrap, _, cx| crate::settings::update(cx, |s| s.word_wrap = !s.word_wrap))
-            .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.set_split(!this.split, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| if this.shows_comparison(cx) { this.set_split(!this.split, cx) }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleSidePanel, _, cx| this.toggle_side_panel(cx)))
             .on_action(cx.listener(|this, _: &AddRepository, window, cx| this.prompt_add_repo(window, cx)))
@@ -1387,10 +1395,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoForward, window, cx| this.step_history(true, window, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, _, window, cx| this.step_history(false, window, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|this, _, window, cx| this.step_history(true, window, cx)))
-            .on_action(cx.listener(|this, _: &LayoutOneFile, _, cx| this.set_one_file(true, cx)))
-            .on_action(cx.listener(|this, _: &LayoutScroll, _, cx| this.set_one_file(false, cx)))
-            .on_action(cx.listener(|this, _: &ViewUnified, _, cx| this.set_split(false, cx)))
-            .on_action(cx.listener(|this, _: &ViewSplit, _, cx| this.set_split(true, cx)))
+            .on_action(cx.listener(|this, _: &LayoutOneFile, _, cx| if this.shows_comparison(cx) { this.set_one_file(true, cx) }))
+            .on_action(cx.listener(|this, _: &LayoutScroll, _, cx| if this.shows_comparison(cx) { this.set_one_file(false, cx) }))
+            .on_action(cx.listener(|this, _: &ViewUnified, _, cx| if this.shows_comparison(cx) { this.set_split(false, cx) }))
+            .on_action(cx.listener(|this, _: &ViewSplit, _, cx| if this.shows_comparison(cx) { this.set_split(true, cx) }))
             .child(glass::ground(window, cx))
             .child(
                 // A click nothing focusable takes (search fields and palettes do) returns

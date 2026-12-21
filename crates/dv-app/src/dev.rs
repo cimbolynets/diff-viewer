@@ -11,8 +11,8 @@
 //! (toggle local/remote), `mode:mb|direct`, `switch:<text>` (type into the ⌘K switcher),
 //! `log:<label>` (print the ms since the previous `log`), `mem:<label>` (print the memory used),
 //! `sweep:<px>` (scroll through the whole diff), `layout:file|scroll`, `come-back` (as
-//! when the app is activated again), `panel:files|commits`, `commit:all|wip|<n>` (1-based, oldest
-//! first), `file:<path>[:<line>]`, `expand:<gap>|end[:all]` (more context in the current
+//! when the app is activated again), `panel:files|commits`, `commit:all|wip|<n>` (1-based, as
+//! listed: newest first), `file:<path>[:<line>]`, `expand:<gap>|end[:all]` (more context in the current
 //! file), `shot:<path.png>`, `quit`. Steps act on the active tab. The script starts once it
 //! has loaded; steps that change the comparison or the commit wait for the new diff.
 //!
@@ -93,12 +93,16 @@ fn loading(ws: &Entity<Workspace>, cx: &App) -> bool {
 pub fn hide_window(window: &Window) {
     use objc2_app_kit::NSWindowCollectionBehavior;
     let Some(w) = crate::entrance::view(window).and_then(|v| v.window()) else { return };
+    HIDDEN.store(true, std::sync::atomic::Ordering::Relaxed);
     w.setAlphaValue(0.);
     w.setHasShadow(false);
     w.setIgnoresMouseEvents(true);
     w.setCollectionBehavior(NSWindowCollectionBehavior::Transient | NSWindowCollectionBehavior::IgnoresCycle);
     w.orderBack(None);
 }
+
+/// The window is hidden: it gets no frames of its own, so a script's waits draw them.
+static HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// When the app started, as [`film`] counts.
 pub static STARTED: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
@@ -309,13 +313,16 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                                 cx,
                             )
                         }),
-                        // commit:all | commit:wip | commit:<n> (1-based, oldest first)
+                        // commit:all | commit:wip | commit:<n> (1-based, as listed: newest first)
                         "commit" => review()?.update(cx, |r, cx| {
-                            use crate::commits_view::Selection;
+                            use crate::commits_view::{CommitsState, Selection};
                             let sel = match arg.as_str() {
                                 "all" => Selection::All,
                                 "wip" => Selection::Wip,
-                                n => Selection::Commit(n.parse::<usize>().unwrap_or(1).saturating_sub(1)),
+                                n => {
+                                    let all = if let CommitsState::Ready(c) = &r.commits { c.list.len() } else { 0 };
+                                    Selection::Commit(all.saturating_sub(n.parse::<usize>().unwrap_or(1).max(1)))
+                                }
                             };
                             r.select(sel, cx)
                         }),
@@ -447,7 +454,22 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                     eprintln!("dv script: trace {:?}", ys.iter().map(|y| y.round() as i64).collect::<Vec<_>>());
                 }
                 let ms = if cmd == "wait" { step[5..].parse().unwrap_or(0) } else { 250 };
-                timer(ms, cx).await;
+                if HIDDEN.load(std::sync::atomic::Ordering::Relaxed) {
+                    // Frames as a shown window has them, for what is done as it is drawn (a list
+                    // read once it is shown).
+                    let until = std::time::Instant::now() + Duration::from_millis(ms);
+                    while let Some(left) = until.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) {
+                        timer((left.as_millis() as u64).min(50), cx).await;
+                        let _ = cx.update(|window, cx| {
+                            if !crate::entrance::opening(cx) {
+                                window.refresh();
+                                window.draw(cx).clear(cx);
+                            }
+                        });
+                    }
+                } else {
+                    timer(ms, cx).await;
+                }
                 // Let a comparison change finish loading.
                 for _ in 0..200 {
                     if !cx.update(|_, cx| loading(&ws, cx)).unwrap_or(false) {

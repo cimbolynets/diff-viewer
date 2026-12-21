@@ -74,10 +74,11 @@ src/*/x.ts   a glob with "/" matches the whole path
 ```
 
 Panels: ⌥⌘B the workspace sidebar, ⌘B the Files/Commits/Comments panel (⌃1, ⌃2 and ⌃3 show its
-tabs, also when it is hidden); drag their edges to resize (double-click resets). A commit clicked
-in Commits opens there with its own files; ⌃2 again goes back to the list, ⌥↑ and ⌥↓ to the
-commits beside it. In the tree, the folders of the rows at the top stay pinned; click
-one to scroll back to it.
+tabs, also when it is hidden); drag their edges to resize (double-click resets). Commits lists all
+changes, then the uncommitted ones, then the commits newest first. A commit clicked there opens
+with its own files; ⌃2 again goes back to the list, ⌥↑ and ⌥↓ to the commits above and below it.
+Comments lists the latest written or answered first, or the oldest if chosen beside its search. In
+the tree, the folders of the rows at the top stay pinned; click one to scroll back to it.
 
 ## Reading the diff
 
@@ -143,8 +144,10 @@ next to it), never in the repository.
 
 ## Code navigation
 
-Hold ⌘ over a name to preview its definition, and click to go there. The keys are about the name
-under the pointer, else the selected one, else the one gone to last:
+Rest the pointer on a name to preview its definition; with ⌘ held it is a link, and a click goes
+there. The preview holds the whole definition: move onto it to scroll it, or to select and copy
+from it. The keys are about the name under the pointer, else the selected one, else the one gone to
+last:
 
 | | |
 |---|---|
@@ -167,7 +170,7 @@ first ask, into `~/Library/Application Support/Diff Viewer/servers`. What they b
 `~/Library/Caches/Diff Viewer`, not into the repository.
 
 A language server can run a project's build scripts and macros, so each repository (with its
-worktrees) has to be allowed once. Settings › Code Navigation lists those, turns languages off and
+worktrees) has to be allowed once: resting on a name, or ⌘-clicking it, asks. Settings › Code Navigation lists those, turns languages off and
 adds other servers: a language, its file extensions, and the program with its arguments. They are
 under `navigation` in `settings.json`, where a server can also have `settings` (what it is told when
 it asks for its own) and `project_files` (the files that mark a project's folder).
@@ -192,11 +195,11 @@ field over them searches that version. ⌃1 shows them, ⌃2 and ⌃3 go to the 
 comments.
 
 Over them is the version: the comparison's target or base, or one of its commits. ⌥↑ and ⌥↓, or
-the arrows beside it, go to the file's previous and next version in the comparison, through the
-commits that changed it (renames followed) to the base and back. ⌘L lists the base, the commits
-oldest first (● where the file changed) and the target, and finds any branch, tag or commit by its
+the arrows beside it, go to the file's newer and older version in the comparison, through the
+commits that changed it (renames followed) to the base and back. ⌘L lists the target, the commits
+newest first (● where the file changed) and the base, and finds any branch, tag or commit by its
 name or hash. The file stays where you were reading it, the tree as it was. With the side panel
-closed the version is over the file.
+closed the version is in the head of the file's card, beside its path.
 
 ⇧⌘E shows all the files of what is shown in a tab of their own, none of them open yet. The
 tree button on a row in Commits, or in the head of an open commit, does it for that one, as does a
@@ -206,14 +209,16 @@ from commit to commit.
 ## Settings
 
 ⌘, opens them over the window, and ⌘W or esc closes them: the theme (GitHub, Graphite, Sand,
-Dusk or Classic), appearance (the system's light or dark, or set), the background, diff and
-interface font sizes, word wrap, scroll speed, smooth scrolling, and the editor ⌘E opens files
-with: one of the installed ones, any other app, or a command. VS Code and its forks, Zed,
+Dusk or Classic), appearance (the system's light or dark, or set), the background, the code's
+font (Menlo, Monaco or PT Mono of macOS's, or Cascadia Code, Fira Code or JetBrains Mono, which
+come with the app and have ligatures, on unless turned off), the code's and the interface's
+font sizes, word wrap, scroll speed, smooth scrolling, and the editor ⌘E opens files with: one
+of the installed ones, any other app, or a command. VS Code and its forks, Zed,
 Sublime Text, Xcode and JetBrains IDEs open at the line; another app opens the file at its
 start. They are kept in `~/Library/Application Support/Diff Viewer/settings.json`:
 
 ```json
-{ "theme": "github", "appearance": "system", "editor": "zed {file}:{line}", "code_font_size": 12 }
+{ "theme": "github", "appearance": "system", "editor": "zed {file}:{line}", "code_font": "Fira Code", "code_font_size": 12 }
 ```
 
 In `editor`, `{file}` and `{line}` are filled in. An app picked instead is in `editor_app`, by

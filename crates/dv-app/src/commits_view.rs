@@ -76,15 +76,16 @@ impl Commits {
         self.unpushed.as_ref().zip(self.list.get(i)).is_some_and(|(u, c)| u.contains(&c.sha))
     }
 
-    /// The entries the ⌥↑ / ⌥↓ keys step through, in order.
+    /// The entries the ⌥↑ / ⌥↓ keys step through, as they are listed: all changes, the uncommitted
+    /// ones, then the commits from the newest.
     fn sequence(&self) -> Vec<Selection> {
         let mut s = Vec::with_capacity(self.list.len() + 2);
         if !self.list.is_empty() {
             s.push(Selection::All);
-            s.extend((0..self.list.len()).map(Selection::Commit));
             if self.wip {
                 s.push(Selection::Wip);
             }
+            s.extend((0..self.list.len()).rev().map(Selection::Commit));
         }
         s
     }
@@ -238,12 +239,13 @@ impl Review {
         let CommitsState::Ready(c) = &mut self.commits else { return };
         c.wip = wip;
         let mut rows = Vec::new();
+        // Newest first: what all changes show is closest to them.
         if !c.list.is_empty() {
             rows.push(CommitRow::All);
-            rows.extend((0..c.list.len()).map(CommitRow::Commit));
             if c.wip {
                 rows.push(CommitRow::Wip);
             }
+            rows.extend((0..c.list.len()).rev().map(CommitRow::Commit));
         }
         c.layout = Layout::new(rows.iter().map(|_| ux(H_COMMIT)));
         c.rows = rows;
@@ -336,7 +338,10 @@ impl Review {
             Selection::Commit(i) => {
                 let CommitsState::Ready(c) = &self.commits else { return };
                 let Some(sha) = c.list.get(i).map(|c| c.sha.clone()) else { return };
-                Box::new(move || DiffDocument::load_commit(&repo, &sha, CONTEXT).map(|(d, _)| (d, None)).map_err(|e| e.to_string()))
+                Box::new(move || {
+                    let loaded = crate::review::load_with_head(&repo, Some(&sha), || DiffDocument::load_commit(&repo, &sha, CONTEXT));
+                    loaded.map(|(d, _)| (d, None)).map_err(|e| e.to_string())
+                })
             }
             Selection::Wip => Box::new(move || {
                 let read = crate::review::read_diff(&repo, &DiffSpec::working_tree("HEAD", false)).map_err(|e| e.to_string())?;
@@ -347,12 +352,8 @@ impl Review {
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(async move {
-                    load().map(|(mut doc, side)| {
-                        doc.highlight_head(crate::review::FIRST_SCREEN_LINES);
-                        (doc, side)
-                    })
-                })
+                // Its first screen is highlighted as it is read.
+                .spawn(async move { load() })
                 .await;
             crate::pause("select").await;
             this.update(cx, |this, cx| {
@@ -412,7 +413,8 @@ impl Review {
         }
     }
 
-    /// The previous or next entry: all changes, the commits oldest first, uncommitted.
+    /// The entry under (`forward`) or over the one shown, as listed: all changes, uncommitted, the
+    /// commits newest first.
     pub fn step_commit(&mut self, forward: bool, cx: &mut Context<Self>) {
         let CommitsState::Ready(c) = &self.commits else { return };
         let seq = c.sequence();
@@ -764,7 +766,8 @@ impl Review {
             Selection::Commit(i) => {
                 let cs = cs?;
                 let cm = cs.list.get(i)?;
-                let place = format!("{} of {}", i + 1, cs.list.len());
+                // Counted from the top, as listed.
+                let place = format!("{} of {}", cs.list.len() - i, cs.list.len());
                 (cm.subject.clone(), short(&cm.sha).to_owned(), format!("{} · {}", cm.author, age(cm.time)), cs.is_unpushed(i), place)
             }
             Selection::Wip => ("Uncommitted".to_owned(), String::new(), "working tree".to_owned(), false, String::new()),
@@ -795,8 +798,8 @@ impl Review {
             .child(back)
             .child(div().flex_1())
             .when(!narrow, |d| d.child(div().mr(px(4.)).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(place)))
-            .child(step("commit-prev", IconName::ChevronUp, "Previous commit", "⌥↑", before).when(before, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(false, cx)))))
-            .child(step("commit-next", IconName::ChevronDown, "Next commit", "⌥↓", after).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(true, cx))));
+            .child(step("commit-prev", IconName::ChevronUp, "Newer commit", "⌥↑", before).when(before, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(false, cx)))))
+            .child(step("commit-next", IconName::ChevronDown, "Older commit", "⌥↓", after).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(true, cx))));
         let about = div()
             .flex()
             .items_center()
@@ -865,7 +868,8 @@ impl Review {
                 if cs.is_unpushed(i) {
                     meta.push_str(" · unpushed");
                 }
-                (cm.subject.clone(), short(&cm.sha).to_owned(), meta, format!("Commit {} of {}", i + 1, cs.list.len()))
+                // Counted from the top, as listed.
+                (cm.subject.clone(), short(&cm.sha).to_owned(), meta, format!("Commit {} of {}", cs.list.len() - i, cs.list.len()))
             }
             Selection::Wip => ("Uncommitted".to_owned(), "working tree".to_owned(), plural(self.dirty, "file", "files"), String::new()),
         };
@@ -886,8 +890,8 @@ impl Review {
                     div()
                         .flex()
                         .gap(px(4.))
-                        .child(button("header-commit-prev", IconName::ChevronUp).tip_keys("Previous commit", Some("⌥↑")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(false, cx))))
-                        .child(button("header-commit-next", IconName::ChevronDown).tip_keys("Next commit", Some("⌥↓")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(true, cx)))),
+                        .child(button("header-commit-prev", IconName::ChevronUp).tip_keys("Newer commit", Some("⌥↑")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(false, cx))))
+                        .child(button("header-commit-next", IconName::ChevronDown).tip_keys("Older commit", Some("⌥↓")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_commit(true, cx)))),
                 )
                 .child(
                     div()

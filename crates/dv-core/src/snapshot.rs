@@ -4,7 +4,7 @@
 use crate::{GitError, Repo};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::ops::ControlFlow::{self, Break, Continue};
@@ -233,6 +233,27 @@ fn blob_size(stdout: &mut impl BufRead, oid: &str) -> Result<Option<usize>, GitE
     Ok(Some(size))
 }
 
+/// The blob an object name named, and its size, from the header git gave for it: none if there
+/// is no such object, or it isn't a blob.
+fn named_blob(stdout: &mut impl BufRead) -> Result<Option<(String, usize)>, GitError> {
+    let mut header = String::new();
+    stdout.read_line(&mut header)?;
+    let header = header.strip_suffix('\n').ok_or_else(invalid_git_output)?;
+    // `<name> missing`: the name is as it was given, spaces and all.
+    if header.ends_with(" missing") || header.ends_with(" ambiguous") {
+        return Ok(None);
+    }
+    let mut fields = header.split(' ');
+    let (Some(oid), Some(kind), Some(size), None) = (fields.next(), fields.next(), fields.next(), fields.next()) else {
+        return Err(invalid_git_output());
+    };
+    let size = size.parse().map_err(|_| invalid_git_output())?;
+    if oid.is_empty() || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid_git_output());
+    }
+    Ok((kind == "blob").then(|| (oid.to_owned(), size)))
+}
+
 fn invalid_git_output() -> GitError {
     GitError::Failed {
         args: "reading snapshot".into(),
@@ -301,6 +322,53 @@ impl Tree {
     }
 }
 
+/// Files of one version read by path, as they are asked for: none is listed. A revision's are
+/// read through a git process, started when this is opened (which can be before the paths are
+/// known).
+pub struct Texts {
+    /// The repository's top level, for the working tree.
+    root: PathBuf,
+    /// The revision, and what its files are read through (none once that failed).
+    rev: Option<(String, Option<Blobs>)>,
+}
+
+impl Texts {
+    pub fn open(repo: &Repo, rev: Option<&str>) -> Result<Texts, GitError> {
+        let repo = repo.clone().offline();
+        Ok(match rev {
+            None => Texts { root: repo.toplevel()?, rev: None },
+            Some(rev) => Texts { root: PathBuf::new(), rev: Some((rev.to_owned(), Some(Blobs::open(&repo)?))) },
+        })
+    }
+
+    /// The texts of `paths`, by path: those that are text and can be read, without content
+    /// filters.
+    pub fn read(&mut self, paths: &[&str]) -> HashMap<String, String> {
+        let mut texts = HashMap::new();
+        let mut bytes = Vec::new();
+        // Plain relative paths, that git's batch input can carry.
+        let plain = |p: &str| !p.is_empty() && !p.contains('\n') && Path::new(p).components().all(|c| matches!(c, Component::Normal(_)));
+        for &path in paths.iter().filter(|p| plain(p)) {
+            let read = match &mut self.rev {
+                Some((rev, blobs)) => match blobs.as_mut().map(|b| b.read_named(&format!("{rev}:{path}"), &mut bytes)) {
+                    Some(Ok(read)) => read,
+                    Some(Err(_)) => {
+                        // What git says next can't be told from the rest of this answer.
+                        *blobs = None;
+                        false
+                    }
+                    None => false,
+                },
+                None => matches!(worktree_file(&self.root, path, &mut bytes), Ok(Source::Read)),
+            };
+            if read && text(&bytes).is_some() {
+                texts.insert(path.to_owned(), String::from_utf8(std::mem::take(&mut bytes)).expect("checked"));
+            }
+        }
+        texts
+    }
+}
+
 /// What tells one version of a file on disk from another without reading it.
 pub fn stamp(path: &Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
@@ -329,6 +397,21 @@ impl Blobs {
         if blob_size(&mut self.stdout, oid)?.is_none_or(|size| size > MAX_FILE_BYTES) {
             return Ok(false);
         }
+        self.contents(oid, bytes)
+    }
+
+    /// Reads the blob `name` names (such as `rev:path`) into `bytes`; false if there is none, it
+    /// is another kind of object, or is too large.
+    fn read_named(&mut self, name: &str, bytes: &mut Vec<u8>) -> Result<bool, GitError> {
+        writeln!(self.stdin, "info {name}")?;
+        match named_blob(&mut self.stdout)? {
+            Some((oid, size)) if size <= MAX_FILE_BYTES => self.contents(&oid, bytes),
+            _ => Ok(false),
+        }
+    }
+
+    /// Reads blob `oid`, known to be one, into `bytes`.
+    fn contents(&mut self, oid: &str, bytes: &mut Vec<u8>) -> Result<bool, GitError> {
         writeln!(self.stdin, "contents {oid}")?;
         let Some(size) = blob_size(&mut self.stdout, oid)? else { return Ok(false) };
         bytes.resize(size + 1, 0);

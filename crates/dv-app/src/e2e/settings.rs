@@ -30,6 +30,18 @@ fn to_the_end(ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// Scrolls the open settings so that `selector` is at their top.
+fn scroll_to(ws: &Entity<Workspace>, cx: &mut VisualTestContext, selector: &'static str) {
+    let view = ws.read_with(cx, |w, _| w.settings().cloned()).expect("open");
+    let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}"));
+    view.update(cx, |v, cx| {
+        let y = v.scroll.offset().y - (at.top() - v.scroll.bounds().top());
+        v.scroll.set_offset(gpui::point(px(0.), y.clamp(-v.scroll.max_offset().y, px(0.))));
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn the_settings_open_over_the_tabs_and_close_again(cx: &mut TestAppContext) {
     let repo = search_repo();
@@ -203,6 +215,40 @@ fn the_theme_is_picked_in_settings_and_kept(cx: &mut TestAppContext) {
         let saved = std::fs::read_to_string(crate::persist::dir().join("settings.json")).unwrap();
         assert!(saved.contains(&format!("\"theme\": \"{}\"", t.name().to_lowercase())), "{saved}");
     }
+}
+
+#[gpui::test]
+fn the_codes_font_is_picked_in_settings_and_kept(cx: &mut TestAppContext) {
+    use crate::fonts::CodeFont;
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    scroll_to(&ws, cx, "code-font-menlo");
+    let chosen = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let s = crate::settings::settings(cx);
+            (s.code_font, s.ligatures)
+        })
+    };
+    let saved = || std::fs::read_to_string(crate::persist::dir().join("settings.json")).unwrap_or_default();
+    assert_eq!(chosen(cx), (CodeFont::Menlo, true));
+    // Menlo has no ligatures to turn off.
+    click(cx, "ligatures");
+    assert_eq!(chosen(cx), (CodeFont::Menlo, true));
+    click(cx, "code-font-fira-code");
+    assert_eq!(chosen(cx), (CodeFont::FiraCode, true));
+    assert_eq!(crate::theme::metrics().font, CodeFont::FiraCode, "in effect at once");
+    assert!(saved().contains(r#""code_font": "Fira Code""#), "{}", saved());
+    click(cx, "ligatures");
+    assert_eq!(chosen(cx), (CodeFont::FiraCode, false));
+    assert_eq!(crate::theme::code_font().features.is_calt_enabled(), Some(false));
+    assert!(saved().contains(r#""ligatures": false"#), "{}", saved());
+    // A font without them keeps the switch as it is, for the next one.
+    click(cx, "code-font-pt-mono");
+    assert_eq!(chosen(cx), (CodeFont::PtMono, false));
+    click(cx, "code-font-jetbrains-mono");
+    assert_eq!(chosen(cx), (CodeFont::JetBrainsMono, false));
 }
 
 /// Whether the keys go to the diff that is shown.

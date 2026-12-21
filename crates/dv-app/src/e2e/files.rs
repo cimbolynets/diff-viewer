@@ -137,6 +137,18 @@ fn go_to_file_lists_every_file_of_the_version(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn go_to_file_shows_what_kind_each_file_is(cx: &mut TestAppContext) {
+    let repo = shop();
+    let (_ws, cx) = open(cx, &repo.path);
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("s");
+    cx.run_until_parked();
+    // As in the tree: a changed file and another, each with its glyph before its name.
+    let [changed, other] = ["palette-glyph:src/refund.ts", "palette-glyph:src/money.ts"].map(|n| cx.debug_bounds(n));
+    assert!(changed.is_some() && other.is_some(), "{changed:?} {other:?}");
+}
+
+#[gpui::test]
 fn find_and_copy_work_in_a_file_and_a_comparisons_keys_do_nothing(cx: &mut TestAppContext) {
     let repo = shop();
     let (ws, cx) = open(cx, &repo.path);

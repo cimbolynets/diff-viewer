@@ -230,7 +230,7 @@ impl Command {
         matches!(
             self,
             CollapseAllFiles | ExpandAllFiles | ExpandAllFolders | FoldFile | NextComment | Search | FilterFiles | CompareOptions | Swap | Preset(_)
-        ) || matches!(self, Window(W::ShowCommits | W::ShowComments))
+        ) || matches!(self, Window(W::ShowCommits | W::ShowComments | W::LayoutOneFile | W::LayoutScroll | W::ViewUnified | W::ViewSplit))
     }
 
     /// Whether it acts on the file in view.
@@ -614,8 +614,10 @@ impl Palette {
     }
 }
 
-/// A file's status when it changed, its name, and the directory it is in.
+/// A file's status when it changed, its kind's glyph (as in the tree), its name, and the directory
+/// it is in.
 fn file_row(status: Option<FileStatus>, path: &str, hits: &[usize]) -> impl IntoElement {
+    let glyph = format!("palette-glyph:{path}");
     let cut = path.rfind('/').map_or(0, |i| i + 1);
     let cut_chars = path[..cut].chars().count();
     let name_hits: Vec<usize> = hits.iter().filter(|&&h| h >= cut_chars).map(|h| h - cut_chars).collect();
@@ -627,6 +629,7 @@ fn file_row(status: Option<FileStatus>, path: &str, hits: &[usize]) -> impl Into
         .items_center()
         .gap(px(8.))
         .when_some(status, |d, s| d.child(div().w(px(12.)).flex_none().child(crate::file_mark::letter(s))))
+        .child(div().flex_none().flex().debug_selector(move || glyph).child(crate::file_mark::glyph(path)))
         .child(div().flex_none().child(highlighted(&path[cut..], &name_hits, c(FG), c(FUZZY_HIT), true)))
         .child(
             div()

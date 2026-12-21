@@ -16,7 +16,7 @@ use dv_core::tree::FileTree;
 use dv_core::{Match, commits};
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, StyledText, Styled, div, font, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, StyledText, Styled, div, prelude::FluentBuilder, px,
 };
 use futures::FutureExt;
 use std::sync::Arc;
@@ -54,7 +54,7 @@ pub enum HitRow {
 }
 
 pub struct AllHits {
-    /// Commits with matches, in list order.
+    /// Commits with matches, newest first as they are listed.
     pub hits: Vec<CommitHits>,
     pub total: usize,
     /// There are more than that: the search stopped.
@@ -169,7 +169,8 @@ impl Review {
                     let patches = patches?;
                     let mut hits: Vec<CommitHits> = Vec::new();
                     let mut left = opts.limit;
-                    for (commit, diff) in patches.iter().enumerate() {
+                    // As listed, newest first: what there is room for is the latest.
+                    for (commit, diff) in patches.iter().enumerate().rev() {
                         let order: Vec<u32> = FileTree::build_with(diff, |f| filter.shows(&diff.files[f]))
                             .file_order(diff)
                             .into_iter()
@@ -380,7 +381,7 @@ impl Review {
         if all.total == 0 {
             return message("No matches.");
         }
-        let mono = font(MONO_FONT);
+        let mono = code_font();
         let rail = || div().relative().w(px(16.)).flex_none().h_full().child(div().absolute().top_0().bottom_0().left(px(7.)).w(px(2.)).bg(ca(RAIL)));
         let rows = |ix: usize| -> AnyElement {
             match all.rows[ix] {

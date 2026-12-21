@@ -27,6 +27,7 @@ mod file_mark;
 mod file_tab;
 mod find;
 mod flash;
+mod fonts;
 mod found;
 mod glass;
 mod history;

@@ -2,8 +2,8 @@ mod common;
 
 use common::{Sandbox, commit_all, git, write};
 use dv_core::search::{SearchOptions, matcher};
-use dv_core::{GitError, Repo, snapshot::{Hit, Occurrences, Tree, occurrences, visit}};
-use std::collections::BTreeMap;
+use dv_core::{GitError, Repo, snapshot::{Hit, Occurrences, Texts, Tree, occurrences, visit}};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::os::unix::fs::symlink;
 
@@ -95,6 +95,38 @@ fn a_tree_reads_what_is_asked_for_and_stamps_tell_versions_apart() {
     assert_eq!(w.read("new.txt").as_deref(), Some("Untracked\n"));
     fs::remove_file(r.join("new.txt")).unwrap();
     assert_eq!((w.read("new.txt"), w.stamp("new.txt")), (None, None));
+}
+
+#[test]
+fn texts_are_read_by_path_from_a_revision_or_the_working_tree_without_a_listing() {
+    let s = Sandbox::new();
+    let r = s.init("repo");
+    write(&r, "a.ts", b"first\n");
+    write(&r, "dir/with space.ts", b"spaced\n");
+    write(&r, "binary", b"text\0more");
+    let first = commit_all(&r, "first", 1_700_000_000);
+    write(&r, "a.ts", b"second\n");
+    // From a subdirectory: paths are from the top level, and only plain ones are read.
+    let repo = Repo::new(r.join("dir"));
+    let asked = ["a.ts", "dir/with space.ts", "binary", "dir", "gone.ts", "../repo/a.ts", "./a.ts", ""];
+    let texts = |pairs: &[(&str, &str)]| pairs.iter().map(|(p, t)| ((*p).to_owned(), (*t).to_owned())).collect::<HashMap<_, _>>();
+    let mut at = Texts::open(&repo, Some(&first)).unwrap();
+    assert_eq!(at.read(&asked), texts(&[("a.ts", "first\n"), ("dir/with space.ts", "spaced\n")]));
+    // The same reader goes on.
+    assert_eq!(at.read(&["a.ts"]), texts(&[("a.ts", "first\n")]));
+    assert_eq!(Texts::open(&repo, None).unwrap().read(&asked), texts(&[("a.ts", "second\n"), ("dir/with space.ts", "spaced\n")]));
+    assert_eq!(Texts::open(&repo, Some("no-such-revision")).unwrap().read(&asked), HashMap::new());
+}
+
+#[test]
+fn a_reader_holds_no_pipe_it_was_not_given() {
+    let s = Sandbox::new();
+    let r = s.init("repo");
+    write(&r, "a.ts", b"a\n");
+    commit_all(&r, "first", 1_700_000_000);
+    let mut reader = None;
+    assert!(dv_core::process::leaves_pipes_alone(|| reader = Some(Texts::open(&Repo::new(&r), Some("HEAD")).unwrap())));
+    assert_eq!(reader.unwrap().read(&["a.ts"]).len(), 1, "it ran on");
 }
 
 #[test]

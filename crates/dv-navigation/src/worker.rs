@@ -147,7 +147,8 @@ impl Process {
         if let Some(g) = generation {
             g.check()?;
         }
-        let child = command.process_group(0).spawn()?;
+        // A server runs till it is let go.
+        let child = dv_core::process::own_descriptors_only(command).process_group(0).spawn()?;
         if let Some(g) = generation {
             groups.push((g.0, child.id()));
         }
@@ -306,4 +307,17 @@ pub fn run_worker() -> Result<()> {
         out.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_holds_no_pipe_it_was_not_given() {
+        let mut server = None;
+        let alone = dv_core::process::leaves_pipes_alone(|| server = Some(Process::start(Command::new("/bin/sleep").arg("10"), None).unwrap()));
+        drop(server);
+        assert!(alone);
+    }
 }

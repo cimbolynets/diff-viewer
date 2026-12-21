@@ -11,6 +11,7 @@ use crate::model::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::parse::{self, ParseError};
 use crate::tree::FileTree;
 use crate::worddiff;
+use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
 use std::time::{Duration, Instant};
 
@@ -115,6 +116,11 @@ pub const LARGE_FILE_LINES: u32 = 20_000;
 /// Longest prefix of a line the UI renders. Minified code, inline SVG paths and
 /// sourcemaps can be 200k+ characters on one line; shaping that stalls any UI.
 pub const MAX_DISPLAY_BYTES: usize = 1_000;
+
+/// How much of the new sides of the first screen's files is read before it shows, to highlight
+/// their hunks from where they are: about a tenth of a second of parsing at worst. Files past
+/// it are highlighted again later, read through.
+pub const HEAD_TEXT_BYTES: usize = 128 * 1024;
 
 const LOCKFILES: &[&str] = &[
     "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lockb", "Cargo.lock", "Gemfile.lock",
@@ -751,6 +757,15 @@ impl DiffDocument {
     /// Highlights the first `max_lines` lines that show (in display order), here and now:
     /// the first screen, before it is shown. A file cut short stays pending.
     pub fn highlight_head(&mut self, max_lines: u32) {
+        self.highlight_head_in(max_lines, |_| HashMap::new());
+    }
+
+    /// [`DiffDocument::highlight_head`], with the new sides of its files that
+    /// [`highlight::texts_wanted`] names: `read` gives them by path. Files past
+    /// [`HEAD_TEXT_BYTES`] of them are highlighted as if there were none, and stay pending.
+    pub fn highlight_head_in(&mut self, max_lines: u32, read: impl FnOnce(&[&str]) -> HashMap<String, String>) {
+        // Each file that shows, and how many of its lines.
+        let mut head = Vec::new();
         let mut left = max_lines;
         for k in 0..self.order.len() {
             let f = self.order[k] as usize;
@@ -760,16 +775,25 @@ impl DiffDocument {
             if self.display(f) != FileDisplay::Lines {
                 continue;
             }
-            let n = highlight::Work::File(f as u32).len(&self.diff);
-            if n <= left {
-                if self.unhighlighted[f] {
-                    let spans = highlight::highlight_file(&self.diff, f);
-                    self.apply_highlights(&[highlight::Work::File(f as u32)], vec![spans]);
-                }
-                left -= n;
+            let n = highlight::Work::File(f as u32).len(&self.diff).min(left);
+            if self.unhighlighted[f] {
+                head.push((f, n));
+            }
+            left -= n;
+        }
+        let work: Vec<highlight::Work> = head.iter().map(|&(f, _)| highlight::Work::File(f as u32)).collect();
+        let texts = read(&highlight::texts_wanted(&self.diff, &work));
+        let mut left = HEAD_TEXT_BYTES;
+        for (f, n) in head {
+            let text = self.diff.files[f].new_path.as_ref().and_then(|p| texts.get(p));
+            let later = text.is_some_and(|t| t.len() > left);
+            let text = text.filter(|_| !later).map(String::as_str);
+            left -= text.map_or(0, str::len);
+            let spans = highlight::highlight_file_head_in(&self.diff, f, n, text);
+            if n == highlight::Work::File(f as u32).len(&self.diff) && !later {
+                self.apply_highlights(&[highlight::Work::File(f as u32)], vec![spans]);
             } else {
-                self.highlights.apply(highlight::highlight_file_head(&self.diff, f, left));
-                left = 0;
+                self.highlights.apply(spans);
             }
         }
     }
@@ -1201,6 +1225,37 @@ mod tests {
         assert!((0..5).all(|l| !d.highlights.line(l).is_empty()), "a.ts whole, b.ts's first line");
         assert!(d.highlights.line(5).is_empty() && d.highlights.line(6).is_empty());
         assert_eq!(d.highlight_batch(0, 100), [highlight::Work::File(1)], "b.ts was cut short");
+    }
+
+    #[test]
+    fn the_first_screen_reads_where_its_hunks_are_within_a_budget() {
+        // a.ts: a method added in a class; b.ts: changed at its top; c.ts: below more than the budget.
+        let a = "class A {\n  x = 1;\n  read(t: T): P<B> {\n    return this.s;\n  }\n}\n";
+        let c = format!("// {}\nlet z = 1;\n", "x".repeat(HEAD_TEXT_BYTES));
+        let src = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -2,2 +2,5 @@ class A {\n   x = 1;\n+  read(t: T): P<B> {\n+    return this.s;\n+  }\n }\n\
+                   diff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -1 +1 @@\n-let x;\n+let y;\n\
+                   diff --git a/c.ts b/c.ts\n--- a/c.ts\n+++ b/c.ts\n@@ -2 +2 @@\n-let y = 1;\n+let z = 1;\n";
+        let texts: HashMap<String, String> = HashMap::from([("a.ts".into(), a.into()), ("c.ts".into(), c)]);
+        let mut d = DiffDocument::new(parse::parse(src.as_bytes()).unwrap());
+        let mut asked = Vec::new();
+        d.highlight_head_in(150, |paths| {
+            asked = paths.iter().map(|p| p.to_string()).collect();
+            texts.clone()
+        });
+        assert_eq!(asked, ["a.ts", "c.ts"], "the files changed below their top");
+        // a.ts as in its file: as the background would highlight it, unlike its hunk alone.
+        let lines = |d: &DiffDocument| d.diff.files[0].line_range().map(|l| d.highlights.line(l as usize).to_vec()).collect::<Vec<_>>();
+        let later = |read: bool| {
+            let mut e = DiffDocument::new(parse::parse(src.as_bytes()).unwrap());
+            let batch = [highlight::Work::File(0)];
+            let spans = highlight::highlight_work_in(&e.diff, &batch, &|p| texts.get(p).filter(|_| read).map(String::as_str));
+            e.apply_highlights(&batch, spans);
+            lines(&e)
+        };
+        assert_eq!(lines(&d), later(true));
+        assert_ne!(lines(&d), later(false));
+        // c.ts was too far down to read first: the background highlights it again.
+        assert_eq!(d.highlight_batch(0, 100), [highlight::Work::File(2)]);
     }
 
     #[test]

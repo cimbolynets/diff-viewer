@@ -5,7 +5,7 @@ use crate::found::Scope;
 use crate::navigation::{Shows, Spot};
 use crate::selection::{SelSide, row_text};
 use dv_navigation::Server;
-use gpui::{Modifiers, Pixels, Point, point};
+use gpui::{Modifiers, MouseButton, Pixels, Point, point};
 use std::time::Duration;
 
 const QUEUE: &str = "export class Queue {\n  ids = new Set<string>()\n\n  /** Drops a client. */\n  drop(id: string): void {\n    this.ids.delete(id)\n  }\n}\n";
@@ -39,6 +39,19 @@ fn clients() -> Fixture {
     repo
 }
 
+/// `long` is defined in 42 lines with its comment and `short` in 3, in a file the diff doesn't
+/// change; `main.ts` calls both.
+fn definitions() -> Fixture {
+    let lib = format!(
+        "/** Does it all. */\nexport function long() {{\n{}}}\n\nexport function short() {{\n  return 1\n}}\n\nexport function wide() {{\n  return '{}'\n{}}}\n",
+        lines(40, |i| format!("  step({i})")),
+        "x".repeat(400),
+        lines(20, |i| format!("  step({i})")),
+    );
+    let main = |calls: &str| format!("import {{ long, short, wide }} from './lib'\n{}{calls}", filler("main", 30));
+    Fixture::new(&[("src/lib.ts", lib.clone(), lib), ("src/main.ts", main(""), main("long()\nshort()\nwide()\n"))])
+}
+
 /// Scrolls to `word` in the line of `path` (of the new side, or the `base`) that contains `line`,
 /// and where it is then.
 fn find(review: &Entity<Review>, cx: &mut VisualTestContext, (path, base): (&str, bool), line: &str, word: &str) -> Point<Pixels> {
@@ -67,7 +80,7 @@ fn cmd_click(cx: &mut VisualTestContext, at: Point<Pixels>) {
 fn hover(cx: &mut VisualTestContext, at: Point<Pixels>, modifiers: Modifiers) {
     cx.simulate_mouse_move(at, None, modifiers);
     cx.run_until_parked();
-    wait(cx, 400);
+    wait(cx, 500);
 }
 
 fn wait(cx: &mut VisualTestContext, ms: u64) {
@@ -167,46 +180,191 @@ fn a_click_with_cmd_goes_to_the_definition_and_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn cmd_over_a_name_shows_its_definition(cx: &mut TestAppContext) {
+fn resting_on_a_name_shows_its_definition(cx: &mut TestAppContext) {
     let repo = clients();
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
     let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
-    hover(cx, call, Modifiers::default());
-    assert!(!has(cx, "link"), "without ⌘ names are text");
-    // Holding it down is enough.
-    cx.simulate_modifiers_change(Modifiers::command());
+    // Passing over a name shows nothing; resting on it shows its definition, without ⌘, and the
+    // name stays text.
+    cx.simulate_mouse_move(call, None, Modifiers::default());
     cx.run_until_parked();
-    assert!(!has(cx, "link"), "not known yet");
-    wait(cx, 150);
-    assert!(has(cx, "link") && !has(cx, "peek"));
-    wait(cx, 200);
-    assert!(has(cx, "peek"));
+    wait(cx, 400);
+    assert!(!has(cx, "peek"));
+    wait(cx, 100);
+    assert!(has(cx, "peek") && !has(cx, "link"));
     diff.read_with(cx, |r, _| {
         let Some(Shows::Answer(a)) = r.nav.beside.as_ref().map(|b| b.shows.clone()) else { panic!("an answer") };
         let peek = a.peek.expect("its lines");
         let lines: Vec<_> = peek.lines.map(|l| peek.doc.display_text(l as usize).to_owned()).collect();
         assert_eq!(lines, ["  /** Drops a client. */", "  drop(id: string): void {", "    this.ids.delete(id)", "  }"]);
     });
+    // ⌘ makes it a link to click, and leaves the card as it is.
+    cx.simulate_modifiers_change(Modifiers::command());
+    cx.run_until_parked();
+    assert!(has(cx, "link") && has(cx, "peek"));
     cx.simulate_modifiers_change(Modifiers::default());
     cx.run_until_parked();
-    assert!(!has(cx, "link") && !has(cx, "peek"));
+    assert!(!has(cx, "link") && has(cx, "peek"));
+    // Another name waits its own time.
+    let class = find(&diff, cx, ("src/main.ts", false), "const queue = new Queue()", "Queue");
+    cx.simulate_mouse_move(class, None, Modifiers::default());
+    cx.run_until_parked();
+    wait(cx, 400);
+    assert!(!has(cx, "peek"));
+    wait(cx, 100);
+    assert!(has(cx, "peek"));
     // The same while the keys go to the search field.
     cx.simulate_keystrokes("cmd-shift-f");
-    hover(cx, call, Modifiers::command());
+    hover(cx, call, Modifiers::default());
     assert!(has(cx, "peek"));
-    cx.simulate_modifiers_change(Modifiers::default());
-    cx.run_until_parked();
-    assert!(!has(cx, "peek"));
-    // A keyword, a comment, and beside the text.
+    // A keyword, a comment, and beside the text show nothing, with ⌘ too.
     let keyword = find(&diff, cx, ("src/main.ts", false), "const queue", "const");
-    hover(cx, keyword, Modifiers::command());
-    assert!(!has(cx, "link"));
+    hover(cx, keyword, Modifiers::default());
+    assert!(!has(cx, "peek"));
     let comment = find(&diff, cx, ("src/main.ts", false), "// drop", "drop");
     hover(cx, comment, Modifiers::command());
-    assert!(!has(cx, "link"));
+    assert!(!has(cx, "link") && !has(cx, "peek"));
     hover(cx, comment + point(px(300.), px(0.)), Modifiers::command());
-    assert!(!has(cx, "link"));
+    assert!(!has(cx, "link") && !has(cx, "peek"));
+}
+
+/// The name whose card shows.
+fn peeked(review: &Entity<Review>, cx: &mut VisualTestContext) -> Option<String> {
+    let shown = has(cx, "peek");
+    review.read_with(cx, |r, _| r.nav.beside.as_ref().filter(|_| shown).map(|b| b.name.symbol().to_owned()))
+}
+
+#[gpui::test]
+fn the_card_beside_a_name_holds_its_definition_and_the_pointer_can_go_in(cx: &mut TestAppContext) {
+    let repo = definitions();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let long = find(&diff, cx, ("src/main.ts", false), "long()", "long");
+    hover(cx, long, Modifiers::default());
+    // All of it, its comment with it, as high as its lines are up to a limit: the rest scrolls.
+    let lines = diff.read_with(cx, |r, _| match r.nav.beside.as_ref().map(|b| &b.shows) {
+        Some(Shows::Answer(a)) => a.peek.as_ref().expect("its lines").lines.len(),
+        _ => panic!("an answer"),
+    });
+    assert_eq!(lines, 43);
+    let line_h = cx.debug_bounds("peek-line-0").unwrap().size.height;
+    assert_eq!(cx.debug_bounds("peek-code").unwrap().size.height, line_h * 16.);
+    // On the way from the name to it, over another name in between, and on it, it stays.
+    let card = cx.debug_bounds("peek").unwrap();
+    assert!(card.top() > long.y, "under the name");
+    for at in [point(long.x, card.top() - px(1.)), card.center(), point(card.right() - px(8.), card.bottom() - px(8.))] {
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+        wait(cx, 1000);
+        assert_eq!(peeked(&diff, cx).as_deref(), Some("long"), "{at:?}");
+    }
+    // Its text is selected there and copied, and the diff's isn't; it stays.
+    let text = cx.debug_bounds("peek-text-1").unwrap();
+    let col = |c: f32| text.left() + text.size.width * (c / 24.);
+    let first = cx.debug_bounds("peek-text-0").unwrap();
+    cx.simulate_mouse_down(point(first.left() + text.size.width * (4. / 24.), first.center().y), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(point(col(6.), text.center().y), Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(point(col(6.), text.center().y), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-c");
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("Does it all. */\nexport"));
+    assert_eq!(diff.read_with(cx, |r, _| r.selection_text()), None);
+    assert_eq!(peeked(&diff, cx).as_deref(), Some("long"));
+    // Its lines scroll, and the diff stays where it is.
+    let (top, code) = (diff.read_with(cx, |r, _| r.scroll_y()), cx.debug_bounds("peek-code").unwrap());
+    cx.simulate_event(gpui::ScrollEvent { position: code.center(), delta: gpui::ScrollDelta::Pixels(point(px(0.), -line_h * 10.)), ..Default::default() });
+    cx.run_until_parked();
+    assert!(!has(cx, "peek-line-0") && has(cx, "peek-line-20"));
+    assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), top);
+    // Off it and its name, it goes in a moment: the pointer may be on its way back.
+    cx.simulate_mouse_move(point(card.right() + px(30.), card.center().y), None, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(peeked(&diff, cx).as_deref(), Some("long"));
+    wait(cx, 400);
+    assert_eq!(peeked(&diff, cx), None);
+    // A short one is as high as its lines.
+    let short = find(&diff, cx, ("src/main.ts", false), "short()", "short");
+    hover(cx, short, Modifiers::default());
+    assert_eq!(cx.debug_bounds("peek-code").unwrap().size.height, line_h * 3.);
+}
+
+#[gpui::test]
+fn a_long_line_in_the_card_scrolls_sideways(cx: &mut TestAppContext) {
+    let repo = definitions();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let wide = find(&diff, cx, ("src/main.ts", false), "wide()", "wide");
+    hover(cx, wide, Modifiers::default());
+    assert_eq!(peeked(&diff, cx).as_deref(), Some("wide"));
+    // Wider than the card: a bar tells, and a swipe moves the text, not its numbers or its lines.
+    assert!(has(cx, "peek-hbar"), "a bar for what is out of view");
+    let code = cx.debug_bounds("peek-code").unwrap();
+    let (number, text, first) = (cx.debug_bounds("peek-number-1").unwrap(), cx.debug_bounds("peek-text-1").unwrap(), cx.debug_bounds("peek-line-0").unwrap());
+    let swipe = |cx: &mut VisualTestContext, delta: gpui::ScrollDelta, modifiers: Modifiers| {
+        cx.simulate_event(gpui::ScrollEvent { position: code.center(), delta, modifiers, ..Default::default() });
+        cx.run_until_parked();
+    };
+    swipe(cx, gpui::ScrollDelta::Pixels(point(px(-200.), px(0.))), Modifiers::default());
+    assert_eq!(cx.debug_bounds("peek-text-1").unwrap().left(), text.left() - px(200.));
+    assert_eq!(cx.debug_bounds("peek-number-1").unwrap(), number);
+    assert_eq!(cx.debug_bounds("peek-line-0").unwrap().top(), first.top(), "it didn't scroll down");
+    // As far as the line's end, and no further.
+    swipe(cx, gpui::ScrollDelta::Pixels(point(px(-100_000.), px(0.))), Modifiers::default());
+    let end = cx.debug_bounds("peek-text-1").unwrap();
+    assert!(end.right() <= code.right() && end.right() > code.right() - px(40.), "{end:?} in {code:?}");
+    // A wheel with shift goes sideways too, and only sideways: down for the list is right here.
+    swipe(cx, gpui::ScrollDelta::Lines(point(0., 1.)), Modifiers::shift());
+    let back = cx.debug_bounds("peek-text-1").unwrap();
+    assert!(back.left() > end.left());
+    swipe(cx, gpui::ScrollDelta::Lines(point(0., -1.)), Modifiers::shift());
+    assert!(cx.debug_bounds("peek-text-1").unwrap().left() < back.left());
+    assert_eq!(cx.debug_bounds("peek-line-0").unwrap().top(), first.top(), "it didn't scroll down");
+    // What is selected is what the pointer went over.
+    swipe(cx, gpui::ScrollDelta::Pixels(point(px(-100_000.), px(0.))), Modifiers::default());
+    let char_w = end.size.width / 411.;
+    let y = end.center().y;
+    cx.simulate_mouse_down(point(end.left() + char_w * 408.2, y), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(point(end.right() + px(2.), y), Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(point(end.right() + px(2.), y), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("xx'"));
+    // A wheel without shift scrolls it down.
+    swipe(cx, gpui::ScrollDelta::Lines(point(0., -2.)), Modifiers::default());
+    assert!(cx.debug_bounds("peek-line-0").is_none_or(|b| b.top() < first.top()), "down");
+    // Held on it, a press keeps it however far the pointer goes; let go there, it goes.
+    let bar = cx.debug_bounds("peek-hbar").unwrap();
+    cx.simulate_mouse_down(bar.center(), MouseButton::Left, Modifiers::default());
+    let away = point(px(3.), px(3.));
+    cx.simulate_mouse_move(away, Some(MouseButton::Left), Modifiers::default());
+    cx.run_until_parked();
+    wait(cx, 1000);
+    assert_eq!(peeked(&diff, cx).as_deref(), Some("wide"), "held");
+    cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    wait(cx, 400);
+    assert_eq!(peeked(&diff, cx), None);
+    // One that fits has no bar.
+    let short = find(&diff, cx, ("src/main.ts", false), "short()", "short");
+    hover(cx, short, Modifiers::default());
+    assert_eq!(peeked(&diff, cx).as_deref(), Some("short"));
+    assert!(!has(cx, "peek-hbar"));
+}
+
+#[gpui::test]
+fn resting_on_a_definition_shows_nothing_beside_it(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let definition = find(&diff, cx, ("src/queue.ts", false), "drop(id: string)", "drop");
+    hover(cx, definition, Modifiers::default());
+    assert!(!has(cx, "peek"), "its own lines are there already");
+    // It is a link all the same: a click there lists where it is used.
+    cx.simulate_modifiers_change(Modifiers::command());
+    cx.run_until_parked();
+    assert!(has(cx, "link") && !has(cx, "peek"));
 }
 
 #[gpui::test]
@@ -559,6 +717,28 @@ fn a_language_server_runs_once_it_is_allowed_in_the_repository(cx: &mut TestAppC
     click(cx, "settings-navigation");
     click(cx, "disallow-0");
     assert!(allowed(cx).is_empty());
+}
+
+#[gpui::test]
+fn resting_on_a_name_offers_to_allow_its_server_as_a_click_does(cx: &mut TestAppContext) {
+    let (repo, server) = python();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
+    let log = repo.path.join(".git/fake/log");
+    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    hover(cx, call, Modifiers::default());
+    assert!(has(cx, "need-allow") && !log.exists(), "it asks first");
+    // Not now: it goes; resting there again, it asks again.
+    click(cx, "need-later");
+    assert!(!has(cx, "need"));
+    hover(cx, call, Modifiers::default());
+    assert!(has(cx, "need-allow"));
+    // Allowed from there, the definition shows beside the name: nothing is gone to.
+    click(cx, "need-allow");
+    assert!(log.exists());
+    assert_eq!(peeked(&diff, cx).as_deref(), Some("greet"));
+    assert!(active(&ws, cx) == diff);
 }
 
 #[gpui::test]

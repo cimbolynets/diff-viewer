@@ -5,6 +5,7 @@ use crate::comments::{Slot, takes_comments};
 use crate::review::{LoadState, Review, app_icon};
 use crate::glass;
 use crate::no_file::{no_file, no_lines};
+use crate::ruler::ruler_space;
 use crate::theme::*;
 use crate::ui::{TipExt, icon_button, icon_button_if, tag, text_button};
 use crate::vlist::Layout;
@@ -42,7 +43,7 @@ pub const CARD_FOOT: f32 = CARD_RADIUS;
 pub const ROW_X0: f32 = CARD_INSET + 1.;
 
 /// Space above the first line of a file in its own tab.
-const FILE_PAD: f32 = 8.;
+const FILE_PAD: f32 = 14.;
 
 /// Height of a file header's row: the gap above the card, and the header.
 pub fn head_h() -> f32 {
@@ -156,7 +157,7 @@ pub struct LineView {
 
 /// How far one line of a mouse wheel scrolls (before the speed setting).
 /// Height of a file's horizontal scrollbar strip.
-const HBAR_H: f32 = 12.;
+pub const HBAR_H: f32 = 12.;
 
 /// A drag of a file's horizontal scrollbar thumb: the file, and the track's geometry
 /// (`x0` in window coordinates).
@@ -318,28 +319,21 @@ impl Review {
     /// or shift with a wheel) scrolls the long lines of the file under the pointer, unless
     /// lines wrap.
     fn wheel(&mut self, ev: &gpui::ScrollEvent, cx: &mut Context<Self>) {
-        let (mut dx, mut dy, lines) = match ev.delta {
-            gpui::ScrollDelta::Lines(p) => {
-                let p = crate::smooth::wheel_lines(p);
-                (p.x, p.y, true)
-            }
-            gpui::ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y), false),
-        };
-        if ev.modifiers.shift && dx == 0. {
-            (dx, dy) = (dy, 0.);
-        }
         self.drop_peek(cx);
-        if dx.abs() > dy.abs() {
+        if let Some(dx) = crate::smooth::sideways(ev) {
             if !self.wrap
                 && let Some(file) = self.file_under(ev.position)
             {
-                let step = if lines { crate::smooth::WHEEL_LINE * crate::smooth::tuning().wheel_speed } else { 1. };
-                let x = self.file_x(file) - dx * step;
+                let x = self.file_x(file) - dx;
                 self.set_file_x(file, x);
                 cx.notify();
             }
             return;
         }
+        let (dy, lines) = match ev.delta {
+            gpui::ScrollDelta::Lines(p) => (crate::smooth::wheel_lines(p).y, true),
+            gpui::ScrollDelta::Pixels(p) => (f32::from(p.y), false),
+        };
         if dy == 0. {
             return;
         }
@@ -561,7 +555,16 @@ pub(crate) fn expanded_offset(text: &str, map: Option<&[u32]>, offset: usize) ->
 }
 
 impl Review {
-    pub fn render_diff_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A file's own tab is one card: its head over what it shows, which fades in in it (`shows`).
+    fn file_tab_card(&self, body: impl IntoElement, selector: &'static str, shows: f32, cx: &mut Context<Self>) -> gpui::Div {
+        file_card(div().flex_1().min_w_0().flex().flex_col())
+            .debug_selector(move || selector.into())
+            .child(self.render_file_head(cx))
+            .child(div().flex_1().min_h_0().flex().flex_col().opacity(shows).child(body))
+    }
+
+    /// `shows`: how far a file's lines have faded in, in its card.
+    pub fn render_diff_pane(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.hl_after_frame) {
             // The document's first frame: highlight the rest once it is drawn, so that the
             // work doesn't slow it down.
@@ -635,7 +638,7 @@ impl Review {
         };
         let Some(doc) = &self.doc else {
             let chosen = self.file.as_ref().is_none_or(|f| f.is_chosen());
-            return pane.child(match &self.state {
+            let (body, selector) = match &self.state {
                 LoadState::Failed(e) => {
                     let gone = !self.repo.path().exists();
                     let (title, detail): (&str, SharedString) = if gone {
@@ -648,7 +651,7 @@ impl Review {
                         };
                         (what, e.trim().to_owned().into())
                     };
-                    let mut actions = vec![text_button("close-failed-tab", "Close Tab")
+                    let mut actions = vec![text_button("close-failed-tab", "Close tab")
                         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(crate::review::ReviewEvent::CloseRequested)))
                         .into_any_element()];
                     if !gone {
@@ -657,12 +660,17 @@ impl Review {
                             text_button("retry", "Retry").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.retry(cx))).into_any_element(),
                         );
                     }
-                    crate::ui::error_panel(title, detail, actions).into_any_element()
+                    (crate::ui::error_panel(title, detail, actions).into_any_element(), "file-card")
                 }
-                LoadState::Ready if !chosen => no_file().into_any_element(),
-                LoadState::Ready if let Some(f) = &self.file => no_lines(format!("Not in {}", f.version.label)).into_any_element(),
-                _ => message("Loading…".into()).debug_selector(|| "loading".into()).into_any_element(),
-            });
+                LoadState::Ready if !chosen => (no_file().into_any_element(), "no-file"),
+                LoadState::Ready if let Some(f) = &self.file => (no_lines(format!("Not in {}", f.version.label)).into_any_element(), "no-lines"),
+                _ => (message("Loading…".into()).debug_selector(|| "loading".into()).into_any_element(), "file-card"),
+            };
+            // A file's card has the room it has with lines, beside the ruler.
+            return match self.file.is_some() {
+                true => pane.flex().child(self.file_tab_card(body, selector, shows, cx)).child(ruler_space()),
+                false => pane.child(body),
+            };
         };
         if doc.diff.files.is_empty() {
             // What was said about changes that are gone is still there.
@@ -697,7 +705,7 @@ impl Review {
         }
 
         if self.file.is_some() && doc.diff.lines.is_empty() {
-            return pane.child(no_lines("Empty file"));
+            return pane.flex().child(self.file_tab_card(no_lines("Empty file"), "no-lines", shows, cx)).child(ruler_space());
         }
 
         self.header_text.borrow_mut().clear();
@@ -734,7 +742,7 @@ impl Review {
         let hbars = self.render_hbars(&on_screen, cx);
         let flash = self.render_flash(window, cx);
         let Some(doc) = &self.doc else { return pane };
-        let mono = font(MONO_FONT);
+        let mono = code_font();
         let current = self.highlights().1;
         // Files whose "more lines below" strip is on screen or within a screen of it: read them
         // to learn whether anything is hidden there, before a strip that hides nothing shows.
@@ -970,8 +978,8 @@ impl Review {
             .relative()
             .flex_1()
             .min_w_0()
-            .mb(px(PANEL_FOOT))
-            .when(whole, |d| file_card(d).debug_selector(|| "file-card".into()))
+            // A file's card holds it; a comparison's cards are in it.
+            .map(|d| if whole { d.min_h_0() } else { d.mb(px(PANEL_FOOT)) })
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
                 if ev.modifiers.platform
                     && let Some(name) = this.link_at(ev.position, cx)
@@ -982,9 +990,9 @@ impl Review {
                 this.nav.landed = None;
                 this.select_press(ev, cx)
             }))
-            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+            .on_hover(cx.listener(|this, over: &bool, window, cx| {
                 if !over {
-                    this.point_away(cx);
+                    this.left_code(window.mouse_position(), cx);
                 }
             }))
             // Over the diff; past its edges the listeners in `follow` take over.
@@ -1062,7 +1070,10 @@ impl Review {
                 this.ruler.grab = None;
                 cx.notify();
             }))
-            .child(area)
+            .child(match whole {
+                true => self.file_tab_card(area, "file-card", shows, cx).into_any_element(),
+                false => area.into_any_element(),
+            })
             .child(ruler)
     }
 
@@ -1090,7 +1101,7 @@ impl Review {
                     .border_t_1()
                     .border_b_1()
                     .border_color(c(HUNK_BORDER))
-                    .font_family(MONO_FONT)
+                    .in_code_font()
                     .text_size(px(metrics().code - 0.5))
                     .text_color(c(HUNK_FG))
                     .whitespace_nowrap()
@@ -1278,7 +1289,7 @@ impl Review {
             .size_full()
             .flex()
             .items_start()
-            .font_family(MONO_FONT)
+            .in_code_font()
             .text_size(px(m.code))
             .whitespace_nowrap()
             .overflow_hidden()

@@ -4,12 +4,11 @@
 use crate::commits_view::{CommitsState, Panel, Selection};
 use crate::entrance::Arrival;
 use crate::review::{LoadState, Review, ReviewEvent, app_icon};
-use crate::glass;
 use crate::theme::*;
-use crate::ui::{CONTROL_H, TipExt, icon_button_if};
+use crate::ui::{TipExt, icon_button_if};
 use dv_core::{DiffDocument, Target, repo};
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, Window, div, prelude::FluentBuilder, px,
 };
 use serde::{Deserialize, Serialize};
@@ -256,51 +255,52 @@ impl Review {
         }
     }
 
-    /// The bar over the file, where a comparison has its own: the path, and which version this is.
-    pub fn render_file_bar(&self, file: &FileRef, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The head of a file's card, as a file in a comparison has: which file this is, of which
+    /// version, and the way to it in the editor.
+    pub fn render_file_head(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(file) = self.file.clone() else { return div().into_any_element() };
         // Its revision is said over the files beside it.
         let explorer = crate::ui::panels(cx).side_open && self.list_beside(cx).is_none();
-        let revision = if explorer { Vec::new() } else { self.render_revision(file, false, cx) };
+        let revision = if explorer { Vec::new() } else { self.render_revision(&file, false, cx) };
         let editable = self.editor_path(0).is_some();
         let dir = file.dir();
         let dir: SharedString = if dir.is_empty() { "".into() } else { format!("{dir}/").into() };
         let name = if file.is_chosen() { file.name().to_owned().into() } else { self.project.clone() };
-        div()
-            .h(px(COMPARE_BAR_H))
+        // Glass, over the solid code.
+        crate::glass::head(div()
+            .debug_selector(|| "file-head".into())
+            .h(px(metrics().file_h))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(4.))
-            .px(px(16.))
+            .gap(px(8.))
+            .pl(px(12.))
+            .pr(px(12.))
+            .border_b_1()
+            .border_color(ca(HAIRLINE))
+            .rounded_t(px(crate::diff_pane::CARD_RADIUS - 1.))
+            .text_size(tx(TEXT))
             .whitespace_nowrap()
-            .child(glass::capsule(
+            .child(tab_glyph(&file.path))
+            .child(
                 div()
-                    .h(px(CONTROL_H))
                     .min_w_0()
-                    .px(px(12.))
                     .flex()
-                    .items_center()
-                    .child(tab_glyph(&file.path))
-                    .child(
-                        div()
-                            .ml(px(6.))
-                            .min_w_0()
-                            .flex()
-                            .text_size(tx(TEXT))
-                            .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_DIM)).child(dir))
-                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c(FG)).child(name)),
-                    ),
-            ))
+                    // Too long for the head, its folders give way: the file's name stays.
+                    .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_DIM)).child(dir))
+                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c(FG)).child(name)),
+            )
             .child(div().flex_1())
             .children(revision)
+            // There when it can't be used too, for what is beside it not to move.
             .child(
-                glass::capsule(icon_button_if("file-editor", app_icon("square-arrow-out-up-right"), editable)
-                    .ml(px(6.))
+                icon_button_if("file-editor", app_icon("square-arrow-out-up-right"), editable)
                     .tip_keys("Open in editor", Some("⌘E"))
                     .when(editable, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         let line = this.current_line(0);
                         this.open_in_editor(0, line, cx)
-                    })))),
-            )
+                    }))),
+            ))
+            .into_any_element()
     }
 }

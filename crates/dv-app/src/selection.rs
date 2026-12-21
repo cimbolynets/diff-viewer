@@ -292,7 +292,7 @@ impl Review {
                     match &self.text_system {
                         // Where characters of other widths are, only the text system knows.
                         Some(ts) if !piece.is_ascii() => {
-                            let run = gpui::TextRun { len: piece.len(), font: gpui::font(MONO_FONT), ..Default::default() };
+                            let run = gpui::TextRun { len: piece.len(), font: crate::theme::code_font(), ..Default::default() };
                             let line = ts.shape_line(piece.to_owned().into(), gpui::px(m.code), &[run], None);
                             unexpanded(text, map.as_deref(), part.start + line.closest_index_for_x(gpui::px(x)))
                         }
@@ -312,6 +312,7 @@ impl Review {
     /// A press in the diff: starts a selection (shift extends it; a double click selects a
     /// word, a triple click a line).
     pub fn select_press(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.clear_card_selection();
         let keep_side = ev.modifiers.shift && self.text_sel.is_some();
         let side = match self.text_sel {
             Some(s) if keep_side => s.side,
@@ -429,7 +430,7 @@ impl Review {
     }
 
     pub fn copy_selection(&self, cx: &mut Context<Self>) {
-        if let Some(text) = self.selection_text() {
+        if let Some(text) = self.card_selection_text().or_else(|| self.selection_text()) {
             crate::menus::copy(text, cx);
         }
     }

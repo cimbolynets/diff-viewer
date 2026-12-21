@@ -185,6 +185,53 @@ pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> 
     button(id).child(label.into())
 }
 
+/// A button that opens a menu under it: `gpui_component`'s dropdown menus, on one of ours. Its tip
+/// is there only while the menu isn't, as the funnel's.
+pub struct MenuButton {
+    button: Stateful<Div>,
+    tip: SharedString,
+    open: bool,
+}
+
+impl MenuButton {
+    pub fn new(button: Stateful<Div>, tip: impl Into<SharedString>) -> MenuButton {
+        MenuButton { button, tip: tip.into(), open: false }
+    }
+}
+
+impl Styled for MenuButton {
+    fn style(&mut self) -> &mut gpui::StyleRefinement {
+        self.button.style()
+    }
+}
+
+impl InteractiveElement for MenuButton {
+    fn interactivity(&mut self) -> &mut gpui::Interactivity {
+        self.button.interactivity()
+    }
+}
+
+impl IntoElement for MenuButton {
+    type Element = Stateful<Div>;
+
+    fn into_element(self) -> Stateful<Div> {
+        if self.open { self.button } else { self.button.tip(self.tip) }
+    }
+}
+
+impl gpui_component::Selectable for MenuButton {
+    /// Open, it looks as the funnel does with its menu.
+    fn selected(self, open: bool) -> Self {
+        MenuButton { button: self.button.when(open, |d| d.bg(ca(HOVER_STRONG))), open, ..self }
+    }
+
+    fn is_selected(&self) -> bool {
+        self.open
+    }
+}
+
+impl gpui_component::menu::DropdownMenu for MenuButton {}
+
 /// The way out, before the one that does something.
 pub fn quiet_button(id: impl Into<ElementId>, says: impl IntoElement) -> Stateful<Div> {
     outlined(button_box(id)).rounded_full().text_color(c(FG_MUTED)).cursor_pointer().hover(|s| pointed(s).text_color(c(FG))).child(says)
@@ -204,13 +251,26 @@ pub fn main_button(id: impl Into<ElementId>, label: impl Into<SharedString>, ena
 
 /// Around the segments of a control of which one is on.
 pub fn segments() -> Div {
-    div().flex().gap(px(2.)).p(px(2.)).glass_track()
+    div().flex().gap(px(SEGMENTS_GAP)).p(px(SEGMENTS_PAD)).glass_track()
+}
+
+const SEGMENTS_GAP: f32 = 2.;
+const SEGMENTS_PAD: f32 = 2.;
+const SEGMENT_PAD: f32 = 9.;
+
+/// How wide [`segments`] of [`segment`]s saying `says` are, none of them cut off.
+pub fn segments_width<'a>(says: impl IntoIterator<Item = &'a str>, window: &Window) -> f32 {
+    let font = gpui::font(UI_FONT);
+    let widths: Vec<f32> = says.into_iter().map(|text| f32::from(text_width(text.to_owned(), font.clone(), tx(TEXT), window))).collect();
+    // Each in its border and padding; the track's around them, and the gaps between.
+    let each: f32 = widths.iter().map(|w| w + 2. + 2. * SEGMENT_PAD).sum();
+    each + 2. + 2. * SEGMENTS_PAD + SEGMENTS_GAP * widths.len().saturating_sub(1) as f32
 }
 
 pub fn segment(id: impl Into<ElementId>, says: impl IntoElement, on: bool, enabled: bool) -> Stateful<Div> {
     outlined(div().id(id.into()))
         .h(px(CONTROL_H - 4.))
-        .px(px(9.))
+        .px(px(SEGMENT_PAD))
         .flex()
         .items_center()
         .justify_center()

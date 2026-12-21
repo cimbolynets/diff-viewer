@@ -4,15 +4,17 @@
 use crate::actions::{Dismiss, SETTINGS};
 use crate::backdrop::{self, Background};
 use crate::editor::Editor;
+use crate::fonts::CodeFont;
 use crate::persist::{self, CODE_FONT_SIZES, SCROLL_SPEEDS, Settings, UI_FONT_SIZES};
 use crate::glass;
 use crate::review::app_icon;
 use crate::theme::*;
 use crate::themes::ColorTheme;
-use crate::ui::{TAG_RADIUS, TipExt, heading, icon_button, icon_button_if, inner_button, text_button};
+use crate::ui::{TAG_RADIUS, TipExt, heading, icon_button, icon_button_if, inner_button, tag, text_button};
+use dv_core::highlight::Style;
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight, Global, Image,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, font,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontFeatures, FontWeight, Global, HighlightStyle, Image,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -32,6 +34,8 @@ fn path() -> std::path::PathBuf {
 
 /// Reads `settings.json` and applies it.
 pub fn init(cx: &mut App) {
+    // The fonts the settings may choose, before they are measured.
+    crate::fonts::register(cx.text_system());
     cx.set_reduce_motion(objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion());
     let s = Settings::load(&path());
     apply(&s, cx);
@@ -91,14 +95,12 @@ pub fn appearance_changed(cx: &mut App) {
     }
 }
 
-/// Sizes follow the font settings: measure the diff font and set the metrics, and give Kit
+/// Sizes follow the font settings: measure the code's font and set the metrics, and give Kit
 /// controls (inputs) the interface size.
 fn apply(s: &Settings, cx: &mut App) {
     apply_appearance(s, cx);
-    let ts = cx.text_system().clone();
-    let id = ts.resolve_font(&font(MONO_FONT));
-    let char_w = ts.advance(id, px(s.code_font_size), 'm').map(|a| f32::from(a.width)).unwrap_or(s.code_font_size * 0.602);
-    set_metrics(Metrics::new(s.code_font_size, s.ui_font_size, char_w));
+    let char_w = crate::fonts::char_width(cx.text_system(), s.code_font, s.code_font_size);
+    set_metrics(Metrics { font: s.code_font, ligatures: s.ligatures, ..Metrics::new(s.code_font_size, s.ui_font_size, char_w) });
     crate::smooth::set_tuning(crate::smooth::Tuning { wheel_speed: s.scroll_speed, glide: s.smooth_scroll });
 }
 
@@ -515,7 +517,13 @@ impl SettingsView {
                     }),
             )
             .child(self.render_backgrounds(s, cx))
-            .child(section("Diff"))
+            .child(section("Code"))
+            .child(render_code_fonts(s))
+            .child({
+                // Kept, dimmed, with a font that has none: its value is there for the next one.
+                let has = s.code_font.has_ligatures();
+                row("Ligatures", toggle_if("ligatures", s.ligatures, has, |cx| update(cx, |s| s.ligatures = !s.ligatures))).when(!has, |d| d.opacity(0.4))
+            })
             .child(row(
                 "Font size",
                 stepper(
@@ -558,7 +566,7 @@ impl SettingsView {
             }))
             .child(
                 div().pt(px(28.)).flex().child(
-                    text_button("settings-reset", "Restore Defaults")
+                    text_button("settings-reset", "Restore defaults")
                         .when(!reset_on, |d| d.opacity(0.4))
                         .when(reset_on, |d| {
                             d.on_click(|_: &ClickEvent, _, cx| {
@@ -586,6 +594,51 @@ fn render_themes(s: &Settings) -> impl IntoElement {
         let id = format!("theme-{}", t.name().to_lowercase());
         choice(id, swatch(t), t.name(), on == t).on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.theme = t))
     }))
+}
+
+/// The fonts for the code, as tiles: each writes a line of code in its font, as the code would
+/// be (its ligatures on or off); those that join signs say so.
+fn render_code_fonts(s: &Settings) -> impl IntoElement {
+    div().pt(px(6.)).pb(px(8.)).grid().grid_cols(3).gap(px(8.)).children(CodeFont::ALL.map(|f| {
+        let on = s.code_font == f;
+        let id = format!("code-font-{}", f.family().to_lowercase().replace(' ', "-"));
+        let label = div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .items_center()
+            .gap(px(6.))
+            .child(name_label(f.family(), on).min_w_0())
+            .when(f.has_ligatures(), |d| d.child(tag("ligatures", FG_DIM, NUMBER_BG)));
+        choice_with(id, sample(f, s.ligatures), label, on).on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.code_font = f))
+    }))
+}
+
+/// A font in small: two lines of code in it, in the code's colours. Its letters, the
+/// characters a code font tells apart (`0O1lI`), and signs its ligatures join.
+fn sample(font: CodeFont, ligatures: bool) -> gpui::Div {
+    let color = |style: Style| HighlightStyle { color: Some(c(syntax(style))), ..HighlightStyle::default() };
+    let (sign, string) = (color(Style::Keyword), color(Style::String));
+    div()
+        .w_full()
+        .h(px(ux(52.)))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .border_1()
+        .border_color(ca(HAIRLINE))
+        .bg(c(WINDOW_BG))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .font_family(font.family())
+        .font_features(if ligatures { FontFeatures::default() } else { FontFeatures::disable_ligatures() })
+        .text_size(tx(15.))
+        .line_height(tx(20.))
+        .text_color(c(FG_CODE))
+        .child(StyledText::new("let fig = \"0O1lI\"").with_highlights([(0..3, sign), (8..9, sign), (10..17, string)]))
+        .child(StyledText::new("a => a !== b && c").with_highlights([(2..4, sign), (7..10, sign), (13..15, sign)]))
 }
 
 /// A theme in small, in the mode in effect: the window with an added and a removed line.
@@ -644,6 +697,23 @@ fn tile(id: impl Into<SharedString>, icon: AnyElement, name: impl Into<SharedStr
 
 /// One of several to choose from: a picture over its name.
 fn choice(id: impl Into<SharedString>, picture: gpui::Div, name: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
+    choice_with(id, picture, name_label(name, on).w_full().text_center(), on)
+}
+
+/// A tile's name, brighter when it is the one chosen.
+fn name_label(name: impl Into<SharedString>, on: bool) -> gpui::Div {
+    div()
+        .text_size(tx(SMALL))
+        .line_height(tx(14.))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .text_ellipsis()
+        .text_color(c(if on { FG } else { FG_MUTED }))
+        .child(name.into())
+}
+
+/// One of several to choose from: a picture over what it is.
+fn choice_with(id: impl Into<SharedString>, picture: gpui::Div, label: gpui::Div, on: bool) -> gpui::Stateful<gpui::Div> {
     let id: SharedString = id.into();
     div()
         .id(id.clone())
@@ -663,18 +733,7 @@ fn choice(id: impl Into<SharedString>, picture: gpui::Div, name: impl Into<Share
         .when(!on, |d| d.hover(|s| s.bg(ca(HOVER))))
         .cursor_pointer()
         .child(picture)
-        .child(
-            div()
-                .w_full()
-                .text_center()
-                .text_size(tx(SMALL))
-                .line_height(tx(14.))
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .text_color(c(if on { FG } else { FG_MUTED }))
-                .child(name.into()),
-        )
+        .child(label)
 }
 
 impl Focusable for SettingsView {
@@ -726,6 +785,11 @@ fn stepper(
 }
 
 pub fn toggle(id: impl Into<SharedString>, on: bool, f: impl Fn(&mut App) + 'static) -> impl IntoElement {
+    toggle_if(id, on, true, f)
+}
+
+/// A switch that does nothing unless it is `enabled`.
+fn toggle_if(id: impl Into<SharedString>, on: bool, enabled: bool, f: impl Fn(&mut App) + 'static) -> impl IntoElement {
     let id: SharedString = id.into();
     div()
         .id(id.clone())
@@ -738,9 +802,8 @@ pub fn toggle(id: impl Into<SharedString>, on: bool, f: impl Fn(&mut App) + 'sta
         .flex()
         .when(on, |d| d.justify_end())
         .bg(c(if on { ACCENT } else { SWITCH_OFF }))
-        .cursor_pointer()
+        .when(enabled, |d| d.cursor_pointer().on_click(move |_: &ClickEvent, _, cx| f(cx)))
         .child(div().size(px(16.)).rounded_full().bg(c(ON_ACCENT)))
-        .on_click(move |_: &ClickEvent, _, cx| f(cx))
 }
 
 /// Between the settings and the window's edges, at least.

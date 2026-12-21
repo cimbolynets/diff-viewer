@@ -1243,6 +1243,7 @@ dependencies = [
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",
+ "gpui_platform_apple",
  "gpui_platform_macos",
  "image",
  "objc2 0.6.5",
@@ -1283,6 +1284,7 @@ dependencies = [
 name = "dv-core"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rayon",
  "regex",
  "serde",

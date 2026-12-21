@@ -71,7 +71,7 @@ pub fn card_shadow() -> Vec<BoxShadow> {
 }
 
 /// What a pane is for.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
     Panel,
     /// Around a control on the background.
@@ -84,12 +84,14 @@ enum Kind {
     Bar,
     /// From one side of the window to the other.
     Strip,
+    /// The head of a card, rounded where the card is: the card's code under it is solid.
+    Head,
 }
 
 impl Kind {
     fn tint(self) -> Hsla {
         let mut tint = ca(match self {
-            Kind::Panel | Kind::Strip => FROST_PANEL,
+            Kind::Panel | Kind::Strip | Kind::Head => FROST_PANEL,
             Kind::Capsule | Kind::Tab => FROST_CAPSULE,
             Kind::Popover | Kind::Bar => FROST_POPOVER,
         });
@@ -105,16 +107,24 @@ impl Kind {
             Kind::Capsule => vec![shadow(2., 8., -1., SHADOW_CONTROL)],
             Kind::Popover => vec![shadow(2., 8., 0., SHADOW_CONTROL), shadow(20., 56., -10., SHADOW_POPOVER)],
             Kind::Bar => vec![shadow(3., 14., -2., SHADOW_POPOVER)],
-            Kind::Strip | Kind::Tab => Vec::new(),
+            Kind::Strip | Kind::Tab | Kind::Head => Vec::new(),
+        }
+    }
+
+    fn corners(self, bounds: &Bounds<Pixels>) -> Corners<Pixels> {
+        match self {
+            Kind::Panel | Kind::Popover => Corners::all(px(SURFACE_RADIUS)),
+            Kind::Capsule | Kind::Tab | Kind::Bar => Corners::all(bounds.size.width.min(bounds.size.height) / 2.),
+            Kind::Strip => Corners::all(px(0.)),
+            Kind::Head => {
+                let r = px(crate::diff_pane::CARD_RADIUS - 1.);
+                Corners { top_left: r, top_right: r, bottom_right: px(0.), bottom_left: px(0.) }
+            }
         }
     }
 
     fn radius(self, bounds: &Bounds<Pixels>) -> Pixels {
-        match self {
-            Kind::Panel | Kind::Popover => px(SURFACE_RADIUS),
-            Kind::Capsule | Kind::Tab | Kind::Bar => bounds.size.width.min(bounds.size.height) / 2.,
-            Kind::Strip => px(0.),
-        }
+        self.corners(bounds).top_left
     }
 }
 
@@ -188,6 +198,11 @@ pub fn strip(el: impl IntoElement) -> Pane {
     Pane { kind: Kind::Strip, child: el.into_any_element() }
 }
 
+/// The head of a card, as glass.
+pub fn head(el: impl IntoElement) -> Pane {
+    Pane { kind: Kind::Head, child: el.into_any_element() }
+}
+
 /// A few words on the background.
 pub fn label(text: impl IntoElement) -> Pane {
     capsule(div().px(px(12.)).py(px(5.)).child(text))
@@ -205,34 +220,54 @@ const RIM_W: f32 = 4.5;
 
 impl Pane {
     fn paint_glass(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
-        let radius = self.kind.radius(&bounds);
+        let corners = self.kind.corners(&bounds);
         let Some(Images { frost, soft, .. }) = backdrop::shown(cx) else {
             // Solid if it floats, else the tint of a panel; a control has its own.
             let floats = matches!(self.kind, Kind::Popover | Kind::Bar);
             if floats {
-                window.paint_drop_shadows(bounds, Corners::all(radius), &self.kind.shadows());
+                window.paint_drop_shadows(bounds, corners, &self.kind.shadows());
             }
-            if floats || self.kind == Kind::Panel {
-                window.paint_quad(fill(bounds, if floats { c(POPOVER_BG) } else { ca(SHEET) }).corner_radii(radius));
+            if floats || matches!(self.kind, Kind::Panel | Kind::Head) {
+                window.paint_quad(fill(bounds, if floats { c(POPOVER_BG) } else { ca(SHEET) }).corner_radii(corners));
             }
             return;
         };
         let (frost, soft) = (frost.clone(), soft.clone());
-        window.paint_drop_shadows(bounds, Corners::all(radius), &self.kind.shadows());
-        let inside = |by: f32| (bounds.inset(px(by)), Corners::all((radius - px(by)).max(px(0.))));
+        window.paint_drop_shadows(bounds, corners, &self.kind.shadows());
+        let layers = layers(self.kind, bounds);
         let at = backdrop::cover(&frost, window, cx);
-        let rim = self.kind != Kind::Strip && bounds.size.height > px(RIM_W * 4.);
-        if rim {
+        if !layers.rings.is_empty() {
             let at = backdrop::cover(&soft, window, cx);
-            for (by, bend) in RIM {
-                let (ring, corners) = inside(by);
+            for &(ring, corners, bend) in &layers.rings {
                 let _ = window.paint_image(ring, bent(at, ring, bend), corners, soft.clone(), 0, false);
             }
         }
-        let (middle, corners) = inside(if rim { RIM_W } else { 0. });
+        let (middle, corners) = layers.middle;
         let _ = window.paint_image(middle, at, corners, frost, 0, false);
-        window.paint_quad(fill(bounds, self.kind.tint()).corner_radii(radius));
+        let (tint, corners) = layers.tint;
+        window.paint_quad(fill(tint, self.kind.tint()).corner_radii(corners));
     }
+}
+
+/// Where a pane's glass is painted, each shape with its corners: the rim's rings (with how much
+/// each bends what is behind it), the middle the frost fills, and the tint over it all.
+struct Layers {
+    rings: Vec<(Bounds<Pixels>, Corners<Pixels>, f32)>,
+    middle: (Bounds<Pixels>, Corners<Pixels>),
+    tint: (Bounds<Pixels>, Corners<Pixels>),
+}
+
+fn layers(kind: Kind, bounds: Bounds<Pixels>) -> Layers {
+    let corners = kind.corners(&bounds);
+    let less = |r: Pixels, by: f32| (r - px(by)).max(px(0.));
+    let inside = |by: f32| {
+        let c = Corners { top_left: less(corners.top_left, by), top_right: less(corners.top_right, by), bottom_right: less(corners.bottom_right, by), bottom_left: less(corners.bottom_left, by) };
+        (bounds.inset(px(by)), c)
+    };
+    let rim = kind != Kind::Strip && bounds.size.height > px(RIM_W * 4.);
+    let rings = if rim { RIM.iter().map(|&(by, bend)| { let (ring, corners) = inside(by); (ring, corners, bend) }).collect() } else { Vec::new() };
+    let middle = inside(if rim { RIM_W } else { 0. });
+    Layers { rings, middle, tint: (bounds, corners) }
 }
 
 /// The image at `at` stretched around the middle of `pane`, so that along the pane's edges it
@@ -340,6 +375,38 @@ impl<T: Styled + Sized> Glass for T {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pane's corners show one arc: none of its layers reaches past the pane's rounded edge
+    /// (an inner shape is inside if its corners are at least as round as the edge's, less what
+    /// it is inset by), and the tint is the pane's own shape.
+    #[test]
+    fn no_layer_of_a_pane_shows_past_its_rounded_edge() {
+        let at = |w: f32, h: f32| Bounds::new(point(px(40.), px(60.)), size(px(w), px(h)));
+        let kinds = [
+            (Kind::Capsule, at(28., 28.)),
+            (Kind::Capsule, at(180., 28.)),
+            (Kind::Tab, at(160., 30.)),
+            (Kind::Bar, at(220., 36.)),
+            (Kind::Panel, at(320., 700.)),
+            (Kind::Popover, at(480., 300.)),
+            (Kind::Head, at(900., 40.)),
+            (Kind::Strip, at(1200., 44.)),
+        ];
+        for (kind, bounds) in kinds {
+            let edge = kind.corners(&bounds);
+            let layers = layers(kind, bounds);
+            assert_eq!(layers.tint, (bounds, edge), "{kind:?}: the tint");
+            let inner = layers.rings.iter().map(|&(b, c, _)| (b, c)).chain([layers.middle]);
+            for (shape, corners) in inner {
+                let by = f32::from(shape.origin.x - bounds.origin.x);
+                assert!(by >= 0. && shape.origin.y - bounds.origin.y == px(by), "{kind:?}: inset");
+                assert_eq!((shape.size.width, shape.size.height), (bounds.size.width - px(2. * by), bounds.size.height - px(2. * by)), "{kind:?}: inset");
+                for (r, round) in [(edge.top_left, corners.top_left), (edge.top_right, corners.top_right), (edge.bottom_right, corners.bottom_right), (edge.bottom_left, corners.bottom_left)] {
+                    assert!(f32::from(round) + by >= f32::from(r) - 1e-3, "{kind:?} at {bounds:?}: a layer inset by {by} with corners of {round:?} shows past the edge's {r:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn shadows_are_cut_only_where_more_is_scrolled_out() {

@@ -13,7 +13,7 @@ use dv_core::search::SearchResult;
 use dv_core::tree::{TreeRow, TreeRowKind};
 use gpui::{
     AnyElement, App, ClickEvent, Entity, Focusable, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, StyledText, Styled, TextRun, Window, div, font, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, StyledText, Styled, TextRun, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::{Icon, IconName};
@@ -516,7 +516,7 @@ impl Review {
         if self.search.matches.is_empty() {
             return note("No matches").into_any_element();
         }
-        let mono = font(MONO_FONT);
+        let mono = code_font();
         let row_el = |ix: usize| -> AnyElement {
             let slot = self.result_headers.partition_point(|&h| (h as usize) <= ix) - 1;
             let fm = self.search.files[slot];

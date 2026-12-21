@@ -2,9 +2,7 @@
 //! to one; or in a revision that doesn't have it.
 
 use crate::actions::{FocusSearch, GoToFile};
-use crate::diff_pane::file_card;
 use crate::review::kbd;
-use crate::ruler::ruler_space;
 use crate::theme::*;
 use crate::ui::quiet_button;
 use gpui::{
@@ -24,23 +22,20 @@ fn picture() -> Arc<Image> {
     Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
 }
 
-/// Where the lines of a file would be, as large as its card, when there are none.
+/// In a file's card where its lines would be, when there are none.
 pub fn no_lines(says: impl Into<SharedString>) -> impl IntoElement {
-    let card = file_card(div()).debug_selector(|| "no-lines".into()).flex_1().min_w_0().flex().items_center().justify_center();
-    div().size_full().flex().child(card.text_color(c(FG_DIM)).child(says.into())).child(ruler_space())
+    div().size_full().flex().items_center().justify_center().text_color(c(FG_DIM)).child(says.into())
 }
 
-/// As large as the card of a file, which takes its place.
+/// In the card of a file before one is chosen.
 pub fn no_file() -> impl IntoElement {
     let way = |id: &'static str, keys: &'static str, says: &'static str, action: fn() -> Box<dyn Action>| {
         quiet_button(id, div().flex().items_center().gap(px(7.)).child(kbd(keys)).child(says))
             .debug_selector(move || id.into())
             .on_click(move |_: &ClickEvent, window, cx| window.dispatch_action(action(), cx))
     };
-    let card = file_card(div())
-        .debug_selector(|| "no-file".into())
-        .flex_1()
-        .min_w_0()
+    div()
+        .size_full()
         .flex()
         .flex_col()
         .items_center()
@@ -61,8 +56,7 @@ pub fn no_file() -> impl IntoElement {
                 .gap(px(6.))
                 .child(way("no-file-go", "⌘P", "Go to file", || Box::new(GoToFile)))
                 .child(way("no-file-search", "⇧⌘F", "Search repository", || Box::new(FocusSearch))),
-        );
-    div().size_full().flex().child(card).child(ruler_space())
+        )
 }
 
 #[cfg(test)]

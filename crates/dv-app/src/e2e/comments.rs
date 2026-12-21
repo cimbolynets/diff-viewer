@@ -1439,6 +1439,46 @@ fn the_lists_sections_fold(cx: &mut TestAppContext) {
     assert_eq!(listed(cx, 4), [1, 2, 3, 4]);
 }
 
+/// The comments in the panel's list, from the top.
+fn in_order(cx: &mut VisualTestContext, n: u32) -> Vec<u32> {
+    let mut at: Vec<(gpui::Pixels, u32)> = (1..=n).filter_map(|id| cx.debug_bounds(Box::leak(format!("comment-row-{id}").into_boxed_str())).map(|b| (b.top(), id))).collect();
+    at.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    at.into_iter().map(|(_, id)| id).collect()
+}
+
+#[gpui::test]
+fn the_newest_comments_come_first_unless_the_oldest_are_chosen(cx: &mut TestAppContext) {
+    let repo = repo();
+    // Unanswered, so the times on their cards are when they were written (the same second or not).
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "Where does this come from?");
+    leave(&repo, "src/b.ts", Side::New, (20, 20), "Use `findMany` here");
+    leave(&repo, "src/long.ts", Side::New, (70, 72), "Some words");
+    leave(&repo, "src/a.ts", Side::New, (25, 25), "Is this needed?");
+    store(&repo).resolve(4, Some("Claude"), None).unwrap();
+    let (_ws, cx) = open(cx, &repo.path);
+    let (field, funnel) = (cx.debug_bounds("search-field").unwrap(), cx.debug_bounds("filter-files").unwrap());
+    click(cx, "panel-comments");
+    assert_eq!(in_order(cx, 4), [3, 2, 1, 4], "the open ones, then the resolved");
+    // Where the files' search and funnel are: nothing moves from tab to tab.
+    let (search, order) = (cx.debug_bounds("comment-search").unwrap(), cx.debug_bounds("comment-order").unwrap());
+    assert_eq!((search.left(), search.right(), order), (field.left(), field.right(), funnel));
+    click(cx, "comment-order");
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    assert_eq!(in_order(cx, 4), [1, 2, 3, 4]);
+    assert!(cx.update(|_, cx| crate::settings::settings(cx).oldest_comments_first), "kept");
+    assert_eq!((cx.debug_bounds("comment-search"), cx.debug_bounds("comment-order")), (Some(search), Some(order)));
+    // Searched for, they are in that order too.
+    cx.simulate_keystrokes("ctrl-3");
+    cx.simulate_input("src/");
+    cx.run_until_parked();
+    assert_eq!(in_order(cx, 4), [1, 2, 3, 4]);
+    click(cx, "comment-order");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(in_order(cx, 4), [3, 2, 1, 4]);
+}
+
 #[gpui::test]
 fn comments_are_searched_by_their_words_files_and_numbers(cx: &mut TestAppContext) {
     let repo = repo();
@@ -1810,11 +1850,12 @@ fn the_list_scrolls_to_the_comment_gone_to(cx: &mut TestAppContext) {
     let (_ws, cx) = open(cx, &repo.path);
     cx.simulate_keystrokes("ctrl-3 ctrl-3 shift-enter");
     cx.run_until_parked();
-    let (card, panel) = (cx.debug_bounds("comment-row-30").expect("the last one"), cx.debug_bounds("side-panel").unwrap());
+    // The newest first: the oldest is the last.
+    let (card, panel) = (cx.debug_bounds("comment-row-1").expect("the last one"), cx.debug_bounds("side-panel").unwrap());
     assert!(card.bottom() <= panel.bottom() && card.top() > panel.top());
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    let (card, field) = (cx.debug_bounds("comment-row-1").expect("the first one"), cx.debug_bounds("comment-search").unwrap());
+    let (card, field) = (cx.debug_bounds("comment-row-30").expect("the first one"), cx.debug_bounds("comment-search").unwrap());
     assert!(card.top() >= field.bottom());
 }
 

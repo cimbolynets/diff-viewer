@@ -1,5 +1,5 @@
 //! Which revision a file's tab shows, the steps to those beside it, and the pop-up to choose another:
-//! the ends of the comparison and its commits, oldest first, or whatever is typed.
+//! the ends of the comparison and its commits, newest first, or whatever is typed.
 
 use crate::actions::*;
 use crate::commits_view::short;
@@ -54,7 +54,8 @@ fn items(line: Option<&Timeline>, refs: &[RefEntry], query: &str) -> Vec<Item> {
         Some(c) => hit(&c.subject, &c.sha),
         None => hit(&format!("{} {}", end_name(line.order[i]).unwrap_or_default(), line.version(i).label), ""),
     };
-    let mut out: Vec<Item> = line.into_iter().flat_map(|l| (0..l.order.len()).filter(move |&i| says(l, i))).map(Item::Listed).collect();
+    // Newest first, as in Commits.
+    let mut out: Vec<Item> = line.into_iter().flat_map(|l| (0..l.order.len()).rev().filter(move |&i| says(l, i))).map(Item::Listed).collect();
     if words.is_empty() {
         return out;
     }
@@ -161,12 +162,15 @@ impl Review {
         p.items = items(p.line.as_deref(), &p.refs, &query);
         p.error = None;
         let shown = placed.and_then(|p| p.on()).filter(|_| query.trim().is_empty());
-        let last = || p.line.as_ref().map_or(0, |l| l.end());
-        p.select(match shown {
-            Some(i) => i,
-            None if query.trim().is_empty() => last(),
-            None => 0,
-        });
+        let at = {
+            let row = |i: usize| p.items.iter().position(|it| *it == Item::Listed(i)).unwrap_or(0);
+            match shown {
+                Some(i) => row(i),
+                None if query.trim().is_empty() => row(p.line.as_ref().map_or(0, |l| l.end())),
+                None => 0,
+            }
+        };
+        p.select(at);
         cx.notify();
     }
 
@@ -235,7 +239,7 @@ impl Review {
         }
     }
 
-    /// ⌥↑ and ⌥↓: the version of the file before or after the one shown.
+    /// ⌥↓ and ⌥↑: the version of the file before or after (`forward`) the one shown.
     pub fn step_revision(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some(placed) = self.placed(cx) else { return };
         if let Some(i) = placed.steps[usize::from(forward)] {
@@ -267,7 +271,7 @@ impl Review {
     }
 
     /// The chip with the revision shown, and the steps to those beside it: in the head of the side
-    /// panel (`in_panel`), or in the bar over the file, where they lie on the background.
+    /// panel (`in_panel`), or in that of the file's card.
     pub fn render_revision(&self, file: &FileRef, in_panel: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if let Some(r) = &self.revisions {
             r.list.update(cx, |r, cx| r.want(cx));
@@ -302,9 +306,10 @@ impl Review {
                 .tip_keys(tip, Some(keys))
                 .when(there, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.step_revision(forward, cx))))
         };
-        let back = step(false, "revision-prev", IconName::ChevronUp, "⌥↑", if of_file { "Previous version" } else { "Previous commit" });
-        let on = step(true, "revision-next", IconName::ChevronDown, "⌥↓", if of_file { "Next version" } else { "Next commit" });
-        [chip, back, on].map(|el| if in_panel { el.into_any_element() } else { glass::capsule(el).into_any_element() }).into()
+        // Up to the newer, as listed.
+        let newer = step(true, "revision-newer", IconName::ChevronUp, "⌥↑", if of_file { "Newer version" } else { "Newer commit" });
+        let older = step(false, "revision-older", IconName::ChevronDown, "⌥↓", if of_file { "Older version" } else { "Older commit" });
+        [chip, newer, older].map(IntoElement::into_any_element).into()
     }
 
     /// The pop-up, under the chip.

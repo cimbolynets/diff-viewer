@@ -31,9 +31,12 @@ fn a_commit_opens_as_the_files_do_and_goes_back(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     cx.simulate_keystrokes("ctrl-2");
     assert!(has(cx, "commit-row-0") && has(cx, "commit-row-4") && !has(cx, "commit-bar"));
-    // Rows: all changes, then the commits.
+    // Rows: all changes, then the commits from the newest.
+    click(cx, "commit-row-1");
+    assert_eq!(shown(&review, cx), (Panel::Commits, Selection::Commit(3), 1));
+    click(cx, "commit-back");
     click(cx, "commit-row-2");
-    assert_eq!(shown(&review, cx), (Panel::Commits, Selection::Commit(1), 1));
+    assert_eq!(shown(&review, cx), (Panel::Commits, Selection::Commit(2), 1));
     assert!(has(cx, "commit-bar") && has(cx, "tree-counts-1") && has(cx, "filter-files"));
     assert!(!has(cx, "commit-row-0"), "instead of the list, not in it");
     click(cx, "commit-back");
@@ -42,7 +45,7 @@ fn a_commit_opens_as_the_files_do_and_goes_back(cx: &mut TestAppContext) {
     // The same by key, and by a click on the tab.
     for tab in [false, true] {
         click(cx, "commit-row-3");
-        assert_eq!(shown(&review, cx).1, Selection::Commit(2));
+        assert_eq!(shown(&review, cx).1, Selection::Commit(1));
         if tab { click(cx, "panel-commits") } else { cx.simulate_keystrokes("ctrl-2") }
         cx.run_until_parked();
         assert_eq!(shown(&review, cx).1, Selection::All);
@@ -62,10 +65,10 @@ fn the_list_is_where_it_was_after_a_commit(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     click(cx, "commit-row-24");
-    assert_eq!((shown(&review, cx).1, y(cx)), (Selection::Commit(23), 0.), "its files from the top");
+    assert_eq!((shown(&review, cx).1, y(cx)), (Selection::Commit(36), 0.), "its files from the top");
     click(cx, "commit-back");
     assert_eq!(y(cx), 900.);
-    // Gone on to one far from there: that one is in view.
+    // Gone on down to one far from there: that one is in view.
     click(cx, "commit-row-24");
     for _ in 0..25 {
         cx.simulate_keystrokes("alt-down");
@@ -82,20 +85,21 @@ fn from_one_commit_to_the_next_nothing_moves(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     cx.simulate_keystrokes("ctrl-2");
+    // The newest, at the top: down from there are the older ones.
     click(cx, "commit-row-1");
     let at = |cx: &mut VisualTestContext| ["commit-back", "commit-prev", "commit-next", "filter-files"].map(|n| cx.debug_bounds(n).unwrap());
     let before = at(cx);
     for i in 1..5 {
         click(cx, "commit-next");
-        assert_eq!((shown(&review, cx).1, at(cx)), (Selection::Commit(i), before), "long subject or short");
+        assert_eq!((shown(&review, cx).1, at(cx)), (Selection::Commit(4 - i), before), "long subject or short");
     }
-    // After the last there is none, and before the first only the way back.
+    // Under the oldest there is none, and over the newest only the way back.
     click(cx, "commit-next");
-    assert_eq!(shown(&review, cx).1, Selection::Commit(4));
+    assert_eq!(shown(&review, cx).1, Selection::Commit(0));
     for _ in 0..6 {
         click(cx, "commit-prev");
     }
-    assert_eq!(shown(&review, cx).1, Selection::Commit(0));
+    assert_eq!(shown(&review, cx).1, Selection::Commit(4));
     cx.simulate_keystrokes("alt-up");
     cx.run_until_parked();
     assert_eq!(shown(&review, cx).1, Selection::All);
@@ -120,7 +124,7 @@ fn a_commit_stays_when_the_panels_tab_changes(cx: &mut TestAppContext) {
     // Stepping keeps the tab too.
     cx.simulate_keystrokes("ctrl-1 alt-down");
     cx.run_until_parked();
-    assert_eq!(shown(&review, cx), (Panel::Files, Selection::Commit(2), 1));
+    assert_eq!(shown(&review, cx), (Panel::Files, Selection::Commit(0), 1));
     click(cx, "commit-back");
     assert_eq!(shown(&review, cx), (Panel::Files, Selection::All, 3));
     // Without the panel, it is told over the diff.
@@ -163,8 +167,8 @@ fn uncommitted_changes_have_a_way_back_without_commits_too(cx: &mut TestAppConte
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
     let review = active(&ws, cx);
     cx.simulate_keystrokes("ctrl-2");
-    // All changes, three commits, then these.
-    click(cx, "commit-row-4");
+    // All changes, these, then three commits.
+    click(cx, "commit-row-1");
     assert_eq!(shown(&review, cx), (Panel::Commits, Selection::Wip, 1));
     assert!(has(cx, "commit-bar"));
     // The base has the commits by now: none are left to list.

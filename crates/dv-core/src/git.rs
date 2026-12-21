@@ -242,7 +242,10 @@ impl Repo {
 
     /// A command that goes on while it is written to and read from.
     pub(crate) fn piped(&self, args: &[&str]) -> Result<Child, GitError> {
-        Ok(self.command(args)?.stdin(Stdio::piped()).stderr(Stdio::null()).spawn()?)
+        let mut cmd = self.command(args)?;
+        // It runs until it is let go.
+        crate::process::own_descriptors_only(&mut cmd);
+        Ok(cmd.stdin(Stdio::piped()).stderr(Stdio::null()).spawn()?)
     }
 
     /// Consume stdout incrementally. `Break` ends the command early; `Continue` checks its status.
@@ -254,7 +257,8 @@ impl Repo {
     ) -> Result<ControlFlow<T, T>, GitError> {
         let mut cmd = self.command(args)?;
         if pipe_input {
-            cmd.stdin(Stdio::piped());
+            // It runs until its input ends.
+            crate::process::own_descriptors_only(&mut cmd).stdin(Stdio::piped());
         }
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take();

@@ -40,6 +40,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [dev-dependencies]
 tempfile = "3"
+# The Mac's text system without a window, for the fonts' tests.
+gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }
 
 [features]
 # Scripted performance run driven by `bench-run` (DV_BENCH_OUT); see crates/dv-bench.

@@ -194,7 +194,8 @@ fn run(args: &[String]) -> std::io::Result<()> {
 }
 
 fn start(mut command: Command) -> std::io::Result<()> {
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    // An editor can run for as long as the file is open in it.
+    let mut child = dv_core::process::own_descriptors_only(&mut command).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     // Until someone asks how it ended, the system keeps it listed.
     std::thread::spawn(move || child.wait());
     Ok(())
@@ -209,6 +210,14 @@ mod tests {
         let out = Command::new("/bin/ps").args(["-axo", "ppid=,stat="]).output().unwrap();
         let me = std::process::id().to_string();
         String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.split_whitespace().next() == Some(&me) && l.contains('Z')).count()
+    }
+
+    #[test]
+    fn an_editor_holds_no_pipe_it_was_not_given() {
+        // It runs past the check: one that holds the pipe would hold it all along.
+        let mut sleep = Command::new("/bin/sleep");
+        sleep.arg("5");
+        assert!(dv_core::process::leaves_pipes_alone(|| start(sleep).unwrap()));
     }
 
     #[test]

@@ -282,10 +282,10 @@ fn a_commits_files_are_browsed_as_it_has_them(cx: &mut TestAppContext) {
     keys(cx, "cmd-shift-e");
     // A folder with only a folder in it is listed with that.
     assert_eq!(listed(cx, &ALL), ["docs/", "src/app/", "README.md"]);
-    // Of the opened commit.
+    // Of the opened commit: the older one, under the newer.
     click(cx, "tab-0");
     keys(cx, "ctrl-2");
-    click(cx, "commit-row-1");
+    click(cx, "commit-row-2");
     let sha = diff.read_with(cx, |r, _| r.commit_text(0).unwrap().0);
     keys(cx, "cmd-shift-e");
     assert_eq!(shown(&ws, cx), ("".to_owned(), sha[..7].to_owned()));
@@ -293,7 +293,7 @@ fn a_commits_files_are_browsed_as_it_has_them(cx: &mut TestAppContext) {
     // Of one in the list, whichever is open.
     click(cx, "tab-0");
     click(cx, "commit-back");
-    pick(cx, "commit-row-2", 1);
+    pick(cx, "commit-row-1", 1);
     let sha = diff.read_with(cx, |r, _| r.commit_text(1).unwrap().0);
     assert_eq!(shown(&ws, cx), ("".to_owned(), sha[..7].to_owned()));
 }
@@ -313,13 +313,13 @@ fn a_versions_files_are_browsed_from_its_row_or_its_head(cx: &mut TestAppContext
     // Another one's own, which isn't shown for that.
     click(cx, "tab-0");
     click(cx, "browse-row-2");
-    assert_eq!(shown(&ws, cx), ("".to_owned(), sha(1, cx)));
+    assert_eq!(shown(&ws, cx), ("".to_owned(), sha(0, cx)));
     assert!(diff.read_with(cx, |r, _| r.selection == crate::commits_view::Selection::All));
     // An open commit's, from its head.
     click(cx, "tab-0");
     click(cx, "commit-row-1");
     click(cx, "browse-commit");
-    assert_eq!(shown(&ws, cx), ("".to_owned(), sha(0, cx)));
+    assert_eq!(shown(&ws, cx), ("".to_owned(), sha(1, cx)));
 }
 
 #[gpui::test]

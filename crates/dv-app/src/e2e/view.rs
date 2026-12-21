@@ -317,3 +317,63 @@ fn patches_read_for_a_search_go_once_it_is_over(cx: &mut TestAppContext) {
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert!(r.all_hits.as_ref().unwrap().total > 0));
 }
+
+/// A class, with a method added in its body or not.
+fn class(added: bool) -> String {
+    let mut s = String::from("export class Templates {\n  constructor(private storage: Storage) {}\n\n");
+    s += "  async list(owner: string): Promise<Template[]> {\n    const rows = await this.storage.list(owner);\n    return rows.map(toTemplate);\n  }\n\n";
+    if added {
+        s += "  readTemplate(template: Template): Promise<Buffer> {\n    return this.storage.downloadBlob(template.blobPath);\n  }\n\n";
+    }
+    s + "  async getMetadata(taskId: string): Promise<Response> {\n    await this.requireApp(taskId);\n    return toResponse(await this.getTemplate(taskId));\n  }\n}\n"
+}
+
+/// The spans each line of `path` shows; those it has highlighted from the start of `text`, its
+/// new side; and those of its hunks alone.
+fn highlighted(r: &Review, path: &str, text: &str) -> [Vec<Vec<dv_core::highlight::Span>>; 3] {
+    let doc = r.doc.as_ref().unwrap();
+    let f = file_index(r, path);
+    let per_line = |s: dv_core::highlight::FileSpans| {
+        let mut at = 0;
+        s.counts.iter().map(|&n| (s.spans[at..at + n as usize].to_vec(), at += n as usize).0).collect()
+    };
+    [
+        doc.diff.files[f].line_range().map(|l| doc.highlights.line(l as usize).to_vec()).collect(),
+        per_line(dv_core::highlight::highlight_file_head_in(&doc.diff, f, u32::MAX, Some(text))),
+        per_line(dv_core::highlight::highlight_file_head_in(&doc.diff, f, u32::MAX, None)),
+    ]
+}
+
+#[gpui::test]
+fn hunks_are_highlighted_as_in_their_files_first_and_later_and_in_a_commit(cx: &mut TestAppContext) {
+    // src/a.ts is on the first screen; src/z.ts comes after more than a screen of src/m.ts.
+    let repo = Fixture::new(&[
+        ("src/a.ts", class(false), class(true)),
+        ("src/m.ts", String::new(), lines(200, |i| format!("export const m{i} = {i};"))),
+        ("src/z.ts", class(false), class(true)),
+    ]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let check = |cx: &mut VisualTestContext, what: &str, paths: &[&str]| {
+        review.read_with(cx, |r, _| {
+            for path in paths {
+                let [shown, read, alone] = highlighted(r, path, &class(true));
+                assert_ne!(read, alone, "the class makes a difference");
+                assert_eq!(shown, read, "{what}: {path} as in its file");
+            }
+        })
+    };
+    let pending = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.doc.as_ref().unwrap().highlight_pending());
+    // The first screen, as the diff was read; the rest in the background (after the first frame).
+    check(cx, "the first screen", &["src/a.ts"]);
+    assert!(pending(cx));
+    review.update(cx, |r, cx| r.highlight(cx));
+    cx.run_until_parked();
+    assert!(!pending(cx));
+    check(cx, "later", &["src/a.ts", "src/z.ts"]);
+    // A commit's first screen.
+    cx.simulate_keystrokes("ctrl-2");
+    click(cx, "commit-row-1");
+    assert_eq!(review.read_with(cx, |r, _| r.shown), crate::commits_view::Selection::Commit(0));
+    check(cx, "the commit", &["src/a.ts"]);
+}

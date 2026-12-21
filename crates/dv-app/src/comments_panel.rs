@@ -21,6 +21,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, TextRun, Window, div, font, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{Icon, IconName};
 use std::ops::Range;
 
@@ -79,7 +80,9 @@ enum Row {
 
 /// What the list's rows depend on: the comments and how they are listed, the search, the room for
 /// their text, and the sizes.
-type ListedFor = (u64, String, u32, Metrics);
+/// What the list was made for: the comments, what is searched, the width, the sizes, and whether
+/// the oldest come first.
+type ListedFor = (u64, String, u32, Metrics, bool);
 
 /// The comments listed and where; laid out again only when what that depends on changes, and of
 /// them only the cards in view are made.
@@ -233,11 +236,30 @@ fn text_width(cx: &gpui::App) -> f32 {
     crate::ui::panels(cx).side_w - glass::GAP - 2. - 2. * PANEL_INSET - 2. - 2. * PAD_X
 }
 
+/// When a comment was last answered, or resolved: the time on its card.
+fn last_said(t: &dv_core::comments::Thread) -> i64 {
+    t.resolved.as_ref().map_or_else(|| t.messages.last().map_or(0, |m| m.time), |r| r.time)
+}
+
+/// The open comments and the resolved ones (as places among `threads`), each by the time on their
+/// cards: the newest first, unless `oldest`.
+fn listing_order<'a>(threads: impl Iterator<Item = &'a dv_core::comments::Thread>, oldest: bool) -> (Vec<usize>, Vec<usize>) {
+    let mut keyed: Vec<(bool, (i64, u32), usize)> = threads.enumerate().map(|(i, t)| (t.is_open(), (last_said(t), t.id), i)).collect();
+    keyed.sort_by_key(|&(_, when, _)| when);
+    if !oldest {
+        keyed.reverse();
+    }
+    let (open, resolved): (Vec<_>, Vec<_>) = keyed.into_iter().partition(|&(open, ..)| open);
+    let places = |v: Vec<(bool, (i64, u32), usize)>| v.into_iter().map(|(.., i)| i).collect();
+    (places(open), places(resolved))
+}
+
 impl Review {
     /// Lists the comments, under their sections: those searched for, or all of the unfolded ones.
     fn list_comments(&mut self, window: &Window, cx: &Context<Self>) {
         let width = text_width(cx);
-        let of = (self.comments.list_serial(), self.comments.query.clone(), width.to_bits(), metrics());
+        let oldest = crate::settings::settings(cx).oldest_comments_first;
+        let of = (self.comments.list_serial(), self.comments.query.clone(), width.to_bits(), metrics(), oldest);
         if self.comments.listed.as_ref().is_some_and(|l| l.of == of) {
             return;
         }
@@ -245,8 +267,7 @@ impl Review {
         let searching = !self.comments.query.trim().is_empty();
         let hits: Option<Hits> = searching.then_some(&find as Hits);
         let shown = &self.comments.shown;
-        let (open, mut resolved): (Vec<usize>, Vec<usize>) = (0..shown.len()).partition(|&i| shown[i].thread.is_open());
-        resolved.sort_by_key(|&i| std::cmp::Reverse((shown[i].thread.resolved.as_ref().map(|r| r.time), shown[i].thread.id)));
+        let (open, resolved) = listing_order(shown.iter().map(|s| &s.thread), oldest);
         let (mut rows, mut heights) = (Vec::new(), Vec::new());
         for (open, section) in [(true, open), (false, resolved)] {
             // What is searched for shows, folded or not.
@@ -323,9 +344,32 @@ impl Review {
         let field = (!self.comments.shown.is_empty()).then(|| {
             let clear = (!self.comments.query.is_empty())
                 .then(|| clear_button("clear-comment-search").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.set_comment_query("", window, cx))));
-            div().px(px(PANEL_INSET)).pt(px(self.under_head())).pb(px(4.)).child(search_field(&self.comments_input, window, cx).debug_selector(|| "comment-search".into()).children(clear))
+            div()
+                .px(px(PANEL_INSET))
+                .pt(px(self.under_head()))
+                .pb(px(4.))
+                .flex()
+                .gap(px(PANEL_INSET))
+                .child(search_field(&self.comments_input, window, cx).debug_selector(|| "comment-search".into()).children(clear).flex_1().min_w_0())
+                // What else there is to do with the list, as beside the files.
+                .child(self.render_comment_order(cx))
         });
         div().flex_1().min_h_0().flex().flex_col().children(field).child(list).child(footer).into_any_element()
+    }
+
+    /// Which come first: a menu under a button where the funnel is beside the files, its arrow
+    /// as they are sorted.
+    fn render_comment_order(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let oldest = crate::settings::settings(cx).oldest_comments_first;
+        let icon = if oldest { "arrow-down-narrow-wide" } else { "arrow-down-wide-narrow" };
+        let button = crate::ui::icon_button("comment-order", app_icon(icon)).debug_selector(|| "comment-order".into());
+        crate::ui::MenuButton::new(button, "Sort").dropdown_menu_with_anchor(gpui::Anchor::TopRight, |menu, _, cx| {
+            let oldest = crate::settings::settings(cx).oldest_comments_first;
+            let choice = |label: &'static str, first: bool| {
+                PopupMenuItem::new(label).checked(oldest == first).on_click(move |_, _, cx| crate::settings::update(cx, |s| s.oldest_comments_first = first))
+            };
+            menu.item(choice("Newest first", false)).item(choice("Oldest first", true))
+        })
     }
 
     /// The line over a section: folds it, unless it lists what is searched for.
@@ -380,7 +424,7 @@ impl Review {
             Some(Place::Lines { .. }) => None,
         };
         let crowded = narrow && tag.is_some();
-        let time = t.resolved.as_ref().map_or_else(|| t.messages[t.messages.len() - 1].time, |r| r.time);
+        let time = last_said(t);
         let head = div()
             .flex()
             .items_center()
@@ -622,6 +666,32 @@ impl Review {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comments_are_listed_by_the_time_on_their_cards() {
+        // Written at `made`, answered at `answered`, resolved at `resolved`.
+        let thread = |id: u32, made: i64, answered: Option<i64>, resolved: Option<i64>| {
+            let mut messages = vec![serde_json::json!({"id": 1, "text": "c", "time": made})];
+            messages.extend(answered.map(|time| serde_json::json!({"id": 2, "text": "r", "time": time})));
+            let mut t = serde_json::json!({"id": id, "branch": "b", "commit": "c", "path": "p", "side": "new", "start": 1, "end": 1, "saved": "s", "messages": messages});
+            if let Some(time) = resolved {
+                t["resolved"] = serde_json::json!({ "time": time });
+            }
+            serde_json::from_value::<dv_core::comments::Thread>(t).unwrap()
+        };
+        // 1 answered last, 3 and 6 written in the same second, 4 and 5 resolved.
+        let threads = [
+            thread(1, 100, Some(400), None),
+            thread(2, 200, None, None),
+            thread(3, 300, None, None),
+            thread(4, 150, None, Some(250)),
+            thread(5, 160, None, Some(350)),
+            thread(6, 300, None, None),
+        ];
+        let ids = |(open, resolved): (Vec<usize>, Vec<usize>)| (open.iter().map(|&i| threads[i].id).collect::<Vec<_>>(), resolved.iter().map(|&i| threads[i].id).collect::<Vec<_>>());
+        assert_eq!(ids(listing_order(threads.iter(), false)), (vec![1, 6, 3, 2], vec![5, 4]));
+        assert_eq!(ids(listing_order(threads.iter(), true)), (vec![2, 3, 6, 1], vec![4, 5]));
+    }
 
     fn find(query: &'static str) -> impl Fn(&str) -> Vec<Range<usize>> {
         move |text| text.match_indices(query).map(|(i, m)| i..i + m.len()).collect()

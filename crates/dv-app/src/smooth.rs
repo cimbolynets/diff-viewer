@@ -196,6 +196,23 @@ thread_local! {
 
 /// A mouse wheel's `lines` (GPUI's: macOS's accelerated amount) as the wheel should move
 /// the view: a line per click.
+/// How far a wheel or a swipe moves what it is over sideways (points), when that is where it
+/// mostly goes: a swipe to the side, or a wheel with shift.
+pub fn sideways(ev: &gpui::ScrollEvent) -> Option<f32> {
+    let (mut dx, mut dy, lines) = match ev.delta {
+        gpui::ScrollDelta::Lines(p) => {
+            let p = wheel_lines(p);
+            (p.x, p.y, true)
+        }
+        gpui::ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y), false),
+    };
+    if ev.modifiers.shift && dx == 0. {
+        (dx, dy) = (dy, 0.);
+    }
+    let step = if lines { WHEEL_LINE * tuning().wheel_speed } else { 1. };
+    (dx.abs() > dy.abs()).then_some(dx * step)
+}
+
 pub fn wheel_lines(lines: gpui::Point<f32>) -> gpui::Point<f32> {
     notches().map_or(lines, |n| per_click(lines, n))
 }
