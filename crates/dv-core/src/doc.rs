@@ -715,7 +715,8 @@ impl DiffDocument {
 
     /// The next lines to highlight, about `max_lines` of them (at least one piece): revealed
     /// runs first, then whole files from `near` on in display order (then those before it),
-    /// files whose lines show before those folded or shown as a card. Hand them to
+    /// files whose lines show before those folded or shown as a card, never in one batch with
+    /// them. Hand them to
     /// [`highlight::highlight_work`], then to [`DiffDocument::apply_highlights`].
     pub fn highlight_batch(&self, near: usize, max_lines: u32) -> Vec<highlight::Work> {
         let mut batch: Vec<highlight::Work> = Vec::new();
@@ -736,6 +737,10 @@ impl DiffDocument {
         let n = self.order.len();
         let start = self.position.get(near).copied().filter(|&p| p != NO_ROW).unwrap_or(0) as usize;
         for hidden in [false, true] {
+            // What doesn't show is a batch of its own: it doesn't hold up what does.
+            if hidden && !batch.is_empty() {
+                return batch;
+            }
             for k in 0..n {
                 let f = self.order[(start + k) % n] as usize;
                 if self.unhighlighted[f] && (self.display(f) != FileDisplay::Lines) == hidden && !add(highlight::Work::File(f as u32), &mut total, &mut batch) {
@@ -1237,7 +1242,7 @@ mod tests {
         // Display order 2, 1, 0; the generated file 2 is a card and the deleted file 1 is
         // folded, so they come after file 0.
         assert_eq!(d.highlight_batch(0, 1), [highlight::Work::File(0)]);
-        assert_eq!(d.highlight_batch(2, 100), [0, 2, 1].map(highlight::Work::File));
+        assert_eq!(d.highlight_batch(2, 100), [highlight::Work::File(0)], "then the others, on their own");
         let batch = d.highlight_batch(0, 1);
         let spans = highlight::highlight_work(&d.diff, &batch);
         d.apply_highlights(&batch, spans);
@@ -1253,7 +1258,11 @@ mod tests {
         let mut d = DiffDocument::new(parse::parse(src).unwrap());
         assert_eq!(d.display(0), FileDisplay::Card);
         assert_eq!(d.highlight_batch(0, 1), [highlight::Work::File(1)]);
-        assert_eq!(d.highlight_batch(0, 100), [1, 0].map(highlight::Work::File));
+        // Not with them, though there is room: what shows isn't held up by what doesn't.
+        assert_eq!(d.highlight_batch(0, 100), [highlight::Work::File(1)]);
+        d.unhighlighted[1] = false;
+        assert_eq!(d.highlight_batch(0, 100), [highlight::Work::File(0)]);
+        d.unhighlighted[1] = true;
         d.set_card_open(0, true);
         assert_eq!(d.highlight_batch(0, 1), [highlight::Work::File(0)]);
     }
