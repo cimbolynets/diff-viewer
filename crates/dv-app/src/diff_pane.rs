@@ -1421,20 +1421,29 @@ impl Review {
                         })),
                 )
             })
-            // In the same place ticked or not.
+            // In the same place ticked or not; lit while pointed at, as the buttons beside it.
             .when(marks, |d| {
+                let ticked = view == View::Yes;
                 d.child(
                     div()
                         .id(eid(if sticky { "viewed-sticky" } else { "viewed" }, file))
                         .debug_selector(move || format!("viewed-{file}"))
+                        .group("viewed")
                         .flex_none()
-                        .h_full()
+                        .h(px(crate::ui::CONTROL_H))
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .pl(px(8.))
-                        .child(crate::ui::check_box(view == View::Yes))
-                        .when(says_viewed, |d| d.child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child("Viewed")))
+                        .px(px(8.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(ca(CLEAR))
+                        .cursor_pointer()
+                        .hover(crate::ui::pointed)
+                        .child(crate::ui::check_box(ticked).when(!ticked, |b| b.group_hover("viewed", |s| s.border_color(c(FG_DIM)))))
+                        .when(says_viewed, |d| {
+                            d.child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).group_hover("viewed", |s| s.text_color(c(FG))).child("Viewed"))
+                        })
                         .when(!says_viewed, |d| d.tip("Viewed"))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
