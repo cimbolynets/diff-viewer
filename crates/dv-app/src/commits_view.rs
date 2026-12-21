@@ -195,6 +195,9 @@ impl Review {
         };
         let (shown, picked) = (sha(self.shown), sha(self.selection));
         let on_its_way = self.selection != self.shown;
+        // A hit in the commit on its way goes with it.
+        let generation = self.select_generation;
+        let hit = self.pending_match.take().filter(|&(t, _)| t == generation && on_its_way).map(|(_, m)| m);
         self.commits = new;
         self.all_hits = None;
         let found = |sha: &Option<String>| match &self.commits {
@@ -226,6 +229,11 @@ impl Review {
             self.select_generation += 1;
             self.selection = self.shown;
             self.select(at.unwrap_or(self.shown), cx);
+            if let (Some(m), Some(at)) = (hit, at)
+                && self.selection == at
+            {
+                self.pending_match = Some((self.select_generation, m));
+            }
         }
         self.look_into_commit(cx);
         self.commit_rows_changed();

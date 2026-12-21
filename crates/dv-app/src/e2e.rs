@@ -966,6 +966,31 @@ fn a_hit_on_its_way_isnt_looked_for_in_another_commit(cx: &mut TestAppContext) {
     });
 }
 
+/// The list read again while a hit's commit is on its way: the commit is found at its new
+/// place, and the hit with it.
+#[gpui::test]
+fn a_hit_on_its_way_is_shown_though_its_commit_moved_in_the_list(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    search_commits(&review, cx, "unique100");
+    cx.run_until_parked();
+    let held = hold("select");
+    review.update(cx, |r, cx| r.step_hit(true, cx));
+    std::fs::write(repo.path.join("c.ts"), "later\n").unwrap();
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "later"]);
+    refresh(&review, cx);
+    release(held, cx);
+    review.read_with(cx, |r, _| {
+        let crate::commits_view::Selection::Commit(i) = r.shown else { panic!("{:?}", r.shown) };
+        assert_eq!(commit_list(r).list[i].subject, "long");
+        let m = r.highlights().1.expect("the hit");
+        assert_eq!(r.doc.as_ref().unwrap().diff.line_text(&r.doc.as_ref().unwrap().diff.lines[m.line as usize]), "unique100");
+        assert!(on_screen(r, row_of(r, "b.ts", 100)));
+    });
+}
+
 #[gpui::test]
 fn a_hit_the_filter_hides_by_the_time_it_comes_isnt_shown(cx: &mut TestAppContext) {
     let repo = long_commit_repo();
