@@ -128,8 +128,10 @@ fn the_current_file_stays(cx: &mut TestAppContext) {
         edit(&repo, "c.ts", |i, l| if i == 5 { format!("{l}let more{file} = 1;\n") } else { l });
         refresh(&review, cx);
         review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file)));
-        cx.simulate_keystrokes("v v");
-        review.read_with(cx, |r, _| assert_eq!(r.view(file), View::No));
+        cx.simulate_keystrokes("v");
+        review.read_with(cx, |r, _| assert_eq!(r.view(file), View::Yes));
+        review.update(cx, |r, cx| r.toggle_viewed(file, cx));
+        cx.run_until_parked();
     }
 }
 

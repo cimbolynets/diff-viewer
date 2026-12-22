@@ -62,7 +62,7 @@ const COLUMNS: [&[Group]; 2] = [
             &[
                 ("Fold file", &["F"]),
                 ("Fold all files", &["⇧F"]),
-                ("Viewed", &["V"]),
+                ("Mark viewed", &["V"]),
                 ("Next not viewed", &["⇧V"]),
                 ("Split or unified", &["S"]),
                 ("Word wrap", &["⌥Z"]),

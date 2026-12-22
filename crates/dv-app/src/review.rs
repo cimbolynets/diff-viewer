@@ -2881,7 +2881,7 @@ impl Review {
             .on_action(cx.listener(|this, _: &PrevFile, _, cx| this.step_file(false, cx)))
             .on_action(cx.listener(|this, _: &CollapseAllFiles, _, cx| this.set_all_folded(true, cx)))
             .on_action(cx.listener(|this, _: &FoldFile, _, cx| this.fold_current(cx)))
-            .on_action(cx.listener(|this, _: &ToggleViewed, _, cx| this.toggle_viewed_current(cx)))
+            .on_action(cx.listener(|this, _: &MarkViewed, _, cx| this.mark_current_viewed(cx)))
             .on_action(cx.listener(|this, _: &NextUnviewed, _, cx| this.next_unviewed(cx)))
             .on_action(cx.listener(|this, _: &FoldAllFiles, _, cx| this.fold_all(cx)))
             .on_action(cx.listener(|this, _: &NextComment, _, cx| this.next_comment(true, cx)))

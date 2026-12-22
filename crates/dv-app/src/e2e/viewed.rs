@@ -40,7 +40,7 @@ fn kept(repo: &Fixture) -> Viewed {
 }
 
 #[gpui::test]
-fn v_marks_the_current_file_viewed_and_folds_it_until_it_is_unmarked(cx: &mut TestAppContext) {
+fn v_marks_the_current_file_viewed_and_its_box_unmarks_it(cx: &mut TestAppContext) {
     let repo = repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
@@ -59,7 +59,13 @@ fn v_marks_the_current_file_viewed_and_folds_it_until_it_is_unmarked(cx: &mut Te
     assert_eq!(key, "main...feature");
     assert_eq!(kept(&repo).comparisons[&key].files.len(), 1);
 
+    // Once more, V only says which file it was about.
     cx.simulate_keystrokes("v");
+    review.read_with(cx, |r, _| {
+        assert_eq!(views(r), [View::Yes, View::No, View::No]);
+        assert_eq!(r.notice.as_deref(), Some("a.ts is already viewed"));
+    });
+    click(cx, &format!("viewed-{a}"));
     review.read_with(cx, |r, _| {
         assert_eq!(views(r), [View::No; 3]);
         assert!(!folded(r, "src/a.ts"));

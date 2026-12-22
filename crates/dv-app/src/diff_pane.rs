@@ -1468,7 +1468,7 @@ impl Review {
                         .when(says_viewed, |d| {
                             d.child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).group_hover("viewed", |s| s.text_color(c(FG))).child("Viewed"))
                         })
-                        .when(!says_viewed, |d| d.tip("Viewed"))
+                        .tip_keys(if ticked { "Mark not viewed" } else { "Mark viewed" }, (!ticked).then_some("V"))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             this.toggle_viewed(file, cx)

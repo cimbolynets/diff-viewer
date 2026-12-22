@@ -223,7 +223,10 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                     if r.views_known() {
                         let mark: fn(&mut Review, usize, Option<u32>, &mut Context<Review>) =
                             if r.view(file) == View::Yes { |this, file, _, cx| this.mark_viewed(&[file], false, cx) } else { |this, file, _, cx| this.mark_viewed(&[file], true, cx) };
-                        menu = menu.item(item(says_mark(r.view(file) != View::Yes), Some(Box::new(ToggleViewed)), on_file(mark)));
+                        menu = menu.item(match r.view(file) {
+                            View::Yes => item(says_mark(false), None, on_file(mark)),
+                            _ => item(says_mark(true), Some(Box::new(MarkViewed)), on_file(mark)),
+                        });
                     }
                     menu = menu.separator();
                 }

@@ -244,7 +244,7 @@ fn a_rebased_round_leaves_out_what_the_base_changed(cx: &mut TestAppContext) {
         });
     }
     // Its old side can be opened, and commented on.
-    cx.simulate_keystrokes("v");
+    review.update(cx, |r, cx| r.toggle_viewed(0, cx));
     comment_on(&review, cx, "src/b.ts", Side::Old, (5, 5));
     send(cx, "Better before");
     let t = threads(&repo);

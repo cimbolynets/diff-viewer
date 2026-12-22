@@ -227,12 +227,16 @@ impl Review {
         self.follow_views(cx);
     }
 
-    /// V: marks the current file viewed, or not any more.
-    pub fn toggle_viewed_current(&mut self, cx: &mut Context<Self>) {
-        if let Some(file) = self.current_file() {
-            self.toggle_viewed(file, cx);
-            self.went_to(file);
+    /// V: marks the current file viewed. One that is already stays so: which file is the current one
+    /// is easily missed.
+    pub fn mark_current_viewed(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.current_file() else { return };
+        if self.view(file) == View::Yes {
+            let name = self.doc.as_ref().map_or("", |d| d.diff.files[file].path().rsplit('/').next().unwrap_or_default());
+            return self.say_done(format!("{name} is already viewed").into(), cx);
         }
+        self.toggle_viewed(file, cx);
+        self.went_to(file);
     }
 
     /// ⇧V: goes to the next file not viewed, after the current one.

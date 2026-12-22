@@ -93,7 +93,7 @@ pub enum Command {
     NextUnseen,
     SeeAll,
     FoldFile,
-    ToggleViewed,
+    MarkViewed,
     NextUnviewed,
     ClearViewed,
     ToggleWrap,
@@ -137,7 +137,7 @@ impl Command {
         Command::CollapseAllFolders,
         Command::ExpandAllFolders,
         Command::FoldFile,
-        Command::ToggleViewed,
+        Command::MarkViewed,
         Command::NextUnviewed,
         Command::ClearViewed,
         Command::NextUnseen,
@@ -216,7 +216,7 @@ impl Command {
             Command::Reply => "Reply to comment",
             Command::ToggleResolved => "Resolve or reopen comment",
             Command::FoldFile => "Fold file",
-            Command::ToggleViewed => "Toggle file viewed",
+            Command::MarkViewed => "Mark file viewed",
             Command::NextUnviewed => "Next file not viewed",
             Command::ClearViewed => "Clear viewed marks",
             Command::NextUnseen => "Next new answer",
@@ -258,7 +258,7 @@ impl Command {
                 | ExpandAllFiles
                 | ExpandAllFolders
                 | FoldFile
-                | ToggleViewed
+                | MarkViewed
                 | NextUnviewed
                 | ClearViewed
                 | NextComment
@@ -277,7 +277,7 @@ impl Command {
         use Command::*;
         matches!(
             self,
-            FoldFile | ToggleViewed | GoToDefinition | FindReferences | FindInFile | GoToLine | CopyPath | CopyRelativePath | Window(WindowCommand::OpenInEditor)
+            FoldFile | MarkViewed | GoToDefinition | FindReferences | FindInFile | GoToLine | CopyPath | CopyRelativePath | Window(WindowCommand::OpenInEditor)
         )
     }
 
@@ -300,7 +300,7 @@ impl Command {
             Command::Reply => "C",
             Command::ToggleResolved => "⇧C",
             Command::FoldFile => "F",
-            Command::ToggleViewed => "V",
+            Command::MarkViewed => "V",
             Command::NextUnviewed => "⇧V",
             Command::NextUnseen => "U",
             Command::ToggleWrap => "⌥Z",
@@ -348,7 +348,7 @@ impl Command {
             Command::Reply => review.reply_to_held(window, cx),
             Command::ToggleResolved => review.toggle_resolved(window, cx),
             Command::FoldFile => review.fold_current(cx),
-            Command::ToggleViewed => review.toggle_viewed_current(cx),
+            Command::MarkViewed => review.mark_current_viewed(cx),
             Command::NextUnviewed => review.next_unviewed(cx),
             Command::ClearViewed => review.clear_viewed(cx),
             Command::NextUnseen => review.next_unseen(true, cx),
