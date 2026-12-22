@@ -1,5 +1,5 @@
-//! Context menus (the diff, the file tree, the commit list) and the copy commands they share
-//! with the keyboard.
+//! Context menus (the diff, the file tree, the lists of commits and comments) and the copy commands
+//! they share with the keyboard.
 
 use crate::actions::*;
 use crate::file_tab::Version;
@@ -57,11 +57,15 @@ impl Review {
 
 /// A list row that the context menu acts on when it is right-clicked.
 pub fn menu_row(row: AnyElement, target: MenuTarget, cx: &Context<Review>) -> AnyElement {
-    div()
-        .size_full()
-        .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, _, _| this.menu_target = Some(target.clone())))
-        .child(row)
-        .into_any_element()
+    menu_on(div().size_full(), target, cx).child(row).into_any_element()
+}
+
+/// `el`, in a list with a menu (see [`Review::with_list_menu`]), which acts on `target` when it is
+/// right-clicked there: on the innermost one's.
+pub fn menu_on<E: InteractiveElement>(el: E, target: MenuTarget, cx: &Context<Review>) -> E {
+    el.on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, _, _| {
+        this.menu_target.get_or_insert_with(|| target.clone());
+    }))
 }
 
 /// The diff's menu: the selection, then the file under the pointer.
@@ -139,9 +143,10 @@ type ItemFn = Box<dyn Fn(&mut Review, &mut Context<Review>)>;
 
 fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     move |menu, _, cx| {
+        // Taken: what has no menu of its own doesn't get the one of what was right-clicked before.
+        let Some(target) = review.update(cx, |r, _| r.menu_target.take()).ok().flatten() else { return menu };
         let Some(r) = review.upgrade() else { return menu };
         let r = r.read(cx);
-        let Some(target) = r.menu_target.clone() else { return menu };
         // An item that runs `f` on the review; `action` shows its shortcut.
         let item = |label: &'static str, action: Option<Box<dyn Action>>, f: ItemFn| {
             let review = review.clone();
@@ -256,6 +261,34 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                     .item(item("Copy Hash", None, Box::new(move |_, cx| copy(sha.clone(), cx))))
                     .item(item("Copy Subject", None, Box::new(move |_, cx| copy(subject.clone(), cx))))
             }
+            MenuTarget::Comment { id, message } => comment_menu(menu, &review, r, id, message, cx),
         }
     }
+}
+
+/// [`ItemFn`] of an item that needs the window.
+type WindowItemFn = Box<dyn Fn(&mut Review, &mut Window, &mut Context<Review>)>;
+
+/// The menu of comment `id` in the list, opened on its `message`, or beside them.
+fn comment_menu(menu: PopupMenu, review: &WeakEntity<Review>, r: &Review, id: u32, message: Option<u32>, cx: &App) -> PopupMenu {
+    let Some(t) = r.comments.thread(id).map(|s| &s.thread) else { return menu };
+    let item = |label: &'static str, action: Option<Box<dyn Action>>, f: WindowItemFn| {
+        let review = review.clone();
+        PopupMenuItem::new(label).when_some(action, |i, a| i.action(a)).on_click(move |_, window, cx| {
+            review.update(cx, |this, cx| f(this, window, cx)).ok();
+        })
+    };
+    let (open, last) = (t.is_open(), t.messages.last().map_or(0, |m| m.id));
+    let said = message.and_then(|m| t.messages.iter().find(|said| said.id == m)).unwrap_or(&t.messages[0]).text.clone();
+    let toggle = item(if open { "Resolve" } else { "Reopen" }, Some(Box::new(ToggleResolved)), Box::new(move |this, window, cx| this.toggle_listed(id, open, last, window, cx)));
+    menu.item(toggle.disabled(r.is_answering(id, cx)))
+        .item(item("Reply", Some(Box::new(CommentOnLines)), Box::new(move |this, window, cx| this.reply_from_list(id, window, cx))))
+        .when(r.unseen.contains_key(&id), |menu| menu.item(item("Mark Seen", None, Box::new(move |this, _, cx| this.see_comment(id, last, cx)))))
+        .separator()
+        .item(item("Copy Text", None, Box::new(move |_, _, cx| copy(said.clone(), cx))))
+        .when(r.commented_line(id).is_some(), |menu| {
+            menu.item(item("Open in Editor", Some(Box::new(OpenInEditor)), Box::new(move |this, _, cx| this.edit_commented(id, cx))))
+        })
+        .separator()
+        .item(item("Delete Comment", None, Box::new(move |this, window, cx| this.ask_to_delete(id, window, cx))))
 }

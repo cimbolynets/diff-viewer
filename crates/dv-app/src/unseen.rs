@@ -338,6 +338,11 @@ impl Review {
         self.follow_seen(cx);
     }
 
+    /// Sees the answers of comment `id` up to message `last`.
+    pub(crate) fn see_comment(&mut self, id: u32, last: u32, cx: &mut Context<Self>) {
+        self.see(&[(id, last)], cx);
+    }
+
     /// Sees every answer of the comments here.
     pub fn see_all(&mut self, cx: &mut Context<Self>) {
         let to: Vec<(u32, u32)> = self.unseen.keys().filter_map(|&id| Some((id, self.last_message(id)?))).collect();

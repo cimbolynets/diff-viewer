@@ -141,7 +141,9 @@ line over it opens the earlier messages, and the arrow in its corner folds it to
 comments are folded; a reply of yours opens one again. The Comments tab of the side
 panel lists all of the branch's: a click goes to what was said last, and the arrow on a card lists
 its messages, to go to any of them. Search them there (⌃3 again): by what they and their answers
-say, by file or by number; ↩ and ⇧↩ go through what is found. A path with a line
+say, by file or by number; ↩ and ⇧↩ go through what is found. Right-click a comment there to resolve,
+reopen or delete it, mark its answers seen, or copy the message pointed at, all without leaving
+where you are in the diff; or to answer it, or open its line in the editor. A path with a line
 in a comment (`src/queue.ts:104`) is a link to it.
 
 Since your comments, in Commits and one ⌥↓ from all changes, is what was changed after you last

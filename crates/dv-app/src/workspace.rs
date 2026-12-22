@@ -557,7 +557,10 @@ impl Workspace {
                 r.hidden = true;
             });
             let owner = old.read(cx).list_beside(cx).unwrap_or(old);
-            owner.update(cx, |r, _| r.finder.cancel_step());
+            owner.update(cx, |r, _| {
+                r.finder.cancel_step();
+                r.comments.confirm_listed = None;
+            });
         }
         self.close_overlays(cx);
         self.active = ix;
@@ -1082,6 +1085,9 @@ impl Workspace {
     /// Shows or hides the Files/Commits panel of every tab.
     pub fn toggle_side_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::ui::set_panels(cx, |p| p.side_open = !p.side_open);
+        for tab in &self.tabs {
+            tab.update(cx, |r, _| r.comments.confirm_listed = None);
+        }
         // Not left with a field that is out of sight.
         if !crate::ui::panels(cx).side_open && self.active_review().cloned().is_some_and(|r| r.update(cx, |r, cx| r.types_in_panel(window, cx))) {
             self.focus_active(window, cx);

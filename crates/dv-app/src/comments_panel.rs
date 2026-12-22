@@ -2,19 +2,20 @@
 //! card of its own: the open ones first, then the resolved ones, the latest first. Those that the
 //! diff doesn't have are faded, and open here (`elsewhere.rs`).
 
-use crate::comment_cards::{avatar, lines_of, number_tag, tag_pill, text_rows};
+use crate::comment_cards::{avatar, delete_pill, lines_of, number_tag, tag_pill, text_rows};
 use crate::markdown::read;
 use crate::comments::{Reveal, Shown};
 use crate::commits_view::Panel;
 use crate::diff_pane::eid;
 use crate::file_filter::focus_whole;
 use crate::glass;
-use crate::review::{Review, app_icon, kbd};
+use crate::menus::menu_on;
+use crate::review::{MenuTarget, Review, app_icon, kbd};
 use crate::side_panel::{clear_button, search_field};
 use crate::theme::*;
 use crate::vlist::Layout;
 use crate::ui::{PANEL_INSET, note, tag};
-use dv_core::comments::Message;
+use dv_core::comments::{Message, Side};
 use dv_core::follow::Place;
 use dv_core::search::{SearchOptions, matcher};
 use dv_core::when::short;
@@ -99,12 +100,14 @@ pub struct Listed {
 impl Card<'_> {
     /// The file and the lines it is on.
     pub(crate) fn place(&self) -> gpui::Div {
+        let id = self.s.thread.id;
         div()
             .min_w_0()
             .flex()
+            .overflow_hidden()
             // Cut to its space as measured in the element's own weight.
             .child(div().min_w_0().overflow_hidden().text_ellipsis().font_weight(self.name.1[0].font.weight).child(styled(&self.name)))
-            .child(div().flex_none().child(styled(&self.lines)))
+            .child(div().flex_none().debug_selector(move || format!("comment-lines-{id}")).child(styled(&self.lines)))
     }
 
     fn height(&self) -> f32 {
@@ -374,6 +377,13 @@ impl Review {
                 cx.defer_in(window, |_, _, cx| cx.notify());
             }
         }
+        // A press elsewhere is a no, which isn't heard once its card is out of view.
+        if let Some(id) = self.comments.confirm_listed && self.comments.reveal_listed.is_none() {
+            let (y, view) = self.list_view();
+            if self.listed_at(id).is_none_or(|(top, h)| top + h <= y || top >= y + view) {
+                self.comments.confirm_listed = None;
+            }
+        }
         let writing = self.written_listed(window, cx);
         if writing.is_some_and(|id| self.listed_at(id).is_none()) {
             // Folded away, with what is written in it.
@@ -411,7 +421,7 @@ impl Review {
             };
             // The one typed in is there wherever the list is scrolled to: else the keys would go nowhere.
             let typed_in = writing.and_then(|id| rows.iter().position(|r| matches!(*r, Row::Card { at, .. } if shown[at].thread.id == id)));
-            self.side_list_keeping(layout, row, typed_in, cx).into_any_element()
+            self.with_list_menu(self.side_list_keeping(layout, row, typed_in, cx), cx).into_any_element()
         };
         let footer = div()
             .flex()
@@ -514,6 +524,10 @@ impl Review {
         let group = SharedString::from(format!("comment-row-{id}"));
         let part = |d: gpui::Div| d.when(faded, |d| d.opacity(FADED).group_hover(group.clone(), |s| s.opacity(1.)));
         let time = last_said(t);
+        // Asked in the menu to be deleted, it asks back where its tags and age are: which one it is
+        // stays readable.
+        let delete = self.delete_asked(t, cx);
+        let told = !crowded && delete.is_none();
         let head = div()
             .flex()
             .items_center()
@@ -527,12 +541,13 @@ impl Review {
             .child(div().flex_1())
             // Answers not seen yet, kept also where who answered and when are left out: before the
             // tag of its lines, which stays where it is as this one comes and goes.
-            .children(self.new_answers(id, cx.background_executor().now()).map(|(n, shows)| {
+            .children(self.new_answers(id, cx.background_executor().now()).filter(|_| delete.is_none()).map(|(n, shows)| {
                 crate::ui::fading(crate::ui::new_tag(n).debug_selector(move || format!("comment-row-unseen-{id}")), shows)
             }))
-            .children(became.map(|t| part(t).debug_selector(move || format!("comment-row-tag-{id}"))))
-            .when(!crowded, |d| d.children(t.resolved.as_ref().map(|r| part(avatar(r.agent.as_deref(), ux(15.), cx)).debug_selector(move || format!("comment-row-avatar-{id}")))))
-            .when(!crowded, |d| d.child(part(div()).flex_none().text_size(tx(SMALL)).debug_selector(move || format!("comment-row-time-{id}")).child(short(time))));
+            .children(became.filter(|_| delete.is_none()).map(|t| part(t).debug_selector(move || format!("comment-row-tag-{id}"))))
+            .children(delete)
+            .when(told, |d| d.children(t.resolved.as_ref().map(|r| part(avatar(r.agent.as_deref(), ux(15.), cx)).debug_selector(move || format!("comment-row-avatar-{id}")))))
+            .when(told, |d| d.child(part(div()).flex_none().text_size(tx(SMALL)).debug_selector(move || format!("comment-row-time-{id}")).child(short(time))));
         let text = div().min_w_0().flex_1().line_height(px(ux(H_TEXT))).text_size(tx(TEXT)).text_ellipsis().child(styled(&card.text));
         let text = if card.rows > 1 { text.line_clamp(card.rows) } else { text.overflow_hidden().whitespace_nowrap() };
         let text = self
@@ -571,7 +586,7 @@ impl Review {
             .size_full()
             .pb(px(CARD_GAP))
             .child(
-                div()
+                menu_on(div(), MenuTarget::Comment { id, message: None }, cx)
                     .id(eid("comment-row", id as usize))
                     .debug_selector(move || format!("comment-row-{id}"))
                     .group(group.clone())
@@ -612,7 +627,7 @@ impl Review {
     fn listed_message(&self, card: &Card, m: &Message, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         let (id, message) = (card.s.thread.id, m.id);
         let current = self.comments.current == Some(id) && self.comments.current_message == Some(message);
-        div()
+        menu_on(div(), MenuTarget::Comment { id, message: Some(message) }, cx)
             .id(eid("comment-row-message", id as usize * 1000 + message as usize))
             .debug_selector(move || format!("comment-row-message-{id}-{message}"))
             // Its fill reaches out of the text's column.
@@ -666,6 +681,107 @@ impl Review {
             cx.emit(crate::review::ReviewEvent::Jump(self.look()));
         }
         self.go_to_message(id, message, cx);
+    }
+
+    // ---- the menu of a comment in the list ---------------------------------------------
+
+    /// Whether an answer to comment `id` is written, or on its way: it comes before the comment is
+    /// resolved or opened again, as in its card. One with nothing in it yet doesn't.
+    pub(crate) fn is_answering(&self, id: u32, cx: &gpui::App) -> bool {
+        self.comments.reply_to(id).is_some_and(|d| d.saving || !d.input.read(cx).value().trim().is_empty())
+    }
+
+    /// Closes the answer to comment `id` that has nothing in it, if there is one.
+    fn drop_empty_answer(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(empty) = self.comments.reply_to(id).map(|d| d.id).filter(|_| !self.is_answering(id, cx)) {
+            self.cancel_draft(empty, false, window, cx);
+        }
+    }
+
+    /// Resolves comment `id`, which was `open` and said up to message `last`, or opens it again. The
+    /// diff stays where it is.
+    pub(crate) fn toggle_listed(&mut self, id: u32, open: bool, last: u32, window: &mut Window, cx: &mut Context<Self>) {
+        // An agent can have done it while the menu was there.
+        if self.comments.thread(id).is_none_or(|s| s.thread.is_open() != open) || self.is_answering(id, cx) {
+            return;
+        }
+        self.drop_empty_answer(id, window, cx);
+        if !open {
+            return self.reopen_comment(id, cx);
+        }
+        // Done with: its answers aren't waited to be read any more, but for one that came meanwhile.
+        self.see_comment(id, last, cx);
+        self.resolve_comment(id, cx);
+    }
+
+    /// Goes to comment `id`, and answers it there.
+    pub(crate) fn reply_from_list(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(last) = self.comments.thread(id).and_then(|s| s.thread.messages.last()).map(|m| m.id) else { return };
+        let placed = self.comments.placed;
+        self.jump_to_message(id, last, cx);
+        if placed {
+            // Once its tab is in front, which takes the keys: the list can be beside a file.
+            cx.defer_in(window, move |this, window, cx| this.reply_to_comment(id, window, cx));
+        } else {
+            self.comments.answer_going = Some(id);
+        }
+    }
+
+    /// The file of comment `id` in the diff and the line it is on there now, if that can be opened in
+    /// the editor.
+    pub(crate) fn commented_line(&self, id: u32) -> Option<(usize, u32)> {
+        let (doc, s) = (self.doc.as_ref()?, self.comments.thread(id)?);
+        let old = s.thread.side == Side::Old;
+        let file = self.file_of(&s.at.path, old).filter(|&f| self.editor_path(f).is_some())?;
+        let line = match s.at.place? {
+            Place::Lines { start, .. } => start,
+            Place::Removed { after } => after.max(1),
+        };
+        Some((file, if old { dv_core::doc::now_at(&doc.diff, file, line) } else { line }))
+    }
+
+    /// Opens the file of comment `id` in the editor, at its lines.
+    pub(crate) fn edit_commented(&mut self, id: u32, cx: &mut Context<Self>) {
+        if let Some((file, line)) = self.commented_line(id) {
+            self.open_in_editor(file, Some(line), cx);
+        }
+    }
+
+    /// Asks on comment `id`'s card whether to delete it: at its top, which is brought into view.
+    pub(crate) fn ask_to_delete(&mut self, id: u32, window: &Window, cx: &mut Context<Self>) {
+        let y = self.list_view().0;
+        let above = match self.listed_messages(id, window, cx) {
+            // Opened there, its head stays over its messages.
+            Some(at) => at.messages.last().is_some_and(|&(.., end)| at.from > end),
+            None => self.listed_at(id).is_some_and(|(top, _)| top < y),
+        };
+        if above {
+            self.comments.reveal_listed = Some((id, Reveal::Nearest));
+        }
+        self.comments.confirm_listed = Some(id);
+        cx.notify();
+    }
+
+    /// The button that deletes comment `t`, once its menu was asked to: a press anywhere else is a no.
+    pub(crate) fn delete_asked(&self, t: &dv_core::comments::Thread, cx: &Context<Self>) -> Option<AnyElement> {
+        let (id, first) = (t.id, t.messages[0].id);
+        // A narrow panel keeps its room for the file's name: its answers are listed there anyway.
+        let with_replies = t.messages.len() > 1 && crate::ui::panels(cx).side_w >= ux(360.);
+        (self.comments.confirm_listed == Some(id)).then(|| {
+            delete_pill(eid("comment-delete-now", id as usize), with_replies)
+                .debug_selector(move || format!("comment-delete-now-{id}"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.comments.confirm_listed = None;
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.drop_empty_answer(id, window, cx);
+                    this.delete_now(id, first, cx);
+                }))
+                .into_any_element()
+        })
     }
 
     // ---- search ----------------------------------------------------------------------

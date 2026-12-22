@@ -125,6 +125,25 @@ fn tag_w(says: &str, mono: bool) -> f32 {
     says.chars().count() as f32 * ux(if mono { 7.2 } else { 6.6 }) + 10.
 }
 
+/// Asks whether to delete a message, or a comment `with_replies`: a click on it does.
+pub(crate) fn delete_pill(id: gpui::ElementId, with_replies: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(ux(20.)))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(ca(ERROR_BORDER))
+        .text_size(tx(SECONDARY))
+        .text_color(c(ERROR_FG))
+        .cursor_pointer()
+        .hover(|s| s.bg(ca(HOVER_STRONG)))
+        .child(if with_replies { "Delete with replies" } else { "Delete" })
+}
+
 /// What became of a comment's lines.
 pub fn tag_pill(label: &'static str) -> gpui::Div {
     tag(label, OUTDATED_FG, OUTDATED_BG)
@@ -836,23 +855,9 @@ impl Review {
             let row = div().flex_none().flex().items_center().gap(px(2.));
             if asked {
                 // The first message takes the replies with it.
-                let label = if message == s.thread.messages[0].id && replies > 0 { "Delete with replies" } else { "Delete" };
                 return row.child(
-                    div()
-                        .id(eid("message-delete-now", key))
+                    delete_pill(eid("message-delete-now", key), message == s.thread.messages[0].id && replies > 0)
                         .debug_selector(move || format!("message-delete-now-{thread}-{message}"))
-                        .h(px(ux(20.)))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(ca(ERROR_BORDER))
-                        .text_size(tx(SECONDARY))
-                        .text_color(c(ERROR_FG))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca(HOVER_STRONG)))
-                        .child(label)
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                             this.comments.confirm_delete = None;
                             cx.notify();
@@ -985,6 +990,8 @@ impl Review {
             .border_1()
             .border_color(c(if self.comments.focused == Some(id) { ACCENT } else { NOTE_BORDER }))
             .bg(c(WINDOW_BG))
+            // It has a menu of its own, not also that of what it is in.
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_action(cx.listener(move |this, _: &gpui_component::input::Escape, window, cx| this.cancel_draft(id, true, window, cx)))
             .child(crate::ui::faint_placeholder(&d.input))
             // What is sent is what was typed: not typed on while it is on its way.

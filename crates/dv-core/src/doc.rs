@@ -1128,6 +1128,26 @@ fn first_line(start: u32, count: u32) -> i64 {
     start as i64 + i64::from(count == 0)
 }
 
+/// Where line `old` of `file`'s old side is on the new one. Of a removed line: the one now there, or
+/// the last if it was at the end.
+pub fn now_at(diff: &Diff, file: usize, old: u32) -> u32 {
+    let old = i64::from(old);
+    let mut moved = 0;
+    for h in &diff.files[file].hunks {
+        let after = old_first(h) + i64::from(h.old_count);
+        if old < old_first(h) {
+            break;
+        }
+        if old < after {
+            let lines = &diff.lines[h.lines.start as usize..h.lines.end as usize];
+            let next = lines.iter().skip_while(|l| i64::from(l.old_no) < old).find(|l| l.new_no > 0);
+            return next.map_or_else(|| (new_after(h) - 1).max(1) as u32, |l| l.new_no);
+        }
+        moved = new_after(h) - after;
+    }
+    (old + moved).max(1) as u32
+}
+
 fn new_first(h: &Hunk) -> i64 {
     first_line(h.new_start, h.new_count)
 }
@@ -1194,6 +1214,18 @@ mod tests {
     }
 
     const SRC: &[u8] = b"diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@ fn\n const a = 1;\n-let b = 'x';\n+let b = 'y';\ndiff --git a/pnpm-lock.yaml b/pnpm-lock.yaml\n--- a/pnpm-lock.yaml\n+++ b/pnpm-lock.yaml\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n";
+
+    /// Around the hunks a line is moved by those before it; a removed one is where the next that is
+    /// left is, or the last, at the end of a file.
+    #[test]
+    fn an_old_line_is_found_on_the_new_side() {
+        let patch = b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -3,3 +3,5 @@\n c\n-d\n+D\n+D\n+D\n e\n@@ -20,2 +21,0 @@\n-t\n-u\n@@ -30,3 +30,1 @@\n x\n-y\n-z\n";
+        let diff = parse::parse(patch).unwrap();
+        let old = [1, 3, 4, 5, 6, 19, 20, 21, 22, 30, 31, 32];
+        assert_eq!(old.map(|no| now_at(&diff, 0, no)), [1, 3, 4, 7, 8, 21, 21, 21, 22, 30, 30, 30]);
+        let gone = parse::parse(b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +0,0 @@\n-a\n-b\n").unwrap();
+        assert_eq!(now_at(&gone, 0, 2), 1);
+    }
 
     #[test]
     fn line_numbers_on_both_sides_include_revealed_gaps() {

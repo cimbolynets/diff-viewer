@@ -53,6 +53,8 @@ pub enum MenuTarget {
     Listed { path: String },
     /// A commit in the list.
     Commit(usize),
+    /// A comment in the list, and the message of it under the pointer, if one is.
+    Comment { id: u32, message: Option<u32> },
 }
 
 /// What a tab opens: where, and optionally which branch and comparison.
@@ -1487,7 +1489,7 @@ impl Review {
         self.selection = Selection::All;
         self.shown = Selection::All;
         self.stash = None;
-        (self.comments.going, self.comments.placed_in) = (None, None);
+        (self.comments.going, self.comments.answer_going, self.comments.placed_in) = (None, None, None);
         self.comments.ways.clear();
         self.select_generation += 1;
         self.refresh_all = false;

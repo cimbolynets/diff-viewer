@@ -785,3 +785,28 @@ fn a_drag_over_line_numbers_takes_every_line_it_is_on(cx: &mut TestAppContext) {
         review.read_with(cx, |r, _| assert_eq!(r.selection_text().as_deref(), Some("22\nline 23\n")));
     }
 }
+
+/// A folder pinned over the tree has a menu of its own, whatever had one before.
+#[gpui::test]
+fn a_pinned_folder_has_its_own_menu(cx: &mut TestAppContext) {
+    let (_repo, ws, cx) = many_files(cx);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| {
+        r.list_scroll().set_offset(gpui::point(px(0.), px(-150.)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let list = review.read_with(cx, |r, _| r.list_scroll().bounds());
+    let mut copied = |row: f32| {
+        let at = list.origin + gpui::point(px(60.), px((row + 0.5) * crate::theme::ux(24.)));
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        // Mark Viewed, then the paths.
+        cx.simulate_keystrokes("down down down enter");
+        cx.run_until_parked();
+        cx.read_from_clipboard().and_then(|c| c.text())
+    };
+    assert_eq!([copied(0.), copied(1.), copied(0.)].map(Option::unwrap), ["src", "src/part1", "src"]);
+}

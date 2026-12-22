@@ -297,6 +297,9 @@ impl Review {
         // In a commit: its files, as those of the whole comparison are listed.
         let commits = self.panel == Panel::Commits && !self.in_commit();
         let comments = self.panel == Panel::Comments;
+        if !comments {
+            self.comments.confirm_listed = None;
+        }
         let list = match (has_query, commits) {
             _ if alone && !has_query => self.render_explorer(window, cx),
             _ if comments => self.render_comments(window, cx),

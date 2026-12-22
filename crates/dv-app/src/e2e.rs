@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod comments;
+mod comments_menu;
 mod commits;
 mod elsewhere;
 mod entrance;
@@ -1470,7 +1471,7 @@ fn the_keys_come_back_from_the_fields_of_the_panel(cx: &mut TestAppContext) {
     assert!(!in_diff(cx), "still in the comment");
 }
 
-/// A press of the right button leaves the keys where the left one does.
+/// A press of the right button leaves the keys where the left one does, once a menu it opens is gone.
 #[gpui::test]
 fn a_right_click_leaves_the_keys_to_the_diff(cx: &mut TestAppContext) {
     let repo = search_repo();
@@ -1485,6 +1486,11 @@ fn a_right_click_leaves_the_keys_to_the_diff(cx: &mut TestAppContext) {
         cx.simulate_mouse_down(at_, gpui::MouseButton::Right, gpui::Modifiers::default());
         cx.simulate_mouse_up(at_, gpui::MouseButton::Right, gpui::Modifiers::default());
         cx.run_until_parked();
+        if at == "comment-row-1" {
+            assert!(cx.update(|window, cx| !review.read(cx).diff_focus.is_focused(window)), "its menu has them");
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
         assert!(cx.update(|window, cx| review.read(cx).diff_focus.is_focused(window)), "on {at}");
     }
     // A field keeps them.

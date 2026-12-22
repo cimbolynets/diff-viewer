@@ -163,6 +163,8 @@ pub struct Comments {
     whole: HashSet<u32>,
     /// The message whose delete button was pressed once.
     pub confirm_delete: Option<(u32, u32)>,
+    /// The comment whose menu in the list was asked to delete it.
+    pub(crate) confirm_listed: Option<u32>,
     /// Comments that list all their messages in the panel.
     listed_whole: HashSet<u32>,
     /// Bumped when what the panel lists changes, or how.
@@ -196,6 +198,8 @@ pub struct Comments {
     pub(crate) ways_read: u64,
     /// A comment, and its message, gone to in a diff on its way, or before it is known where it is.
     pub(crate) going: Option<(u32, u32)>,
+    /// That one is to be answered, once it is there.
+    pub(crate) answer_going: Option<u32>,
     /// What of the comparison they were last placed in; none in another comparison.
     pub(crate) placed_in: Option<Selection>,
     /// The draft being typed in, when its comment went from the diff to the list, or to the diff:
@@ -1135,7 +1139,7 @@ impl Review {
         saving: Option<Saving>,
         cx: &mut Context<Self>,
     ) {
-        self.comments.confirm_delete = None;
+        (self.comments.confirm_delete, self.comments.confirm_listed) = (None, None);
         self.read_comments(Some((Box::new(change), saving)), cx);
     }
 
@@ -1750,7 +1754,8 @@ impl Review {
     pub fn resolve_comment(&mut self, id: u32, cx: &mut Context<Self>) {
         self.comments.opened.remove(&id);
         self.comments.folded.remove(&id);
-        if !self.comments.away.contains(&id) {
+        // What is left of its card stays in view; resolved in the list, the diff stays where it is.
+        if !self.comments.away.contains(&id) && self.comment_in_view(id, cx) {
             self.comments.reveal = Some((CardId::Thread(id), Reveal::Nearest));
         }
         self.close_listed(id);
@@ -1770,6 +1775,11 @@ impl Review {
             self.comments.confirm_delete = Some((thread, message));
             return cx.notify();
         }
+        self.delete_now(thread, message, cx);
+    }
+
+    /// Deletes a message; the first one takes the whole comment with it.
+    pub(crate) fn delete_now(&mut self, thread: u32, message: u32, cx: &mut Context<Self>) {
         // It may be what the changes since the comments are counted from.
         self.comments.recount = true;
         self.change_comments(move |store| store.delete(thread, message).map(|_| None), None, cx);
@@ -1778,6 +1788,7 @@ impl Review {
     /// Shows `message` of comment `id`: opened, in the whole comparison if it isn't in the
     /// commit shown; in the list if the diff doesn't have it.
     pub fn go_to_message(&mut self, id: u32, message: u32, cx: &mut Context<Self>) {
+        self.comments.answer_going = None;
         let Some(s) = self.comments.thread(id) else { return };
         if !self.comments.placed {
             // Once it is known where it is.

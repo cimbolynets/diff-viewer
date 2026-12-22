@@ -1108,7 +1108,7 @@ fn back_twice(cx: &mut TestAppContext, preset: bool) {
 // ---- beside a file -----------------------------------------------------------------------
 
 /// A file's tab gone to from a search, with the diff's comments beside it: the diff and the file.
-fn comments_beside_a_file(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Entity<Review>, Entity<Review>) {
+pub(super) fn comments_beside_a_file(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Entity<Review>, Entity<Review>) {
     let diff = active(ws, cx);
     // Not in the diff, it is shown in its file.
     pick(&diff, cx, Preset::Uncommitted);

@@ -112,6 +112,32 @@ fn what_is_on_a_comments_card_fits_in_it(cx: &mut TestAppContext) {
     }
 }
 
+/// Asked whether to delete a comment, the lines it is on are read still, beside the button.
+#[gpui::test]
+fn the_question_to_delete_a_comment_fits_its_card(cx: &mut TestAppContext) {
+    let name = "src/a-file-with-quite-a-long-name-for-the-panel.service.spec.ts";
+    let repo = Fixture::new(&[(name, lines(140, |i| format!("a {i}")), lines(140, |i| format!("b {i}")))]);
+    let id = super::comments::leave(&repo, name, dv_core::comments::Side::New, (104, 120), "why?");
+    super::comments::store(&repo).reply(id, Some("Claude"), "It is used.").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "panel-comments");
+    for (preset, card) in [(dv_core::compare::Preset::LocalBase, "comment-row-1"), (dv_core::compare::Preset::Uncommitted, "comment-opened-1")] {
+        review.update(cx, |r, cx| r.pick_preset(preset, cx));
+        cx.run_until_parked();
+        if card == "comment-opened-1" {
+            click(cx, "comment-row-1");
+        }
+        for (font, side) in [(13., 250.), (14., 250.), (14., 270.), (14., 300.), (13., 320.), (14., 330.), (13., 360.), (14., 645.)] {
+            sized(cx, font, 1440., side);
+            review.update_in(cx, |r, window, cx| r.ask_to_delete(id, window, cx));
+            cx.run_until_parked();
+            let [card, lines, asks] = [card, "comment-lines-1", "comment-delete-now-1"].map(|n| cx.debug_bounds(n).unwrap_or_else(|| panic!("{n}: {font} px, {side} wide")));
+            assert!(card.left() < lines.left() && (lines.right() <= asks.left() || side < 270.) && asks.right() < card.right(), "{font} px, {side} wide: {lines:?} {asks:?} {card:?}");
+        }
+    }
+}
+
 #[gpui::test]
 fn the_comparison_bar_fits_half_a_screen(cx: &mut TestAppContext) {
     let repo = search_repo();

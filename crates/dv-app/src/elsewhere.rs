@@ -8,7 +8,8 @@ use crate::commits_view::{CommitsState, Panel, Selection};
 use crate::diff_pane::{eid, expand_tabs};
 use crate::flash::Flash;
 use crate::glass;
-use crate::review::{Review, ReviewEvent, app_icon};
+use crate::menus::menu_on;
+use crate::review::{MenuTarget, Review, ReviewEvent, app_icon};
 use crate::theme::*;
 use crate::ui::{TipExt, icon_button, quiet_button, tag, text_button};
 use dv_core::Repo;
@@ -282,6 +283,9 @@ impl Review {
     /// to the diff: the typing goes on.
     pub(crate) fn follow_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.comments.focused = self.typed_in(window, cx);
+        if self.comments.placed && self.comments.going.is_none() && let Some(id) = self.comments.answer_going.take() {
+            cx.defer_in(window, move |this, window, cx| this.reply_to_comment(id, window, cx));
+        }
         let Some(draft) = self.comments.moved.take().filter(|&d| self.comments.focused == Some(d)) else { return };
         let Some(CardId::Thread(id)) = self.comments.card_of(draft) else { return };
         match self.comments.away.contains(&id) {
@@ -382,12 +386,19 @@ impl Review {
         if let Some((id, message)) = self.comments.going {
             let there = self.comments.thread(id).is_some();
             // One known by its commit is there once those are read.
+            let answer = self.comments.answer_going;
             if there || !matches!(self.commits, CommitsState::Loading) {
-                self.comments.going = None;
+                (self.comments.going, self.comments.answer_going) = (None, None);
             }
             if there {
                 self.comments.show_current = true;
-                self.go_to_message(id, message, cx);
+                if answer.is_some() {
+                    // As from the list: beside a file, the comment's tab comes to the front.
+                    self.jump_to_message(id, message, cx);
+                    self.comments.answer_going = answer;
+                } else {
+                    self.go_to_message(id, message, cx);
+                }
             }
         }
         self.hold_written(cx);
@@ -475,7 +486,11 @@ impl Review {
         let under = under.clamp(0., (h - 2. - head_h() - parts.foot).max(0.));
         let width = text_width(cx);
         let text_w = message_w(width + 2. + 2. * PAD_X, PAD_X);
-        let messages: Vec<AnyElement> = s.thread.messages.iter().map(|m| self.message(s, m, false, 0., (text_w, PAD_X), cx)).collect();
+        let messages = s.thread.messages.iter().map(|m| {
+            let target = MenuTarget::Comment { id, message: Some(m.id) };
+            menu_on(div().flex_none(), target, cx).child(self.message(s, m, false, 0., (text_w, PAD_X), cx))
+        });
+        let messages: Vec<gpui::Div> = messages.collect();
         let body = div()
             .absolute()
             .top(px(under + head_h()))
@@ -499,7 +514,7 @@ impl Review {
             .size_full()
             .pb(px(CARD_GAP))
             .child(
-                div()
+                menu_on(div(), MenuTarget::Comment { id, message: None }, cx)
                     .debug_selector(move || format!("comment-opened-{id}"))
                     .relative()
                     .size_full()
@@ -524,6 +539,7 @@ impl Review {
             Some(Place::Lines { changed: true, .. }) => Some("Changed"),
             _ => None,
         };
+        let delete = self.delete_asked(&s.thread, cx);
         div()
             .id(eid("comment-close", id as usize))
             .debug_selector(move || format!("comment-close-{id}"))
@@ -552,7 +568,8 @@ impl Review {
                     .child(number_tag(styled(&card.number)))
                     .child(card.place())
                     .child(div().flex_1())
-                    .children(became.map(|says| tag(says, FG_DIM, NUMBER_BG).debug_selector(move || format!("comment-became-{id}"))))
+                    .children(became.filter(|_| delete.is_none()).map(|says| tag(says, FG_DIM, NUMBER_BG).debug_selector(move || format!("comment-became-{id}"))))
+                    .children(delete)
                     // Where its age was.
                     .child(div().w(px(22.)).mr(px(-4.)).flex_none().flex().justify_center().child(Icon::new(IconName::ChevronDown).size(px(14.)).text_color(c(FG_DIM)))),
             )
