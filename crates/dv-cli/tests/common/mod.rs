@@ -151,6 +151,8 @@ pub fn env(cwd: &Path) -> Env {
         gui_request: None,
         stdin_is_terminal: true,
         stdout_is_terminal: false,
+        ink: Default::default(),
+        err_ink: Default::default(),
         parent_is_launchd: false,
         cwd: cwd.to_owned(),
         socket: cwd.join("no-app-here.sock"),

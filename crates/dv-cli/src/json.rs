@@ -256,6 +256,9 @@ pub struct Agent {
 #[derive(Clone, Debug, Serialize)]
 pub struct Comments {
     pub branch: String,
+    /// How many there are of each on the branch, listed here or not.
+    pub open: usize,
+    pub resolved: usize,
     pub comments: Vec<Comment>,
 }
 

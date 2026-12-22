@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use dv_cli::args::{self, Command, CompareOpts, DiffArgs, FilesArgs, InfoArgs, OpenArgs, ParseError, SearchArgs};
+use dv_cli::args::{Name, self, Command, CompareOpts, DiffArgs, FilesArgs, InfoArgs, OpenArgs, ParseError, SearchArgs};
 use dv_cli::request::Compare;
 use dv_cli::{Env, OpenRequest, Outcome};
 use dv_core::compare::{Preset, Subject};
@@ -171,14 +171,66 @@ fn query_forms() {
 
 #[test]
 fn help_and_version() {
-    for a in [&["help"][..], &["-h"], &["--help"], &["files", "--help"], &["help", "files"], &["open", "-h"]] {
-        assert_eq!(parse(a), Command::Help, "{a:?}");
+    for a in [&["help"][..], &["-h"], &["--help"]] {
+        assert_eq!(parse(a), Command::Help(None), "{a:?}");
     }
+    for a in [&["files", "--help"][..], &["help", "files"], &["files", "--json", "-h"]] {
+        assert_eq!(parse(a), Command::Help(Some(Name::Files)), "{a:?}");
+    }
+    assert_eq!(parse(&["agents", "add", "--help"]), Command::Help(Some(Name::Agents)));
+    assert_eq!(parse(&[".", "--help"]), Command::Help(Some(Name::Open)));
+    assert_eq!(fails(&term(), &["help", "me"], 1), "dv: no command me (see dv help)\n");
     assert_eq!(parse(&["--version"]), Command::Version);
     assert_eq!(parse(&["-V"]), Command::Version);
-    let help = args::HELP;
-    for cmd in ["dv open", "dv info", "dv files", "dv diff", "dv search", "--preset", "--worktree", "--foreground"] {
-        assert!(help.contains(cmd), "help lacks {cmd}");
+}
+
+const COMMANDS: [&str; 10] = ["open", "info", "files", "diff", "search", "log", "comments", "reply", "resolve", "agents"];
+
+#[test]
+fn a_commands_help_has_its_flags_and_no_others() {
+    let all = ok(&term(), &["help"]);
+    let pages = COMMANDS.map(|c| {
+        assert!(all.contains(&format!("\n  {c} ")), "dv help lacks {c}");
+        let page = ok(&term(), &[c, "--help"]);
+        assert!(page.starts_with(&format!("Usage: dv {c} ")) && page.contains("\nExamples:\n  dv"), "{page}");
+        assert!(page.lines().all(|l| l == l.trim_end() && l.chars().count() <= 130), "{page}");
+        assert_eq!(ok(&term(), &["help", c]), page);
+        page
+    });
+    let flags = |page: &str| -> Vec<String> {
+        page.lines().filter_map(|l| l.trim_start().split(' ').next()).filter(|w| w.starts_with("--")).map(|w| w.split('=').next().unwrap().to_owned()).collect()
+    };
+    let known: std::collections::BTreeSet<String> = pages.iter().flat_map(|p| flags(p)).collect();
+    assert!(known.contains("--worktree") && known.contains("--avatar") && known.contains("--all"));
+    for (c, page) in COMMANDS.iter().zip(&pages) {
+        for flag in &known {
+            let taken = !matches!(parse_in(&term(), &[c, flag]), Err(e) if e.message.starts_with("unknown option") || e.message.starts_with("--foreground only"));
+            assert_eq!(taken, flags(page).contains(flag), "dv {c} {flag}");
+        }
+    }
+}
+
+/// Every example can be called as it is.
+#[test]
+fn the_examples_are_right() {
+    for c in COMMANDS {
+        let page = ok(&term(), &[c, "--help"]);
+        for line in page.split("Examples:\n").nth(1).unwrap().lines() {
+            let mut words = Vec::new();
+            // As a shell splits it, up to the two spaces before what it does.
+            let mut rest = line.trim();
+            while !rest.is_empty() && !rest.starts_with(' ') {
+                let (word, after) = match rest.strip_prefix('\'') {
+                    Some(quoted) => quoted.split_once('\'').unwrap(),
+                    None => rest.split_once(' ').map_or((rest, ""), |(w, _)| (w, &rest[w.len()..])),
+                };
+                words.push(word);
+                rest = after.strip_prefix(' ').unwrap_or(after);
+            }
+            assert_eq!(words.remove(0), "dv");
+            let parsed = parse_in(&term(), &words).unwrap_or_else(|e| panic!("{line}: {e:?}"));
+            assert!(!matches!(parsed, Command::Help(_)), "{line}");
+        }
     }
 }
 
@@ -220,7 +272,7 @@ fn usage_errors_exit_2_with_the_usage_line() {
     assert_eq!(r.outcome, Outcome::Exit(2));
     assert!(r.out.is_empty());
     assert!(r.err.starts_with("dv: "), "{}", r.err);
-    assert!(r.err.contains("usage: dv files"), "{}", r.err);
+    assert!(r.err.contains("\nusage: dv files [...flags] [PATH]\ndv files --help says more\n"), "{}", r.err);
     let bad = Env { gui_request: Some("[".into()), ..term() };
     let r = run(&bad, &[]);
     assert_eq!(r.outcome, Outcome::Exit(1));
@@ -229,7 +281,7 @@ fn usage_errors_exit_2_with_the_usage_line() {
 
 #[test]
 fn help_and_version_print_to_stdout() {
-    assert_eq!(ok(&term(), &["help"]), args::HELP);
+    assert!(ok(&term(), &["help"]).starts_with("dv is a read-only git diff viewer."));
     assert_eq!(ok(&term(), &["--version"]), format!("dv {}\n", env!("CARGO_PKG_VERSION")));
 }
 

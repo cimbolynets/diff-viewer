@@ -1,7 +1,8 @@
 //! The commands behind [`crate::run`]: preparing an open request, and the queries.
 
 use crate::Env;
-use crate::args::{self, CompareOpts, DiffArgs, FilesArgs, InfoArgs, LogArgs, OpenArgs, SearchArgs};
+use crate::args::{CompareOpts, DiffArgs, FilesArgs, InfoArgs, LogArgs, Name, OpenArgs, SearchArgs};
+use crate::ink::Ink;
 use crate::json;
 use crate::request::{self, Compare, ResolveError, Resolved, git_message, preset_list, preset_name};
 use dv_core::compare::Subject;
@@ -20,8 +21,8 @@ use std::path::{Path, PathBuf};
 pub(crate) enum Failure {
     /// Exit 1 with this message.
     Error(String),
-    /// Exit 2: the message and the command's usage line.
-    Usage(String, &'static str),
+    /// Exit 2: the message and the command, whose usage is told.
+    Usage(String, Name),
     /// Writing the output failed.
     Io(io::Error),
 }
@@ -85,7 +86,13 @@ pub(crate) fn repo_error(e: &GitError, dir: &Path) -> String {
 
 /// The request `dv open` hands over, checked against the repository.
 pub(crate) fn open_request(a: &OpenArgs, env: &Env) -> Result<crate::OpenRequest, Failure> {
-    let loc = locate(a.path.as_deref(), env, true)?;
+    let loc = locate(a.path.as_deref(), env, true).map_err(|f| match (f, a.path.as_deref().and_then(Path::to_str)) {
+        // `dv coments`: a command it doesn't have, more likely than a path.
+        (Failure::Error(e), Some(p)) if e.starts_with("no such file") && p.bytes().all(|b| b.is_ascii_lowercase()) => {
+            Failure::Error(format!("no command, file or directory {p} (see dv help)"))
+        }
+        (f, _) => f,
+    })?;
     // Without options the app picks; otherwise check them here so errors reach the caller.
     let compare = if a.compare == CompareOpts::default() {
         Compare::Default
@@ -316,6 +323,7 @@ pub(crate) fn files(a: &FilesArgs, env: &Env, out: Out) -> Result<(), Failure> {
     if a.json {
         return write_json(out, env, &json::Files { comparison: q.comparison(), files, totals });
     }
+    let ink = env.ink;
     let counts: Vec<(String, String)> = files
         .iter()
         .map(|f| {
@@ -329,7 +337,12 @@ pub(crate) fn files(a: &FilesArgs, env: &Env, out: Out) -> Result<(), Failure> {
     let wa = counts.iter().map(|c| c.0.len()).max().unwrap_or(0);
     let wd = counts.iter().map(|c| c.1.len()).max().unwrap_or(0);
     for (f, (adds, dels)) in files.iter().zip(&counts) {
-        let mut line = format!("{} {adds:>wa$} {dels:>wd$}  ", f.status);
+        let status = match f.status.as_str() {
+            "A" => ink.green("A"),
+            "D" => ink.red("D"),
+            other => ink.yellow(other),
+        };
+        let mut line = format!("{status} {} {}  ", ink.green(format!("{adds:>wa$}")), ink.red(format!("{dels:>wd$}")));
         if let Some(old) = &f.old_path {
             line.push_str(&quote(old));
             line.push_str(" => ");
@@ -345,12 +358,13 @@ pub(crate) fn files(a: &FilesArgs, env: &Env, out: Out) -> Result<(), Failure> {
             Some(card) => Some(card.to_owned()),
         };
         if let Some(tag) = tag {
-            let _ = write!(line, "  [{tag}]");
+            let _ = write!(line, "  {}", ink.dim(format!("[{tag}]")));
         }
         writeln!(out, "{line}")?;
     }
     let noun = if totals.files == 1 { "file" } else { "files" };
-    writeln!(out, "{} {noun}  +{} -{}  ({})", totals.files, totals.additions, totals.deletions, q.resolved.label)?;
+    let (adds, dels) = (ink.green(format!("+{}", totals.additions)), ink.red(format!("-{}", totals.deletions)));
+    writeln!(out, "{} {noun}  {adds} {dels}  {}", totals.files, ink.dim(format!("({})", q.resolved.label)))?;
     Ok(())
 }
 
@@ -408,8 +422,7 @@ pub(crate) fn diff(a: &DiffArgs, env: &Env, out: Out) -> Result<(), Failure> {
         return write_json(out, env, &json::Diff { comparison: q.comparison(), files });
     }
     if keep.is_none() {
-        out.write_all(&raw)?;
-        return Ok(());
+        return Ok(write_patch(out, &raw, env.ink)?);
     }
     let sections = sections(&raw);
     if sections.len() != diff.files.len() {
@@ -417,10 +430,62 @@ pub(crate) fn diff(a: &DiffArgs, env: &Env, out: Out) -> Result<(), Failure> {
     }
     for (i, section) in sections.into_iter().enumerate() {
         if kept(i) {
-            out.write_all(section)?;
+            write_patch(out, section, env.ink)?;
         }
     }
     Ok(())
+}
+
+/// Writes a patch, coloured as git does.
+fn write_patch(out: Out, patch: &[u8], ink: Ink) -> io::Result<()> {
+    if !ink.0 {
+        return out.write_all(patch);
+    }
+    // Lines of the hunk that are still to come, on each side: what they start with says what they
+    // are, as `--- a` is a line removed in one.
+    let mut left = (0, 0);
+    for line in patch.split_inclusive(|&b| b == b'\n') {
+        let (text, end) = line.strip_suffix(b"\n").map_or((line, &b""[..]), |l| (l, b"\n"));
+        let code = match text.first() {
+            Some(b'+') if left.1 > 0 => {
+                left.1 -= 1;
+                "32"
+            }
+            Some(b'-') if left.0 > 0 => {
+                left.0 -= 1;
+                "31"
+            }
+            Some(b'\\') => "",
+            _ if left != (0, 0) => {
+                left = (left.0 - 1.min(left.0), left.1 - 1.min(left.1));
+                ""
+            }
+            _ => match hunk_counts(text) {
+                Some(counts) => {
+                    left = counts;
+                    "36"
+                }
+                None => "1",
+            },
+        };
+        if code.is_empty() || text.is_empty() {
+            out.write_all(line)?;
+        } else {
+            write!(out, "\x1b[{code}m")?;
+            out.write_all(text)?;
+            out.write_all(b"\x1b[0m")?;
+            out.write_all(end)?;
+        }
+    }
+    Ok(())
+}
+
+/// How many lines a hunk has on each side, by its header.
+fn hunk_counts(line: &[u8]) -> Option<(u32, u32)> {
+    let ranges = std::str::from_utf8(line.strip_prefix(b"@@ -")?.split(|&b| b == b'@').next()?).ok()?;
+    let (old, new) = ranges.trim_end().split_once(" +")?;
+    let count = |r: &str| r.split_once(',').map_or(Some(1), |(_, n)| n.parse().ok());
+    Some((count(old)?, count(new)?))
 }
 
 fn diff_file_json(diff: &Diff, i: usize) -> json::DiffFile<'_> {
@@ -495,15 +560,17 @@ pub(crate) fn log(a: &LogArgs, env: &Env, out: Out) -> Result<(), Failure> {
     if a.json {
         return write_json(out, env, &json::Log { comparison: q.comparison(), commits });
     }
+    let ink = env.ink;
     let counts: Vec<(String, String)> = commits.iter().map(|c| (format!("+{}", c.additions), format!("-{}", c.deletions))).collect();
     let wa = counts.iter().map(|c| c.0.len()).max().unwrap_or(0);
     let wd = counts.iter().map(|c| c.1.len()).max().unwrap_or(0);
     for (c, (adds, dels)) in commits.iter().zip(&counts) {
-        let tag = if c.unpushed == Some(true) { "  [unpushed]" } else { "" };
-        writeln!(out, "{}  {adds:>wa$} {dels:>wd$}  {}{tag}", &c.sha[..c.sha.len().min(7)], c.subject)?;
+        let tag = if c.unpushed == Some(true) { format!("  {}", ink.dim("[unpushed]")) } else { String::new() };
+        let (adds, dels) = (ink.green(format!("{adds:>wa$}")), ink.red(format!("{dels:>wd$}")));
+        writeln!(out, "{}  {adds} {dels}  {}{tag}", ink.yellow(&c.sha[..c.sha.len().min(7)]), c.subject)?;
     }
     let n = commits.len();
-    writeln!(out, "{n} {}  ({})", if n == 1 { "commit" } else { "commits" }, q.resolved.label)?;
+    writeln!(out, "{n} {}  {}", if n == 1 { "commit" } else { "commits" }, ink.dim(format!("({})", q.resolved.label)))?;
     Ok(())
 }
 
@@ -511,13 +578,13 @@ pub(crate) fn search(a: &SearchArgs, env: &Env, out: Out) -> Result<(), Failure>
     let opts = SearchOptions { case_sensitive: a.case_sensitive, regex: a.regex, ..SearchOptions::default() };
     // A bad pattern is reported before anything is loaded.
     if let Err(e) = search::search(&DiffDocument::new(Diff::default()), &a.query, opts) {
-        return Err(Failure::Usage(format!("invalid regex: {e}"), args::SEARCH_USAGE));
+        return Err(Failure::Usage(format!("invalid regex: {e}"), Name::Search));
     }
     let q = Query::new(a.path.as_deref(), &a.compare, env)?;
     let (_, diff) = q.load()?;
     let doc = DiffDocument::new(diff);
     let found = search::search(&doc, &a.query, opts)
-        .map_err(|e| Failure::Usage(format!("invalid regex: {e}"), args::SEARCH_USAGE))?;
+        .map_err(|e| Failure::Usage(format!("invalid regex: {e}"), Name::Search))?;
     let d = &doc.diff;
     let mut matches = Vec::with_capacity(found.matches.len());
     for fm in &found.files {
@@ -554,6 +621,7 @@ pub(crate) fn search(a: &SearchArgs, env: &Env, out: Out) -> Result<(), Failure>
             },
         );
     }
+    let ink = env.ink;
     for m in &matches {
         // Removed lines are on the old side: its path and line numbers.
         let (path, line, marker) = match m.kind {
@@ -564,7 +632,15 @@ pub(crate) fn search(a: &SearchArgs, env: &Env, out: Out) -> Result<(), Failure>
         // The part of a long line starts after its beginning if the match is further on in it.
         let before = if m.column > m.start + 1 { "…" } else { "" };
         let after = if m.cut_after { "…" } else { "" };
-        writeln!(out, "{}:{}:{}: {marker}{before}{}{after}", quote(path), line.unwrap_or(0), m.column, m.text)?;
+        let marker = match marker {
+            '+' => ink.green(marker),
+            '-' => ink.red(marker),
+            _ => marker.to_string(),
+        };
+        let (start, end) = (m.start as usize, m.end as usize);
+        let text = format!("{}{}{}", &m.text[..start], ink.found(&m.text[start..end]), &m.text[end..]);
+        let place = ink.dim(format!(":{}:{}:", line.unwrap_or(0), m.column));
+        writeln!(out, "{}{place} {marker}{before}{text}{after}", ink.cyan(quote(path)))?;
     }
     Ok(())
 }
@@ -607,8 +683,9 @@ fn ahead_behind(ahead: u32, behind: u32) -> String {
     }
 }
 
-/// Rows of cells, columns padded to their widest cell, trailing space trimmed.
-fn write_table(out: Out, rows: &[Vec<String>]) -> io::Result<()> {
+/// Rows of cells, columns padded to their widest cell, trailing space trimmed. The first one marks
+/// the current row.
+fn write_table(out: Out, rows: &[Vec<String>], ink: Ink) -> io::Result<()> {
     let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
     let widths: Vec<usize> =
         (0..cols).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|s| s.chars().count()).max().unwrap_or(0)).collect();
@@ -622,7 +699,8 @@ fn write_table(out: Out, rows: &[Vec<String>]) -> io::Result<()> {
             };
             let _ = write!(line, "{sep}{cell:<w$}", w = widths[c]);
         }
-        writeln!(out, "{}", line.trim_end())?;
+        let line = line.trim_end();
+        writeln!(out, "{}", if r.first().is_some_and(|c| c == "*") { ink.green(line) } else { line.to_owned() })?;
     }
     Ok(())
 }
@@ -700,6 +778,7 @@ pub(crate) fn info(a: &InfoArgs, env: &Env, out: Out) -> Result<(), Failure> {
         return write_json(out, env, &j);
     }
 
+    let ink = env.ink;
     let or_dash = |s: Option<&str>| s.unwrap_or("-").to_owned();
     let mut fields = vec![
         ("repo", info.name.clone()),
@@ -715,11 +794,11 @@ pub(crate) fn info(a: &InfoArgs, env: &Env, out: Out) -> Result<(), Failure> {
     fields.push(("presets", presets));
     fields.push(("default", or_dash(default.map(preset_name))));
     for (k, v) in fields {
-        writeln!(out, "{k:<8} {v}")?;
+        writeln!(out, "{} {v}", ink.dim(format!("{k:<8}")))?;
     }
 
     if !info.branches.is_empty() {
-        writeln!(out, "\nbranches")?;
+        writeln!(out, "\n{}", ink.bold("branches"))?;
         let rows: Vec<Vec<String>> = info
             .branches
             .iter()
@@ -738,11 +817,11 @@ pub(crate) fn info(a: &InfoArgs, env: &Env, out: Out) -> Result<(), Failure> {
                 vec![if current { "*" } else { " " }.to_owned(), b.name.clone(), upstream, base, worktree]
             })
             .collect();
-        write_table(out, &rows)?;
+        write_table(out, &rows, ink)?;
     }
 
     if !info.worktrees.is_empty() {
-        writeln!(out, "\nworktrees")?;
+        writeln!(out, "\n{}", ink.bold("worktrees"))?;
         let rows: Vec<Vec<String>> = info
             .worktrees
             .iter()
@@ -763,7 +842,7 @@ pub(crate) fn info(a: &InfoArgs, env: &Env, out: Out) -> Result<(), Failure> {
                 vec![current.to_owned(), quote(&lossy(&w.path)).into_owned(), head_label(&w.head), state]
             })
             .collect();
-        write_table(out, &rows)?;
+        write_table(out, &rows, ink)?;
     }
     Ok(())
 }

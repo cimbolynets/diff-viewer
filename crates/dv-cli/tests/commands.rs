@@ -475,3 +475,29 @@ fn diff_json_says_where_only_the_line_ending_changed() {
     assert_eq!(cr, [("-", false), ("+", true)]);
     assert!(lines(1).iter().all(|l| l.get("cr").is_none()), "all of that file's lines end so");
 }
+
+/// Colours are all that a terminal adds: without them it is the same text.
+#[test]
+fn a_terminal_has_the_same_in_colour() {
+    let sb = Sandbox::new();
+    let r = mixed_repo(&sb);
+    // Lines that look like a patch's own, on both sides, one without an end.
+    write(&r, "keep.txt", b"one\n++ b/two\n\n-- a/three\n@@ -1 +1 @@\nlast");
+    let plain = env(&r);
+    let colours = dv_cli::Env { ink: dv_cli::ink::Ink(true), ..plain.clone() };
+    let strip = |s: &str| -> String {
+        let mut parts = s.split("\x1b[");
+        parts.next().unwrap().to_owned() + &parts.map(|p| p.split_once('m').unwrap().1).collect::<String>()
+    };
+    for args in [&["files"][..], &["diff"], &["diff", "--file", "keep.txt"], &["log"], &["info"], &["search", "o"], &["help"], &["help", "diff"], &["comments"], &["agents"]] {
+        let (with, without) = (ok(&colours, args), ok(&plain, args));
+        assert_eq!(strip(&with), without, "{args:?}");
+        assert!(with != without || args == ["agents"], "{args:?} has none");
+    }
+    let diff = ok(&colours, &["diff", "--file", "keep.txt"]);
+    for line in ["\x1b[32m+++ b/two\x1b[0m\n", "\x1b[32m+-- a/three\x1b[0m\n", "\x1b[32m+last\x1b[0m\n\\ No newline", "\x1b[1m--- a/keep.txt\x1b[0m\n", "\x1b[36m@@ -"] {
+        assert!(diff.contains(line), "{line:?} in {diff}");
+    }
+    // JSON never has any.
+    assert_eq!(ok(&colours, &["files", "--json"]), ok(&plain, &["files", "--json"]));
+}

@@ -13,6 +13,8 @@ mod agents;
 pub mod args;
 mod commands;
 mod comments;
+pub mod help;
+pub mod ink;
 pub mod ipc;
 pub mod json;
 pub mod picture;
@@ -22,6 +24,7 @@ pub use request::{Compare, OpenRequest};
 
 use args::Command;
 use commands::Failure;
+use ink::Ink;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -46,6 +49,9 @@ pub struct Env {
     pub stdin_is_terminal: bool,
     /// JSON is pretty-printed for a terminal.
     pub stdout_is_terminal: bool,
+    /// The colours of the output, and those of errors.
+    pub ink: Ink,
+    pub err_ink: Ink,
     /// The parent is launchd: started by Finder, the Dock or `open`.
     pub parent_is_launchd: bool,
     pub cwd: PathBuf,
@@ -63,6 +69,8 @@ impl Env {
             gui_request: std::env::var_os(GUI_REQUEST_ENV).filter(|v| !v.is_empty()),
             stdin_is_terminal: io::stdin().is_terminal(),
             stdout_is_terminal: io::stdout().is_terminal(),
+            ink: Ink::of(io::stdout().is_terminal()),
+            err_ink: Ink::of(io::stderr().is_terminal()),
             parent_is_launchd: std::os::unix::process::parent_id() == 1,
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             socket: ipc::socket_path(),
@@ -124,13 +132,13 @@ pub fn run(args: Vec<OsString>, env: &Env, out: &mut dyn Write, err: &mut dyn Wr
                 Some(usage) => Failure::Usage(e.message, usage),
                 None => Failure::Error(e.message),
             };
-            return fail(err, failure);
+            return fail(err, env, failure);
         }
     };
     let done = match cmd {
         Command::Gui(req) => return Outcome::Gui(req),
         Command::Open(a) => return open(&a, env, err),
-        Command::Help => out.write_all(args::HELP.as_bytes()).map_err(Failure::Io),
+        Command::Help(of) => out.write_all(help::text(of, env.ink).as_bytes()).map_err(Failure::Io),
         Command::Version => writeln!(out, "dv {}", env!("CARGO_PKG_VERSION")).map_err(Failure::Io),
         Command::Info(a) => commands::info(&a, env, out),
         Command::Files(a) => commands::files(&a, env, out),
@@ -144,7 +152,7 @@ pub fn run(args: Vec<OsString>, env: &Env, out: &mut dyn Write, err: &mut dyn Wr
     };
     match done.and_then(|()| out.flush().map_err(Failure::Io)) {
         Ok(()) => Outcome::Exit(0),
-        Err(f) => fail(err, f),
+        Err(f) => fail(err, env, f),
     }
 }
 
@@ -152,7 +160,7 @@ pub fn run(args: Vec<OsString>, env: &Env, out: &mut dyn Write, err: &mut dyn Wr
 fn open(a: &args::OpenArgs, env: &Env, err: &mut dyn Write) -> Outcome {
     let req = match commands::open_request(a, env) {
         Ok(req) => req,
-        Err(f) => return fail(err, f),
+        Err(f) => return fail(err, env, f),
     };
     if a.foreground {
         return Outcome::Gui(req);
@@ -160,26 +168,28 @@ fn open(a: &args::OpenArgs, env: &Env, err: &mut dyn Write) -> Outcome {
     match ipc::send(&env.socket, &req) {
         Ok(true) => Outcome::Exit(0),
         Ok(false) => Outcome::Spawn(req),
-        Err(e) => fail(err, Failure::Error(e.to_string())),
+        Err(e) => fail(err, env, Failure::Error(e.to_string())),
     }
 }
 
 /// Reports `f` on `err`; the exit code for it.
-fn fail(err: &mut dyn Write, f: Failure) -> Outcome {
+fn fail(err: &mut dyn Write, env: &Env, f: Failure) -> Outcome {
+    let dv = env.err_ink.red("dv:");
     // Write errors on stderr have nowhere to go.
     let code = match f {
         // The reader went away (`dv diff | head`): nothing more to do.
         Failure::Io(e) if e.kind() == io::ErrorKind::BrokenPipe => 0,
         Failure::Io(e) => {
-            let _ = writeln!(err, "dv: {e}");
+            let _ = writeln!(err, "{dv} {e}");
             1
         }
         Failure::Error(msg) => {
-            let _ = writeln!(err, "dv: {msg}");
+            let _ = writeln!(err, "{dv} {msg}");
             1
         }
-        Failure::Usage(msg, usage) => {
-            let _ = writeln!(err, "dv: {msg}\n{usage}");
+        Failure::Usage(msg, command) => {
+            let help = env.err_ink.dim(format!("dv {} --help says more", command.name()));
+            let _ = writeln!(err, "{dv} {msg}\nusage: {}\n{help}", command.usage());
             2
         }
     };

@@ -48,7 +48,7 @@ fn list(agents: &Agents, as_json: bool, env: &Env, out: Out) -> Result<(), Failu
     let wide = all.iter().map(|a| a.name.chars().count()).max().unwrap_or(0);
     for a in &all {
         let avatar = if agents.avatar(a).is_some() { "avatar" } else { "no avatar" };
-        writeln!(out, "{}{}  {avatar}", a.name, " ".repeat(wide - a.name.chars().count()))?;
+        writeln!(out, "{}  {}", env.ink.bold(format!("{:<wide$}", a.name)), env.ink.dim(avatar))?;
     }
     Ok(())
 }

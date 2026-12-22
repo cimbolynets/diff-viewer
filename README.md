@@ -31,7 +31,7 @@ dv info                 # branches, worktrees, presets
 dv comments             # the review comments you left on this branch
 ```
 
-`dv help` lists every option.
+`dv help` lists the commands, `dv files --help` the flags of one, with examples.
 
 ## Keys
 
@@ -128,7 +128,9 @@ when its branch is shown again, saying why if it couldn't be saved. A comment is
 agent as soon as it is saved:
 
 ```sh
-dv comments                        # the open ones on this branch, with their code (--all, --json)
+dv comments                        # the open ones on this branch, with their code (--json)
+dv comments 7                      # one in full, open or resolved
+dv comments --all                  # the resolved ones too, each in a line
 dv reply 7 'Why not a set here?'   # answers, without resolving it
 dv resolve 7 'Uses a set now.'     # resolves, saying why
 ```

@@ -108,6 +108,7 @@ fn paths_outside_a_repository() {
     let sb = Sandbox::new();
     let err = fails(&env(&sb.path), &[], 1);
     assert!(err.contains("not a git repository"), "{err}");
+    assert_eq!(fails(&env(&sb.path), &["coments"], 1), "dv: no command, file or directory coments (see dv help)\n");
     let err = fails(&env(&sb.path), &["missing"], 1);
     assert!(err.contains("missing"), "{err}");
 }

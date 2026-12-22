@@ -4,6 +4,7 @@
 use crate::args::{AnswerArgs, CommentsArgs};
 use crate::commands::{Failure, Out, locate, repo_error, write_json};
 use crate::request::{self, git_message};
+use crate::ink::Ink;
 use crate::{Env, ipc, json};
 use dv_core::agents::{Agents, clean_name};
 use dv_core::comments::{CommentError, Side, Store, Thread, branch_of};
@@ -38,8 +39,18 @@ pub(crate) fn list(a: &CommentsArgs, env: &Env, out: Out) -> Result<(), Failure>
         let own = own_commits(&repo, &info, tip);
         threads.retain(|t| t.is_about(&branch, &own));
     }
-    let resolved = threads.iter().filter(|t| !t.is_open()).count();
-    if !a.all {
+    let open = threads.iter().filter(|t| t.is_open()).count();
+    let resolved = threads.len() - open;
+    if !a.ids.is_empty() {
+        if let Some(id) = a.ids.iter().find(|&&id| threads.iter().all(|t| t.id != id)) {
+            let elsewhere = store.threads()?.into_iter().find(|t| t.id == *id);
+            return Err(Failure::Error(match elsewhere {
+                Some(t) => format!("#{id} isn't on {branch}: it is on {}", t.branch),
+                None => format!("no comment #{id}"),
+            }));
+        }
+        threads.retain(|t| a.ids.contains(&t.id));
+    } else if !a.all {
         threads.retain(Thread::is_open);
     }
     // Read where the agent works: the files on disk, if the branch is checked out here.
@@ -48,19 +59,52 @@ pub(crate) fn list(a: &CommentsArgs, env: &Env, out: Out) -> Result<(), Failure>
     let found = follow::locate(&repo, &code, &at).map_err(CommentError::Git)?;
     if a.json {
         let comments = threads.iter().zip(&found).map(|(t, l)| comment_json(t, l)).collect();
-        return write_json(out, env, &json::Comments { branch, comments });
+        return write_json(out, env, &json::Comments { branch, open, resolved, comments });
     }
-    let open = threads.iter().filter(|t| t.is_open()).count();
-    match (open, a.all) {
-        (0, false) => writeln!(out, "No open comments on {branch}")?,
-        (_, false) => writeln!(out, "{open} open on {branch}")?,
-        (_, true) => writeln!(out, "{open} open, {resolved} resolved on {branch}")?,
+    let ink = env.ink;
+    let found = threads.iter().zip(&found);
+    if !a.ids.is_empty() {
+        for (i, (t, l)) in found.enumerate() {
+            if i > 0 {
+                writeln!(out)?;
+            }
+            print(t, l, ink, out)?;
+        }
+        return Ok(());
     }
-    for (t, l) in threads.iter().zip(&found) {
+    let counts = match (open, resolved) {
+        (0, 0) => "No comments".to_owned(),
+        (_, 0) => format!("{open} open"),
+        _ => format!("{open} open, {resolved} resolved"),
+    };
+    writeln!(out, "{} on {branch}", ink.bold(counts))?;
+    for (t, l) in found.clone().filter(|(t, _)| t.is_open()) {
         writeln!(out)?;
-        print(t, l, out)?;
+        print(t, l, ink, out)?;
+    }
+    // Resolved ones are mostly done with: enough to tell which is which.
+    for (i, (t, l)) in found.filter(|(t, _)| !t.is_open()).enumerate() {
+        if i == 0 {
+            writeln!(out, "\n{}", ink.dim("Resolved (dv comments N: one in full)"))?;
+        }
+        let text = t.messages[0].text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cut = text.char_indices().nth(BRIEF).map(|(at, _)| format!("{}…", text[..at].trim_end()));
+        writeln!(out, "{}  {}{}  {}", ink.bold(format!("#{}", t.id)), ink.cyan(&l.path), ink.dim(format!(":{}", lines(t, l))), cut.unwrap_or(text))?;
     }
     Ok(())
+}
+
+/// How much of a resolved comment is listed.
+const BRIEF: usize = 80;
+
+/// Where `t` is now: `4`, `3-5`, or on the old side.
+fn lines(t: &Thread, l: &Located) -> String {
+    let (start, end) = match l.place {
+        Some(Place::Lines { start, end, .. }) => (start, end),
+        _ => (t.start, t.end),
+    };
+    let lines = if start == end { start.to_string() } else { format!("{start}-{end}") };
+    lines + if t.side == Side::Old { " (old)" } else { "" }
 }
 
 /// The commits `tip` has and the base branch doesn't.
@@ -71,13 +115,7 @@ fn own_commits(repo: &Repo, info: &RepoInfo, tip: &str) -> HashSet<String> {
     String::from_utf8_lossy(&out).lines().map(str::to_owned).collect()
 }
 
-fn print(t: &Thread, l: &Located, out: Out) -> Result<(), Failure> {
-    let (start, end) = match l.place {
-        Some(Place::Lines { start, end, .. }) => (start, end),
-        _ => (t.start, t.end),
-    };
-    let lines = if start == end { start.to_string() } else { format!("{start}-{end}") };
-    let side = if t.side == Side::Old { " (old)" } else { "" };
+fn print(t: &Thread, l: &Located, ink: Ink, out: Out) -> Result<(), Failure> {
     let commit = &t.commit[..t.commit.len().min(7)];
     let state = match &t.resolved {
         Some(r) => format!("resolved by {} · {}", r.agent.as_deref().unwrap_or("you"), when(r.time)),
@@ -87,26 +125,29 @@ fn print(t: &Thread, l: &Located, out: Out) -> Result<(), Failure> {
         "none" => String::new(),
         c => format!(" · {}", c.replace('-', " ")),
     };
-    writeln!(out, "#{}  {}:{lines}{side}  {state}{change}", t.id, l.path)?;
+    let place = ink.dim(format!(":{}", lines(t, l)));
+    writeln!(out, "{}  {}{place}  {}{}", ink.bold(format!("#{}", t.id)), ink.cyan(&l.path), ink.dim(state), ink.yellow(change))?;
     let code = |lines: &[CodeLine], out: &mut dyn std::io::Write| -> std::io::Result<()> {
         let mut last = None;
         for c in lines {
             if last.is_some_and(|n| c.no > n + 1) {
-                writeln!(out, "       …")?;
+                writeln!(out, "{}", ink.dim("       …"))?;
             }
             last = Some(c.no);
-            let line = format!("  {} {:>4}  {}", if c.commented { '>' } else { ' ' }, c.no, c.text);
-            writeln!(out, "{}", line.trim_end())?;
+            let no = format!("  {} {:>4}", if c.commented { '>' } else { ' ' }, c.no);
+            let text = c.text.trim_end();
+            let gap = if text.is_empty() { "" } else { "  " };
+            writeln!(out, "{}{gap}{text}", if c.commented { ink.yellow(no) } else { ink.dim(no) })?;
         }
         Ok(())
     };
     code(&l.now, out)?;
     if !l.unchanged() {
-        writeln!(out, "  as commented on:")?;
+        writeln!(out, "  {}", ink.dim("as commented on:"))?;
         code(&l.written, out)?;
     }
     for m in &t.messages {
-        writeln!(out, "  {}: {}", m.agent.as_deref().unwrap_or("You"), m.text.replace('\n', "\n    "))?;
+        writeln!(out, "  {} {}", ink.other(format!("{}:", m.agent.as_deref().unwrap_or("You"))), m.text.replace('\n', "\n    "))?;
     }
     Ok(())
 }

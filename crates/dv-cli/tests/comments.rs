@@ -79,16 +79,38 @@ fn an_agent_answers_and_resolves() {
     assert!(out.contains("  You: Add a test\n  Claude: In which file?\n"), "{out}");
     assert_eq!(ok(&env, &["resolve", "#1", "Capped at 100."]), "Resolved #1\n");
     let out = ok(&env, &["comments"]);
-    assert!(out.starts_with("1 open on discount-codes\n\n#2 ") && !out.contains("#1"), "{out}");
-    let out = ok(&env, &["comments", "--all"]);
-    assert!(out.starts_with("1 open, 1 resolved on discount-codes\n\n#1  src/discount.ts:4  resolved by Claude · just now\n"), "{out}");
-    assert!(out.contains("  Claude: Capped at 100.\n"), "{out}");
+    assert!(out.starts_with("1 open, 1 resolved on discount-codes\n\n#2 ") && !out.contains("#1"), "{out}");
+    // The resolved ones are listed in brief, after those to do.
+    let brief = "\nResolved (dv comments N: one in full)\n#1  src/discount.ts:4  A percent over 100 makes the total negative. Cap it here.\n";
+    assert_eq!(ok(&env, &["comments", "--all"]), format!("{out}{brief}"));
+    let out = ok(&env, &["comments", "1"]);
+    assert!(out.starts_with("#1  src/discount.ts:4  resolved by Claude · just now\n       3  export"), "{out}");
+    assert!(out.ends_with("  Claude: Capped at 100.\n"), "{out}");
     ok(&env, &["resolve", "2", "Done", "--as", "Codex"]);
-    assert_eq!(ok(&env, &["comments"]), "No open comments on discount-codes\n");
+    assert_eq!(ok(&env, &["comments"]), "0 open, 2 resolved on discount-codes\n");
+    let j = json(&env, &["comments"]);
+    assert_eq!((&j["open"], &j["resolved"], j["comments"].as_array().unwrap().len()), (&0.into(), &2.into(), 0));
     assert_eq!(json(&env, &["comments", "--all"])["comments"][1]["resolved"]["by"], "Codex");
     env.agent = None;
     ok(&env, &["reply", "2", "Really"]);
     assert_eq!(json(&env, &["comments", "--all"])["comments"][1]["messages"][3]["author"], "Agent");
+}
+
+/// Several at once, by number: only those, and nothing about the others.
+#[test]
+fn comments_are_given_by_number() {
+    let sb = Sandbox::new();
+    let (_, env) = shop(&sb);
+    let both = ok(&env, &["comments"]);
+    let (_, both) = both.split_once("\n\n").unwrap();
+    assert_eq!(ok(&env, &["comments", "1", "2"]), both);
+    let j = json(&env, &["comments", "2"]);
+    assert_eq!((j["comments"][0]["id"].as_u64(), j["comments"].as_array().unwrap().len(), j["open"].as_u64()), (Some(2), 1, Some(2)));
+    let long = "Say why. ".repeat(20);
+    comment(&env, 1, 1, &long);
+    ok(&env, &["resolve", "3", "x"]);
+    let all = ok(&env, &["comments", "--all"]);
+    assert!(all.ends_with(&format!("#3  src/discount.ts:1  {}…\n", long[..80].trim_end())), "{all}");
 }
 
 #[test]
@@ -131,7 +153,8 @@ fn comments_belong_to_their_branch() {
     let sb = Sandbox::new();
     let (r, env) = shop(&sb);
     git(&r, &["checkout", "-q", "main"]);
-    assert_eq!(ok(&env, &["comments"]), "No open comments on main\n");
+    assert_eq!(ok(&env, &["comments"]), "No comments on main\n");
+    assert_eq!(fails(&env, &["comments", "2"], 1), "dv: #2 isn't on main: it is on discount-codes\n");
     let out = ok(&env, &["comments", "--branch", "discount-codes"]);
     assert!(out.starts_with("2 open on discount-codes\n") && out.contains("> "), "{out}");
     assert!(!out.contains("removed"), "read from the branch, not the files on disk: {out}");
@@ -143,7 +166,7 @@ fn comments_belong_to_their_branch() {
     let linked = Env { cwd: sb.join("linked"), ..env.clone() };
     assert!(ok(&linked, &["comments"]).starts_with("2 open on discount-codes\n"));
     ok(&linked, &["resolve", "1", "Done"]);
-    assert!(ok(&env, &["comments"]).starts_with("1 open on renamed\n"));
+    assert!(ok(&env, &["comments"]).starts_with("1 open, 1 resolved on renamed\n"));
 }
 
 #[test]
@@ -164,6 +187,8 @@ fn mistakes_are_explained() {
     usage(&["reply", "two", "x"], "N is a comment's number, not two");
     usage(&["reply", "2"], "missing TEXT");
     usage(&["comments", "--wip"], "unknown option --wip");
+    usage(&["comments", "1", "--all"], "--all lists them all: leave it out with N");
+    assert_eq!(fails(&env, &["comments", "2", "9"], 1), "dv: no comment #9\n");
     let outside = Env { cwd: sb.path.clone(), ..env.clone() };
     assert!(fails(&outside, &["resolve", "2", "x"], 1).starts_with("dv: not a git repository"));
 }
@@ -171,8 +196,10 @@ fn mistakes_are_explained() {
 #[test]
 fn parsing() {
     let parse = |a: &[&str]| args::parse(os(a), &env(Path::new("/x"))).unwrap();
-    let all = CommentsArgs { path: Some("repo".into()), branch: Some("b".into()), all: true, json: true };
+    let all = CommentsArgs { path: Some("repo".into()), branch: Some("b".into()), all: true, json: true, ..Default::default() };
     assert_eq!(parse(&["comments", "repo", "--branch", "b", "--all", "--json"]), Command::Comments(all));
+    let some = CommentsArgs { ids: vec![7, 12], path: Some("./7".into()), ..Default::default() };
+    assert_eq!(parse(&["comments", "7", "./7", "#12"]), Command::Comments(some));
     let answer = AnswerArgs { id: 7, text: "--done".into(), name: Some("Codex".into()) };
     assert_eq!(parse(&["resolve", "--as=Codex", "7", "--", "--done"]), Command::Resolve(answer.clone()));
     assert_eq!(parse(&["reply", "#7", "--as", "Codex", "--", "--done"]), Command::Reply(answer));
