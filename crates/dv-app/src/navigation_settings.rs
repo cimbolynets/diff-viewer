@@ -223,6 +223,7 @@ impl Pane {
                 .flex()
                 .items_center()
                 .child(div().w(px(ux(118.))).flex_none().text_size(tx(TEXT)).text_color(c(FG_DIM)).child(label))
+                .child(crate::ui::faint_placeholder(input))
                 .child(div().flex_1().min_w_0().font_family(MONO_FONT).child(Input::new(input)))
         };
         div()

@@ -207,6 +207,8 @@ pub const FG_CODE: Tone = t(0xf0f6fc, 0x1f2328);
 pub const FG_MUTED: Tone = role(|r| r.fg_soft);
 pub const FG_DIM: Tone = role(|r| r.fg_dim);
 pub const FG_LINE_NO: Tone = role(|r| r.faint);
+/// What an empty field says.
+pub const FG_PLACEHOLDER: Tone = role(|r| mix(r.fg_dim, r.base, if r.light { 0.22 } else { 0.32 }));
 pub const FG_ADD: Tone = role(|r| r.add);
 pub const FG_DEL: Tone = role(|r| r.del);
 pub const FG_HIT_COUNT: Tone = role(|r| mix(r.amber, r.fg, 0.25));

@@ -35,16 +35,16 @@ pub fn frame(id: &'static str, width: f32) -> Stateful<Div> {
 /// The field, with room for a control of its own after the text.
 pub fn search(input: &Entity<InputState>, mono: bool, control: Option<AnyElement>) -> Div {
     let field = Input::new(input).appearance(false).text_size(tx(if mono { TEXT } else { TITLE })).when(mono, |i| i.font_family(MONO_FONT));
-    head(42., 15., field, control)
+    head(42., 15., input, field, control)
 }
 
 /// That of a menu over the side panel, as the panel's own field says things.
 pub fn menu_search(input: &Entity<InputState>, control: Option<AnyElement>) -> Div {
-    head(36., 13., Input::new(input).appearance(false).text_size(tx(SECONDARY)).font_family(MONO_FONT), control)
+    head(36., 13., input, Input::new(input).appearance(false).text_size(tx(SECONDARY)).font_family(MONO_FONT), control)
 }
 
 /// A field `h` high, its magnifier `icon` wide.
-fn head(h: f32, icon: f32, field: Input, control: Option<AnyElement>) -> Div {
+fn head(h: f32, icon: f32, input: &Entity<InputState>, field: Input, control: Option<AnyElement>) -> Div {
     div()
         .h(px(ux(h)))
         .flex_none()
@@ -55,6 +55,7 @@ fn head(h: f32, icon: f32, field: Input, control: Option<AnyElement>) -> Div {
         .border_b_1()
         .border_color(ca(HAIRLINE))
         .child(Icon::new(IconName::Search).size(px(icon)).flex_none().text_color(c(FG_DIM)))
+        .child(crate::ui::faint_placeholder(input))
         .child(div().flex_1().min_w_0().child(field))
         .children(control)
         .child(kbd("esc"))

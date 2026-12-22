@@ -26,6 +26,8 @@ gpui = "=0.3.0"
 # `font-kit` is the macOS text system; without it GPUI silently renders no text.
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 gpui-component = "=1.0.0"
+# What its fields are made of: for the colour of a placeholder.
+gpui-base = "=1.0.0"
 gpui-kit-assets = "=1.0.0"
 # Files changing on disk (the version gpui-component is built with).
 notify = "9.0.0"

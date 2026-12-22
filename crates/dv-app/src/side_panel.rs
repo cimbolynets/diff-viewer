@@ -171,6 +171,7 @@ pub fn search_field(input: &Entity<InputState>, window: &Window, cx: &App) -> gp
         .child(
             div().size(px(INNER_H)).flex_none().flex().items_center().justify_center().text_color(c(FG_DIM)).child(Icon::new(IconName::Search).size(px(13.))),
         )
+        .child(crate::ui::faint_placeholder(input))
         .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).px(px(0.)).font_family(MONO_FONT).text_size(tx(SECONDARY))))
 }
 

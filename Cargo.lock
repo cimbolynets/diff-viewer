@@ -1240,6 +1240,7 @@ dependencies = [
  "dv-navigation",
  "futures",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",

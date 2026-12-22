@@ -18,6 +18,26 @@ pub fn text_width(text: impl Into<SharedString>, font: gpui::Font, size: gpui::P
     window.text_system().shape_line(text, size, &[run], None).width
 }
 
+/// What `input` says while it is empty is fainter than Kit has it, which styles its fields as they are
+/// rendered: goes before the field in the same box, to be asked before that is drawn.
+pub fn faint_placeholder<M: gpui_base::input::InputModeKind>(input: &gpui::Entity<gpui_base::input::InputBaseState<M>>) -> impl gpui::IntoElement + use<M> {
+    let input = input.clone();
+    let style = move |_: gpui::Bounds<gpui::Pixels>, _: &mut Window, cx: &mut App| {
+        let k = gpui_component::ActiveTheme::theme(cx);
+        let style = gpui_base::input::InputEditorStyle {
+            foreground: k.foreground,
+            muted_foreground: c(FG_PLACEHOLDER),
+            background: k.background,
+            border: k.border,
+            selection: k.selection,
+            caret: k.caret,
+            ..Default::default()
+        };
+        input.update(cx, |s, _| s.set_editor_style(style));
+    };
+    gpui::canvas(style, |_, _, _, _| {}).absolute().size_0()
+}
+
 /// Where a control was drawn last, for what opens under it.
 pub type Bounds = std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>;
 

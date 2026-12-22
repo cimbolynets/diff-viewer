@@ -241,6 +241,7 @@ impl Review {
                 .on_action(cx.listener(|this, _: &gpui_component::input::Escape, window, cx| this.close_find(window, cx)))
                 // It steps through the matches: passed on, it could be typed over the selected text.
                 .on_action(|_: &gpui_component::input::Enter, _, _| {})
+                .child(crate::ui::faint_placeholder(&f.input))
                 .child(div().w(px(ux(230.))).child(Input::new(&f.input).appearance(false)))
                 .child(
                     div()

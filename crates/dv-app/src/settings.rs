@@ -575,7 +575,7 @@ impl SettingsView {
             .child(self.render_editors(s, cx))
             .child(row("Command", {
                 let on = Opener::of(s) == Opener::Command;
-                div().w(px(ux(320.))).when(!on, |d| d.opacity(0.6)).child(Input::new(&self.editor))
+                div().w(px(ux(320.))).when(!on, |d| d.opacity(0.6)).child(crate::ui::faint_placeholder(&self.editor)).child(Input::new(&self.editor))
             }))
             .child(
                 div().pt(px(28.)).flex().child(
