@@ -2,7 +2,7 @@
 //! shown, whatever happened to the branch in between.
 
 use crate::comments::{CommentError, Side, Store, Thread};
-use crate::git::{GitError, Repo};
+use crate::git::{DiffSpec, GitError, Repo, Target};
 use std::sync::Arc;
 use rayon::prelude::*;
 use similar::{Algorithm, DiffOp};
@@ -245,14 +245,15 @@ pub fn locate(repo: &Repo, comments: &[Code], at: &Versions) -> Result<Vec<Locat
     // A file is read once, however many comments it has.
     let distinct = |keys: Vec<String>| keys.into_iter().collect::<HashSet<_>>().into_iter().collect::<Vec<_>>();
     let files = |side: Side, rev: Option<&str>, paths: Vec<String>| -> Result<HashMap<(Side, String), String>, GitError> {
-        paths
-            .into_par_iter()
-            .filter_map(|p| match repo.read_file(rev, &p) {
-                Ok(Some(b)) => Some(Ok(((side, p), String::from_utf8_lossy(&b).into_owned()))),
-                Ok(None) => None,
-                Err(e) => Some(Err(e)),
-            })
-            .collect()
+        let read = |p: &String| match repo.read_file(rev, p) {
+            Ok(Some(b)) => Some(Ok(((side, p.clone()), String::from_utf8_lossy(&b).into_owned()))),
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
+        };
+        let mut found: HashMap<(Side, String), String> = paths.par_iter().filter_map(read).collect::<Result<_, _>>()?;
+        let others: HashSet<String> = paths.into_iter().filter(|p| !found.contains_key(&(side, p.clone()))).collect();
+        found.extend(submodules(repo, rev, &others)?.into_iter().map(|(path, line)| ((side, path), line)));
+        Ok(found)
     };
     let paths = |side: Side| distinct(comments.iter().filter(|t| t.side == side).map(|t| t.path.clone()).collect());
     let mut now = files(Side::New, at.new.as_deref(), paths(Side::New))?;
@@ -305,7 +306,147 @@ pub fn locate(repo: &Repo, comments: &[Code], at: &Versions) -> Result<Vec<Locat
         .collect())
 }
 
-/// Those of `paths` that `command` lists, by exactly that name.
+/// Whether the files of `comments` aren't in `rev` any more, nor in the working tree if that is none.
+pub fn gone(repo: &Repo, comments: &[Code], rev: Option<&str>) -> Result<Vec<bool>, GitError> {
+    // Renames are looked for between commits: that takes git a while with the files on disk, of all of
+    // which it would ask whether they changed.
+    let at = locate(repo, comments, &Versions { old: None, new: Some(rev.unwrap_or("HEAD").to_owned()) })?;
+    if rev.is_some() {
+        return Ok(at.iter().map(|l| l.place.is_none()).collect());
+    }
+    let top = repo.toplevel()?;
+    let on_disk = |path: &str| {
+        let path = top.join(path);
+        path.symlink_metadata().is_ok_and(|m| !m.is_dir()) || path.join(".git").exists()
+    };
+    let mut gone: Vec<bool> = comments.iter().zip(&at).map(|(c, l)| !on_disk(&l.path) && !on_disk(&c.path)).collect();
+    // Of the last commit, but not on disk: deleted since, or renamed.
+    let since: Vec<usize> = (0..at.len()).filter(|&i| gone[i] && at[i].place.is_some()).collect();
+    if !since.is_empty() {
+        let code: Vec<Code> = since.iter().map(|&i| comments[i].clone()).collect();
+        for (i, l) in since.into_iter().zip(locate(repo, &code, &Versions { old: None, new: None })?) {
+            gone[i] = l.place.is_none();
+        }
+    }
+    Ok(gone)
+}
+
+/// Where `comments` are in the diff `spec`, those that it has: their file is one of its files, and
+/// still there on their side.
+pub fn shown_by(repo: &Repo, comments: &[Code], spec: &DiffSpec) -> Result<Vec<Option<Located>>, GitError> {
+    let commit = |rev: &str| Ok::<_, GitError>(crate::repo::resolve(repo, rev)?.unwrap_or_else(|| rev.to_owned()));
+    let new = match &spec.target {
+        Target::Rev(t) => Some(commit(t)?),
+        Target::WorkingTree => None,
+    };
+    let old = match spec.merge_base {
+        true => crate::repo::merge_base(repo, &spec.base, new.as_deref().unwrap_or("HEAD"))?,
+        false => Some(commit(&spec.base)?),
+    };
+    // With no commit in common there is no such diff.
+    let Some(old) = old else { return Ok(vec![None; comments.len()]) };
+    let at = locate(repo, comments, &Versions { old: Some(old.clone()), new: new.clone() })?;
+    let mut changed: HashSet<(Side, String)> = HashSet::new();
+    // A renamed file is two here, each of a side; and one side is all that an added or a deleted one has.
+    for (side, there) in [(Side::New, "--diff-filter=d"), (Side::Old, "--diff-filter=a")] {
+        let paths: HashSet<String> = comments.iter().zip(&at).filter(|(c, l)| c.side == side && l.place.is_some()).map(|(_, l)| l.path.clone()).collect();
+        // Files whose times changed are named too, but without anything to count.
+        let mut diff = vec!["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", there, "--end-of-options", &old];
+        diff.extend(new.as_deref());
+        diff.push("--");
+        let counted = listed(repo, &diff, &paths)?;
+        changed.extend(counted.iter().filter_map(|l| Some((side, l.splitn(3, '\t').nth(2)?.to_owned()))));
+        if new.is_none() && side == Side::New {
+            let others = listed(repo, &["ls-files", "--others", "--exclude-standard", "-z", "--full-name", "--"], &paths)?;
+            changed.extend(others.into_iter().map(|p| (side, p)));
+        }
+    }
+    Ok(comments.iter().zip(at).map(|(c, l)| (l.place.is_some() && changed.contains(&(c.side, l.path.clone()))).then_some(l)).collect())
+}
+
+/// How a comment is known.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Known {
+    /// It was written over changes that weren't committed: it can be on one of them.
+    pub uncommitted: bool,
+    /// It belongs to another branch, and is only among the comments of a diff that has its commit.
+    pub by_commit: bool,
+}
+
+/// Whether `commit` is one of the commits of `spec`.
+pub fn has_commit(repo: &Repo, spec: &DiffSpec, commit: &str) -> bool {
+    let target = if let Target::Rev(t) = &spec.target { t } else { "HEAD" };
+    let is_in = |rev: &str| repo.run(&["merge-base", "--is-ancestor", "--end-of-options", commit, rev]).is_ok();
+    is_in(target) && !is_in(&spec.base)
+}
+
+/// The diff that has the lines of `comment` as of the commit it was written on: what that had over
+/// one of `bases`, else it alone, else the last commit before it that changed the file. None if git
+/// has the commit no longer, or none of those has the lines (they were never committed, say).
+pub fn written_on(repo: &Repo, comment: &Code, bases: &[&str], known: Known) -> Result<Option<DiffSpec>, GitError> {
+    if comment.commit.is_empty() || known.uncommitted && known.by_commit || crate::repo::resolve(repo, &comment.commit)?.is_none() {
+        return Ok(None);
+    }
+    let short = |sha: &str| Ok::<_, GitError>(String::from_utf8_lossy(&repo.run(&["rev-parse", "--short", "--end-of-options", sha])?).trim().to_owned());
+    let has = |spec: &DiffSpec| {
+        let at = shown_by(repo, std::slice::from_ref(comment), spec).ok().and_then(|mut l| l.remove(0)?.place);
+        // Lines that aren't as they were may have become that in a commit, or never have been in one.
+        matches!(at, Some(Place::Lines { changed, .. }) if !(changed && known.uncommitted))
+    };
+    let alone = |sha: &str| DiffSpec::direct(&format!("{sha}^"), sha);
+    let commit = short(&comment.commit)?;
+    let mut diffs = bases.iter().map(|b| DiffSpec::merge_base(b, &commit)).chain([alone(&commit)]);
+    if let Some(spec) = diffs.find(&has) {
+        return Ok(Some(spec));
+    }
+    if known.by_commit {
+        return Ok(None);
+    }
+    let top = Repo::new(&repo.toplevel()?);
+    let last = top.run(&["--literal-pathspecs", "log", "-1", "--no-show-signature", "--format=%H", "--end-of-options", &commit, "--", &comment.path])?;
+    let last = String::from_utf8_lossy(&last).trim().to_owned();
+    if last.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(alone(&short(&last)?)).filter(has))
+}
+
+/// What a diff shows of the submodule at `path` in `rev`, or in the working tree, if there is one.
+pub fn submodule(repo: &Repo, rev: Option<&str>, path: &str) -> Option<String> {
+    submodules(repo, rev, &HashSet::from([path.to_owned()])).ok()?.remove(path)
+}
+
+/// The submodules among `paths` in `rev` (none: the working tree), each with the line that a diff shows
+/// of it.
+fn submodules(repo: &Repo, rev: Option<&str>, paths: &HashSet<String>) -> Result<HashMap<String, String>, GitError> {
+    let found = match rev {
+        Some(rev) => listed(repo, &["ls-tree", "-z", "--full-tree", "--end-of-options", rev, "--"], paths)?,
+        None => listed(repo, &["ls-files", "-z", "--stage", "--full-name", "--"], paths)?,
+    };
+    // `160000 commit <sha> TAB <path>`, or `160000 <sha> 0 TAB <path>`.
+    let found = found.iter().filter_map(|l| l.strip_prefix("160000 ")?.split_once('\t'));
+    let mut lines = HashMap::new();
+    for (meta, path) in found {
+        let sha = meta.split(' ').max_by_key(|w| w.len()).unwrap_or_default();
+        let mut line = format!("Subproject commit {sha}\n");
+        if rev.is_none() {
+            let top = Repo::new(&repo.toplevel()?);
+            if !top.path().join(path).is_dir() {
+                continue;
+            }
+            // What is checked out there, and whether it was changed: as git says it, if that is
+            // another commit than the last one had. It can't where the submodule is damaged.
+            let diff = top.run(&["--literal-pathspecs", "diff", "--no-ext-diff", "--submodule=short", "--end-of-options", "HEAD", "--", path]).unwrap_or_default();
+            if let Some(now) = String::from_utf8_lossy(&diff).lines().find_map(|l| l.strip_prefix("+Subproject commit ")) {
+                line = format!("Subproject commit {now}\n");
+            }
+        }
+        lines.insert(path.to_owned(), line);
+    }
+    Ok(lines)
+}
+
+/// What `command` lists of `paths`, by exactly that name.
 fn listed(repo: &Repo, command: &[&str], paths: &HashSet<String>) -> Result<HashSet<String>, GitError> {
     if paths.is_empty() {
         return Ok(HashSet::new());

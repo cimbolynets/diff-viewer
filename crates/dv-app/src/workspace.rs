@@ -782,6 +782,7 @@ impl Workspace {
             ReviewEvent::Locations { name, list } => return self.open_locations(review, name, list, window, cx),
             ReviewEvent::Go { to, rev, beside } => return self.go_to(review, to, rev.clone(), *beside, window, cx),
             ReviewEvent::Jump(look) => return self.jumped(review, look.clone(), window, cx),
+            ReviewEvent::KeysBack => return self.focus_active(window, cx),
             ReviewEvent::Revision(file) => {
                 self.leave(cx);
                 return review.update(cx, |r, cx| r.turn_to(file.clone(), cx));
@@ -836,6 +837,7 @@ impl Workspace {
             | ReviewEvent::Locations { .. }
             | ReviewEvent::Go { .. }
             | ReviewEvent::Jump(_)
+            | ReviewEvent::KeysBack
             | ReviewEvent::Revision(_) => {}
         }
         self.save(cx);
@@ -1456,7 +1458,18 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Answers under the settings or the keys aren't seen; once those close, they wait anew.
         let covered = self.settings.is_some() || self.keys.is_some();
-        if let Some(r) = self.active_review().cloned() {
+        let active = self.active_review().cloned();
+        let beside = active.as_ref().and_then(|r| r.read(cx).list_beside(cx));
+        for tab in &self.tabs {
+            let aside = beside.as_ref() == Some(tab);
+            if tab.read(cx).listed_aside != aside {
+                tab.update(cx, |r, _| {
+                    r.listed_aside = aside;
+                    r.seeing.clear();
+                });
+            }
+        }
+        for r in beside.into_iter().chain(active) {
             r.update(cx, |r, cx| {
                 if r.covered != covered {
                     r.covered = covered;

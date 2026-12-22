@@ -291,7 +291,7 @@ impl Review {
 
     pub fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.filter_open) {
-            window.focus(&self.diff_focus, cx);
+            self.keys_to_diff(window, cx);
             cx.notify();
         }
     }

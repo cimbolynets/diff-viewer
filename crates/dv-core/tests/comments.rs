@@ -4,10 +4,10 @@
 mod common;
 
 use common::{Sandbox, commit_all, git, write};
-use dv_core::{DiffDocument, DiffSpec};
 use dv_core::comments::{CommentError, NewThread, Side, Store, Thread};
-use dv_core::follow::{Code, Located, Place, Versions, behind, locate};
-use dv_core::git::Repo;
+use dv_core::DiffDocument;
+use dv_core::follow::{Code, Known, Located, Place, Versions, behind, has_commit, locate, shown_by, written_on};
+use dv_core::git::{DiffSpec, Repo};
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "import a\n\nfn total(price, count) {\n    return price * count\n}\n\nfn other() {\n}\n";
@@ -562,6 +562,127 @@ fn the_review_kept_beside_the_comments_is_none_of_them() {
     assert_eq!(again.threads().unwrap().iter().map(|t| t.id).collect::<Vec<_>>(), [a.id]);
 }
 
+/// The comments a diff has are those of its files as it is read, on their side, whatever became of
+/// those: renamed, deleted, not in git yet, or with names that mean something to git.
+#[test]
+fn a_diff_has_the_comments_on_its_files() {
+    let f = Fixture::new();
+    let text = |changed: bool| (1..=30).map(|i| if changed && i == 20 { "changed\n".to_owned() } else { format!("line {i}\n") }).collect::<String>();
+    git(&f.path, &["checkout", "-q", "main"]);
+    for path in ["same", "changed", "deleted", "renamed", "dir/[a]*", "later"] {
+        write(&f.path, path, text(false).as_bytes());
+    }
+    let main = commit_all(&f.path, "files", 2_100);
+    git(&f.path, &["checkout", "-q", "-B", "feature"]);
+    write(&f.path, "added", text(false).as_bytes());
+    write(&f.path, "added and deleted", text(false).as_bytes());
+    write(&f.path, "changed", text(true).as_bytes());
+    write(&f.path, "dir/[a]*", text(true).as_bytes());
+    git(&f.path, &["mv", "renamed", "new name"]);
+    let first = commit_all(&f.path, "first", 2_200);
+    let on: Vec<(&str, Side)> = ["same", "changed", "deleted", "new name", "dir/[a]*", "later", "added", "added and deleted"].map(|p| (p, Side::New)).into_iter().chain(["same", "changed", "deleted", "renamed", "later"].map(|p| (p, Side::Old))).collect();
+    let comments: Vec<Code> = on.iter().map(|&(path, side)| Code { commit: first.clone(), path: path.into(), side, start: 3, end: 3, text: text(false).into() }).collect();
+    std::fs::remove_file(f.path.join("deleted")).unwrap();
+    std::fs::remove_file(f.path.join("added and deleted")).unwrap();
+    let second = commit_all(&f.path, "second", 2_300);
+    write(&f.path, "later", text(true).as_bytes());
+    write(&f.path, "added", text(true).as_bytes());
+
+    let check = |spec: DiffSpec, has: &[(&str, Side)]| {
+        // Asked for from a folder of it too.
+        for repo in [f.repo.clone(), Repo::new(f.path.join("dir"))] {
+            let found = shown_by(&repo, &comments, &spec).unwrap();
+            let found: Vec<(&str, Side)> = on.iter().zip(&found).filter(|(_, l)| l.is_some()).map(|(c, _)| *c).collect();
+            assert_eq!(found, has, "{}", spec.range());
+        }
+        // Those the app finds in the diff.
+        let (doc, _) = DiffDocument::load(&f.repo, &spec).unwrap();
+        let in_diff = |&&(path, side): &&(&str, Side)| doc.diff.files.iter().any(|f| if side == Side::New { &f.new_path } else { &f.old_path }.as_deref() == Some(path));
+        assert_eq!(on.iter().filter(in_diff).copied().collect::<Vec<_>>(), has, "{}", spec.range());
+    };
+    use Side::{New, Old};
+    check(DiffSpec::merge_base("main", "feature"), &[("changed", New), ("new name", New), ("dir/[a]*", New), ("added", New), ("changed", Old), ("deleted", Old), ("renamed", Old)]);
+    check(DiffSpec::merge_base("main", &first), &[("changed", New), ("new name", New), ("dir/[a]*", New), ("added", New), ("added and deleted", New), ("changed", Old), ("renamed", Old)]);
+    check(DiffSpec::direct(&first, &second), &[("deleted", Old)]);
+    check(DiffSpec::working_tree("HEAD", false), &[("later", New), ("added", New), ("later", Old)]);
+    check(DiffSpec::working_tree("main", true), &[("changed", New), ("new name", New), ("dir/[a]*", New), ("later", New), ("added", New), ("changed", Old), ("deleted", Old), ("renamed", Old), ("later", Old)]);
+    check(DiffSpec::direct(&main, "main"), &[]);
+
+    // One that git doesn't have yet, and one it is told to leave out.
+    git(&f.path, &["checkout", "-q", "."]);
+    write(&f.path, "new", text(false).as_bytes());
+    write(&f.path, "left out", text(false).as_bytes());
+    write(&f.path, ".git/info/exclude", b"left out\n");
+    let new = ["new", "left out"].map(|path| Code { commit: second.clone(), path: path.into(), side: New, start: 3, end: 3, text: text(false).into() });
+    let found = shown_by(&f.repo, &new, &DiffSpec::working_tree("HEAD", false)).unwrap();
+    assert_eq!(found.iter().map(|l| l.as_ref().and_then(|l| l.place)).collect::<Vec<_>>(), [Some(Place::Lines { start: 3, end: 3, changed: false }), None]);
+    assert!(shown_by(&f.repo, &new, &DiffSpec::merge_base("main", "gone")).is_err(), "no such commit");
+}
+
+/// What git lists as changed without showing anything of it isn't in a diff: a file only touched, one
+/// it is told to forget that is still on disk. Nor is anything where the sides have no common commit.
+#[test]
+fn a_diff_has_only_the_comments_it_can_show() {
+    let f = Fixture::new();
+    let t = f.comment();
+    let code = [Code::of(&f.store(), &t).unwrap()];
+    let has = |spec: DiffSpec| shown_by(&f.repo, &code, &spec).unwrap()[0].is_some();
+    let uncommitted = || DiffSpec::working_tree("HEAD", false);
+    write(&f.path, "src/total.rs", FILE.as_bytes());
+    std::fs::File::options().write(true).open(f.path.join("src/total.rs")).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5_000)).unwrap();
+    assert!(!has(uncommitted()), "touched");
+    write(&f.path, ".git/info/exclude", b"src/total.rs\n");
+    git(&f.path, &["rm", "-q", "--cached", "src/total.rs"]);
+    assert!(f.path.join("src/total.rs").exists() && !has(uncommitted()), "forgotten");
+    git(&f.path, &["reset", "-q", "--hard"]);
+    git(&f.path, &["checkout", "-q", "--orphan", "alone"]);
+    commit_all(&f.path, "a history of its own", 5_000);
+    assert!(f.repo.diff(&DiffSpec::merge_base("main", "alone")).is_err());
+    assert!(!has(DiffSpec::merge_base("main", "alone")));
+    assert!(has(DiffSpec::direct("main", "alone")));
+}
+
+/// A submodule is a line in a diff, and a comment on that is where it is.
+#[test]
+fn a_comment_on_a_submodule_is_on_its_line() {
+    let f = Fixture::new();
+    let other = f.sandbox.init("lib");
+    write(&other, "lib.rs", b"one\n");
+    let first = commit_all(&other, "one", 1_000);
+    git(&f.path, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", other.to_str().unwrap(), "lib"]);
+    commit_all(&f.path, "lib", 3_000);
+    let inside = f.path.join("lib");
+    write(&inside, "lib.rs", b"two\n");
+    let second = commit_all(&inside, "two", 4_000);
+    let line = |sha: &str| format!("Subproject commit {sha}\n");
+    let code = |side: Side, sha: &str| Code { commit: git(&f.path, &["rev-parse", "HEAD"]), path: "lib".into(), side, start: 1, end: 1, text: line(sha).into() };
+    let comments = [code(Side::New, &second), code(Side::Old, &first)];
+    let places = |spec: DiffSpec| shown_by(&f.repo, &comments, &spec).unwrap().into_iter().map(|l| l.and_then(|l| l.place)).collect::<Vec<_>>();
+    assert_eq!(places(DiffSpec::working_tree("HEAD", false)), [lines(1, 1, false), lines(1, 1, false)]);
+    commit_all(&f.path, "newer lib", 5_000);
+    assert_eq!(places(DiffSpec::direct("HEAD^", "HEAD")), [lines(1, 1, false), lines(1, 1, false)]);
+    assert_eq!(places(DiffSpec::working_tree("HEAD", false)), [None, None]);
+    let now = || locate(&f.repo, &comments[..1], &Versions { old: None, new: None }).unwrap().remove(0);
+    // With changes of its own, as git says it.
+    write(&inside, "lib.rs", b"three\n");
+    assert_eq!(now().place, lines(1, 1, true));
+    let dirty = Code { text: line(&format!("{second}-dirty")).into(), ..comments[0].clone() };
+    assert_eq!(shown_by(&f.repo, &[dirty], &DiffSpec::working_tree("HEAD", false)).unwrap()[0].as_ref().unwrap().place, lines(1, 1, false));
+    git(&inside, &["checkout", "-q", "."]);
+    // What it is a copy of is lost: no error, and it is there still.
+    let modules = f.path.join(".git/modules/lib");
+    std::fs::rename(&modules, f.sandbox.join("elsewhere")).unwrap();
+    assert!(now().place.is_some());
+    std::fs::rename(f.sandbox.join("elsewhere"), &modules).unwrap();
+    let later = Code { commit: git(&f.path, &["rev-parse", "HEAD"]), ..comments[0].clone() };
+    let now = || locate(&f.repo, std::slice::from_ref(&later), &Versions { old: None, new: None }).unwrap().remove(0);
+    git(&f.path, &["mv", "lib", "vendor"]);
+    let moved = now();
+    assert_eq!((&*moved.path, moved.place), ("vendor", lines(1, 1, false)));
+    git(&f.path, &["rm", "-q", "-f", "vendor"]);
+    assert_eq!(now().place, None, "gone");
+}
+
 /// Branches merged into each other have two commits they both come from: the uncommitted changes are
 /// compared with the one that the branch is.
 #[test]
@@ -579,4 +700,64 @@ fn uncommitted_changes_are_compared_after_merges_both_ways() {
     let committed = files(DiffSpec::merge_base("main", "feature"));
     assert!(committed.contains(&"more".to_owned()));
     assert_eq!(files(DiffSpec::working_tree("main", true)), committed);
+}
+
+/// A comment whose file is gone is still in the diff of the commit it was written on: over its base,
+/// else, that commit being in the base by now, on its own, else in the commit that last changed the
+/// file.
+#[test]
+fn the_commit_a_comment_was_written_on_has_it() {
+    let f = Fixture::new();
+    let t = f.comment();
+    let code = |t: &Thread| Code::of(&f.store(), t).unwrap();
+    let short = |sha: &str| git(&f.path, &["rev-parse", "--short", sha]);
+    let on = |c: &Code, bases: &[&str]| written_on(&f.repo, c, bases, Known::default()).unwrap();
+    git(&f.path, &["rm", "-q", "src/total.rs"]);
+    commit_all(&f.path, "drop it", 3_000);
+    let written = short(&t.commit);
+    assert_eq!(on(&code(&t), &["main"]), Some(DiffSpec::merge_base("main", &written)));
+    assert_eq!(on(&code(&t), &["gone", "main"]), Some(DiffSpec::merge_base("main", &written)), "a base that isn't there");
+    assert_eq!(on(&code(&t), &[]), Some(DiffSpec::direct(&format!("{written}^"), &written)));
+    // Merged: there is nothing of it over the base.
+    git(&f.path, &["branch", "-f", "main", "feature"]);
+    assert_eq!(on(&code(&t), &["main"]), Some(DiffSpec::direct(&format!("{written}^"), &written)));
+    // Written on a later commit, of other files.
+    git(&f.path, &["checkout", "-q", "-B", "later", &t.commit]);
+    write(&f.path, "README", b"the shop\n");
+    let later = commit_all(&f.path, "readme", 4_000);
+    git(&f.path, &["branch", "-f", "main", "later"]);
+    let of_later = Code { commit: later.clone(), ..code(&t) };
+    // As signed commits are logged where that is asked for.
+    git(&f.path, &["config", "log.showSignature", "true"]);
+    assert_eq!(on(&of_later, &["main"]), Some(DiffSpec::direct(&format!("{written}^"), &written)));
+    // That one isn't among the commits of the diff: a comment only known by its commit isn't listed there.
+    assert_eq!(written_on(&f.repo, &of_later, &["main"], Known { by_commit: true, ..Known::default() }).unwrap(), None);
+    // On lines that were never committed, and on a commit that is gone.
+    assert_eq!(on(&Code { path: "new".into(), ..code(&t) }, &["main"]), None);
+    assert_eq!(on(&Code { commit: "0123456789012345678901234567890123456789".into(), ..code(&t) }, &["main"]), None);
+    assert_eq!(on(&Code { commit: String::new(), ..code(&t) }, &["main"]), None);
+    // Written over uncommitted changes: only where its lines were committed as they are.
+    git(&f.path, &["checkout", "-q", "feature"]);
+    git(&f.path, &["branch", "-f", "main", "feature~2"]);
+    let uncommitted = Known { uncommitted: true, ..Known::default() };
+    assert_eq!(written_on(&f.repo, &code(&t), &["main"], uncommitted).unwrap(), Some(DiffSpec::merge_base("main", &written)));
+    let edited = Code { text: FILE.replace("price * count", "price").into(), ..code(&t) };
+    assert_eq!(on(&edited, &["main"]), Some(DiffSpec::merge_base("main", &written)));
+    assert_eq!(written_on(&f.repo, &edited, &["main"], uncommitted).unwrap(), None);
+}
+
+/// Which comments known by their commit are among those of a diff.
+#[test]
+fn the_commits_of_a_diff_are_known() {
+    let f = Fixture::new();
+    let first = git(&f.path, &["rev-parse", "feature"]);
+    write(&f.path, "README", b"more\n");
+    let second = commit_all(&f.path, "more", 3_000);
+    let base = git(&f.path, &["rev-parse", "main"]);
+    let of = |spec: DiffSpec| [&base, &first, &second].map(|c| has_commit(&f.repo, &spec, c));
+    assert_eq!(of(DiffSpec::merge_base("main", "feature")), [false, true, true]);
+    assert_eq!(of(DiffSpec::working_tree("main", true)), [false, true, true]);
+    assert_eq!(of(DiffSpec::direct(&first, "feature")), [false, false, true]);
+    assert_eq!(of(DiffSpec::working_tree("HEAD", false)), [false, false, false]);
+    assert!(!has_commit(&f.repo, &DiffSpec::merge_base("main", "feature"), "0123456789012345678901234567890123456789"));
 }

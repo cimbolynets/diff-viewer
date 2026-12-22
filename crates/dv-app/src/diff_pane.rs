@@ -660,6 +660,8 @@ impl Review {
         // With the cards measured and the diff where this frame shows it: a frame drawn last
         // is watched too.
         self.watch_unseen(window, cx);
+        // Also with no diff: a message is outlined in the list too.
+        let flash = self.render_flash(window, cx);
         // Dragging a selection past the top or bottom edge scrolls toward the pointer.
         if self.drag_autoscroll() {
             window.request_animation_frame();
@@ -780,7 +782,6 @@ impl Review {
         // Every row drawn is of a file on screen.
         let view_of = |f: usize| views.iter().find(|(g, _)| *g == f).map_or(LineView { x: 0., cols: None }, |(_, v)| *v);
         let hbars = self.render_hbars(&on_screen, cx);
-        let flash = self.render_flash(window, cx);
         let Some(doc) = &self.doc else { return pane };
         let mono = code_font();
         let current = self.highlights().1;

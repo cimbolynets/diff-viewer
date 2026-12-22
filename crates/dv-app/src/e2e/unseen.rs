@@ -10,7 +10,7 @@ use dv_core::marks::{SEEN_FILE, Seen};
 use std::time::Duration;
 
 /// The app with the window active, as the user's is.
-fn open_active<'a>(cx: &'a mut TestAppContext, repo: &Path) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+pub(super) fn open_active<'a>(cx: &'a mut TestAppContext, repo: &Path) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     let (ws, cx) = open(cx, repo);
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
@@ -23,13 +23,13 @@ fn repo_without_comments() -> Fixture {
     Fixture::new(&[("x.ts", lines(5, |i| format!("x{i}")), lines(5, |i| format!("y{i}")))])
 }
 
-fn unseen(review: &Entity<Review>, cx: &mut VisualTestContext) -> Vec<u32> {
+pub(super) fn unseen(review: &Entity<Review>, cx: &mut VisualTestContext) -> Vec<u32> {
     let mut ids: Vec<u32> = review.read_with(cx, |r, _| r.unseen.keys().copied().collect());
     ids.sort_unstable();
     ids
 }
 
-fn wait(cx: &mut VisualTestContext, ms: u64) {
+pub(super) fn wait(cx: &mut VisualTestContext, ms: u64) {
     cx.executor().advance_clock(Duration::from_millis(ms));
     cx.run_until_parked();
 }
@@ -507,43 +507,12 @@ fn a_comment_in_a_hidden_file_has_no_pin(cx: &mut TestAppContext) {
 }
 
 /// An answer as long as an agent's often are: `lines` lines that wrap.
-fn long_answer(lines: usize) -> String {
+pub(super) fn long_answer(lines: usize) -> String {
     let lines: Vec<String> = (0..lines).map(|i| format!("- Line {i} of a long answer, that goes on over the width of its card as the answers of an agent do.")).collect();
     lines.join("\n")
 }
 
-/// A comment on a file gone since, so its card is after the diff, answered with a long answer of
-/// `lines` lines and a short one: the short one resolves it, or not.
-fn answered_on_a_file_gone(repo: &Fixture, resolved: bool, lines: usize) -> u32 {
-    let id = leave(repo, "src/b.ts", Side::New, (20, 20), "What is this file even?");
-    store(repo).reply(id, Some("Claude"), &long_answer(lines)).unwrap();
-    match resolved {
-        true => store(repo).resolve(id, Some("Claude"), Some("All of it is out now.")).unwrap(),
-        false => store(repo).reply(id, Some("Claude"), "All of it is out now.").unwrap(),
-    };
-    git(&repo.path, &["rm", "-q", "src/b.ts"]);
-    git(&repo.path, &["commit", "-q", "-m", "drop b"]);
-    id
-}
-
-/// Answers on a card after the diff, its file gone, are seen in their moment once gone to from the
-/// list, with nothing else drawn meanwhile: the long one before the last is in view too.
-#[gpui::test]
-fn answers_after_the_diff_gone_to_from_the_list_are_seen_in_their_moment(cx: &mut TestAppContext) {
-    let repo = repo();
-    let id = answered_on_a_file_gone(&repo, true, 12);
-    let (ws, cx) = open_active(cx, &repo.path);
-    let review = active(&ws, cx);
-    review.read_with(cx, |r, _| assert_eq!(r.comments.end, [CardId::Thread(id)]));
-    review.update(cx, |r, cx| r.set_panel(Panel::Comments, cx));
-    wait(cx, 2 * SEEN_AFTER.as_millis() as u64);
-    assert_eq!(unseen(&review, cx), [id], "not on screen");
-    click(cx, &format!("comment-row-number-{id}"));
-    wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
-    assert_eq!(unseen(&review, cx), Vec::<u32>::new());
-}
-
-/// The same in the diff: gone to from the list, the long answer before the last one is in view
+/// In the diff, gone to from the list, the long answer before the last one is in view
 /// with it, and both are seen.
 #[gpui::test]
 fn answers_in_the_diff_gone_to_from_the_list_are_seen_with_a_long_one_before_the_last(cx: &mut TestAppContext) {
@@ -557,22 +526,6 @@ fn answers_in_the_diff_gone_to_from_the_list_are_seen_with_a_long_one_before_the
     wait(cx, 2 * SEEN_AFTER.as_millis() as u64);
     assert_eq!(unseen(&review, cx), [id], "not on screen");
     click(cx, &format!("comment-row-number-{id}"));
-    wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
-    assert_eq!(unseen(&review, cx), Vec::<u32>::new());
-}
-
-/// Over the cards after the diff no file's header is pinned: an answer at the very top of the view
-/// is on screen there.
-#[gpui::test]
-fn an_answer_at_the_top_of_the_view_after_the_diff_is_seen(cx: &mut TestAppContext) {
-    let repo = repo();
-    let id = answered_on_a_file_gone(&repo, false, 12);
-    let (ws, cx) = open_active(cx, &repo.path);
-    let review = active(&ws, cx);
-    let spans = cx.update(|window, cx| review.update(cx, |r, cx| r.message_spans(id, window, cx).unwrap()));
-    let (_, top, _) = spans[1];
-    scroll_to(&review, cx, move |_| top - 10.);
-    review.read_with(cx, |r, _| assert!(r.scroll_y() == top - 10. && r.scroll_y() > r.layout.total(), "past the diff"));
     wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
 }
@@ -595,20 +548,8 @@ fn gone_to_from_the_list(review: &Entity<Review>, cx: &mut VisualTestContext, id
     wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
 }
 
-/// After the diff, answers too tall to be in view with the buttons under them, gone to from the
-/// list: they are in view from the first, and seen.
-#[gpui::test]
-fn answers_after_the_diff_too_tall_with_their_buttons_are_seen_once_gone_to(cx: &mut TestAppContext) {
-    let repo = repo();
-    let id = answered_on_a_file_gone(&repo, true, 14);
-    let (ws, cx) = open_active(cx, &repo.path);
-    let review = active(&ws, cx);
-    gone_to_from_the_list(&review, cx, id);
-    only_the_buttons_too_much(&review, cx, id);
-    assert_eq!(unseen(&review, cx), Vec::<u32>::new());
-}
-
-/// The same in the diff.
+/// In the diff, answers too tall to be in view with the buttons under them, gone to from the list:
+/// they are in view from the first, and seen.
 #[gpui::test]
 fn answers_in_the_diff_too_tall_with_their_buttons_are_seen_once_gone_to(cx: &mut TestAppContext) {
     let repo = repo();
@@ -652,45 +593,6 @@ fn u_brings_in_the_answers_after_the_one_it_goes_to(cx: &mut TestAppContext) {
     wait(cx, 2 * SEEN_AFTER.as_millis() as u64);
     assert_eq!(unseen(&review, cx), [id], "not on screen");
     review.update(cx, |r, cx| r.next_unseen(true, cx));
-    wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
-    assert_eq!(unseen(&review, cx), Vec::<u32>::new());
-}
-
-/// After the diff, an answer scrolled up out of the view isn't seen, nor those after it.
-#[gpui::test]
-fn an_answer_above_the_view_after_the_diff_is_not_seen(cx: &mut TestAppContext) {
-    let repo = repo();
-    let id = leave(&repo, "src/b.ts", Side::New, (20, 20), "What is this file even?");
-    store(&repo).reply(id, Some("Claude"), &long_answer(12)).unwrap();
-    store(&repo).reply(id, Some("Claude"), &long_answer(15)).unwrap();
-    git(&repo.path, &["rm", "-q", "src/b.ts"]);
-    git(&repo.path, &["commit", "-q", "-m", "drop b"]);
-    let (ws, cx) = open_active(cx, &repo.path);
-    let review = active(&ws, cx);
-    let spans = cx.update(|window, cx| review.update(cx, |r, cx| r.message_spans(id, window, cx).unwrap()));
-    let (_, last, _) = spans[2];
-    scroll_to(&review, cx, move |_| last + 10.);
-    review.read_with(cx, |r, _| assert!(r.scroll_y() > spans[1].2 && r.scroll_y() > r.layout.total(), "the long one above the view"));
-    wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
-    assert_eq!(unseen(&review, cx), [id]);
-    review.read_with(cx, |r, _| assert_eq!(r.unseen.get(&id), Some(&1)));
-}
-
-/// With every file hidden, no file's header is pinned over the cards after them: an answer at the
-/// very top of the view is on screen.
-#[gpui::test]
-fn with_every_file_hidden_an_answer_at_the_top_of_the_view_is_seen(cx: &mut TestAppContext) {
-    let repo = repo();
-    let id = answered_on_a_file_gone(&repo, false, 12);
-    let (ws, cx) = open_active(cx, &repo.path);
-    cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_files = vec![crate::file_mark::Kind::Code]));
-    cx.run_until_parked();
-    let review = active(&ws, cx);
-    review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().order.is_empty(), "all hidden"));
-    let spans = cx.update(|window, cx| review.update(cx, |r, cx| r.message_spans(id, window, cx).unwrap()));
-    let (_, top, _) = spans[1];
-    scroll_to(&review, cx, move |_| top - 10.);
-    review.read_with(cx, |r, _| assert_eq!(r.scroll_y(), top - 10.));
     wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
 }

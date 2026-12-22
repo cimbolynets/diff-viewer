@@ -3,10 +3,11 @@
 use crate::commits_view::{CommitsState, Selection};
 use crate::file_tab::FileRef;
 use crate::navigation::{Locations, Name, Spot, spot_of};
-use crate::review::{Review, TabSpec};
+use crate::review::{LoadState, Review, TabSpec};
 use crate::selection::SelSide;
 use crate::workspace::{KEPT_RING, Workspace};
-use dv_core::RowKind;
+use dv_core::compare::{Comparison, Preset};
+use dv_core::{DiffSpec, RowKind, Target};
 use dv_core::doc::NO_ROW;
 use gpui::{Context, Entity, Focusable, WeakEntity, Window};
 use gpui_component::input::InputState;
@@ -16,9 +17,11 @@ const MOST: usize = 200;
 /// Closed tabs remembered.
 const MOST_CLOSED: usize = 20;
 
-/// What was read in a tab: what of the comparison, and the line at the top of the view.
+/// What was read in a tab: which comparison, what of it, and the line at the top of the view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
+    compared: Comparison,
+    explicit: Option<DiffSpec>,
     pub(crate) shown: Selection,
     /// The commit shown: the list may be another one by then.
     commit: Option<String>,
@@ -44,6 +47,8 @@ pub struct Stop {
     /// How to show a file again: files gone to take each other's place.
     file: Option<FileStop>,
     look: Option<Look>,
+    /// The diff whose list is beside the file, and what was read in that.
+    beside: Option<(WeakEntity<Review>, Look)>,
 }
 
 #[derive(Clone)]
@@ -100,6 +105,11 @@ impl Review {
     }
 
     pub fn look(&self) -> Option<Look> {
+        // On its way still: what is on screen is of before.
+        let coming = matches!(self.state, LoadState::Loading) || matches!(self.commits, CommitsState::Loading) || self.selection != self.shown;
+        if let Some(look) = self.pending_look.as_ref().filter(|_| coming) {
+            return Some(look.clone());
+        }
         let doc = self.doc.as_ref()?;
         let at = || {
             let top = self.top_row();
@@ -116,13 +126,67 @@ impl Review {
                 y: self.layout.top(row) - self.nav_y(),
             })
         };
-        Some(Look { shown: self.shown, commit: self.commit_of(self.shown), at: at(), landed: self.nav.landed.clone() })
+        Some(Look { compared: self.cmp, explicit: self.explicit.clone(), shown: self.shown, commit: self.commit_of(self.shown), at: at(), landed: self.nav.landed.clone() })
     }
 
-    /// Shows what was read then, once it is there.
-    pub fn look_again(&mut self, mut look: Look, cx: &mut Context<Self>) {
+    /// Shows what was read then, once it is there: in the comparison it was read in, if there is
+    /// that still.
+    pub fn look_again(&mut self, look: Look, cx: &mut Context<Self>) {
+        let same = self.compares(&look);
+        // The branch's working tree is another one's once that is checked out.
+        let there = self.subject.as_ref().is_some_and(|s| match &look.explicit {
+            Some(spec) => s.checked_out || spec.target != Target::WorkingTree,
+            None => s.is_available(look.compared.preset),
+        });
+        if self.file.is_some() || same || !there {
+            return self.look_at_part(look, cx);
+        }
+        // Refs that were picked can be gone by now: then what is shown stays.
+        let picked = match (&look.explicit, &self.subject) {
+            (Some(spec), _) => Some(spec.clone()),
+            (None, Some(s)) if look.compared.preset == Preset::Custom => Some(look.compared.spec(&s.ref_context())),
+            _ => None,
+        };
+        let Some(spec) = picked else { return self.look_in_another(look, cx) };
+        let (repo, generation) = (self.repo.clone(), self.generation);
+        cx.spawn(async move |this, cx| {
+            let known = move |rev: &str| matches!(dv_core::repo::resolve(&repo, rev), Ok(Some(_)));
+            let there = cx.background_executor().spawn(async move { known(&spec.base) && if let Target::Rev(t) = &spec.target { known(t) } else { true } }).await;
+            this.update(cx, |this, cx| match there {
+                _ if this.generation != generation => {}
+                true => this.look_in_another(look, cx),
+                false => this.look_at_part(look, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether what `look` was read in is the comparison shown, as far as there is that still.
+    fn compares(&self, look: &Look) -> bool {
+        let compared = self.subject.as_ref().map_or(look.compared, |s| look.compared.fit(&s.ref_context()));
+        look.explicit == self.explicit && (look.explicit.is_some() || compared == self.cmp)
+    }
+
+    /// [`Review::look_again`], in a comparison that isn't shown.
+    fn look_in_another(&mut self, look: Look, cx: &mut Context<Self>) {
+        match &look.explicit {
+            Some(spec) => self.set_explicit(spec.clone(), cx),
+            None => self.set_comparison(look.compared, cx),
+        }
+        // Its commits are to be read first, and its diff.
+        self.pending_look = Some(look);
+    }
+
+    /// [`Review::look_again`], in the comparison shown.
+    fn look_at_part(&mut self, mut look: Look, cx: &mut Context<Self>) {
         if look.commit.is_some() && look.commit != self.commit_of(look.shown) {
-            let CommitsState::Ready(c) = &self.commits else { return };
+            let c = match &self.commits {
+                CommitsState::Ready(c) => c,
+                // Once they are read.
+                CommitsState::Loading => return self.pending_look = Some(look),
+                CommitsState::Failed(_) => return,
+            };
             let Some(i) = c.list.iter().position(|c| Some(&c.sha) == look.commit.as_ref()) else { return };
             look.shown = Selection::Commit(i);
         }
@@ -152,13 +216,13 @@ impl Review {
             self.pending_look = None;
         }
         if let Some(look) = self.pending_look.take_if(|l| l.shown != shown && (l.commit.is_some() || there)) {
-            self.look_again(look, cx);
+            self.look_at_part(look, cx);
         }
     }
 
     pub fn apply_pending_look(&mut self, cx: &mut Context<Self>) {
         let drawn = f32::from(self.diff_scroll.bounds().size.height) > 0.;
-        let ready = self.doc.is_some() && drawn && !self.reading_file && matches!(self.state, crate::review::LoadState::Ready);
+        let ready = self.doc.is_some() && drawn && !self.reading_file && matches!(self.state, LoadState::Ready);
         // The same commit: the list can have another at its place by now.
         let commit = self.commit_of(self.shown);
         let Some(look) = self.pending_look.take_if(|l| ready && l.shown == self.shown && (l.commit.is_none() || l.commit == commit)) else { return };
@@ -193,13 +257,16 @@ impl Workspace {
             lists: if r.owns_locations() { Some(review.clone()) } else { r.lists.clone() },
             revisions: r.revisions.as_ref().map(|f| f.list.clone()),
         });
-        Some(Stop { review: review.downgrade(), file, look: r.look() })
+        let beside = r.list_beside(cx).filter(|l| l.read(cx).file.is_none()).and_then(|l| Some((l.downgrade(), l.read(cx).look()?)));
+        Some(Stop { review: review.downgrade(), file, look: r.look(), beside })
     }
 
     fn remember_stop(&mut self, stop: Option<Stop>) {
         let Some(stop) = stop else { return };
         self.history.forward.clear();
-        if self.history.back.last().is_some_and(|l| l.is(&stop)) {
+        if let Some(last) = self.history.back.last_mut().filter(|l| l.is(&stop)) {
+            // What is beside it can be another comparison by now.
+            last.beside = stop.beside;
             return;
         }
         self.history.back.push(stop);
@@ -217,7 +284,12 @@ impl Workspace {
     /// another tab is shown.
     pub fn jumped(&mut self, review: &Entity<Review>, look: Option<Look>, window: &mut Window, cx: &mut Context<Self>) {
         let here = self.active_review() == Some(review);
-        let stop = self.stop(cx).map(|s| if here { Stop { look, ..s } } else { s });
+        let stop = self.stop(cx).map(|s| match s.beside {
+            _ if here => Stop { look, ..s },
+            // It has gone there by now.
+            Some((list, _)) if list == review.downgrade() => Stop { beside: look.map(|l| (list, l)), ..s },
+            _ => s,
+        });
         self.remember_stop(stop);
         if !here {
             let field = self.panel_field(window, cx);
@@ -477,6 +549,12 @@ impl Workspace {
             }
             if let Some(look) = stop.look {
                 review.update(cx, |r, cx| r.look_again(look, cx));
+            }
+            // The list beside it is of the comparison it was of.
+            if let Some((list, look)) = stop.beside
+                && let Some(list) = list.upgrade().filter(|l| review.read(cx).list_beside(cx).as_ref() == Some(l) && !l.read(cx).compares(&look))
+            {
+                list.update(cx, |r, cx| r.look_again(look, cx));
             }
             self.bring(&review, None, window, cx);
             let to = if forward { &mut self.history.back } else { &mut self.history.forward };

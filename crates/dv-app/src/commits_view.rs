@@ -570,6 +570,8 @@ impl Review {
     /// Shows all changes where the reader is in what is shown, which is no part of them any more.
     pub(crate) fn back_to_all(&mut self, cx: &mut Context<Self>) {
         let left = self.place().and_then(|p| Some((self.doc.as_ref()?.diff.files.get(p.file)?.path().to_owned(), p)));
+        // It isn't another place that is gone to: an answer being written stays where it is.
+        self.comments.placed_in = self.comments.placed_in.map(|_| Selection::All);
         self.select(Selection::All, cx);
         if let Some((path, place)) = left {
             self.go_to_left(&path, &place);
@@ -637,8 +639,9 @@ impl Review {
         self.close_filter(window, cx);
         self.set_panel(panel, cx);
         let gone = if panel == Panel::Comments { &self.search_input } else { &self.comments_input };
-        if gpui::Focusable::focus_handle(gone.read(cx), cx).is_focused(window) {
-            window.focus(&self.diff_focus, cx);
+        let writes = panel != Panel::Comments && self.written_listed(window, cx).is_some();
+        if writes || gpui::Focusable::focus_handle(gone.read(cx), cx).is_focused(window) {
+            self.keys_to_diff(window, cx);
         }
         crate::ui::set_panels(cx, |p| p.side_open = true);
         cx.notify();
@@ -647,6 +650,10 @@ impl Review {
     /// The same beside a file: its version's files, or the diff it was gone to from.
     pub fn show_panel_of_file(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         if panel == Panel::Files {
+            // Not left with a field of the list that goes.
+            if self.list_beside(cx).is_some() && self.types_in_panel(window, cx) {
+                self.keys_to_diff(window, cx);
+            }
             self.has_panel = false;
             self.clear_search(window, cx);
             crate::ui::set_panels(cx, |p| p.side_open = true);

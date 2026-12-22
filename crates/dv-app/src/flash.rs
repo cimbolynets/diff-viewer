@@ -50,6 +50,12 @@ impl Flash {
         Flash { on, began: None, wakes: None, fades: false, now: (0., 0.) }
     }
 
+    /// Whether it was drawn.
+    #[cfg(test)]
+    pub fn has_begun(&self) -> bool {
+        self.began.is_some()
+    }
+
     /// The outline over a message of a comment, inside its edges: the card cuts off the rest.
     pub fn around_message(&self, thread: u32, message: u32) -> Option<AnyElement> {
         let (thick, opacity) = self.now;

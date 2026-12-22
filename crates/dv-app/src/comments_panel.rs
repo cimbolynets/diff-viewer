@@ -1,9 +1,10 @@
 //! The Comments tab of the side panel: a search field over the branch's comments, each on a
-//! card of its own: the open ones first, then the resolved ones, the latest first.
+//! card of its own: the open ones first, then the resolved ones, the latest first. Those that the
+//! diff doesn't have are faded, and open here (`elsewhere.rs`).
 
 use crate::comment_cards::{avatar, lines_of, number_tag, tag_pill, text_rows};
 use crate::markdown::read;
-use crate::comments::{CardId, Shown};
+use crate::comments::{Reveal, Shown};
 use crate::commits_view::Panel;
 use crate::diff_pane::eid;
 use crate::file_filter::focus_whole;
@@ -12,7 +13,7 @@ use crate::review::{Review, app_icon, kbd};
 use crate::side_panel::{clear_button, search_field};
 use crate::theme::*;
 use crate::vlist::Layout;
-use crate::ui::{PANEL_INSET, note};
+use crate::ui::{PANEL_INSET, note, tag};
 use dv_core::comments::Message;
 use dv_core::follow::Place;
 use dv_core::search::{SearchOptions, matcher};
@@ -28,21 +29,23 @@ use std::ops::Range;
 
 // Heights, at an interface font of 13 px.
 const H_SECTION: f32 = 32.;
-const H_HEAD: f32 = 18.;
+pub(crate) const H_HEAD: f32 = 18.;
 const H_TEXT: f32 = 18.;
 const H_REPLY: f32 = 18.;
 /// Between a comment and its answers: the line that unfolds them, or just a line.
 const H_FOLD: f32 = 20.;
 const H_LINE: f32 = 10.;
 /// Inside a card, above and below; between its parts; and between cards.
-const PAD_Y: f32 = 7.;
+pub(crate) const PAD_Y: f32 = 7.;
 const PART_GAP: f32 = 3.;
-const CARD_GAP: f32 = 6.;
-const PAD_X: f32 = 10.;
+pub(crate) const CARD_GAP: f32 = 6.;
+pub(crate) const PAD_X: f32 = 10.;
 /// Beside the rows of a card, in their fill.
 const ROW_PAD: f32 = 5.;
 /// Rows of text an open comment shows at most.
 const MAX_ROWS: usize = 2;
+/// How much of a comment that the diff doesn't have shows, until it is pointed at.
+const FADED: f32 = 0.66;
 /// The most of a message that is laid out: more than fits in the widest panel.
 const PREVIEW_BYTES: usize = 600;
 /// Chars kept before a match that is too far in to be seen otherwise.
@@ -55,12 +58,12 @@ type Text = (SharedString, Vec<TextRun>);
 /// Where what is searched for is in a text.
 type Hits<'a> = &'a dyn Fn(&str) -> Vec<Range<usize>>;
 
-struct Card<'a> {
-    s: &'a Shown,
+pub(crate) struct Card<'a> {
+    pub(crate) s: &'a Shown,
     name: Text,
     /// ":12", or ":12–15".
     lines: Text,
-    number: Text,
+    pub(crate) number: Text,
     text: Text,
     rows: usize,
     /// The answers listed under it: all of them, or the last one (the one found, in a search).
@@ -81,9 +84,9 @@ enum Row {
 
 /// What the list's rows depend on: the comments and how they are listed, the search, the room for
 /// their text, and the sizes.
-/// What the list was made for: the comments, what is searched, the width, the sizes, and whether
-/// the oldest come first.
-type ListedFor = (u64, String, u32, Metrics, bool);
+/// What the list was made for: the comments, what is searched, the width, the sizes, whether the
+/// oldest come first, and what those opened in it show, if any is.
+type ListedFor = (u64, String, u32, Metrics, bool, Option<u64>);
 
 /// The comments listed and where; laid out again only when what that depends on changes, and of
 /// them only the cards in view are made.
@@ -94,6 +97,16 @@ pub struct Listed {
 }
 
 impl Card<'_> {
+    /// The file and the lines it is on.
+    pub(crate) fn place(&self) -> gpui::Div {
+        div()
+            .min_w_0()
+            .flex()
+            // Cut to its space as measured in the element's own weight.
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().font_weight(self.name.1[0].font.weight).child(styled(&self.name)))
+            .child(div().flex_none().child(styled(&self.lines)))
+    }
+
     fn height(&self) -> f32 {
         let line = match &self.fold {
             Some(_) => PART_GAP + ux(H_FOLD),
@@ -222,7 +235,7 @@ fn card<'a>(s: &'a Shown, whole: bool, new: Option<u32>, hits: Option<Hits>, wid
     })
 }
 
-fn styled((text, runs): &Text) -> StyledText {
+pub(crate) fn styled((text, runs): &Text) -> StyledText {
     StyledText::new(text.clone()).with_runs(runs.clone())
 }
 
@@ -237,19 +250,25 @@ fn finder(query: &str) -> impl Fn(&str) -> Vec<Range<usize>> {
 }
 
 /// The room for a listed comment's text: the panel's border and the list's margins, then the card's.
-fn text_width(cx: &gpui::App) -> f32 {
+pub(crate) fn text_width(cx: &gpui::App) -> f32 {
     crate::ui::panels(cx).side_w - glass::GAP - 2. - 2. * PANEL_INSET - 2. - 2. * PAD_X
 }
 
 /// When a comment was last answered, or resolved: the time on its card.
-fn last_said(t: &dv_core::comments::Thread) -> i64 {
+pub(crate) fn last_said(t: &dv_core::comments::Thread) -> i64 {
     t.resolved.as_ref().map_or_else(|| t.messages.last().map_or(0, |m| m.time), |r| r.time)
 }
 
 /// The open comments and the resolved ones (as places among `threads`), each by the time on their
-/// cards: the newest first, unless `oldest`.
-pub(crate) fn listing_order<'a>(threads: impl Iterator<Item = &'a dv_core::comments::Thread>, oldest: bool) -> (Vec<usize>, Vec<usize>) {
-    let mut keyed: Vec<(bool, (i64, u32), usize)> = threads.enumerate().map(|(i, t)| (t.is_open(), (last_said(t), t.id), i)).collect();
+/// cards, or where they are held: the newest first, unless `oldest`.
+fn listing_order<'a>(threads: impl Iterator<Item = &'a dv_core::comments::Thread>, held: impl Fn(u32) -> Option<(bool, i64)>, oldest: bool) -> (Vec<usize>, Vec<usize>) {
+    let mut keyed: Vec<(bool, (i64, u32), usize)> = threads
+        .enumerate()
+        .map(|(i, t)| {
+            let (open, when) = held(t.id).unwrap_or_else(|| (t.is_open(), last_said(t)));
+            (open, (when, t.id), i)
+        })
+        .collect();
     keyed.sort_by_key(|&(_, when, _)| when);
     if !oldest {
         keyed.reverse();
@@ -259,12 +278,44 @@ pub(crate) fn listing_order<'a>(threads: impl Iterator<Item = &'a dv_core::comme
     (places(open), places(resolved))
 }
 
+impl crate::comments::Comments {
+    /// The open comments and the resolved ones, as places among those shown, in the order of the
+    /// list. One opened there stays where it is while it is answered, or resolved.
+    pub(crate) fn in_order(&self, oldest: bool) -> (Vec<usize>, Vec<usize>) {
+        listing_order(self.shown.iter().map(|s| &s.thread), |id| self.held_at(id), oldest)
+    }
+
+    /// Where comment `id`, opened in the list, stays: its section and time.
+    fn held_at(&self, id: u32) -> Option<(bool, i64)> {
+        self.opened_here.get(&id).copied().filter(|_| self.away.contains(&id))
+    }
+
+    /// Whether `t` is listed among the open comments.
+    pub(crate) fn listed_open(&self, t: &dv_core::comments::Thread) -> bool {
+        self.held_at(t.id).map_or_else(|| t.is_open(), |(open, _)| open)
+    }
+}
+
 impl Review {
+    /// Where comment `id` is in the list, and how high its card.
+    pub(crate) fn listed_at(&self, id: u32) -> Option<(f32, f32)> {
+        let Listed { rows, layout, .. } = self.comments.listed.as_ref()?;
+        let ix = rows.iter().position(|r| matches!(*r, Row::Card { at, .. } if self.comments.shown.get(at).is_some_and(|s| s.thread.id == id)))?;
+        Some((layout.top(ix), layout.height(ix) - CARD_GAP))
+    }
+
+    /// Where the list is scrolled to, and how much of it is in view.
+    pub(crate) fn list_view(&self) -> (f32, f32) {
+        let y = self.comments.listed.as_ref().map_or(0., |l| crate::side_panel::scrolled_to(&self.side_scroll, &l.layout));
+        (y, f32::from(self.side_scroll.bounds().size.height))
+    }
+
     /// Lists the comments, under their sections: those searched for, or all of the unfolded ones.
     fn list_comments(&mut self, window: &Window, cx: &Context<Self>) {
         let width = text_width(cx);
         let oldest = crate::settings::settings(cx).oldest_comments_first;
-        let of = (self.comments.list_serial(), self.comments.query.clone(), width.to_bits(), metrics(), oldest);
+        let opens = self.comments.away.iter().any(|&id| self.is_opened_here(id));
+        let of = (self.comments.list_serial(), self.comments.query.clone(), width.to_bits(), metrics(), oldest, opens.then_some(self.comments.serial));
         if self.comments.listed.as_ref().is_some_and(|l| l.of == of) {
             return;
         }
@@ -272,7 +323,7 @@ impl Review {
         let searching = !self.comments.query.trim().is_empty();
         let hits: Option<Hits> = searching.then_some(&find as Hits);
         let shown = &self.comments.shown;
-        let (open, resolved) = listing_order(shown.iter().map(|s| &s.thread), oldest);
+        let (open, resolved) = self.comments.in_order(oldest);
         let (mut rows, mut heights) = (Vec::new(), Vec::new());
         for (open, section) in [(true, open), (false, resolved)] {
             // What is searched for shows, folded or not.
@@ -280,9 +331,11 @@ impl Review {
             let n = section.len();
             let cards: Vec<(Row, f32)> = if unfolded {
                 section.into_iter().filter_map(|at| {
-                    let whole = self.comments.is_listed_whole(shown[at].thread.id);
-                    let card = card(&shown[at], whole, self.first_unseen(shown[at].thread.id), hits, width, window)?;
-                    Some((Row::Card { at, whole, to: card.to }, card.height() + CARD_GAP))
+                    let id = shown[at].thread.id;
+                    let whole = self.comments.is_listed_whole(id) && !self.comments.away.contains(&id);
+                    let card = card(&shown[at], whole, self.first_unseen(id), hits, width, window)?;
+                    let h = if self.is_opened_here(id) { self.opened_h(&shown[at], window, cx) } else { card.height() };
+                    Some((Row::Card { at, whole, to: card.to }, h + CARD_GAP))
                 }).collect()
             } else {
                 Vec::new()
@@ -307,6 +360,25 @@ impl Review {
     pub fn render_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let show_current = std::mem::take(&mut self.comments.show_current);
         self.list_comments(window, cx);
+        if let Some((id, how)) = self.comments.reveal_listed.take() {
+            if self.listed_at(id).is_none() && matches!(how, Reveal::Go(_) | Reveal::Writing(_)) && !self.comments.query.is_empty() {
+                // Gone to, but not among those searched for.
+                self.set_comment_query("", window, cx);
+                self.list_comments(window, cx);
+            }
+            if self.list_view().1 > 1. {
+                self.reveal_in_list(id, how, window, cx);
+            } else {
+                // The list has no size before its first frame.
+                self.comments.reveal_listed = Some((id, how));
+                cx.defer_in(window, |_, _, cx| cx.notify());
+            }
+        }
+        let writing = self.written_listed(window, cx);
+        if writing.is_some_and(|id| self.listed_at(id).is_none()) {
+            // Folded away, with what is written in it.
+            cx.defer_in(window, |this, window, cx| this.keys_to_diff(window, cx));
+        }
         let Some(Listed { rows, layout, .. }) = self.comments.listed.as_ref() else { return div().into_any_element() };
         let list: AnyElement = if rows.is_empty() {
             // Nothing is said before they are read.
@@ -328,14 +400,18 @@ impl Review {
             let find = finder(&self.comments.query);
             let hits: Option<Hits> = (!self.comments.query.trim().is_empty()).then_some(&find as Hits);
             let (width, window) = (text_width(cx), &*window);
+            let y = self.list_view().0;
             let row = |ix: usize| match rows[ix] {
                 Row::Section { open, n, unfolded } => self.comment_section(open, n, unfolded, cx),
                 Row::Card { at, whole, .. } => match card(&shown[at], whole, self.first_unseen(shown[at].thread.id), hits, width, window) {
+                    Some(card) if self.is_opened_here(card.s.thread.id) => self.opened_row(&card, layout.height(ix) - CARD_GAP, y - layout.top(ix) - 1., window, cx),
                     Some(card) => self.comment_row(&card, cx),
                     None => div().into_any_element(),
                 },
             };
-            self.side_list(layout, row, cx).into_any_element()
+            // The one typed in is there wherever the list is scrolled to: else the keys would go nowhere.
+            let typed_in = writing.and_then(|id| rows.iter().position(|r| matches!(*r, Row::Card { at, .. } if shown[at].thread.id == id)));
+            self.side_list_keeping(layout, row, typed_in, cx).into_any_element()
         };
         let footer = div()
             .flex()
@@ -425,14 +501,18 @@ impl Review {
         let current = self.comments.current == Some(id);
         // A narrow panel keeps its room for the file's name.
         let narrow = crate::ui::panels(cx).side_w < ux(270.);
-        let tag = match s.at.place {
-            None => Some(if narrow { "Removed" } else { "File removed" }),
-            Some(Place::Removed { .. }) => Some("Removed"),
-            Some(Place::Lines { changed: true, .. }) => Some("Changed"),
-            Some(Place::Lines { .. }) if self.comments.end.contains(&CardId::Thread(id)) => Some("Not in the diff"),
-            Some(Place::Lines { .. }) => None,
+        let away = self.comments.away.contains(&id);
+        let became = match s.at.place {
+            _ if away => Some(tag(if s.deleted { "File deleted" } else { "Not in this diff" }, FG_DIM, NUMBER_BG)),
+            Some(Place::Removed { .. }) => Some(tag_pill("Removed")),
+            Some(Place::Lines { changed: true, .. }) => Some(tag_pill("Changed")),
+            _ => None,
         };
-        let crowded = narrow && tag.is_some();
+        let crowded = narrow && became.is_some();
+        // One that the diff doesn't have is faded until it is pointed at, but for its new answers.
+        let faded = away && !current;
+        let group = SharedString::from(format!("comment-row-{id}"));
+        let part = |d: gpui::Div| d.when(faded, |d| d.opacity(FADED).group_hover(group.clone(), |s| s.opacity(1.)));
         let time = last_said(t);
         let head = div()
             .flex()
@@ -442,32 +522,25 @@ impl Review {
             .text_size(tx(SECONDARY))
             .text_color(c(FG_DIM))
             .whitespace_nowrap()
-            .child(number_tag(styled(&card.number)).debug_selector(move || format!("comment-row-number-{id}")))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    // Cut to its space as measured in the element's own weight.
-                    .child(div().min_w_0().overflow_hidden().text_ellipsis().font_weight(card.name.1[0].font.weight).child(styled(&card.name)))
-                    .child(div().flex_none().child(styled(&card.lines))),
-            )
+            .child(part(number_tag(styled(&card.number))).debug_selector(move || format!("comment-row-number-{id}")))
+            .child(part(card.place()))
             .child(div().flex_1())
             // Answers not seen yet, kept also where who answered and when are left out: before the
             // tag of its lines, which stays where it is as this one comes and goes.
             .children(self.new_answers(id, cx.background_executor().now()).map(|(n, shows)| {
                 crate::ui::fading(crate::ui::new_tag(n).debug_selector(move || format!("comment-row-unseen-{id}")), shows)
             }))
-            .children(tag.map(|t| tag_pill(t).debug_selector(move || format!("comment-row-tag-{id}"))))
-            .when(!crowded, |d| d.children(t.resolved.as_ref().map(|r| avatar(r.agent.as_deref(), ux(15.), cx).debug_selector(move || format!("comment-row-avatar-{id}")))))
-            .when(!crowded, |d| d.child(div().flex_none().text_size(tx(SMALL)).debug_selector(move || format!("comment-row-time-{id}")).child(short(time))));
+            .children(became.map(|t| part(t).debug_selector(move || format!("comment-row-tag-{id}"))))
+            .when(!crowded, |d| d.children(t.resolved.as_ref().map(|r| part(avatar(r.agent.as_deref(), ux(15.), cx)).debug_selector(move || format!("comment-row-avatar-{id}")))))
+            .when(!crowded, |d| d.child(part(div()).flex_none().text_size(tx(SMALL)).debug_selector(move || format!("comment-row-time-{id}")).child(short(time))));
         let text = div().min_w_0().flex_1().line_height(px(ux(H_TEXT))).text_size(tx(TEXT)).text_ellipsis().child(styled(&card.text));
         let text = if card.rows > 1 { text.line_clamp(card.rows) } else { text.overflow_hidden().whitespace_nowrap() };
         let text = self
             .listed_message(card, &t.messages[0], cx)
             .h(px(card.rows as f32 * ux(H_TEXT)))
-            .child(text);
+            .child(part(div()).flex_1().min_w_0().flex().child(text));
         let line = match &card.fold {
-            Some(says) => Some(self.messages_fold(id, says.clone(), card.whole, cx)),
+            Some(says) => Some(self.messages_fold(card, says.clone(), cx)),
             None if card.replies.is_empty() => None,
             None => Some(div().h(px(H_LINE)).pt(px(5.)).child(hairline()).into_any_element()),
         };
@@ -487,9 +560,10 @@ impl Review {
                     .into_any_element()
             })
             .collect();
-        let to = card.to;
+        let click = self.click_on(card);
         let (fill, edge, hover) = match (current, t.is_open()) {
             (true, _) => (SELECTION, ACTIVE_BORDER, SELECTION),
+            (_, true) if away => (CLEAR, HAIRLINE, LISTED_HOVER),
             (_, true) => (LISTED_BG, GLASS_BUTTON_EDGE, LISTED_HOVER),
             _ => (CLEAR, HAIRLINE, HOVER),
         };
@@ -500,22 +574,37 @@ impl Review {
                 div()
                     .id(eid("comment-row", id as usize))
                     .debug_selector(move || format!("comment-row-{id}"))
+                    .group(group.clone())
                     .size_full()
                     .px(px(PAD_X))
                     .py(px(PAD_Y))
                     .rounded(px(glass::ROW_RADIUS))
                     .border_1()
+                    .when(faded, |d| d.border_dashed())
                     .border_color(ca(edge))
                     .bg(ca(fill))
                     .hover(|s| s.bg(ca(hover)))
                     .cursor_pointer()
                     .child(head)
                     .child(text)
-                    .children(line)
-                    .children(replies)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.jump_to_message(id, to, cx))),
+                    .children(line.map(|l| part(div()).child(l)))
+                    .children(replies.into_iter().map(|r| part(div()).child(r)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| click(this, cx))),
             )
             .into_any_element()
+    }
+
+    /// What a click on a listed comment does: goes to it, or opens it here where the diff doesn't
+    /// have it.
+    fn click_on(&self, card: &Card) -> impl Fn(&mut Review, &mut Context<Review>) + use<> {
+        let (id, to) = (card.s.thread.id, card.to);
+        let away = self.comments.away.contains(&id);
+        // All of it as it is, unless something of it is looked for, or new.
+        let sought = !self.comments.query.trim().is_empty() || self.unseen.contains_key(&id);
+        move |this, cx| match away && this.comments.placed {
+            true => this.open_here(id, if sought { Reveal::Go(to) } else { Reveal::Nearest }, cx),
+            false => this.jump_to_message(id, to, cx),
+        }
     }
 
     /// A row with a message of a listed comment. Once all of them are listed, a click on one
@@ -541,7 +630,9 @@ impl Review {
     }
 
     /// The line between a comment and its answers that lists all of them, under it.
-    fn messages_fold(&self, id: u32, says: SharedString, whole: bool, cx: &Context<Self>) -> AnyElement {
+    fn messages_fold(&self, card: &Card, says: SharedString, cx: &Context<Self>) -> AnyElement {
+        let (id, whole) = (card.s.thread.id, card.whole);
+        let open = self.comments.away.contains(&id).then(|| self.click_on(card));
         div()
             .id(eid("comment-row-more", id as usize))
             .debug_selector(move || format!("comment-row-more-{id}"))
@@ -560,15 +651,20 @@ impl Review {
             .child(div().flex_1().child(hairline()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.comments.toggle_listed_whole(id);
+                match &open {
+                    Some(open) => open(this, cx),
+                    None => this.comments.toggle_listed_whole(id),
+                }
                 cx.notify();
             }))
             .into_any_element()
     }
 
-    /// Goes to a message from the list.
+    /// Goes to a message from the list. Where that is in the list, the diff stays as it is.
     pub(crate) fn jump_to_message(&mut self, id: u32, message: u32, cx: &mut Context<Self>) {
-        cx.emit(crate::review::ReviewEvent::Jump(self.look()));
+        if self.comments.placed && !self.comments.away.contains(&id) {
+            cx.emit(crate::review::ReviewEvent::Jump(self.look()));
+        }
         self.go_to_message(id, message, cx);
     }
 
@@ -620,31 +716,27 @@ impl Review {
         self.jump_to_message(id, message, cx);
     }
 
-    /// M: goes to the next open comment of the diff, or the one before: from the one last gone to,
-    /// else from where the view is.
+    /// M: goes to the next open comment that the diff has, or the one before: from the one last gone
+    /// to, else from where the view is.
     pub fn next_comment(&mut self, forward: bool, cx: &mut Context<Self>) {
         use dv_core::follow::Place;
         let Some(doc) = &self.doc else { return };
         let in_commit = matches!(self.shown, crate::commits_view::Selection::Commit(_));
         let mut found: Vec<_> = self.comments.shown.iter().filter(|s| s.thread.is_open() && (!in_commit || s.at.unchanged())).filter_map(|s| {
-            let file = self.file_of(&s.at.path, s.thread.side == dv_core::comments::Side::Old);
-            if in_commit && file.is_none() {
-                return None;
-            }
-            let line = match s.at.place {
-                Some(Place::Lines { start, .. }) => start,
-                Some(Place::Removed { after }) => after,
-                None => u32::MAX,
+            let file = self.file_of(&s.at.path, s.thread.side == dv_core::comments::Side::Old)?;
+            let line = match s.at.place? {
+                Place::Lines { start, .. } => start,
+                Place::Removed { after } => after,
             };
-            // Those of files that aren't in the diff are after it.
-            Some(((file.map_or(u32::MAX, |f| doc.position[f]), line, s.thread.id), file, s.thread.messages.last()?.id))
+            Some(((doc.position[file], line, s.thread.id), file, s.thread.messages.last()?.id))
         }).collect();
         if found.is_empty() {
-            return self.say_done("No open comments".into(), cx);
+            let elsewhere = self.comments.open_count() > 0;
+            return self.say_done(if elsewhere { "No open comments in this diff" } else { "No open comments" }.into(), cx);
         }
         found.sort_unstable();
-        let top = |&((_, _, id), file, _): &((u32, u32, u32), Option<usize>, u32)| {
-            let header = || Some(self.layout.top(doc.file_rows[file?] as usize));
+        let top = |&((_, _, id), file, _): &((u32, u32, u32), usize, u32)| {
+            let header = || Some(self.layout.top(doc.file_rows[file] as usize));
             self.card_top(crate::comments::CardId::Thread(id)).map(|(y, _)| y).or_else(header).unwrap_or(f32::MAX)
         };
         let (n, y) = (found.len(), self.nav_y());
@@ -672,8 +764,10 @@ impl Review {
 
     /// Whether the keys go to a field of the side panel.
     pub fn types_in_panel(&self, window: &Window, cx: &Context<Self>) -> bool {
-        let search = self.list_beside(cx).map_or_else(|| self.search_input.clone(), |d| d.read(cx).search_input.clone());
-        [&search, &self.search_input, &self.filter_input, &self.comments_input].iter().any(|f| f.focus_handle(cx).is_focused(window))
+        let list = self.list_beside(cx);
+        std::iter::once(self).chain(list.as_ref().map(|l| l.read(cx))).any(|r| {
+            [&r.search_input, &r.filter_input, &r.comments_input].iter().any(|f| f.focus_handle(cx).is_focused(window)) || r.written_listed(window, cx).is_some()
+        })
     }
 }
 
@@ -704,8 +798,12 @@ mod tests {
             thread(6, 300, None, None),
         ];
         let ids = |(open, resolved): (Vec<usize>, Vec<usize>)| (open.iter().map(|&i| threads[i].id).collect::<Vec<_>>(), resolved.iter().map(|&i| threads[i].id).collect::<Vec<_>>());
-        assert_eq!(ids(listing_order(threads.iter(), false)), (vec![1, 6, 3, 2], vec![5, 4]));
-        assert_eq!(ids(listing_order(threads.iter(), true)), (vec![2, 3, 6, 1], vec![4, 5]));
+        assert_eq!(ids(listing_order(threads.iter(), |_| None, false)), (vec![1, 6, 3, 2], vec![5, 4]));
+        assert_eq!(ids(listing_order(threads.iter(), |_| None, true)), (vec![2, 3, 6, 1], vec![4, 5]));
+        // One held where it was before its answer.
+        assert_eq!(ids(listing_order(threads.iter(), |id| (id == 1).then_some((true, 100)), false)), (vec![6, 3, 2, 1], vec![5, 4]));
+        // And one before it was resolved.
+        assert_eq!(ids(listing_order(threads.iter(), |id| (id == 5).then_some((true, 160)), false)), (vec![1, 6, 3, 2, 5], vec![4]));
     }
 
     fn find(query: &'static str) -> impl Fn(&str) -> Vec<Range<usize>> {

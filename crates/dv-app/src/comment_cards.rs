@@ -1,6 +1,6 @@
 //! How review comments look in the diff: a card under its line, a resolved one folded to a
-//! single line, the composer, and cards for files that aren't in the diff any more. Heights
-//! are measured before anything is laid out, so nothing moves once it is drawn.
+//! single line, the composer, and that of a comment being written on a file that isn't in the diff
+//! any more. Heights are measured before anything is laid out, so nothing moves once it is drawn.
 
 use crate::comments::{CardId, Draft, DraftOn, Reveal, Shown, earlier};
 use crate::diff_pane::{CARD_FOOT, CARD_GAP, CARD_INSET, CARD_RADIUS, H_EXPAND, eid};
@@ -13,7 +13,7 @@ use dv_core::comments::{Message, Side};
 use dv_core::follow::{CodeLine, Place};
 use dv_core::when::short as age;
 use gpui::{
-    AnyElement, ClickEvent, Context, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Pixels,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Pixels,
     Point, SharedString, StatefulInteractiveElement, Styled, StyledImage, TextRun, Window, div, font, img, prelude::FluentBuilder, px,
 };
 use gpui_component::input::Textarea;
@@ -59,10 +59,13 @@ pub fn text_rows(text: SharedString, runs: &[TextRun], width: f32, size: gpui::P
     lines.map_or(1, |l| l.iter().map(|l| l.wrap_boundaries().len() + 1).sum())
 }
 
-/// Width of a message's text in a card `w` wide.
-fn message_w(w: f32) -> f32 {
+/// Beside the messages of a card in the diff.
+const MESSAGE_PAD_X: f32 = 14.;
+
+/// Width of a message's text in a card `w` wide, `pad` beside it.
+pub(crate) fn message_w(w: f32, pad: f32) -> f32 {
     // Whole, as the text in it is laid out.
-    (w - 2. - 2. * 14. - ux(AVATAR) - 10.).floor()
+    (w - 2. - 2. * pad - ux(AVATAR) - 10.).floor()
 }
 
 /// Where a card goes in its row: from the row's content edge, and its width.
@@ -73,14 +76,12 @@ struct Span {
 }
 
 /// What a card tells about its lines, if they aren't as they were.
-fn tag_of(s: &Shown, in_diff: bool) -> Option<&'static str> {
+fn tag_of(s: &Shown) -> Option<&'static str> {
     let many = s.thread.start != s.thread.end;
     match s.at.place {
-        None => Some("File removed"),
-        Some(_) if !in_diff => Some("Not in the diff"),
         Some(Place::Removed { .. }) => Some(if many { "Lines removed" } else { "Line removed" }),
         Some(Place::Lines { changed: true, .. }) => Some(if many { "Lines changed" } else { "Line changed" }),
-        Some(Place::Lines { .. }) => None,
+        _ => None,
     }
 }
 
@@ -181,8 +182,8 @@ fn snippet_h(lines: &[CodeLine]) -> f32 {
 
 /// The lines a card shows: what was commented on when that changed, or the lines themselves
 /// when the diff doesn't show them.
-fn snippet_lines(s: &Shown, off: bool, in_diff: bool) -> &[CodeLine] {
-    if tag_of(s, in_diff).is_some() {
+fn snippet_lines(s: &Shown, off: bool) -> &[CodeLine] {
+    if tag_of(s).is_some() {
         &s.at.written
     } else if off {
         &s.at.now
@@ -218,8 +219,7 @@ impl Review {
             // The area's width is known once it was drawn.
             window.request_animation_frame();
         }
-        let focused = self.comments.drafts.iter().find(|d| d.input.read(cx).focus_handle(cx).is_focused(window)).map(|d| d.id);
-        self.comments.focused = focused;
+        self.follow_mentions(cx);
         let key = |r: &Review| (r.comments.serial, r.area_w.to_bits(), metrics(), r.split);
         if self.area_w > 0. && self.comments.measured != Some(key(self)) {
             let mut heights = HashMap::new();
@@ -237,7 +237,6 @@ impl Review {
                 self.heights_changed();
             }
             self.comments.measured = Some(key(self));
-            self.follow_mentions(cx);
         }
         if let Some((card, how)) = self.comments.reveal
             && self.viewport_height() > 1.
@@ -255,18 +254,18 @@ impl Review {
         let at = self.card_span(file, self.comments.side(card));
         match card {
             CardId::Draft(id) => self.comments.draft(id).map_or(0., |d| self.composer_h(d, at.w, window, cx) + 2. * ux(MARGIN)),
-            CardId::Thread(id) => self.comments.thread(id).map_or(0., |s| self.thread_h(s, at.w, true, window, cx)),
+            CardId::Thread(id) => self.comments.thread(id).map_or(0., |s| self.thread_h(s, at.w, window, cx)),
         }
     }
 
-    fn thread_h(&self, s: &Shown, w: f32, in_diff: bool, window: &Window, cx: &Context<Self>) -> f32 {
+    fn thread_h(&self, s: &Shown, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
         if !self.comments.expanded(s) {
             return ux(FOLDED_H) + 2. * ux(FOLDED_MARGIN);
         }
         let off = self.comments.off_lines.contains(&CardId::Thread(s.thread.id));
-        let lines = if in_diff { snippet_lines(s, off, true) } else { &[] };
+        let lines = snippet_lines(s, off);
         let mut h = 2. + 2. * ux(MARGIN);
-        if has_head(s, in_diff) {
+        if has_head(s) {
             h += ux(HEAD_H);
         }
         if !lines.is_empty() {
@@ -276,7 +275,7 @@ impl Review {
             h += ux(EARLIER_H);
         }
         let shown = &s.thread.messages[self.comments.first_shown(&s.thread)..];
-        h += shown.iter().map(|m| self.message_h(s.thread.id, m, w, window, cx)).sum::<f32>();
+        h += shown.iter().map(|m| self.message_h(s.thread.id, m, message_w(w, MESSAGE_PAD_X), window, cx)).sum::<f32>();
         h + self.thread_foot_h(s.thread.id, w, window, cx)
     }
 
@@ -285,12 +284,13 @@ impl Review {
         ux(FOOT_H) + self.comments.reply_to(thread).map_or(0., |d| self.field_h(d, w, window, cx) + FIELD_MARGIN)
     }
 
-    fn message_h(&self, thread: u32, m: &Message, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
+    /// Height of a message, its text `w` wide.
+    pub(crate) fn message_h(&self, thread: u32, m: &Message, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
         let frame = 2. * ux(MESSAGE_PAD) + ux(TEXT_H);
         if let Some(d) = self.comments.edit_of(thread, m.id) {
-            return frame + 4. + self.field_rows_h(d, message_w(w), window, cx) + ux(EDIT_BUTTONS_H);
+            return frame + 4. + self.field_rows_h(d, w, window, cx) + ux(EDIT_BUTTONS_H);
         }
-        frame + crate::markdown::read(&m.text).height(message_w(w), window.text_system())
+        frame + crate::markdown::read(&m.text).height(w, window.text_system())
     }
 
     fn composer_h(&self, d: &Draft, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
@@ -303,7 +303,7 @@ impl Review {
     }
 
     /// Height of a draft's field `w` wide: it grows with its text.
-    fn field_rows_h(&self, d: &Draft, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
+    pub(crate) fn field_rows_h(&self, d: &Draft, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
         let text = d.input.read(cx).value();
         let run = TextRun { len: text.len(), font: font(UI_FONT), color: c(FG), background_color: None, underline: None, strikethrough: None };
         // The caret needs a little room at the end of a row.
@@ -315,15 +315,7 @@ impl Review {
 
     /// Height of a card after the diff, with the gap above it.
     fn end_card_h(&self, card: CardId, window: &Window, cx: &Context<Self>) -> f32 {
-        let at = self.card_span(None, Side::New);
-        let head = CARD_GAP + metrics().file_h + 2. + CARD_FOOT;
-        match card {
-            CardId::Draft(id) => self.comments.draft(id).map_or(0., |d| head + self.composer_h(d, at.w, window, cx) + 2. * ux(MARGIN)),
-            CardId::Thread(id) => self.comments.thread(id).map_or(0., |s| {
-                let code = if self.comments.expanded(s) { snippet_h(&s.at.written) } else { 0. };
-                head + code + self.thread_h(s, at.w, false, window, cx)
-            }),
-        }
+        CARD_GAP + metrics().file_h + 2. + CARD_FOOT + self.card_h(card, None, window, cx)
     }
 
     // ---- scrolling -------------------------------------------------------------------
@@ -359,17 +351,17 @@ impl Review {
     }
 
     /// Whether comment `id`'s card is on screen, or part of it: once the view is where it goes.
-    pub fn comment_in_view(&self, id: u32) -> bool {
+    pub fn comment_in_view(&self, id: u32, cx: &gpui::App) -> bool {
+        if self.comments.away.contains(&id) {
+            let (y, view) = self.list_view();
+            return self.lists_comments(cx) && self.is_opened_here(id) && self.listed_at(id).is_some_and(|(top, h)| top < y + view && top + h > y);
+        }
         matches!(self.comments.reveal, Some((CardId::Thread(to), _)) if to == id) || self.card_at(id, self.nav_y()).is_some()
     }
 
     /// Where comment `id`'s card is ([`Self::card_top`]), if part of it is in the view at `y`.
     fn card_at(&self, id: u32, y: f32) -> Option<(f32, f32)> {
         let card = CardId::Thread(id);
-        // Those after the diff are drawn with its last file only.
-        if self.comments.end.contains(&card) && self.end_height() == 0. {
-            return None;
-        }
         let hidden = self.one_file
             && self.comments.slots.iter().find(|s| s.cards.contains(&card)).zip(self.doc.as_ref()).is_some_and(|(s, d)| d.rows[s.row as usize].file as usize != self.view_file);
         self.card_top(card).filter(|&(top, h)| !hidden && top < y + self.viewport_height() && top + h > y + self.header_cover_at(y))
@@ -396,17 +388,16 @@ impl Review {
         let s = self.comments.thread(thread).filter(|s| self.comments.expanded(s))?;
         let card = CardId::Thread(thread);
         let (top, h) = self.card_top(card)?;
-        let after_diff = self.comments.end.contains(&card);
         let w = self.card_w(s);
         // From its end up: its margin, border and foot, then each message.
-        let mut end = top + h + if after_diff { -CARD_FOOT } else { ux(FOLDED_MARGIN) } - 1. - ux(MARGIN) - self.thread_foot_h(thread, w, window, cx);
+        let mut end = top + h + ux(FOLDED_MARGIN) - 1. - ux(MARGIN) - self.thread_foot_h(thread, w, window, cx);
         let mut spans: Vec<(u32, f32, f32)> = s
             .thread
             .messages
             .iter()
             .rev()
             .map(|m| {
-                let h = self.message_h(thread, m, w, window, cx);
+                let h = self.message_h(thread, m, message_w(w, MESSAGE_PAD_X), window, cx);
                 end -= h;
                 (m.id, end, end + h)
             })
@@ -449,13 +440,12 @@ impl Review {
             Some(message) => {
                 let messages = &s.thread.messages;
                 let i = messages.iter().position(|m| m.id == message)?;
-                let h = |m: &Message| self.message_h(thread, m, w, window, cx);
+                let h = |m: &Message| self.message_h(thread, m, message_w(w, MESSAGE_PAD_X), window, cx);
                 let under = messages[i + 1..].iter().map(h).sum::<f32>();
                 if with_foot && i + 1 == messages.len() { (0., h(&messages[i]) + foot) } else { (foot + under, h(&messages[i])) }
             }
         };
-        let after_diff = self.comments.end.contains(&card);
-        Some((under + 1. + ux(MARGIN) + if after_diff { CARD_FOOT } else { 0. }, h))
+        Some((under + 1. + ux(MARGIN), h))
     }
 
     /// Scrolls so that `card` is in view; whether it is in the diff.
@@ -579,14 +569,14 @@ impl Review {
                 let at = self.card_span(Some(file), self.comments.side(card));
                 let h = self.comments.heights.get(&card).copied()?;
                 Some(match card {
-                    CardId::Thread(id) => self.thread_card(self.comments.thread(id)?, at, h, true, cx),
+                    CardId::Thread(id) => self.thread_card(self.comments.thread(id)?, at, h, cx),
                     CardId::Draft(id) => self.composer_card(self.comments.draft(id)?, at, h, cx),
                 })
             })
             .collect()
     }
 
-    /// The cards of files that aren't in the diff.
+    /// The cards of comments being written on files that aren't in the diff.
     pub fn render_end_cards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let at = self.card_span(None, Side::New);
         let cards = self.comments.end.clone();
@@ -594,20 +584,11 @@ impl Review {
             .iter()
             .filter_map(|&card| {
                 let h = self.comments.heights.get(&card).copied()?;
-                let (path, tag, commit, body, code) = match card {
-                    CardId::Thread(id) => {
-                        let s = self.comments.thread(id)?;
-                        let code = if self.comments.expanded(s) { s.at.written.as_slice() } else { &[] };
-                        let card_h = h - CARD_GAP - metrics().file_h - 2. - CARD_FOOT - if code.is_empty() { 0. } else { snippet_h(code) };
-                        (s.at.path.clone(), tag_of(s, false), s.thread.commit.clone(), self.thread_card(s, at, card_h, false, cx), code)
-                    }
-                    CardId::Draft(id) => {
-                        let d = self.comments.draft(id)?;
-                        let DraftOn::New { at: located, .. } = d.on() else { return None };
-                        let card_h = h - CARD_GAP - metrics().file_h - 2. - CARD_FOOT;
-                        (located.path.clone(), None, String::new(), self.composer_card(d, at, card_h, cx), &[] as &[CodeLine])
-                    }
-                };
+                let CardId::Draft(id) = card else { return None };
+                let d = self.comments.draft(id)?;
+                let DraftOn::New { at: located, .. } = d.on() else { return None };
+                let path = located.path.clone();
+                let body = self.composer_card(d, at, h - CARD_GAP - metrics().file_h - 2. - CARD_FOOT, cx);
                 let (dir, name) = path.rfind('/').map_or(("", path.as_str()), |i| path.split_at(i + 1));
                 let head = div()
                     .h(px(metrics().file_h))
@@ -631,9 +612,7 @@ impl Review {
                             .child(dir.to_owned())
                             .child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned())),
                     )
-                    .children(tag.map(tag_pill))
-                    .child(div().flex_1())
-                    .when(!commit.is_empty(), |d| d.child(div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(on_commit(&commit))));
+;
                 Some(
                     div()
                         .h(px(h - CARD_GAP))
@@ -648,7 +627,6 @@ impl Review {
                         .bg(c(WINDOW_BG))
                         .shadow(glass::card_shadow())
                         .child(head)
-                        .when(!code.is_empty(), |d| d.child(snippet(code, self.numbers_w() - 8., metrics().sign_w + 8.)))
                         .child(body)
                         .into_any_element(),
                 )
@@ -656,14 +634,13 @@ impl Review {
             .collect()
     }
 
-    /// A comment `h` high with the space around it. Not `in_diff`: its file's header, over it,
-    /// tells what became of it.
-    fn thread_card(&self, s: &Shown, at: Span, h: f32, in_diff: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// A comment `h` high with the space around it.
+    fn thread_card(&self, s: &Shown, at: Span, h: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = &s.thread;
         let id = t.id;
         let off = self.comments.off_lines.contains(&CardId::Thread(id));
-        let tag = tag_of(s, in_diff).filter(|_| in_diff);
-        let name = if in_diff { "comment" } else { "comment-end" };
+        let tag = tag_of(s);
+        let name = "comment";
         // The one the keys are about is outlined.
         let is_held = self.held_comment() == Some(id);
         let moved = cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| this.let_go_of_comment(ev.position, cx));
@@ -709,10 +686,10 @@ impl Review {
                 .into_any_element();
         }
         let margin = ux(MARGIN);
-        let lines = if in_diff { snippet_lines(s, off, true) } else { &[] };
+        let lines = snippet_lines(s, off);
         let line = |d: gpui::Div| d.border_color(ca(HAIRLINE)).border_b_1();
         let mut card = card_box(eid(name, id as usize), at, margin, h - 2. * margin).map(held).debug_selector(move || format!("comment-{id}")).flex().flex_col();
-        if has_head(s, in_diff) {
+        if has_head(s) {
             let resolved = t.resolved.as_ref().map(|r| format!("Resolved by {}", r.agent.as_deref().unwrap_or("you")));
             card = card.child(
                 line(div())
@@ -744,7 +721,7 @@ impl Review {
             card = card.child(snippet(lines, (14. + digits(lines) * metrics().char_w).max(32.), 12.));
         }
         let (earlier, first) = (earlier(&t.messages), self.comments.first_shown(t));
-        let headless = !has_head(s, in_diff);
+        let headless = !has_head(s);
         if earlier > 0 {
             let whole = self.comments.is_whole(id);
             card = card.child(
@@ -773,7 +750,7 @@ impl Review {
         for (i, m) in t.messages.iter().enumerate().skip(first) {
             // The button that folds the card is over its first line.
             let room = if headless && lines.is_empty() && earlier == 0 && i == first { ux(FOLD) } else { 0. };
-            card = card.child(self.message(s, i, m, i > first || earlier > 0 || !lines.is_empty(), room, cx));
+            card = card.child(self.message(s, m, i > first || earlier > 0 || !lines.is_empty(), room, (message_w(at.w, MESSAGE_PAD_X), MESSAGE_PAD_X), cx));
         }
         let fold = |name: &'static str, icon: IconName| {
             inner_button(eid(name, id as usize), Icon::new(icon))
@@ -797,7 +774,7 @@ impl Review {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_comment(id, window, cx)))
         });
         let (start, end) = lines_of(s);
-        let at_lines = match (start == end, off || !in_diff) {
+        let at_lines = match (start == end, off) {
             (true, false) => None,
             (true, true) => Some(format!("Line {start}")),
             (false, _) => Some(format!("Lines {start}–{end}")),
@@ -841,8 +818,9 @@ impl Review {
         card.into_any_element()
     }
 
-    /// The `i`th message, with a `line` over it and `room` left at the end of its first line.
-    fn message(&self, s: &Shown, i: usize, m: &Message, line: bool, room: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// A message, with a `line` over it and `room` left at the end of its first line; its text `w`
+    /// wide, with `pad` beside it.
+    pub(crate) fn message(&self, s: &Shown, m: &Message, line: bool, room: f32, (w, pad): (f32, f32), cx: &Context<Self>) -> AnyElement {
         let (thread, message) = (s.thread.id, m.id);
         let edit = self.comments.edit_of(thread, message);
         let group = SharedString::from(format!("message-{thread}-{message}"));
@@ -858,7 +836,7 @@ impl Review {
             let row = div().flex_none().flex().items_center().gap(px(2.));
             if asked {
                 // The first message takes the replies with it.
-                let label = if i == 0 && replies > 0 { "Delete with replies" } else { "Delete" };
+                let label = if message == s.thread.messages[0].id && replies > 0 { "Delete with replies" } else { "Delete" };
                 return row.child(
                     div()
                         .id(eid("message-delete-now", key))
@@ -892,7 +870,6 @@ impl Review {
         let edited = if m.edited.is_some() { " · edited" } else { "" };
         let body = match edit {
             Some(d) => {
-                let w = message_w(self.card_w(s));
                 div().pt(px(4.)).child(self.field(d, w, cx)).child(
                     div().h(px(ux(EDIT_BUTTONS_H))).flex().items_end().justify_end().gap(px(8.)).children(self.draft_buttons(d, "Save", cx)),
                 )
@@ -905,7 +882,7 @@ impl Review {
                 let go = move |file: &str, line: u32, whole: bool, cx: &mut gpui::App| {
                     review.update(cx, |r, cx| r.go_to_mention(file, line, whole, cx)).ok();
                 };
-                read.view(key, message_w(self.card_w(s)), &crate::markdown::Leads { files: std::rc::Rc::new(files), go: std::rc::Rc::new(go) }, text)
+                read.view(key, w, &crate::markdown::Leads { files: std::rc::Rc::new(files), go: std::rc::Rc::new(go) }, text)
             })),
         };
         div()
@@ -915,7 +892,7 @@ impl Review {
             .flex_none()
             .flex()
             .gap(px(10.))
-            .px(px(14.))
+            .px(px(pad))
             .pt(px(ux(MESSAGE_PAD) - if line { 1. } else { 0. }))
             .pb(px(ux(MESSAGE_PAD)))
             .when(line, |d| d.border_t_1().border_color(ca(HAIRLINE)))
@@ -994,7 +971,7 @@ impl Review {
     }
 
     /// A draft's text field, `w` wide.
-    fn field(&self, d: &Draft, w: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn field(&self, d: &Draft, w: f32, cx: &Context<Self>) -> AnyElement {
         let id = d.id;
         // As measured: what is left of its card's height is fixed.
         let h = self.comments.fields.borrow().get(&id).copied().unwrap_or_default();
@@ -1016,7 +993,7 @@ impl Review {
     }
 
     /// Cancel and `save`.
-    fn draft_buttons(&self, d: &Draft, save: &'static str, cx: &mut Context<Self>) -> [AnyElement; 2] {
+    pub(crate) fn draft_buttons(&self, d: &Draft, save: &'static str, cx: &Context<Self>) -> [AnyElement; 2] {
         let id = d.id;
         let off = d.saving || d.input.read(cx).value().trim().is_empty();
         [
@@ -1030,7 +1007,7 @@ impl Review {
                 .when(!off, |d| {
                     d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.save_draft(id, cx);
-                        window.focus(&this.diff_focus, cx);
+                        this.keys_to_diff(window, cx);
                     }))
                 })
                 .into_any_element(),
@@ -1040,8 +1017,8 @@ impl Review {
 
 /// Whether a card has a line over its messages: who resolved it, or what happened to its
 /// lines.
-fn has_head(s: &Shown, in_diff: bool) -> bool {
-    !s.thread.is_open() || in_diff && tag_of(s, true).is_some()
+fn has_head(s: &Shown) -> bool {
+    !s.thread.is_open() || tag_of(s).is_some()
 }
 
 fn on_commit(sha: &str) -> String {

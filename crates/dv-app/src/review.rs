@@ -112,6 +112,8 @@ pub enum ReviewEvent {
     Go { to: crate::navigation::Spot, rev: Option<String>, beside: bool },
     /// The user goes somewhere else in what this tab shows, from there.
     Jump(Option<crate::history::Look>),
+    /// The keys are done with a field of its panel, which shows beside another tab.
+    KeysBack,
     /// Show the file of this tab as it is in another revision.
     Revision(FileRef),
 }
@@ -304,6 +306,8 @@ pub struct Review {
     /// Another tab is shown: what changes the layout of every tab waits for this one to be
     /// shown again ([`Review::come_into_sight`]).
     pub(crate) hidden: bool,
+    /// Its list is shown all the same, beside a file's tab.
+    pub(crate) listed_aside: bool,
     /// Under what the window shows over its tab (the settings, say): its answers aren't seen.
     pub(crate) covered: bool,
     /// Closed: a comment it was saving that can't be is the window's to tell of.
@@ -677,6 +681,7 @@ impl Review {
             laid_out_for: None,
             diff_laid_out_for: None,
             hidden: false,
+            listed_aside: false,
             covered: false,
             closed: false,
             find: None,
@@ -1461,6 +1466,8 @@ impl Review {
         self.selection = Selection::All;
         self.shown = Selection::All;
         self.stash = None;
+        (self.comments.going, self.comments.placed_in) = (None, None);
+        self.comments.ways.clear();
         self.select_generation += 1;
         self.refresh_all = false;
         self.read_again = false;
@@ -1859,7 +1866,7 @@ impl Review {
                 diff_pane::line_columns(doc, &mut self.line_cols);
             }
             let wrap = cols.map(|(full, split)| diff_pane::Wrap { split, full, line_cols: &self.line_cols });
-            self.comments.place(doc, self.shown);
+            self.comments.place(doc, self.shown, self.stash.as_ref());
             self.layout = diff_pane::layout(doc, self.one_file.then_some(self.view_file), &self.trailing, &self.comments.slots, wrap, self.file.is_some());
             self.diff_laid_out_for = Some((self.wrap, crate::theme::metrics()));
         }
@@ -2982,6 +2989,7 @@ impl EventEmitter<ReviewEvent> for Review {}
 impl Render for Review {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.open_taken_texts(window, cx);
+        self.follow_writing(window, cx);
         self.want_marks(cx);
         // The marks of answers just seen fade out, frame by frame, till the last is gone.
         if !self.fading.is_empty() {

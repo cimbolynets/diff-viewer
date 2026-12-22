@@ -21,6 +21,7 @@ mod diff_pane;
 #[cfg(all(test, feature = "dev-tools"))]
 mod e2e;
 mod editor;
+mod elsewhere;
 mod entrance;
 mod explorer;
 mod file_filter;

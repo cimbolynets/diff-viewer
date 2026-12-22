@@ -14,6 +14,7 @@ use std::process::Command;
 
 mod comments;
 mod commits;
+mod elsewhere;
 mod entrance;
 mod explorer;
 mod files;

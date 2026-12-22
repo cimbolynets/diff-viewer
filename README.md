@@ -150,8 +150,9 @@ changed is left out. How a conflict was settled is a change.
 
 A comment belongs to its branch (under its new name too, if you rename it) and to the commit it
 was written on, and is found again by its text: it moves with its lines, through renames, rebases
-and amended commits. Where they changed it says so and shows them as they were; comments on files
-that are gone are after the diff.
+and amended commits. Where they changed it says so and shows them as they were. Comments on files
+that aren't in the diff shown are faded in the list: a click opens one there, to read and answer, and
+the arrow at its end goes to the diff that has it, or to the commit it was written on (⌘[ comes back).
 
 Agents answer under their name: Claude Code as Claude, others with `--as NAME`. Register them to
 give them a picture (PNG, JPEG, SVG, HEIC…; run it again to change it):

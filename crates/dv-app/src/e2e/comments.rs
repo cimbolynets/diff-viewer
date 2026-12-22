@@ -42,11 +42,11 @@ pub(super) fn leave(repo: &Fixture, path: &str, side: Side, (start, end): (u32, 
     store(repo).add(&NewThread { branch: "feature", commit: &commit, uncommitted: false, path, side, start, end, text, content: &content }).unwrap().id
 }
 
-fn write(repo: &Fixture, path: &str, text: &str) {
+pub(super) fn write(repo: &Fixture, path: &str, text: &str) {
     std::fs::write(repo.path.join(path), text).unwrap();
 }
 
-fn read(repo: &Fixture, path: &str) -> String {
+pub(super) fn read(repo: &Fixture, path: &str) -> String {
     std::fs::read_to_string(repo.path.join(path)).unwrap()
 }
 
@@ -537,42 +537,15 @@ fn a_registered_agents_messages_have_its_avatar(cx: &mut TestAppContext) {
     assert_eq!(shown(cx), [None; 3]);
 }
 
-#[gpui::test]
-fn comments_on_files_that_are_gone_are_after_the_diff(cx: &mut TestAppContext) {
-    let repo = repo();
-    leave(&repo, "src/b.ts", Side::New, (20, 20), "is this used?");
-    git(&repo.path, &["rm", "-q", "src/b.ts"]);
-    git(&repo.path, &["commit", "-q", "-m", "drop b"]);
-    let (ws, cx) = open(cx, &repo.path);
-    let review = active(&ws, cx);
-    review.read_with(cx, |r, _| {
-        assert_eq!(r.comments.end, [CardId::Thread(1)]);
-        assert!(r.comments.thread(1).unwrap().at.place.is_none());
-        assert!(r.content_height() > r.layout.total() + r.comments.end_h);
-    });
-    let seen = |cx: &mut VisualTestContext| {
-        let b = cx.debug_bounds("comment-1").expect("its card");
-        review.read_with(cx, |r, _| {
-            let area = r.diff_scroll.bounds();
-            b.top() >= area.top() && b.bottom() <= area.bottom()
-        })
-    };
-    click(cx, "panel-comments");
-    click(cx, "comment-row-1");
-    assert!(seen(cx));
-    // One file at a time: after the last one.
-    ws.update(cx, |w, cx| w.set_one_file(true, cx));
-    review.update(cx, |r, cx| r.go_to_file(0, cx));
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("comment-1").is_none());
-    review.read_with(cx, |r, _| assert_eq!(r.end_height(), 0.));
-    click(cx, "comment-row-1");
-    assert!(seen(cx));
+/// A message taller than the window.
+pub(super) fn long_text() -> String {
+    lines(80, |i| format!("point {i}"))
 }
 
-/// A message taller than the window.
-fn long_text() -> String {
-    lines(80, |i| format!("point {i}"))
+/// Whether any of the field being typed in is on screen.
+fn field_there(review: &Entity<Review>, cx: &mut VisualTestContext) -> bool {
+    let area = review.read_with(cx, |r, _| r.diff_scroll.bounds());
+    cx.debug_bounds("draft-field").is_some_and(|f| f.bottom() > area.top() && f.top() < area.bottom())
 }
 
 /// Whether the field being typed in and its buttons are on screen.
@@ -657,23 +630,6 @@ fn a_message_being_changed_in_a_comment_taller_than_the_window_stays_in_view(cx:
         r.comments.focused == Some(d)
     });
     assert!(field, "the edit has the keys");
-}
-
-#[gpui::test]
-fn the_answer_to_a_long_comment_after_the_diff_stays_in_view(cx: &mut TestAppContext) {
-    let repo = repo();
-    leave(&repo, "src/b.ts", Side::New, (20, 20), "is this used?");
-    leave(&repo, "src/b.ts", Side::New, (30, 30), "and this?");
-    store(&repo).reply(1, Some("Claude"), &long_text()).unwrap();
-    store(&repo).reply(2, Some("Claude"), &long_text()).unwrap();
-    git(&repo.path, &["rm", "-q", "src/b.ts"]);
-    git(&repo.path, &["commit", "-q", "-m", "drop b"]);
-    let (ws, cx) = open(cx, &repo.path);
-    let review = active(&ws, cx);
-    review.read_with(cx, |r, _| assert_eq!(r.comments.end, [CardId::Thread(1), CardId::Thread(2)]));
-    cx.update(|window, cx| review.update(cx, |r, cx| r.reply_to_comment(1, window, cx)));
-    cx.run_until_parked();
-    type_and_look(&review, cx);
 }
 
 #[gpui::test]
@@ -841,17 +797,42 @@ fn comments_on_a_remote_branch_are_that_branchs(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert_eq!(r.comments.open_count(), 1));
 }
 
+/// A field scrolled out of view has the keys still: what is typed goes in it, and brings it back.
 #[gpui::test]
-fn after_the_last_change_is_gone_the_comments_are_still_there(cx: &mut TestAppContext) {
+fn a_field_out_of_view_is_typed_in_still(cx: &mut TestAppContext) {
     let repo = repo();
-    leave(&repo, "src/b.ts", Side::New, (20, 20), "undo all of it");
-    git(&repo.path, &["checkout", "-q", "main", "--", "src"]);
-    git(&repo.path, &["commit", "-q", "-am", "undo"]);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().diff.files.is_empty()));
-    assert!(cx.debug_bounds("comment-1").is_some());
-    let _ = review;
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("half ");
+    scroll_to(&review, cx, |r| r.max_scroll());
+    assert!(!field_there(&review, cx), "out of view");
+    cx.simulate_input("a comment");
+    cx.run_until_parked();
+    assert_eq!(texts(&review, cx), ["half a comment"]);
+    assert!(field_seen(&review, cx));
+}
+
+/// What the Comments tab says is in its middle: with a count beside the word, and without one once
+/// every comment is resolved.
+#[gpui::test]
+fn the_comments_tab_says_it_in_its_middle(cx: &mut TestAppContext) {
+    let repo = repo();
+    for line in 20..32 {
+        leave(&repo, "src/a.ts", Side::New, (line, line), "x");
+    }
+    let (ws, cx) = open(cx, &repo.path);
+    let off = |cx: &mut VisualTestContext, last: &'static str| {
+        let [tab, word, last] = ["panel-comments", "panel-comments-label", last].map(|s| cx.debug_bounds(s).unwrap_or_else(|| panic!("no {s}")));
+        f32::from((word.left() - tab.left()) - (tab.right() - last.right())).abs()
+    };
+    assert!(off(cx, "panel-comments-count") < 1.);
+    for id in 1..=12 {
+        store(&repo).resolve(id, None, None).unwrap();
+    }
+    tell(&ws, cx, &repo);
+    let off = off(cx, "panel-comments-label");
+    assert!(off < 1., "{off}");
 }
 
 #[gpui::test]
@@ -1137,7 +1118,7 @@ fn a_comment_whose_saved_file_is_lost_takes_nothing_with_it(cx: &mut TestAppCont
 
 // ---- nothing written is lost, and all of it is where it belongs ----------------------------
 
-fn texts(review: &Entity<Review>, cx: &mut VisualTestContext) -> Vec<String> {
+pub(super) fn texts(review: &Entity<Review>, cx: &mut VisualTestContext) -> Vec<String> {
     review.read_with(cx, |r, cx| r.comments.drafts.iter().map(|d| d.input.read(cx).value().to_string()).collect())
 }
 
@@ -2057,7 +2038,7 @@ fn assert_in_view(review: &Entity<Review>, cx: &mut VisualTestContext, thread: u
 
 /// A comment on `src/a.ts` whose conversation is taller than the window: 12 messages, the user's
 /// and the agent's in turn, the last three the agent's.
-fn long_talk(repo: &Fixture) {
+pub(super) fn long_talk(repo: &Fixture) {
     leave(repo, "src/a.ts", Side::New, (22, 22), "why?");
     for i in 2..=12 {
         let who = (i % 2 == 0 || i > 10).then_some("Claude");
@@ -2135,49 +2116,6 @@ fn the_last_message_is_gone_to_wherever_its_comment_is(cx: &mut TestAppContext) 
     ws.update(cx, |w, cx| w.set_one_file(true, cx));
     cx.run_until_parked();
     scroll_to(&review, cx, |_| 0.);
-    click(cx, "comment-row-1");
-    assert_in_view(&review, cx, 1, 12);
-    // After the diff, once its file is gone from it.
-    git(&repo.path, &["rm", "-q", "-f", "src/a.ts"]);
-    git(&repo.path, &["commit", "-qm", "gone"]);
-    refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!(r.comments.end, [CardId::Thread(1)]));
-    scroll_to(&review, cx, |_| 0.);
-    click(cx, "comment-row-1");
-    assert_in_view(&review, cx, 1, 12);
-    ws.update(cx, |w, cx| w.set_one_file(false, cx));
-    cx.run_until_parked();
-    scroll_to(&review, cx, |_| 0.);
-    click(cx, "comment-row-1");
-    assert_in_view(&review, cx, 1, 12);
-}
-
-#[gpui::test]
-fn end_cards_are_reached_with_every_file_hidden(cx: &mut TestAppContext) {
-    let repo = repo();
-    long_talk(&repo);
-    git(&repo.path, &["rm", "-q", "-f", "src/a.ts"]);
-    git(&repo.path, &["commit", "-qm", "gone"]);
-    let (ws, cx) = open(cx, &repo.path);
-    let review = active(&ws, cx);
-    cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_files = vec![crate::file_mark::Kind::Code]));
-    cx.run_until_parked();
-    click(cx, "panel-comments");
-    click(cx, "comment-row-1");
-    assert_in_view(&review, cx, 1, 12);
-}
-
-#[gpui::test]
-fn end_cards_scroll_in_an_empty_one_file_diff(cx: &mut TestAppContext) {
-    let repo = repo();
-    long_talk(&repo);
-    git(&repo.path, &["checkout", "-q", "main", "--", "src"]);
-    git(&repo.path, &["commit", "-qam", "undo"]);
-    let (ws, cx) = open(cx, &repo.path);
-    let review = active(&ws, cx);
-    ws.update(cx, |w, cx| w.set_one_file(true, cx));
-    cx.run_until_parked();
-    click(cx, "panel-comments");
     click(cx, "comment-row-1");
     assert_in_view(&review, cx, 1, 12);
 }
@@ -2709,36 +2647,11 @@ fn both_keys_are_about_the_comment_under_the_pointer_once_the_other_is_gone(cx: 
     let gone_to = review.read_with(cx, |r, _| r.comments.current);
     assert_ne!(gone_to, Some(1));
     scroll_to(&review, cx, |_| y);
-    assert!(!review.read_with(cx, |r, _| r.comment_in_view(gone_to.unwrap())), "off the screen");
+    assert!(!review.read_with(cx, |r, cx| r.comment_in_view(gone_to.unwrap(), cx)), "off the screen");
     cx.simulate_keystrokes("shift-c");
     cx.run_until_parked();
     assert!(!threads(&repo).iter().find(|t| t.id == 1).unwrap().is_open());
     assert_eq!(review.read_with(cx, |r, _| r.scroll_y()), y);
-}
-
-/// The comments after the diff are drawn with its last file only: under another one shown alone
-/// the pointer is on none of them.
-#[gpui::test]
-fn a_comment_after_the_diff_isnt_under_another_file(cx: &mut TestAppContext) {
-    let repo = repo();
-    let id = leave(&repo, "src/b.ts", Side::New, (20, 20), "Why?");
-    git(&repo.path, &["rm", "-q", "src/b.ts", "src/long.ts"]);
-    git(&repo.path, &["commit", "-q", "-m", "drop them"]);
-    let (ws, cx) = open(cx, &repo.path);
-    let review = active(&ws, cx);
-    ws.update(cx, |w, cx| w.set_one_file(true, cx));
-    cx.run_until_parked();
-    review.update(cx, |r, cx| r.go_to_file(file_index(r, "src/a.ts"), cx));
-    focus_diff(&review, cx);
-    let at = review.read_with(cx, |r, _| {
-        assert_eq!((r.comments.end.len(), r.end_height()), (1, 0.));
-        r.diff_scroll.bounds().origin + gpui::point(px(r.code_x0(SelSide::Unified) + 40.), px(r.layout.total() + 40.))
-    });
-    move_to(cx, at);
-    assert_eq!(review.read_with(cx, |r, _| r.comment_at(at)), None);
-    cx.simulate_keystrokes("shift-c");
-    cx.run_until_parked();
-    assert!(threads(&repo).iter().find(|t| t.id == id).unwrap().is_open());
 }
 
 /// The command answers the comment gone to also where its card isn't drawn: it is gone back to.
@@ -2880,48 +2793,4 @@ fn a_place_in_an_answer_is_gone_to(cx: &mut TestAppContext) {
         assert_eq!(r.file.as_ref().map(|f| f.path.as_str()), Some("src/same.ts"));
         assert!(on_screen(r, row_of(r, "src/same.ts", 70)));
     });
-}
-
-/// What the Comments tab says is in its middle: with a count beside the word, and without one once
-/// every comment is resolved.
-#[gpui::test]
-fn the_comments_tab_says_it_in_its_middle(cx: &mut TestAppContext) {
-    let repo = repo();
-    for line in 20..32 {
-        leave(&repo, "src/a.ts", Side::New, (line, line), "x");
-    }
-    let (ws, cx) = open(cx, &repo.path);
-    let off = |cx: &mut VisualTestContext, last: &'static str| {
-        let [tab, word, last] = ["panel-comments", "panel-comments-label", last].map(|s| cx.debug_bounds(s).unwrap_or_else(|| panic!("no {s}")));
-        f32::from((word.left() - tab.left()) - (tab.right() - last.right())).abs()
-    };
-    assert!(off(cx, "panel-comments-count") < 1.);
-    for id in 1..=12 {
-        store(&repo).resolve(id, None, None).unwrap();
-    }
-    tell(&ws, cx, &repo);
-    let off = off(cx, "panel-comments-label");
-    assert!(off < 1., "{off}");
-}
-
-/// Whether any of the field being typed in is on screen.
-fn field_there(review: &Entity<Review>, cx: &mut VisualTestContext) -> bool {
-    let area = review.read_with(cx, |r, _| r.diff_scroll.bounds());
-    cx.debug_bounds("draft-field").is_some_and(|f| f.bottom() > area.top() && f.top() < area.bottom())
-}
-
-/// A field scrolled out of view has the keys still: what is typed goes in it, and brings it back.
-#[gpui::test]
-fn a_field_out_of_view_is_typed_in_still(cx: &mut TestAppContext) {
-    let repo = repo();
-    let (ws, cx) = open(cx, &repo.path);
-    let review = active(&ws, cx);
-    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
-    cx.simulate_input("half ");
-    scroll_to(&review, cx, |r| r.max_scroll());
-    assert!(!field_there(&review, cx), "out of view");
-    cx.simulate_input("a comment");
-    cx.run_until_parked();
-    assert_eq!(texts(&review, cx), ["half a comment"]);
-    assert!(field_seen(&review, cx));
 }

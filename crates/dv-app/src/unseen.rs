@@ -222,12 +222,12 @@ impl Review {
     /// The answers of the open comments, or of the resolved ones, that the mark of their folded
     /// section counts, and how much of the mark shows at `now`.
     pub(crate) fn new_in_section(&self, open: bool, now: Instant) -> Option<(usize, f32)> {
-        let ids = self.comments.shown.iter().filter(move |s| s.thread.is_open() == open).map(|s| s.thread.id);
+        let ids = self.comments.shown.iter().filter(move |s| self.comments.listed_open(&s.thread) == open).map(|s| s.thread.id);
         self.new_of(ids, now)
     }
 
     /// Where the ruler pins the comments with answers not seen yet, in the diff's content: at
-    /// their line, at their file's header while it is folded, or at their card after the diff.
+    /// their line, or at their file's header while it is folded.
     pub(crate) fn pins(&self) -> Vec<f32> {
         let Some(doc) = &self.doc else { return Vec::new() };
         let shown = |row: usize| (self.layout.height(row) > 0.).then(|| self.layout.top(row));
@@ -238,9 +238,6 @@ impl Review {
                 let card = CardId::Thread(id);
                 if let Some(y) = self.comments.slots.iter().find(|s| s.cards.contains(&card)).and_then(|s| shown(s.row as usize)) {
                     return Some(y);
-                }
-                if self.comments.end.contains(&card) {
-                    return (self.end_height() > 0.).then(|| self.card_top(card).map(|(top, _)| top)).flatten();
                 }
                 // A folded file has no place for its cards: its header. One that isn't folded and
                 // has no place for it doesn't show it (one commit's diff without its line).
@@ -258,9 +255,10 @@ impl Review {
         self.comments.thread(id)?.thread.messages.iter().find(|m| m.agent.is_some() && m.id > to).map(|m| m.id)
     }
 
-    /// Whether its answers can be seen: its tab shown, nothing over it, in the active window.
+    /// Whether its answers can be seen: its tab shown, or its list beside another one, nothing over
+    /// it, in the active window.
     fn in_sight(&self, window: &Window) -> bool {
-        !self.hidden && !self.covered && window.is_window_active()
+        (!self.hidden || self.listed_aside) && !self.covered && window.is_window_active()
     }
 
     /// The files with a row on screen.
@@ -273,9 +271,16 @@ impl Review {
     /// The answers of comment `id` not seen yet that are on screen with all those before them:
     /// each whole, or of one taller than the screen its end.
     fn answers_on_screen(&self, id: u32, window: &Window, cx: &Context<Self>) -> Vec<u32> {
-        let (Some(&to), Some(spans)) = (self.unseen.get(&id), self.message_spans(id, window, cx)) else { return Vec::new() };
-        // Under the pinned header, as far as it is there.
-        let (from, till) = (self.scroll_y() + self.header_cover(), self.scroll_y() + self.viewport_height());
+        let Some(&to) = self.unseen.get(&id) else { return Vec::new() };
+        let (spans, from, till) = if self.comments.away.contains(&id) {
+            // Opened in the list.
+            let Some(at) = self.listed_messages(id, window, cx) else { return Vec::new() };
+            (at.messages, at.from, at.till)
+        } else {
+            let Some(spans) = self.message_spans(id, window, cx).filter(|_| !self.hidden) else { return Vec::new() };
+            // Under the pinned header, as far as it is there.
+            (spans, self.scroll_y() + self.header_cover(), self.scroll_y() + self.viewport_height())
+        };
         let shown = |top: f32, end: f32| end > from && end <= till + 0.5 && (top >= from - 0.5 || end - top > till - from);
         spans.into_iter().filter(|&(m, ..)| m > to).take_while(|&(_, top, end)| shown(top, end)).map(|(m, ..)| m).collect()
     }
@@ -285,10 +290,10 @@ impl Review {
     pub(crate) fn watch_unseen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut in_view: Vec<(u32, u32)> = Vec::new();
         if !self.unseen.is_empty() && self.in_sight(window) {
-            // Of the files on screen, and the cards after the diff if those are.
+            // Of the files on screen, and those opened in the list.
             let files = self.files_on_screen();
-            let end = self.end_height() > 0.;
-            let here: Vec<u32> = self.unseen.keys().copied().filter(|id| self.comments.files.get(id).map_or(end, |f| files.contains(f))).collect();
+            let on_screen = |id: &u32| self.comments.files.get(id).map_or_else(|| self.is_opened_here(*id), |f| files.contains(f));
+            let here: Vec<u32> = self.unseen.keys().copied().filter(on_screen).collect();
             for id in here {
                 in_view.extend(self.answers_on_screen(id, window, cx).into_iter().map(|m| (id, m)));
             }
@@ -343,7 +348,7 @@ impl Review {
     /// comments' list: from the comment last gone to.
     pub fn next_unseen(&mut self, forward: bool, cx: &mut Context<Self>) {
         let oldest = crate::settings::settings(cx).oldest_comments_first;
-        let (open, resolved) = crate::comments_panel::listing_order(self.comments.shown.iter().map(|s| &s.thread), oldest);
+        let (open, resolved) = self.comments.in_order(oldest);
         let order: Vec<u32> = open.into_iter().chain(resolved).map(|at| self.comments.shown[at].thread.id).collect();
         let n = order.len();
         let from = self.comments.current.and_then(|c| order.iter().position(|&id| id == c));

@@ -353,7 +353,8 @@ fn a_round_has_viewed_marks_of_its_own(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert!(!r.doc.as_ref().unwrap().is_folded(0), "there is something to read"));
 }
 
-/// An answer that came with no change is at the round's end; and back returns to the round.
+/// An answer that came with no change is read in the list, the round staying; and back returns to it
+/// from where the comment is.
 #[gpui::test]
 fn an_answer_without_a_change_is_in_the_round_too(cx: &mut TestAppContext) {
     let repo = repo();
@@ -367,10 +368,9 @@ fn an_answer_without_a_change_is_in_the_round_too(cx: &mut TestAppContext) {
     tell(&ws, cx, &repo);
     cx.simulate_keystrokes("u");
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!((r.shown, r.comments.end.as_slice()), (Selection::Since, [crate::comments::CardId::Thread(id)].as_slice())));
-    click(cx, "commit-back");
-    cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::All));
+    review.read_with(cx, |r, _| assert_eq!((r.shown, r.is_opened_here(id)), (Selection::Since, true)));
+    click(cx, &format!("comment-way-{id}"));
+    review.read_with(cx, |r, cx| assert_eq!((r.shown, r.comment_in_view(id, cx), r.is_opened_here(id)), (Selection::All, true, false)));
     cx.simulate_keystrokes("cmd-[");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!((r.shown, added(r)), (Selection::Since, one("src/b.ts", "fixed"))));

@@ -247,7 +247,7 @@ pub struct TreePlace {
 }
 
 /// Where a list in the panel is scrolled to.
-fn scrolled_to(scroll: &ScrollHandle, layout: &Layout) -> f32 {
+pub(crate) fn scrolled_to(scroll: &ScrollHandle, layout: &Layout) -> f32 {
     crate::vlist::scroll_top(f32::from(scroll.offset().y), layout.total() + 10., f32::from(scroll.bounds().size.height))
 }
 
@@ -268,7 +268,13 @@ impl Review {
                     if r.comments.stale {
                         r.load_comments(cx);
                     }
-                    r.render_side_panel(1., true, window, cx).into_any_element()
+                    r.follow_writing(window, cx);
+                    r.follow_mentions(cx);
+                    let panel = r.render_side_panel(1., true, window, cx).into_any_element();
+                    r.watch_unseen(window, cx);
+                    // For the message gone to: there is no diff of it here to outline a file in.
+                    r.render_flash(window, cx);
+                    panel
                 })
             }
             None => self.render_side_panel(shows, false, window, cx).into_any_element(),
@@ -397,15 +403,26 @@ impl Review {
         self.side_list_with(layout, rows, None, cx)
     }
 
+    /// [`Self::side_list`], with row `kept` also while it is out of view.
+    pub(crate) fn side_list_keeping(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, kept: Option<usize>, cx: &Context<Self>) -> gpui::Div {
+        self.side_rows(layout, rows, None, kept, cx)
+    }
+
     /// Visible part of a side list, with `overlay` (and its height) over its top: rows start
     /// under it.
     pub fn side_list_with(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, overlay: Option<(AnyElement, f32)>, cx: &Context<Self>) -> gpui::Div {
+        self.side_rows(layout, rows, overlay, None, cx)
+    }
+
+    fn side_rows(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, overlay: Option<(AnyElement, f32)>, kept: Option<usize>, cx: &Context<Self>) -> gpui::Div {
         let scroll = self.list_scroll();
         let y = scrolled_to(scroll, layout);
         let h = f32::from(scroll.bounds().size.height).max(600.);
         let clip = y + overlay.as_ref().map_or(0., |o| o.1);
-        let children: Vec<AnyElement> = layout
-            .visible(y, h, 4)
+        let visible = layout.visible(y, h, 4);
+        let kept = kept.filter(|ix| !visible.contains(ix));
+        let children: Vec<AnyElement> = visible
+            .chain(kept)
             .map(|ix| div().absolute().top(px(layout.top(ix) - clip)).left_0().right_0().h(px(layout.height(ix))).child(rows(ix)).into_any_element())
             .collect();
         div().relative().flex_1().min_h_0().flex().flex_col().child(
