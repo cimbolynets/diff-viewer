@@ -11,6 +11,7 @@ use crate::ui::{
     text_button,
 };
 use crate::vlist::Layout;
+use dv_core::behind::{self, Behind};
 use dv_core::comments::Store;
 use dv_core::commits::{self, Commit};
 use dv_core::since::{self, Since};
@@ -87,6 +88,9 @@ pub struct Commits {
     pub since: Option<Box<Since>>,
     /// The branch those are on.
     of: Option<String>,
+    /// What the base can be behind, and what of it shows, if it is.
+    upstream: Option<String>,
+    behind: Option<Box<Behind>>,
     /// The entries, as they are listed: what the ⌥↑ / ⌥↓ keys step through.
     pub rows: Vec<Selection>,
     pub layout: Layout,
@@ -139,7 +143,8 @@ impl Review {
             Target::WorkingTree => ("HEAD".to_owned(), "working tree".to_owned()),
         };
         let range_label = format!("{base}{}{target_label}", if spec.merge_base { "..." } else { ".." });
-        let (of, rounds) = (self.branch_compared(), self.rounds_of(spec));
+        let (of, rounds, upstream) = (self.branch_compared(), self.rounds_of(spec), self.base_upstream());
+        let (asked, compared) = (upstream.clone(), spec.clone());
         let (store, state_dir) = (self.comments.store.clone(), crate::persist::dir());
         // Between the same two commits there are the same ones.
         let known = match &self.commits {
@@ -173,8 +178,9 @@ impl Review {
                         // Without it there is only no such entry.
                         since::find(&repo, &threads.ok()?, &q).ok().flatten().map(Box::new)
                     };
-                    let (list, unpushed, since) = std::thread::scope(|s| {
-                        let since = s.spawn(since);
+                    let behind = || behind::find(&repo, &DiffSpec { base: b.clone(), ..compared }, &t, &asked?).ok().flatten().map(Box::new);
+                    let (list, unpushed, since, behind) = std::thread::scope(|s| {
+                        let (since, behind) = (s.spawn(since), s.spawn(behind));
                         let known = known.filter(|(base, target, _)| (base, target) == (&b, &t)).map(|k| k.2);
                         let list = known.map_or_else(
                             || {
@@ -185,9 +191,10 @@ impl Review {
                             Ok::<_, String>,
                         );
                         let unpushed = commits::unpushed(&repo, &b, &t).ok().flatten();
-                        (list, unpushed, since.join().expect("git thread panicked"))
+                        let join = "git thread panicked";
+                        (list, unpushed, since.join().expect(join), behind.join().expect(join))
                     });
-                    Ok::<_, String>((list?, unpushed, since, b, t))
+                    Ok::<_, String>((list?, unpushed, since, behind, b, t))
                 })
                 .await;
             crate::pause("commits").await;
@@ -200,7 +207,7 @@ impl Review {
                     return;
                 }
                 let commits = match loaded {
-                    Ok((list, unpushed, since, base_sha, target_sha)) => CommitsState::Ready(Commits {
+                    Ok((list, unpushed, since, behind, base_sha, target_sha)) => CommitsState::Ready(Commits {
                         base_sha,
                         target_sha,
                         range_label,
@@ -208,6 +215,8 @@ impl Review {
                         unpushed,
                         since,
                         of,
+                        upstream,
+                        behind,
                         rows: Vec::new(),
                         layout: Layout::default(),
                     }),
@@ -230,6 +239,7 @@ impl Review {
             && (&a.list, &a.unpushed, &a.base_sha, &a.target_sha) == (&b.list, &b.unpushed, &b.base_sha, &b.target_sha)
         {
             (a.since, a.of) = (b.since.take(), b.of.take());
+            (a.upstream, a.behind) = (b.upstream.take(), b.behind.take());
             if matches!(self.shown, Selection::Commit(_)) {
                 // Its branch can still be another one now.
                 self.branch_shown = self.branch_compared();
@@ -339,14 +349,24 @@ impl Review {
         Some((since.spec(&target, CONTEXT), since.from.clone()))
     }
 
-    /// Commits listed before it was known which branch is compared are listed again, for what
-    /// changed since its comments.
+    /// Commits listed before it was known which branch is compared, and what its base can be behind,
+    /// are listed again, for what changed since its comments and what shows of the latter.
     pub(crate) fn branch_known(&mut self, cx: &mut Context<Self>) {
         if let (CommitsState::Ready(_), Some(spec)) = (&self.commits, self.loaded_spec.clone())
-            && !self.branch_listed()
+            && !(self.branch_listed() && matches!(&self.commits, CommitsState::Ready(c) if c.upstream == self.base_upstream()))
         {
             self.load_commits(&spec, None, cx);
         }
+    }
+
+    /// What the base compared with is a local copy of ([`dv_core::compare::Subject::upstream_of`]).
+    pub(crate) fn base_upstream(&self) -> Option<String> {
+        self.subject.as_ref()?.upstream_of(self.info.as_ref()?, &self.loaded_spec.as_ref()?.base)
+    }
+
+    /// What the comparison shows of that, if the base is behind it.
+    pub(crate) fn base_behind(&self) -> Option<&Behind> {
+        if let CommitsState::Ready(c) = &self.commits { c.behind.as_deref() } else { None }
     }
 
     /// Whether the commits were listed as those of the branch compared.

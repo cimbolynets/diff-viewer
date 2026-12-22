@@ -3,6 +3,7 @@
 //! the repository. UI-independent so it can back every front end and the `dv` CLI.
 
 pub mod agents;
+pub mod behind;
 pub mod carried;
 pub mod comments;
 pub mod commits;

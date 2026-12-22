@@ -59,6 +59,9 @@ Presets (⌥1–⌥5) cover the usual comparisons. Click Base or Target (or Cust
 branch, tag or commit; a picked ref makes the comparison Custom. ⌘L has the mode
 (merge-base or direct) and the working-tree option.
 
+↓4 beside a local base says that it is behind its upstream, and that the branch has 4 of the commits it
+lacks: their changes are in the diff as if they were the branch's. LOCAL switches to the remote one.
+
 The comparison follows the files, ignored ones aside: it is read again a second after they stop
 changing, or every five seconds while they go on, and when you come back to the app (other tabs
 when shown). A diff that changed keeps your place: the same line on screen, the same files folded,

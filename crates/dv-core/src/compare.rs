@@ -323,6 +323,17 @@ impl Subject {
         Subject::build(info, branch.to_owned(), false, checked_out)
     }
 
+    /// What `base`, a side of a comparison, is a local copy of and can be behind: the base branch
+    /// as the remote has it, or another local branch's upstream.
+    pub fn upstream_of(&self, info: &RepoInfo, base: &str) -> Option<String> {
+        if base == self.revs.base && self.has.base && self.has.remote_base {
+            return Some(self.revs.remote_base.clone());
+        }
+        let full = base.strip_prefix("refs/heads/").or_else(|| base.strip_prefix("heads/"));
+        let branch = info.branches.iter().find(|b| b.rev == base || full == Some(&b.name))?;
+        branch.upstream.clone().filter(|_| !branch.upstream_gone)
+    }
+
     fn build(info: &RepoInfo, branch: String, detached: bool, checked_out: bool) -> Result<Subject, GitError> {
         let repo = Repo::new(&info.root);
         let base = info.base.clone().unwrap_or_else(|| "main".to_owned());

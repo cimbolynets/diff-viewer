@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod behind;
 mod comments;
 mod comments_menu;
 mod commits;

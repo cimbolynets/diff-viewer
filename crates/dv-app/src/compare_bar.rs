@@ -1,6 +1,7 @@
 //! The comparison bar (presets, base and target with LOCAL/REMOTE, swap) and the
 //! compare options popover (⌘L).
 
+use crate::commits_view::plural;
 use crate::diff_pane::eid;
 use crate::ref_picker::PickSide;
 use crate::review::{Review, app_icon, kbd};
@@ -9,7 +10,7 @@ use crate::theme::*;
 use crate::ui::{CONTROL_H, TipExt, button, heading, icon_button, icon_button_if, segment, segments, text_button, uncommitted};
 use dv_core::compare::{Comparison, Loc, Preset, Side};
 use gpui::{
-    Anchor, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Anchor, AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, IconName};
@@ -121,28 +122,41 @@ impl Review {
         };
         let base_picker = self.render_ref_picker(PickSide::Base, cx).map(|p| deferred(p).with_priority(1));
         let target_picker = self.render_ref_picker(PickSide::Target, cx).map(|p| deferred(p).with_priority(1));
-        // A ref's width, the badge of the uncommitted changes included: it sits in the width
-        // reserved for the remote spelling when there is room, so it doesn't widen the chip.
-        let dirty = self.dirty.to_string();
-        let ref_w = |label: &str, loc: Option<Loc>, max_w: f32, wip: bool| {
-            let badge = if wip { 16. + (dirty.len() as f32 + 0.5) * MONO_CH * metrics().ui } else { 0. };
-            reserve(label, loc).min(max_w).max(reserve(label, None).min(max_w) + badge)
+        // A ref's width, its badge included: that sits in the width reserved for the remote
+        // spelling when there is room, so it doesn't widen the chip.
+        let ref_w = |label: &str, loc: Option<Loc>, max_w: f32, badge: f32| {
+            // The badge is beside the local spelling.
+            let remote = if loc == Some(Loc::Remote) { (ctx.remote.len() + 1) as f32 * MONO_CH * metrics().ui } else { 0. };
+            reserve(label, loc).min(max_w).max((reserve(label, None) - remote).min(max_w) + badge)
         };
+        let badge_w = |chars: f32| 6. + chars * MONO_CH * metrics().ui;
+        // The target's: its uncommitted changes. The base's: its upstream's commits that show, with
+        // room for two digits from when there can be any. The remote base, as wide, has that too.
+        let wip_w = if wip { 10. + badge_w(self.dirty.to_string().len() as f32 + 0.5) } else { 0. };
+        let behind = self.base_behind();
+        let digits = behind.map_or(0, |b| b.commits.to_string().len()).max(2);
+        let can_be = self.base_upstream().is_some() || base_loc.is_some() && subject.has.base && subject.has.remote_base;
+        let (behind_w, behind_room) = if can_be { (badge_w(1. + digits as f32), badge_w(3.)) } else { (0., 0.) };
         // How narrow a chip may get: a few characters of the ref, after what it is (unless `bare`).
-        let least = |label: &str, loc: Option<Loc>, max_w: f32, wip: bool, bare: bool| {
+        let least = |label: &str, loc: Option<Loc>, max_w: f32, badge: f32, bare: bool| {
             let fixed = px(if bare { 0. } else { ux(46.) }) + px(37. + if loc.is_some() { 62. } else { 0. });
-            fixed + px(ref_w(label, loc, max_w, wip).min(ux(44.)))
+            fixed + px(ref_w(label, loc, max_w, badge).min(ux(44.)))
         };
         let in_line = |bare: bool| {
-            let refs = least(&base_label, base_loc, 190., false, bare) + least(&target_label, target_loc, 210., wip, bare);
+            let refs = least(&base_label, base_loc, 190., 0., bare) + px(behind_room) + least(&target_label, target_loc, 210., wip_w, bare);
             f32::from(refs) + presets_full + 5. + ux(34.) + 2. * CONTROL_H + 8. * 10. + FOLDS_W + edges
         };
         // Too narrow beside the panels for all of it in a line: the presets and the options over
         // the refs, which don't say which they are (".." does).
         let two_lines = room < in_line(false);
-        let (base_least, target_least) = (least(&base_label, base_loc, 190., false, two_lines), least(&target_label, target_loc, 210., wip, two_lines));
-        let chip = |id: &'static str, side: PickSide, title: &'static str, label: String, loc: Option<Loc>, max_w: f32, wip: bool| {
-            let width = ref_w(&label, loc, max_w, wip);
+        let (base_least, target_least) = (least(&base_label, base_loc, 190., 0., two_lines), least(&target_label, target_loc, 210., wip_w, two_lines));
+        // What the refs take in a line of their own, at least, with what is between and after them.
+        let refs_w = |base: gpui::Pixels| f32::from(base + target_least) + ux(34.) + CONTROL_H + 5. * 10.;
+        // The base's badge is beside as much of the ref, but where there is no room at all for that.
+        let with_badge = base_least + px(behind_room);
+        let base_least = if two_lines && refs_w(with_badge) > room - edges { base_least } else { with_badge };
+        let chip = |id: &'static str, side: PickSide, title: &'static str, label: String, loc: Option<Loc>, max_w: f32, badge_w: f32, badge: Option<AnyElement>| {
+            let width = ref_w(&label, loc, max_w, badge_w);
             div()
                 .flex()
                 .items_center()
@@ -184,7 +198,7 @@ impl Review {
                                         .text_color(c(FG))
                                         .child(label),
                                 )
-                                .when(wip, |d| d.child(uncommitted(self.dirty))),
+                                .children(badge),
                         )
                         .child(Icon::new(IconName::ChevronDown).size(px(12.)).flex_none().text_color(c(FG_MUTED)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_ref_picker(side, window, cx))),
@@ -223,10 +237,26 @@ impl Review {
         };
         let can_swap = self.can_swap();
         let presets = glass::capsule(presets);
+        let wip = wip.then(|| uncommitted(self.dirty).into_any_element());
+        let behind = behind.map(|b| {
+            let shown = plural(b.commits, "commit", "commits") + &if b.files > 0 { format!(" and {}", plural(b.files, "file", "files")) } else { String::new() };
+            let are = if b.commits == 1 && b.files == 0 { "is" } else { "are" };
+            div()
+                .id("base-behind")
+                .debug_selector(|| "base-behind".into())
+                .flex_none()
+                .font_family(MONO_FONT)
+                .text_size(tx(SECONDARY))
+                .text_color(c(OUTDATED_FG))
+                .child(format!("↓{}", b.commits))
+                .tip(format!("{base_label} is behind: {shown} here {are} in {} already", b.upstream))
+                .into_any_element()
+        });
         let base = gives_way(div())
                     .relative()
+                    .debug_selector(|| "base-side".into())
                     .min_w(base_least)
-                    .child(glass::capsule(chip("base-chip", PickSide::Base, "Base", base_label, base_loc, 190., false).child(loc_toggle("base-loc", base_loc, true))))
+                    .child(glass::capsule(chip("base-chip", PickSide::Base, "Base", base_label, base_loc, 190., behind_w, behind).child(loc_toggle("base-loc", base_loc, true))))
                     .children(base_picker);
         let range = glass::capsule(div()
                     .w(px(ux(34.)))
@@ -241,8 +271,9 @@ impl Review {
                     .child(if op { "..." } else { ".." }));
         let target = gives_way(div())
                     .relative()
+                    .debug_selector(|| "target-side".into())
                     .min_w(target_least)
-                    .child(glass::capsule(chip("target-chip", PickSide::Target, "Target", target_label, target_loc, 210., wip).child(loc_toggle("target-loc", target_loc, false))))
+                    .child(glass::capsule(chip("target-chip", PickSide::Target, "Target", target_label, target_loc, 210., wip_w, wip).child(loc_toggle("target-loc", target_loc, false))))
                     .children(target_picker);
         let swap = glass::capsule(toolbar_button("swap", "arrow-left-right", can_swap, "Swap base and target", None)
             .when(can_swap, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.swap(cx)))));
@@ -255,7 +286,7 @@ impl Review {
         if two_lines {
             // Swapping goes with what it swaps; the folds are where there is room for them, over the
             // refs if nowhere: the presets scroll.
-            let refs = f32::from(base_least + target_least) + ux(34.) + CONTROL_H + 5. * 10. + FOLDS_W;
+            let refs = refs_w(base_least) + FOLDS_W;
             let (above, below) = if presets_full + 10. + FOLDS_W <= own_line || refs > room - edges { (Some(folds), None) } else { (None, Some(folds)) };
             return bar.child(line().child(presets).child(div().flex_1()).child(options).children(above)).child(
                 line().h(px(CONTROL_H + 10.)).items_start().child(base).child(range).child(target).child(swap).children(below.map(|f| div().flex_1().flex().justify_end().child(f))),
