@@ -93,7 +93,8 @@ src/*/x.ts   a glob with "/" matches the whole path
 ```
 
 Panels: ⌥⌘B the workspace sidebar, ⌘B the Files/Commits/Comments panel (⌃1, ⌃2 and ⌃3 show its
-tabs, also when it is hidden); drag their edges to resize (double-click resets). Commits lists all
+tabs, also when it is hidden); drag their edges to resize (double-click resets). The folders closed
+in a tab's tree are closed when the app is started again. Commits lists all
 changes, what changed since your comments, the uncommitted changes, then the commits newest first. A commit clicked there opens
 with its own files; ⌃2 again goes back to the list, ⌥↑ and ⌥↓ to the commits above and below it.
 Comments lists the latest written or answered first, or the oldest if chosen beside its search. In

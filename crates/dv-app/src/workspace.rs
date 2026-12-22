@@ -645,7 +645,7 @@ impl Workspace {
         // As the diff read it: its branch may have moved on since.
         let rev = from.read(cx).read_rev(&file.version);
         let tab = own.clone().unwrap_or_else(|| {
-            let spec = TabSpec { file: Some(file.clone()), temporary: !keep, last: None, ..TabSpec::from_state(&from.read(cx).tab_state()) };
+            let spec = TabSpec { file: Some(file.clone()), temporary: !keep, last: None, folders: Default::default(), ..TabSpec::from_state(&from.read(cx).tab_state(cx)) };
             let tab = self.make_review(spec, false, window, cx);
             tab.update(cx, |r, cx| {
                 r.start_from(from, cx);
@@ -821,7 +821,7 @@ impl Workspace {
                 }
                 self.refresh_repos(cx);
             }
-            ReviewEvent::LayoutChanged => {}
+            ReviewEvent::LayoutChanged | ReviewEvent::FoldersChanged => {}
             ReviewEvent::DiffLoaded => {
                 // Not again and again as files change: a lookup then reads what it needs.
                 if is_active && !review.read(cx).quietly {
@@ -852,7 +852,7 @@ impl Workspace {
             return;
         }
         let preset = if r.explicit.is_some() { Preset::Custom } else { r.cmp.preset };
-        let state = r.tab_state();
+        let state = r.tab_state(cx);
         let (comparison, explicit) = (state.comparison, state.explicit.clone());
         State::push_recent(
             &mut self.recents,
@@ -1157,7 +1157,7 @@ impl Workspace {
                 .iter()
                 .map(|r| RepoState { path: r.path.clone(), color: r.color, collapsed: r.collapsed })
                 .collect(),
-            tabs: self.tabs.iter().map(|t| t.read(cx).tab_state()).collect(),
+            tabs: self.tabs.iter().map(|t| t.read(cx).tab_state(cx)).collect(),
             active: self.active,
             sidebar: crate::ui::panels(cx).sidebar_open,
             one_file: self.one_file,

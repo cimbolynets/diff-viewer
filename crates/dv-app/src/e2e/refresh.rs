@@ -978,7 +978,7 @@ fn a_fetch_in_one_tab_is_known_in_the_others(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let first = active(&ws, cx);
     let second = ws.update_in(cx, |w, window, cx| {
-        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state()), true, window, cx);
+        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state(cx)), true, window, cx);
         w.tabs.push(tab.clone());
         w.activate(1, window, cx);
         tab
@@ -1148,6 +1148,7 @@ fn the_repositories_are_listed_when_the_first_tab_is_gone(cx: &mut TestAppContex
             last: Some(last),
             file: None,
             temporary: false,
+            folders: Default::default(),
         }],
         ..State::default()
     };

@@ -437,3 +437,25 @@ fn branches_and_worktrees_are_browsed_from_the_sidebar(cx: &mut TestAppContext) 
     assert_eq!(tabs(&ws, cx), 3);
     active(&ws, cx).read_with(cx, |r, _| assert!(r.file.is_none() && r.branch.as_ref() == "main"));
 }
+
+/// Started again, the app has the folders beside a file open that were, also those closed since, which
+/// the file isn't in; a file gone to from there in another version has those it is in open, as ever.
+#[gpui::test]
+fn the_folders_beside_a_file_are_as_they_were_when_the_app_is_started_again(cx: &mut TestAppContext) {
+    let repo = project();
+    let (ws, cx) = open(cx, &repo.path);
+    open_file(&ws, cx, "src/app/other.ts", version(Some("feature")));
+    super::click(cx, "explorer:src/lib/deep/");
+    let there = ["docs/", "src/", "src/app/", "src/app/main.ts", "src/app/other.ts", "src/lib/deep/", "src/lib/deep/util.ts", "README.md"];
+    assert_eq!(listed(cx, &ALL), there);
+    let saved = |repo: &Fixture| crate::persist::State::load(&repo.path.join(".git/dv-state/workspace.json"));
+    assert!(saved(&repo).tabs.iter().any(|t| t.folders.listed.contains("src/lib/deep")), "at once");
+    let (ws, cx) = super::comments::restart(&repo, ws, cx);
+    assert_eq!(listed(cx, &ALL), there);
+    super::click(cx, "explorer:src/lib/deep/");
+    let (ws, cx) = super::comments::restart(&repo, ws, cx);
+    assert_eq!(listed(cx, &ALL), ["docs/", "src/", "src/app/", "src/app/main.ts", "src/app/other.ts", "src/lib/deep/", "README.md"]);
+    super::click(cx, "explorer:src/lib/deep/");
+    open_file(&ws, cx, "README.md", version(Some("main")));
+    assert_eq!(listed(cx, &ALL), ["docs/", "src/", "README.md"]);
+}

@@ -236,7 +236,7 @@ fn a_comment_saved_after_its_tab_closed_is_shown_in_the_others(cx: &mut TestAppC
     let (ws, cx) = open(cx, &repo.path);
     let first = active(&ws, cx);
     let second = ws.update_in(cx, |w, window, cx| {
-        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state()), true, window, cx);
+        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state(cx)), true, window, cx);
         w.tabs.push(tab.clone());
         w.activate(1, window, cx);
         tab
@@ -1162,7 +1162,7 @@ fn an_edit_that_couldnt_be_saved_once_its_tab_closed_is_back_in_another(cx: &mut
     let (ws, cx) = open(cx, &repo.path);
     let first = active(&ws, cx);
     let second = ws.update_in(cx, |w, window, cx| {
-        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state()), true, window, cx);
+        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state(cx)), true, window, cx);
         w.tabs.push(tab.clone());
         w.activate(1, window, cx);
         tab
@@ -1248,7 +1248,7 @@ fn an_edit_that_couldnt_be_saved_as_the_app_quit_is_back(cx: &mut TestAppContext
 }
 
 /// The app closed as it quits, with what it keeps of the comments being written: what it showed.
-fn quit(repo: &Fixture, ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> State {
+pub(super) fn quit(repo: &Fixture, ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> State {
     let state = ws.read_with(cx, |w, cx| w.state(cx));
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
@@ -1258,14 +1258,14 @@ fn quit(repo: &Fixture, ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> S
 }
 
 /// The app started again on `state`.
-fn start_again(state: State, cx: &mut VisualTestContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+pub(super) fn start_again(state: State, cx: &mut VisualTestContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(state, None, window, cx));
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.run_until_parked();
     (ws, cx)
 }
 
-fn restart<'a>(repo: &Fixture, ws: Entity<Workspace>, cx: &'a mut VisualTestContext) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+pub(super) fn restart<'a>(repo: &Fixture, ws: Entity<Workspace>, cx: &'a mut VisualTestContext) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     let state = quit(repo, &ws, cx);
     drop(ws);
     start_again(state, cx)
@@ -1338,7 +1338,7 @@ fn text_being_written_is_in_one_tab_at_a_time(cx: &mut TestAppContext) {
     comment_on(&first, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("mine");
     let second = ws.update_in(cx, |w, window, cx| {
-        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state()), true, window, cx);
+        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state(cx)), true, window, cx);
         w.tabs.push(tab.clone());
         w.activate(1, window, cx);
         tab
@@ -2362,7 +2362,7 @@ fn text_put_away_in_a_tab_closed_since_is_in_the_others(cx: &mut TestAppContext)
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     let second = ws.update_in(cx, |w, window, cx| {
-        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state()), true, window, cx);
+        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state(cx)), true, window, cx);
         w.tabs.push(tab.clone());
         w.activate(1, window, cx);
         tab

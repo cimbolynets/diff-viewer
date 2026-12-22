@@ -251,7 +251,7 @@ impl Workspace {
         let review = self.active_review()?;
         let r = review.read(cx);
         let file = r.file.is_some().then(|| FileStop {
-            spec: TabSpec { temporary: true, ..TabSpec::from_state(&r.tab_state()) },
+            spec: TabSpec { temporary: true, ..TabSpec::from_state(&r.tab_state(cx)) },
             opener: r.opener.clone(),
             has_panel: r.has_panel,
             lists: if r.owns_locations() { Some(review.clone()) } else { r.lists.clone() },
@@ -325,7 +325,7 @@ impl Workspace {
     /// the panel of that one.
     fn file_tab(&mut self, from: &Entity<Review>, file: FileRef, rev: Option<String>, list: Option<&Entity<Review>>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
         let r = from.read(cx);
-        let spec = TabSpec { file: Some(file), temporary: true, last: None, ..TabSpec::from_state(&r.tab_state()) };
+        let spec = TabSpec { file: Some(file), temporary: true, last: None, folders: Default::default(), ..TabSpec::from_state(&r.tab_state(cx)) };
         // A language server needs the repository's identity before the tab has read it itself.
         let (info, left_out, its_opener) = (r.info.clone(), r.left_out.clone(), r.opener.clone());
         let opener = if self.tabs.contains(from) { Some(from.downgrade()) } else { its_opener };
@@ -487,7 +487,7 @@ impl Workspace {
     /// Remembers tab `ix`, which is being closed.
     pub fn remember_closed(&mut self, ix: usize, cx: &gpui::App) {
         let r = self.tabs[ix].read(cx);
-        let spec = TabSpec::from_state(&r.tab_state());
+        let spec = TabSpec::from_state(&r.tab_state(cx));
         // What is being written in it is back when its branch is shown again.
         r.put_away_texts(cx);
         self.closed.push(Closed { at: ix, spec, look: r.look(), opener: r.opener.clone(), has_panel: r.has_panel, lists: r.lists.clone() });

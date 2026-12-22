@@ -513,6 +513,55 @@ fn a_folder_all_viewed_is_closed(cx: &mut TestAppContext) {
     }
 }
 
+/// Started again, the app has the folders of the tree as they were: those closed by hand, and those
+/// all viewed that were opened. They are saved as that is done, and kept by a tab that isn't shown.
+#[gpui::test]
+fn the_folders_are_as_they_were_when_the_app_is_started_again(cx: &mut TestAppContext) {
+    use super::comments::{quit, start_again};
+    let text = |name: &str, changed: bool| lines(30, |i| if i == 10 && changed { format!("{name} changed") } else { format!("{name}{i}") });
+    let repo = Fixture::new(&["a/one.ts", "a/two.ts", "b/deep/three.ts", "b/four.ts", "c/five.ts"].map(|p| (p, text(p, false), text(p, true))));
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.mark_viewed(&["a/one.ts", "a/two.ts", "c/five.ts"].map(|p| file_index(r, p)), true, cx));
+    cx.run_until_parked();
+    assert_eq!(review.read_with(cx, |r, _| tree(r)), "[a…] b/ deep/ three.ts four.ts c…");
+    for dir in ["a", "b/deep"] {
+        review.update(cx, |r, cx| r.toggle_dir(dir, cx));
+        cx.run_until_parked();
+    }
+    let there = "a/ [one.ts] two.ts b/ deep… four.ts c…";
+    assert_eq!(review.read_with(cx, |r, _| tree(r)), there);
+    let saved = crate::persist::State::load(&repo.path.join(".git/dv-state/workspace.json")).tabs[0].folders.clone();
+    assert_eq!((saved.closed.len(), saved.opened["main...feature"].len()), (1, 1), "also if the app doesn't quit as it should");
+
+    let mut state = quit(&repo, &ws, cx);
+    assert_eq!(state.tabs[0].folders, saved);
+    // Behind another tab, which has its own.
+    state.tabs.push(crate::persist::TabState { folders: Default::default(), ..state.tabs[0].clone() });
+    state.active = 1;
+    drop((review, ws));
+    let (ws, cx) = start_again(state, cx);
+    assert_eq!(active(&ws, cx).read_with(cx, |r, _| tree(r)), "[a…] b/ deep/ three.ts four.ts c…");
+    let mut state = quit(&repo, &ws, cx);
+    assert_eq!(state.tabs[0].folders, saved, "never shown");
+    state.active = 0;
+    drop(ws);
+    let (ws, cx) = start_again(state, cx);
+    let review = active(&ws, cx);
+    assert_eq!(review.read_with(cx, |r, _| tree(r)), there);
+
+    // Unmarked, a folder isn't one that was opened though all in it is viewed.
+    review.update(cx, |r, cx| r.clear_viewed(cx));
+    cx.run_until_parked();
+    let state = ws.read_with(cx, |w, cx| w.state(cx));
+    assert_eq!((state.tabs[0].folders.closed.clone(), state.tabs[0].folders.opened.len()), (saved.closed, 0));
+    // One with nothing to tell says nothing.
+    review.update(cx, |r, cx| r.set_all_dirs_collapsed(false, cx));
+    cx.run_until_parked();
+    let saved = std::fs::read_to_string(repo.path.join(".git/dv-state/workspace.json")).unwrap();
+    assert!(!saved.contains(r#""folders":"#), "{saved}");
+}
+
 /// What is looked for is shown, in a folder closed by hand too; which is closed again after.
 #[gpui::test]
 fn a_path_looked_for_is_shown_in_a_closed_folder(cx: &mut TestAppContext) {

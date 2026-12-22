@@ -21,7 +21,7 @@ use dv_core::doc::{Layout as DocLayout, NO_ROW};
 use dv_core::highlight::Work;
 use crate::commits_view::{CommitsState, Panel, Selection};
 use dv_core::{DiffDocument, DiffSpec, Match, Repo, RowKind, Target};
-use crate::persist::{Explicit, TabState, TabTitle};
+use crate::persist::{Explicit, Folders, TabState, TabTitle};
 use crate::workspace::FeatureKey;
 use gpui::{
     AnyView, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
@@ -74,6 +74,8 @@ pub struct TabSpec {
     pub file: Option<FileRef>,
     /// The next file gone to takes the tab.
     pub temporary: bool,
+    /// The folders of its tree closed and opened by hand.
+    pub folders: Folders,
 }
 
 impl TabSpec {
@@ -87,6 +89,7 @@ impl TabSpec {
             last: t.last.as_ref().map(Explicit::spec),
             file: t.file.clone(),
             temporary: t.temporary,
+            folders: t.folders.clone(),
         }
     }
 }
@@ -100,6 +103,8 @@ pub enum ReviewEvent {
     Fetched,
     /// One-file or split mode changed (the title bar shows them).
     LayoutChanged,
+    /// Folders of the file tree were closed or opened by hand.
+    FoldersChanged,
     /// The comparison's diff was loaded (or failed to).
     DiffLoaded,
     /// The tab's Close button (in the error panel).
@@ -658,7 +663,7 @@ impl Review {
             tree: None,
             tree_rows: Vec::new(),
             tree_layout: Layout::default(),
-            collapsed_dirs: HashSet::new(),
+            collapsed_dirs: spec.folders.closed.iter().cloned().collect(),
             search_input,
             filter_input,
             comments_input,
@@ -712,7 +717,7 @@ impl Review {
             palette_diff: None,
             in_place_of: None,
             nav_file: None,
-            opened_dirs: HashMap::new(),
+            opened_dirs: spec.folders.opened.iter().map(|(key, dirs)| (key.clone(), dirs.iter().cloned().collect())).collect(),
             found_closed: HashSet::new(),
             viewed_dirs: HashSet::new(),
             flash: None,
@@ -725,7 +730,7 @@ impl Review {
             shown_file: None,
             opener: None,
             has_panel: false,
-            explorer: spec.file.as_ref().map(|f| crate::explorer::Beside::of(&spec.path, f, cx)),
+            explorer: spec.file.as_ref().map(|f| crate::explorer::Beside::of(&spec.path, f, &spec.folders.listed, cx)),
             temporary: spec.temporary,
             lists: None,
             nav: Default::default(),
@@ -983,7 +988,7 @@ impl Review {
         })
     }
 
-    pub fn tab_state(&self) -> TabState {
+    pub fn tab_state(&self, cx: &gpui::App) -> TabState {
         TabState {
             path: self.root(),
             branch: self.branch_override.clone(),
@@ -1008,6 +1013,22 @@ impl Review {
             },
             file: self.file.clone(),
             temporary: self.temporary,
+            folders: self.folders(cx),
+        }
+    }
+
+    fn folders(&self, cx: &gpui::App) -> Folders {
+        if let Some(e) = &self.explorer {
+            return Folders { listed: e.files.read(cx).open_dirs().cloned().collect(), ..Folders::default() };
+        }
+        // Without marks, those of a comparison say nothing any more.
+        let marks = self.info.as_ref().and_then(|i| crate::marks::of(&i.common_dir, cx));
+        let marked = |key: &str| marks.is_none_or(|m| m.viewed.comparisons.contains_key(key));
+        let opened = self.opened_dirs.iter().filter(|(key, dirs)| !dirs.is_empty() && marked(key));
+        Folders {
+            closed: self.collapsed_dirs.iter().cloned().collect(),
+            opened: opened.map(|(key, dirs)| (key.clone(), dirs.iter().cloned().collect())).collect(),
+            ..Folders::default()
         }
     }
 
@@ -2655,6 +2676,7 @@ impl Review {
             self.collapsed_dirs.insert(path.to_owned());
         }
         self.refresh_tree();
+        cx.emit(ReviewEvent::FoldersChanged);
         cx.notify();
     }
 
@@ -2668,6 +2690,7 @@ impl Review {
             self.collapsed_dirs = closed;
         }
         self.refresh_tree();
+        cx.emit(ReviewEvent::FoldersChanged);
         cx.notify();
     }
 

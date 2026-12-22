@@ -9,6 +9,7 @@ use crate::themes::ColorTheme;
 use dv_core::compare::{Comparison, Preset};
 use dv_core::{DiffSpec, Target};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
@@ -120,6 +121,26 @@ pub struct TabState {
     pub file: Option<crate::file_tab::FileRef>,
     /// The next file gone to takes this tab.
     pub temporary: bool,
+    /// Written only if there are any.
+    #[serde(default, skip_serializing_if = "Folders::is_empty")]
+    pub folders: Folders,
+}
+
+/// The folders of a tab's file tree that aren't as they are at first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Folders {
+    /// Beside a comparison: closed by hand.
+    pub closed: BTreeSet<String>,
+    /// Opened by hand though all in them is viewed, by what that is marked for.
+    pub opened: BTreeMap<String, BTreeSet<String>>,
+    /// Beside a file, where they are closed at first: open.
+    pub listed: BTreeSet<String>,
+}
+
+impl Folders {
+    fn is_empty(&self) -> bool {
+        *self == Folders::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -700,6 +721,11 @@ mod tests {
                     version: crate::file_tab::Version { rev: Some("feat".into()), label: "feat".into(), base: false, made_from: None },
                 }),
                 temporary: false,
+                folders: Folders {
+                    closed: ["src/a".into()].into(),
+                    opened: [("main...feat".into(), ["src/b".into()].into())].into(),
+                    listed: ["docs".into()].into(),
+                },
             }],
             active: 0,
             sidebar: false,

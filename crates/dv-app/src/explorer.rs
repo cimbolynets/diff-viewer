@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EntityId, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, point, prelude::FluentBuilder, px,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -48,8 +48,9 @@ struct Shown(Vec<WeakEntity<Explorer>>);
 
 impl Global for Shown {}
 
-/// The files of `version` in the worktree `root`: those another tab shows, if one does.
-pub fn shared(root: &Path, version: &Version, cx: &mut App) -> Entity<Explorer> {
+/// The files of `version` in the worktree `root`: those another tab shows, if one does, else with the
+/// folders `open`.
+pub fn shared(root: &Path, version: &Version, open: &BTreeSet<String>, cx: &mut App) -> Entity<Explorer> {
     let shown = &mut cx.default_global::<Shown>().0;
     shown.retain(|e| e.upgrade().is_some());
     let shown = shown.clone();
@@ -66,7 +67,7 @@ pub fn shared(root: &Path, version: &Version, cx: &mut App) -> Entity<Explorer> 
         files: None,
         failed: None,
         lent: false,
-        open: HashSet::new(),
+        open: open.iter().cloned().collect(),
         rows: Vec::new(),
         layout: Layout::default(),
         laid_out_for: None,
@@ -123,6 +124,10 @@ impl Explorer {
             self.laid_out_for = Some(metrics());
             self.layout = tree_layout(self.rows.len());
         }
+    }
+
+    pub fn open_dirs(&self) -> impl Iterator<Item = &String> {
+        self.open.iter()
     }
 
     fn toggle(&mut self, dir: &str, cx: &mut Context<Self>) {
@@ -200,8 +205,8 @@ impl Beside {
         paths
     }
 
-    pub fn of(root: &Path, file: &FileRef, cx: &mut Context<Review>) -> Beside {
-        let files = shared(root, &file.version, cx);
+    pub fn of(root: &Path, file: &FileRef, open: &BTreeSet<String>, cx: &mut Context<Review>) -> Beside {
+        let files = shared(root, &file.version, open, cx);
         let _observed = cx.observe(&files, |_, _, cx| cx.notify());
         Beside { files, placed: false, turned: None, marks: Marks::default(), _observed }
     }
@@ -225,7 +230,7 @@ impl Review {
         let Some(was) = self.explorer.take() else { return };
         let row = self.file.as_ref().filter(|_| was.placed).and_then(|f| was.files.read(cx).row_of(&f.path));
         let at = row.map(|row| row as f32 * tree_layout(1).total() - y).filter(|at| (0. ..view).contains(at));
-        let mut now = Beside::of(&root, file, cx);
+        let mut now = Beside::of(&root, file, &BTreeSet::new(), cx);
         if now.files != was.files {
             now.files.update(cx, |e, cx| e.take_over(&was.files, cx));
         }
@@ -270,6 +275,7 @@ impl Review {
     pub fn fold_explorer(&mut self, cx: &mut Context<Self>) {
         if let Some(e) = &self.explorer {
             e.files.update(cx, |e, cx| e.fold(cx));
+            cx.emit(ReviewEvent::FoldersChanged);
             self.side_scroll.set_offset(point(px(0.), px(0.)));
         }
     }
@@ -364,7 +370,10 @@ impl Review {
                     let row = dir_row(eid("explorer", ix), r, *open, false, None)
                         .debug_selector(|| format!("explorer:{path}/"))
                         .hover(|s| s.bg(ca(HOVER)))
-                        .on_click(move |_: &ClickEvent, _, cx| files.update(cx, |f, cx| f.toggle(&dir, cx)));
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            files.update(cx, |f, cx| f.toggle(&dir, cx));
+                            cx.emit(ReviewEvent::FoldersChanged);
+                        }));
                     (row, MenuTarget::Dir { path: path.clone() })
                 }
                 TreeRowKind::File { file: ix_of } => {
