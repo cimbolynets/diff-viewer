@@ -110,14 +110,7 @@ fn key_name(ch: char) -> String {
 /// every other window and out of window cycling. It still renders (screenshots come from
 /// `render_to_image`, not the screen).
 pub fn hide_window(window: &Window) {
-    use objc2_app_kit::NSWindowCollectionBehavior;
-    let Some(w) = crate::entrance::view(window).and_then(|v| v.window()) else { return };
-    HIDDEN.store(true, std::sync::atomic::Ordering::Relaxed);
-    w.setAlphaValue(0.);
-    w.setHasShadow(false);
-    w.setIgnoresMouseEvents(true);
-    w.setCollectionBehavior(NSWindowCollectionBehavior::Transient | NSWindowCollectionBehavior::IgnoresCycle);
-    w.orderBack(None);
+    HIDDEN.store(crate::os::hide(window), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The window is hidden: it gets no frames of its own, so a script's waits draw them.

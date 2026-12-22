@@ -5,8 +5,6 @@
 
 use crate::workspace::Workspace;
 use gpui::{App, Entity, Global, Window};
-use objc2::rc::Retained;
-use objc2_app_kit::{NSAnimatablePropertyContainer, NSAnimationContext, NSView, NSWindowAnimationBehavior};
 use std::time::{Duration, Instant};
 
 /// How long the window waits for a slow diff.
@@ -33,14 +31,6 @@ pub fn opening(cx: &App) -> bool {
 /// Whether the window is coming up: what it shows was read just now.
 pub fn just_opened(cx: &App) -> bool {
     cx.try_global::<Shown>().is_some_and(|s| s.0.is_none_or(|at| at.elapsed() < Duration::from_secs(1)))
-}
-
-/// The native view GPUI draws in.
-pub fn view(window: &Window) -> Option<Retained<NSView>> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let RawWindowHandle::AppKit(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
-    // SAFETY: GPUI's AppKit handle points at the window's live NSView, used on the main thread.
-    unsafe { Retained::retain(h.ns_view.as_ptr().cast()) }
 }
 
 /// Brings up `window`, which was opened without being shown. A scripted run's stays hidden
@@ -71,30 +61,16 @@ pub fn begin(ws: Entity<Workspace>, background: bool, window: &mut Window, cx: &
                 }
                 window.refresh();
                 cx.set_global(Shown(Some(Instant::now())));
-                (view(window), cx.reduce_motion())
+                (crate::os::shower(window), cx.reduce_motion())
             });
-            // Not while the app is borrowed: macOS calls back into it.
-            if let Ok((Some(view), still)) = shown
+            // Not while the app is borrowed: the system calls back into it.
+            if let Ok((show, still)) = shown
                 && !background
             {
-                show(&view, if still { Duration::ZERO } else { FADE });
+                show(if still { Duration::ZERO } else { FADE });
             }
         })
         .detach();
-}
-
-fn show(view: &NSView, fade: Duration) {
-    let Some(w) = view.window() else { return };
-    // macOS's own way of bringing up a window comes on top otherwise.
-    w.setAnimationBehavior(NSWindowAnimationBehavior::None);
-    w.setAlphaValue(0.);
-    view.setNeedsDisplay(true);
-    w.makeKeyAndOrderFront(None);
-    NSAnimationContext::beginGrouping();
-    NSAnimationContext::currentContext().setDuration(fade.as_secs_f64());
-    w.animator().setAlphaValue(1.);
-    NSAnimationContext::endGrouping();
-    w.setAnimationBehavior(NSWindowAnimationBehavior::Default);
 }
 
 /// When something came that the window was already waiting for: it fades in.

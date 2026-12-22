@@ -45,6 +45,9 @@ mod no_file;
 mod keys;
 mod live;
 mod logfile;
+#[cfg(target_os = "macos")]
+#[path = "macos/mod.rs"]
+mod os;
 mod palette;
 mod patterns;
 mod persist;
@@ -190,7 +193,7 @@ fn main() {
             cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
             BACKGROUND.store(true, std::sync::atomic::Ordering::Relaxed);
         } else {
-            dock_icon_from_bundle();
+            os::dock_icon_from_bundle();
         }
         gpui_component::init(cx);
         // Light or dark (and Kit's theme) before the first window.
@@ -303,17 +306,3 @@ fn main() {
 
 /// Set for scripted and benchmark runs (see `main`): nothing may activate the app.
 pub static BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The Dock shows the icon in the bundle, not one macOS cached for an earlier build.
-fn dock_icon_from_bundle() {
-    use objc2::AnyThread;
-    use objc2_app_kit::{NSApplication, NSImage};
-    use objc2_foundation::{MainThreadMarker, NSBundle, NSString};
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    let Some(path) = NSBundle::mainBundle().pathForResource_ofType(Some(&NSString::from_str("AppIcon")), Some(&NSString::from_str("icns"))) else {
-        return;
-    };
-    let Some(image) = NSImage::initWithContentsOfFile(NSImage::alloc(), &path) else { return };
-    // SAFETY: on the main thread, with a valid image.
-    unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
-}

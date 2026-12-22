@@ -28,7 +28,7 @@ static SOLID: AtomicBool = AtomicBool::new(false);
 
 /// What everything lies on, the size of the window.
 pub fn ground(window: &Window, cx: &App) -> impl IntoElement {
-    SOLID.store(reduce_transparency(), Relaxed);
+    SOLID.store(crate::os::reduce_transparency(), Relaxed);
     let mut under = ca(GROUND);
     // In full screen there is no desktop behind the window.
     if window.is_fullscreen() || SOLID.load(Relaxed) || !over_desktop(cx) {
@@ -50,10 +50,6 @@ pub fn ground(window: &Window, cx: &App) -> impl IntoElement {
 
 fn over_desktop(cx: &App) -> bool {
     *crate::settings::settings(cx).background(is_light()) == backdrop::Background::Desktop
-}
-
-fn reduce_transparency() -> bool {
-    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
 }
 
 fn shadow(y: f32, blur: f32, spread: f32, color: Tone) -> BoxShadow {

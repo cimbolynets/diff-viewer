@@ -170,23 +170,15 @@ impl Smooth {
     }
 }
 
-/// When the wheel event being handled happened: AppKit's timestamp, not when it got its
-/// turn on the main thread (behind a frame, say).
+/// When the wheel event being handled happened, not when it got its turn on the main thread
+/// (behind a frame, say).
 pub fn event_time() -> Instant {
-    use objc2_app_kit::{NSApplication, NSEventType};
-    use objc2_foundation::{MainThreadMarker, NSProcessInfo};
     #[cfg(feature = "dev-tools")]
     if let Some(t) = SCRIPT_EVENT_TIME.get() {
         return t;
     }
     let now = Instant::now();
-    let Some(mtm) = MainThreadMarker::new() else { return now };
-    let Some(ev) = NSApplication::sharedApplication(mtm).currentEvent() else { return now };
-    if ev.r#type() != NSEventType::ScrollWheel {
-        return now;
-    }
-    let age = NSProcessInfo::processInfo().systemUptime() - ev.timestamp();
-    if (0.0..0.1).contains(&age) { now - Duration::from_secs_f64(age) } else { now }
+    crate::os::wheel_age().map_or(now, |age| now - age)
 }
 
 #[cfg(feature = "dev-tools")]
@@ -195,8 +187,6 @@ thread_local! {
     pub static SCRIPT_EVENT_TIME: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// A mouse wheel's `lines` (GPUI's: macOS's accelerated amount) as the wheel should move
-/// the view: a line per click.
 /// How far a wheel or a swipe moves what it is over sideways (points), when that is where it
 /// mostly goes: a swipe to the side, or a wheel with shift.
 pub fn sideways(ev: &gpui::ScrollEvent) -> Option<f32> {
@@ -214,36 +204,17 @@ pub fn sideways(ev: &gpui::ScrollEvent) -> Option<f32> {
     (dx.abs() > dy.abs()).then_some(dx * step)
 }
 
+/// A mouse wheel's `lines` (GPUI's: macOS's accelerated amount) as the wheel should move
+/// the view: a line per click.
 pub fn wheel_lines(lines: gpui::Point<f32>) -> gpui::Point<f32> {
-    notches().map_or(lines, |n| per_click(lines, n))
+    crate::os::wheel_clicks().map_or(lines, |n| per_click(lines, n))
 }
 
 /// A line per click of `clicks`, in the direction of `lines` (which has the user's scroll
 /// direction applied); `lines` where there were no clicks.
-fn per_click(lines: gpui::Point<f32>, clicks: gpui::Point<f32>) -> gpui::Point<f32> {
+pub(crate) fn per_click(lines: gpui::Point<f32>, clicks: gpui::Point<f32>) -> gpui::Point<f32> {
     let one = |l: f32, n: f32| if n == 0. { l } else if l == 0. { n } else { n.abs() * l.signum() };
     gpui::point(one(lines.x, clicks.x), one(lines.y, clicks.y))
-}
-
-/// The wheel event being handled, in clicks of the wheel (before macOS's acceleration,
-/// which shrinks slow clicks and grows a fast spin's). `None` if it isn't a notched
-/// wheel's event: a trackpad's, a script's.
-fn notches() -> Option<gpui::Point<f32>> {
-    use objc2_app_kit::NSApplication;
-    use objc2_foundation::MainThreadMarker;
-    clicks(&*NSApplication::sharedApplication(MainThreadMarker::new()?).currentEvent()?)
-}
-
-/// [`notches`] of `ev`.
-fn clicks(ev: &objc2_app_kit::NSEvent) -> Option<gpui::Point<f32>> {
-    use objc2_app_kit::NSEventType;
-    use objc2_core_graphics::{CGEvent, CGEventField};
-    if ev.r#type() != NSEventType::ScrollWheel || ev.hasPreciseScrollingDeltas() {
-        return None;
-    }
-    let cg = ev.CGEvent()?;
-    let field = |f| CGEvent::integer_value_field(Some(&cg), f) as f32;
-    Some(gpui::point(field(CGEventField::ScrollWheelEventDeltaAxis2), field(CGEventField::ScrollWheelEventDeltaAxis1)))
 }
 
 /// A wheel or trackpad event for `state`: true if it's vertical (taken), false if it's
@@ -343,24 +314,6 @@ mod tests {
     fn unevenness(moves: &[f32]) -> f32 {
         let mean = moves.iter().sum::<f32>() / moves.len() as f32;
         (moves.iter().map(|m| (m - mean).powi(2)).sum::<f32>() / moves.len() as f32).sqrt() / mean
-    }
-
-    #[test]
-    fn clicks_are_read_before_acceleration() {
-        use objc2_app_kit::NSEvent;
-        use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
-        let wheel = |units, axis1: i32| CGEvent::new_scroll_wheel_event2(None, units, 1, axis1, 0, 0).unwrap();
-        // A click down the wheel that macOS's acceleration made a tenth of a line.
-        let cg = wheel(CGScrollEventUnit::Line, -1);
-        CGEvent::set_double_value_field(Some(&cg), CGEventField::ScrollWheelEventFixedPtDeltaAxis1, -0.1);
-        let ev = NSEvent::eventWithCGEvent(&cg).unwrap();
-        assert!((ev.scrollingDeltaY() + 0.1).abs() < 1e-3, "{}", ev.scrollingDeltaY());
-        assert_eq!(clicks(&ev), Some(point(0., -1.)));
-        assert_eq!(per_click(point(0., ev.scrollingDeltaY() as f32), clicks(&ev).unwrap()), point(0., -1.));
-        // A trackpad's pixels have no clicks.
-        let ev = NSEvent::eventWithCGEvent(&wheel(CGScrollEventUnit::Pixel, 12)).unwrap();
-        assert!(ev.hasPreciseScrollingDeltas());
-        assert_eq!(clicks(&ev), None);
     }
 
     #[test]

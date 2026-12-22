@@ -36,7 +36,7 @@ fn path() -> std::path::PathBuf {
 pub fn init(cx: &mut App) {
     // The fonts the settings may choose, before they are measured.
     crate::fonts::register(cx.text_system());
-    cx.set_reduce_motion(objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion());
+    cx.set_reduce_motion(crate::os::reduce_motion());
     let s = Settings::load(&path());
     apply(&s, cx);
     cx.set_global(s);
