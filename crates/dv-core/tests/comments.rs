@@ -4,6 +4,7 @@
 mod common;
 
 use common::{Sandbox, commit_all, git, write};
+use dv_core::{DiffDocument, DiffSpec};
 use dv_core::comments::{CommentError, NewThread, Side, Store, Thread};
 use dv_core::follow::{Code, Located, Place, Versions, behind, locate};
 use dv_core::git::Repo;
@@ -559,4 +560,23 @@ fn the_review_kept_beside_the_comments_is_none_of_them() {
     assert_eq!(again.read_own::<Viewed>(VIEWED_FILE).unwrap(), viewed);
     assert_eq!(again.read_own::<Seen>(SEEN_FILE).unwrap(), seen);
     assert_eq!(again.threads().unwrap().iter().map(|t| t.id).collect::<Vec<_>>(), [a.id]);
+}
+
+/// Branches merged into each other have two commits they both come from: the uncommitted changes are
+/// compared with the one that the branch is.
+#[test]
+fn uncommitted_changes_are_compared_after_merges_both_ways() {
+    let f = Fixture::new();
+    git(&f.path, &["checkout", "-q", "main"]);
+    write(&f.path, "main", b"1\n");
+    let on_main = commit_all(&f.path, "on main", 3_000);
+    git(&f.path, &["merge", "-q", "--no-ff", "-m", "feature", "feature"]);
+    git(&f.path, &["checkout", "-q", "feature"]);
+    git(&f.path, &["merge", "-q", "--no-ff", "-m", "main", &on_main]);
+    write(&f.path, "more", b"more\n");
+    commit_all(&f.path, "more", 5_000);
+    let files = |spec: DiffSpec| DiffDocument::load(&f.repo, &spec).unwrap().0.diff.files.iter().map(|f| f.path().to_owned()).collect::<Vec<_>>();
+    let committed = files(DiffSpec::merge_base("main", "feature"));
+    assert!(committed.contains(&"more".to_owned()));
+    assert_eq!(files(DiffSpec::working_tree("main", true)), committed);
 }

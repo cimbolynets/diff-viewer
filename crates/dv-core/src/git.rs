@@ -362,10 +362,13 @@ impl Repo {
                 self.run(&args)
             }
             Target::WorkingTree => {
-                if spec.merge_base {
+                // One of them where there are several, as `base...branch` does: git itself refuses
+                // that here, and says there is none.
+                let from = if spec.merge_base { crate::repo::merge_base(self, &spec.base, "HEAD").ok().flatten() } else { None };
+                if spec.merge_base && from.is_none() {
                     args.push("--merge-base");
                 }
-                args.extend(["--end-of-options", &spec.base, "--"]);
+                args.extend(["--end-of-options", from.as_deref().unwrap_or(&spec.base), "--"]);
                 std::thread::scope(|s| {
                     let untracked = s.spawn(|| self.untracked_patches());
                     let tracked = self.run(&args);
