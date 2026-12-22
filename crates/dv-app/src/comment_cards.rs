@@ -19,6 +19,7 @@ use gpui::{
 use gpui_component::input::Textarea;
 use gpui_component::{Icon, IconName};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// A card's height until it is measured (before it is first drawn).
 pub const GUESS_H: f32 = 140.;
@@ -256,6 +257,9 @@ impl Review {
                 self.heights_changed();
             }
             self.comments.measured = Some(key(self));
+        }
+        if self.area_w > 0. && self.comments.placed && !self.comments.stale {
+            self.back_at = None;
         }
         if let Some((card, how)) = self.comments.reveal
             && self.viewport_height() > 1.
@@ -887,7 +891,13 @@ impl Review {
                 let go = move |file: &str, line: u32, whole: bool, cx: &mut gpui::App| {
                     review.update(cx, |r, cx| r.go_to_mention(file, line, whole, cx)).ok();
                 };
-                read.view(key, w, &crate::markdown::Leads { files: std::rc::Rc::new(files), go: std::rc::Rc::new(go) }, text)
+                let revisions = read.revisions().filter_map(|name| Some((name.to_owned(), self.revision_named(name)?))).collect();
+                let review = cx.entity().downgrade();
+                let show = move |name: &str, own_tab: bool, cx: &mut gpui::App| {
+                    review.update(cx, |r, cx| r.go_to_revision(name, own_tab, cx)).ok();
+                };
+                let leads = crate::markdown::Leads { files: Rc::new(files), go: Rc::new(go), revisions: Rc::new(revisions), show: Rc::new(show) };
+                read.view(key, w, &leads, text)
             })),
         };
         div()

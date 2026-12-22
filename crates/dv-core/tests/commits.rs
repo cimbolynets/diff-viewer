@@ -330,3 +330,41 @@ fn unpushed_commits_are_those_on_no_remote() {
     assert!(!set.contains(&c1), "c1 is on origin/main");
     assert_eq!(set.len(), 1);
 }
+
+/// By a hash, its start, and what may come after it; not what is no commit, or only called so.
+#[test]
+fn commits_are_found_by_the_names_in_a_text() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    let [root, c1, c2] = linear(&r);
+    let repo = Repo::new(&r);
+    let blob = git(&r, &["rev-parse", "HEAD:a.txt"]);
+    // A branch whose name could be a hash's start.
+    git(&r, &["branch", "abcdef1", &c1]);
+    let names = [&c1[..7], &c1.to_uppercase()[..12], &c2, &format!("{c2}^"), &format!("{}~2", &c2[..9]), &root[..8], "abcdef1", "1234567", &blob, &format!("{root}^")].map(str::to_owned);
+    let found = commits::named(&repo, &names).unwrap();
+    let of = |i: usize| found.get(&names[i]).map(|n| (n.sha.as_str(), n.parent.as_deref(), n.subject.as_str()));
+    let (first, second, third) = ((&*root, None, "root"), (&*c1, Some(&*root), "c1: many"), (&*c2, Some(&*c1), "c2"));
+    assert_eq!((0..6).map(of).collect::<Vec<_>>(), [second, second, third, second, first, first].map(Some));
+    assert_eq!((6..10).map(of).collect::<Vec<_>>(), [None; 4]);
+    assert!(commits::named(&repo, &[]).unwrap().is_empty());
+}
+
+/// A commit is as the list has it: its message as it was meant, and without a parent where a shallow
+/// clone ends.
+#[test]
+fn a_commit_named_is_as_git_has_it() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    write(&r, "a", b"1\n");
+    commit_all(&r, "one", 1_000);
+    write(&r, "a", b"2\n");
+    write(&r, "message", b"caf\xe9");
+    git(&r, &["add", "a"]);
+    git(&r, &["-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q", "-F", "message"]);
+    let last = git(&r, &["rev-parse", "HEAD"]);
+    let of = |path: &Path| commits::named(&Repo::new(path), std::slice::from_ref(&last)).unwrap().remove(&last).unwrap();
+    assert_eq!((of(&r).subject.as_str(), of(&r).parent.is_some()), ("café", true));
+    git(&sb.path, &["clone", "-q", "--depth", "1", &format!("file://{}", r.display()), "shallow"]);
+    assert_eq!(of(&sb.path.join("shallow")).parent, None);
+}

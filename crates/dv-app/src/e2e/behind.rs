@@ -102,7 +102,7 @@ fn as_wide(base: &str, cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.set_comparison(Comparison::new(Preset::LocalBase), cx));
     cx.run_until_parked();
     let widths: Vec<f32> = (0..24).map(|i| 940. + 30. * i as f32).collect();
-    let mut at = |loc: Loc, cx: &mut VisualTestContext| -> Vec<_> {
+    let at = |loc: Loc, cx: &mut VisualTestContext| -> Vec<_> {
         review.update(cx, |r, cx| r.set_loc(true, loc, cx));
         cx.run_until_parked();
         assert_eq!(behind(&review, cx).is_some(), loc == Loc::Local);

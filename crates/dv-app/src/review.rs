@@ -68,6 +68,8 @@ pub struct TabSpec {
     pub comparison: Option<Comparison>,
     /// Explicit refs instead of a preset.
     pub explicit: Option<DiffSpec>,
+    /// The branch whose comments go with those, where they don't say.
+    pub comments_of: Option<String>,
     /// Label to show until the repository is read.
     pub title: Option<TabTitle>,
     /// The diff the tab showed last time (see [`TabState::last`]).
@@ -87,6 +89,7 @@ impl TabSpec {
             branch: t.branch.clone(),
             comparison: t.comparison,
             explicit: t.explicit.as_ref().map(Explicit::spec),
+            comments_of: t.comments_of.clone(),
             title: t.title.clone(),
             last: t.last.as_ref().map(Explicit::spec),
             file: t.file.clone(),
@@ -113,6 +116,8 @@ pub enum ReviewEvent {
     CloseRequested,
     /// Show a whole file in the temporary tab, or in one that stays, at a line.
     OpenFile { file: FileRef, line: Option<u32>, keep: bool },
+    /// Show a comparison in a tab of its own.
+    Compare(DiffSpec),
     /// Show a list of places in a tab, beside the first of them.
     Locations { name: crate::navigation::Name, list: crate::navigation::Locations },
     /// A definition or a hit selected in the side panel.
@@ -237,7 +242,10 @@ pub struct Review {
     pub pending_match: Option<(u64, Match)>,
     /// Bumped whenever another document is shown (file indices change meaning).
     pub doc_serial: u64,
+    /// The branches whose comments go with refs compared that don't say: with commits gone to from one.
+    pub(crate) comments_of: Vec<(DiffSpec, String)>,
     pub leads: crate::mentions::Leads,
+    pub(crate) named: crate::mentions::Commits,
     /// How each file of the diff is marked viewed ([`crate::viewed`]): none known, no file is.
     pub views: Vec<dv_core::marks::View>,
     /// The comments with answers not seen yet ([`crate::unseen`]), and how far each is seen.
@@ -406,6 +414,8 @@ pub struct Review {
     pub finder: crate::found::Finder,
     /// Where to go back to once it is there.
     pub pending_look: Option<crate::history::Look>,
+    /// Gone back to, until its comments are there too.
+    pub(crate) back_at: Option<crate::history::BackAt>,
     /// The filter was cleared without a window: the input still shows the old text.
     pub(crate) filter_input_stale: bool,
     pub(crate) generation: u64,
@@ -623,6 +633,8 @@ impl Review {
             pending_match: None,
             doc_serial: 0,
             leads: Default::default(),
+            named: Default::default(),
+            comments_of: spec.explicit.clone().zip(spec.comments_of.clone()).into_iter().collect(),
             views: Vec::new(),
             unseen: HashMap::new(),
             unseen_serial: 0,
@@ -738,6 +750,7 @@ impl Review {
             nav: Default::default(),
             finder: crate::found::Finder::of(spec.file.is_some()),
             pending_look: None,
+            back_at: None,
             filter_input_stale: false,
             generation: 0,
             repo_reads: 0,
@@ -850,6 +863,9 @@ impl Review {
         // Asked for after it: a file asked for before goes.
         (self.pending_target, self.pending_default) = (None, false);
         if let Some(e) = &spec.explicit {
+            if let Some(branch) = &spec.comments_of {
+                self.keep_comments_of(e, branch.clone());
+            }
             (self.explicit, self.initial) = (Some(e.clone()), None);
             if self.subject.is_some() {
                 self.reload(cx);
@@ -996,6 +1012,7 @@ impl Review {
             branch: self.branch_override.clone(),
             comparison: if self.subject.is_some() { Some(self.cmp) } else { self.initial },
             explicit: self.explicit.as_ref().map(Explicit::from_spec),
+            comments_of: self.comments_of().map(str::to_owned),
             last: match self.state {
                 LoadState::Ready => self.loaded_spec.as_ref(),
                 _ => self.last_spec.as_ref(),
@@ -1912,8 +1929,12 @@ impl Review {
         let held = self.held_file();
         let glide = self.glide.take();
         self.rows_changed();
-        let y = (self.layout.top(row) + off.min(self.layout.height(row))).clamp(0., self.max_scroll());
+        let back = self.back_to(cur);
+        let y = back.unwrap_or_else(|| self.layout.top(row) + off.min(self.layout.height(row))).clamp(0., self.max_scroll());
         self.diff_scroll.set_offset(point(px(0.), px(-y)));
+        if back.is_some() && let Some(b) = &mut self.back_at {
+            b.left = y;
+        }
         if let (Some(mut g), Some((row, off))) = (glide, target) {
             g.from += y - cur;
             g.last = y;

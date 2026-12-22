@@ -40,6 +40,18 @@ struct LookAt {
     y: f32,
 }
 
+/// Where a line gone back to is to be on screen: its comments, and those above it, make room only once
+/// they are read.
+pub(crate) struct BackAt {
+    /// The diff it is in ([`Review::doc_serial`]).
+    diff: u64,
+    line: u32,
+    /// Where it starts, from the top of the view.
+    y: f32,
+    /// Where the view was left: scrolled since, it isn't held any more.
+    pub(crate) left: f32,
+}
+
 /// A tab, and what was read in it.
 #[derive(Clone)]
 pub struct Stop {
@@ -238,11 +250,20 @@ impl Review {
                 self.rows_changed();
                 self.show_file_of_row(row);
                 self.set_scroll_y(self.layout.top(row) - look.y);
+                self.back_at = Some(BackAt { diff: self.doc_serial, line, y: look.y, left: self.scroll_y() });
             }
             // It was around the hunks, and isn't shown any more.
             None => self.go_to_line(file, look.line, cx),
         }
         cx.notify();
+    }
+
+    /// Where the view goes as the heights change, scrolled to `now` before: to the line gone back to,
+    /// while it is still there.
+    pub(crate) fn back_to(&self, now: f32) -> Option<f32> {
+        let back = self.back_at.as_ref().filter(|b| b.diff == self.doc_serial && b.left == now)?;
+        let row = self.doc.as_ref()?.line_row(back.line)?;
+        Some(self.layout.top(row as usize) - back.y)
     }
 }
 

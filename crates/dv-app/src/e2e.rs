@@ -26,6 +26,7 @@ mod frames;
 mod kept;
 mod keys;
 mod live;
+mod named;
 mod navigation;
 mod refresh;
 mod revisions;

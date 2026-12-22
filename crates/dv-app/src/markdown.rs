@@ -51,6 +51,8 @@ struct Ink {
     link: bool,
     /// A place in a file ([`Flow::places`]).
     place: bool,
+    /// A commit ([`Flow::revisions`]).
+    revision: bool,
 }
 
 /// Text in one flow.
@@ -62,16 +64,24 @@ struct Flow {
     links: Vec<(Range<usize>, SharedString)>,
     /// The places in files it tells.
     places: Vec<Mention>,
+    /// The commits it may name, and what is between two.
+    revisions: Vec<Range<usize>>,
 }
 
 /// Goes to a file's line, in a tab of its own if asked to.
 type Go = Rc<dyn Fn(&str, u32, bool, &mut gpui::App)>;
 
-/// The files that the places in a message are in, by what it calls them, and what goes to one.
+/// Goes to a commit by its name, in a tab of its own if asked to.
+type Show = Rc<dyn Fn(&str, bool, &mut gpui::App)>;
+
+/// The files that the places in a message are in, by what it calls them, and what goes to one; and
+/// the commits it names, with what they say.
 #[derive(Clone)]
 pub struct Leads {
     pub files: Rc<HashMap<String, String>>,
     pub go: Go,
+    pub revisions: Rc<HashMap<String, SharedString>>,
+    pub show: Show,
 }
 
 /// What a link goes to.
@@ -79,6 +89,7 @@ pub struct Leads {
 enum Goal {
     Page(SharedString),
     Place { file: String, line: u32, go: Go },
+    Revision { name: String, says: SharedString, show: Show },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -327,15 +338,24 @@ fn flow_of(nodes: &[Node]) -> Flow {
 }
 
 impl Flow {
-    /// With the places in it found, each a part of its own.
+    /// With the places and the commits in it found, each a part of its own.
     fn with_places(mut self) -> Flow {
+        let meet = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
         self.places = mentions::find(&self.text, &self.code());
-        self.places.retain(|p| !self.links.iter().any(|(l, _)| l.start < p.at.end && p.at.start < l.end));
-        for place in &self.places {
+        self.places.retain(|p| !self.links.iter().any(|(l, _)| meet(l, &p.at)));
+        self.revisions = mentions::revisions(&self.text);
+        // `6960e94:src/a.ts:12` is a line as that commit has it: the commit leads somewhere. Nor has a
+        // file as many lines as a hash of digits says.
+        let leads = |r: &Range<usize>, p: &Mention| r.start == p.at.start && self.text[r.end..].starts_with(':') || r.start > p.at.start + p.path.len();
+        self.places.retain(|p| !self.revisions.iter().any(|r| meet(&p.at, r) && leads(r, p)));
+        self.revisions.retain(|r| !self.links.iter().map(|l| &l.0).chain(self.places.iter().map(|p| &p.at)).any(|at| meet(at, r)));
+        let places = self.places.iter().map(|p| (p.at.clone(), Ink { place: true, ..Ink::default() }));
+        for (own, kind) in places.chain(self.revisions.iter().map(|r| (r.clone(), Ink { revision: true, ..Ink::default() }))) {
             let (mut at, mut parts) = (0, Vec::new());
             for &(len, ink) in &self.parts {
-                let (a, b) = (place.at.start.clamp(at, at + len), place.at.end.clamp(at, at + len));
-                parts.extend([(a - at, ink), (b - a, Ink { place: true, ..ink }), (at + len - b, ink)].into_iter().filter(|p| p.0 > 0));
+                let (a, b) = (own.start.clamp(at, at + len), own.end.clamp(at, at + len));
+                let inked = Ink { place: ink.place || kind.place, revision: ink.revision || kind.revision, ..ink };
+                parts.extend([(a - at, ink), (b - a, inked), (at + len - b, ink)].into_iter().filter(|p| p.0 > 0));
                 at += len;
             }
             self.parts = parts;
@@ -401,15 +421,17 @@ impl Flow {
         }
     }
 
-    /// With the places that lead somewhere (all others are just text) drawn as links.
-    fn runs(&self, tone: Tone, leads: impl Fn(&Mention) -> bool) -> Vec<TextRun> {
+    /// With the places and commits that lead somewhere (all others are just text) drawn as links.
+    fn runs(&self, tone: Tone, leads: Option<&Leads>) -> Vec<TextRun> {
+        let place = |at: usize| leads.is_some_and(|l| self.places.iter().any(|p| p.at.contains(&at) && l.files.contains_key(&p.path)));
+        let revision = |at: usize| leads.is_some_and(|l| self.revisions.iter().any(|r| r.contains(&at) && l.revisions.contains_key(&self.text[r.clone()])));
         let (ui, mono) = (font(UI_FONT), code_font());
         let mut at = 0;
         self.parts
             .iter()
             .map(|&(len, ink)| {
                 at += len;
-                let link = ink.link || ink.place && self.places.iter().any(|p| p.at.contains(&(at - 1)) && leads(p));
+                let link = ink.link || ink.place && place(at - 1) || ink.revision && revision(at - 1);
                 let color = c(if link { FG_ACTIVE } else { tone });
                 let mut font = if ink.code { mono.clone() } else { ui.clone() };
                 if ink.bold {
@@ -431,7 +453,7 @@ impl Flow {
     }
 
     fn rows(&self, w: f32, text: &WindowTextSystem) -> usize {
-        rows(&self.text, &self.runs(FG, |_| false), w, tx(TEXT), text)
+        rows(&self.text, &self.runs(FG, None), w, tx(TEXT), text)
     }
 
     /// The words of it, each drawn as in it.
@@ -452,13 +474,13 @@ impl Flow {
 
     /// How wide it is in one row.
     fn width(&self, text: &WindowTextSystem) -> f32 {
-        let lines = text.shape_text(self.text.clone().into(), tx(TEXT), &self.runs(FG, |_| false), None, None);
+        let lines = text.shape_text(self.text.clone().into(), tx(TEXT), &self.runs(FG, None), None, None);
         lines.map_or(0., |l| l.iter().map(|l| f32::from(l.width())).fold(0., f32::max)).ceil()
     }
 
     /// It, `w` wide; `id` is its own.
     fn view(&self, id: (usize, usize), w: f32, tone: Tone, leads: &Leads, text: &WindowTextSystem) -> gpui::Div {
-        let runs = self.runs(tone, |p| leads.files.contains_key(&p.path));
+        let runs = self.runs(tone, Some(leads));
         let pages = self.links.iter().map(|(at, page)| (at.clone(), Goal::Page(page.clone())));
         let mut goals: Vec<(Range<usize>, Goal)> = pages.collect();
         for p in &self.places {
@@ -467,6 +489,10 @@ impl Flow {
                 goals.push((p.at.clone(), Goal::Place { file: file.clone(), line: p.line, go: leads.go.clone() }));
             }
         }
+        goals.extend(self.revisions.iter().filter_map(|at| {
+            let name = &self.text[at.clone()];
+            Some((at.clone(), Goal::Revision { name: name.to_owned(), says: leads.revisions.get(name)?.clone(), show: leads.show.clone() }))
+        }));
         // Each row of a link is a button over it.
         let lines = if goals.is_empty() { None } else { text.shape_text(self.text.clone().into(), tx(TEXT), &runs, Some(px(w.max(1.))), None).ok() };
         let links = lines.into_iter().flat_map(|lines| {
@@ -531,12 +557,14 @@ fn link_button(id: ((usize, usize), usize, usize), at: Bounds<Pixels>, goal: Goa
         .tip(match &goal {
             Goal::Page(page) => page.clone(),
             Goal::Place { file, line, .. } => format!("{file}:{line}").into(),
+            Goal::Revision { says, .. } => says.clone(),
         })
         .on_click(move |ev, _, cx| {
             cx.stop_propagation();
             match &goal {
                 Goal::Page(page) => cx.open_url(page),
                 Goal::Place { file, line, go } => go(file, *line, ev.modifiers().secondary(cx), cx),
+                Goal::Revision { name, show, .. } => show(name, ev.modifiers().secondary(cx), cx),
             }
         })
         .into_any_element()
@@ -771,6 +799,11 @@ impl Read {
         self.blocks.iter().flat_map(Block::flows).flat_map(|f| &f.places).map(|p| &p.path)
     }
 
+    /// The commits it may name, and what is between two.
+    pub fn revisions(&self) -> impl Iterator<Item = &str> {
+        self.blocks.iter().flat_map(Block::flows).flat_map(|f| f.revisions.iter().map(|r| &f.text[r.clone()]))
+    }
+
     /// Its first line.
     pub fn title(&self) -> String {
         let first = &self.blocks[..self.blocks.len().min(1)];
@@ -989,6 +1022,14 @@ mod tests {
             let least = words.iter().sum::<f32>();
             assert!(cut.iter().all(|&w| (w as f32) < least), "the narrowest column keeps its words longest: {cut:?}");
         });
+    }
+
+    #[test]
+    fn a_commit_before_a_place_is_the_link() {
+        let of = |text: &str| (read(text).revisions().map(str::to_owned).collect::<Vec<_>>(), read(text).paths().cloned().collect::<Vec<_>>());
+        assert_eq!(of("`6960e94:src/a.ts:12` and src/b.ts:3"), (vec!["6960e94".to_owned()], vec!["src/b.ts".to_owned()]));
+        assert_eq!(of("commit:6960941"), (vec!["6960941".to_owned()], vec![]));
+        assert_eq!(of("`a 6960e94 b.ts:3` [6960e94](https://a.b)"), (vec![], vec!["a 6960e94 b.ts".to_owned(), "b.ts".to_owned()]));
     }
 
     #[test]

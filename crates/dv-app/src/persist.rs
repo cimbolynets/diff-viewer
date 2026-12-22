@@ -112,6 +112,9 @@ pub struct TabState {
     pub branch: Option<String>,
     pub comparison: Option<Comparison>,
     pub explicit: Option<Explicit>,
+    /// The branch whose comments go with those refs, where they don't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments_of: Option<String>,
     /// What the tab showed last time, for its label before the repository is read again.
     pub title: Option<TabTitle>,
     /// The diff the tab showed last time: loading starts on it while the repository is
@@ -714,6 +717,7 @@ mod tests {
                 branch: Some("feat".into()),
                 comparison: Some(Comparison::new(Preset::RemotePr)),
                 explicit: None,
+                comments_of: None,
                 title: None,
                 last: Some(Explicit { base: "origin/main".into(), target: Some("feat".into()), merge_base: true }),
                 file: Some(crate::file_tab::FileRef {

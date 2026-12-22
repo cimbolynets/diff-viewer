@@ -1,14 +1,21 @@
 //! Places in files as compilers, tests and agents write them (`src/a.ts:73`): in the palette, and
-//! in messages, where one that names a single file leads there.
+//! in messages, where one that names a single file leads there. So does a commit (`6960e94`), or
+//! what is between two (`6960e94..a1b2c3d`), to its diff.
 
+use crate::commits_view::{CommitsState, Selection};
 use crate::review::{Review, ReviewEvent};
 use crate::file_tab::FileRef;
-use gpui::Context;
+use dv_core::DiffSpec;
+use dv_core::commits::Named as Commit;
+use gpui::{Context, SharedString};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
+
+/// How much of a hash a comparison is called by, where a message has more of it.
+const SHORT: usize = 10;
 
 /// The line `rest`, which follows a path, begins with, and how long what tells it is: `:73`,
 /// `:73:5`, `:73-80`, `#L73`, `#L73-L80`.
@@ -96,6 +103,65 @@ fn find_in(all: &str, part: Range<usize>, out: &mut Vec<Mention>) {
     }
 }
 
+/// How long the hash `text` begins with is, with what comes after it (`6960e94~2`): none if that
+/// goes on as a word, a name or a path.
+fn hash_at(text: &str) -> Option<usize> {
+    let mut end = text.bytes().take_while(u8::is_ascii_hexdigit).count();
+    if !(7..=64).contains(&end) {
+        return None;
+    }
+    // `6960e94^!` and `6960e94^-` are what that commit changed.
+    while text[end..].starts_with(['^', '~']) && !text[end..].starts_with("^!") && !text[end..].starts_with("^-") {
+        end += 1;
+        end += text[end..].bytes().take_while(u8::is_ascii_digit).count();
+    }
+    let mut after = text[end..].chars();
+    let goes_on = match after.next() {
+        Some('-' | '.' | '/') => after.next().is_some_and(|ch| ch.is_alphanumeric() || ch == '_'),
+        Some(ch) => ch.is_alphanumeric() || "_@{".contains(ch),
+        None => false,
+    };
+    (!goes_on).then_some(end)
+}
+
+/// The commits `text` may name, by their hashes, and what is between two of them.
+pub fn revisions(text: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    let mut before = None;
+    let mut from = 0;
+    for (at, ch) in text.char_indices() {
+        let begins = !before.replace(ch).is_some_and(|b: char| b.is_alphanumeric() || "_-./@#~^".contains(b));
+        if at < from || !begins || !ch.is_ascii_hexdigit() {
+            continue;
+        }
+        let rest = &text[at..];
+        // Dots go on to another one, or it isn't known what they go on to.
+        let word = rest.split(char::is_whitespace).next().unwrap_or_default();
+        let len = match word.split_once("..") {
+            Some((a, b)) if hash_at(a) == Some(a.len()) => {
+                let b = b.strip_prefix('.').unwrap_or(b);
+                match hash_at(b) {
+                    Some(n) => Some(word.len() - b.len() + n),
+                    None if b.starts_with(|ch: char| ch.is_alphanumeric()) => None,
+                    None => Some(a.len()),
+                }
+            }
+            _ => hash_at(rest),
+        };
+        if let Some(len) = len {
+            out.push(at..at + len);
+            from = at + len;
+        }
+    }
+    out
+}
+
+/// The two ends of what is between commits, and whether from where they parted; none: one commit.
+fn ends(name: &str) -> Option<(&str, &str, bool)> {
+    let (a, b) = name.split_once("..")?;
+    Some(b.strip_prefix('.').map_or((a, b, false), |b| (a, b, true)))
+}
+
 /// The only one of `files` that `path` is the end of.
 fn named<'a>(path: &str, files: impl Iterator<Item = &'a str>) -> Named<'a> {
     let mut found = Named::None;
@@ -134,7 +200,110 @@ pub struct Leads {
     found: RefCell<HashMap<String, Option<String>>>,
 }
 
+/// The commits that messages name.
+#[derive(Default)]
+pub struct Commits {
+    /// What was looked through for them, as [`Leads::comments`], and for which diff: after a fetch, say,
+    /// there may be more.
+    looked: Option<(u64, u64)>,
+    /// Those found, by what they are called.
+    known: HashMap<String, Commit>,
+}
+
 impl Review {
+    /// What a commit that a message names, or two, lead to: what they say in short. None if git
+    /// has no such commit.
+    pub fn revision_named(&self, name: &str) -> Option<SharedString> {
+        let subject = |name: &str| self.named.known.get(name).map(|c| c.subject.as_str());
+        Some(match ends(name) {
+            Some((a, b, _)) => format!("{} → {}", subject(a)?, subject(b)?).into(),
+            None => {
+                let commit = self.named.known.get(name)?;
+                // The first one of a repository has nothing it is compared with, but in the list.
+                if commit.parent.is_none() && self.listed_commit(&commit.sha).is_none() {
+                    return None;
+                }
+                commit.subject.clone().into()
+            }
+        })
+    }
+
+    fn listed_commit(&self, sha: &str) -> Option<usize> {
+        let CommitsState::Ready(c) = &self.commits else { return None };
+        c.list.iter().position(|c| c.sha == sha)
+    }
+
+    /// Goes to the diff of the commit that `name` is, or of what is between two: to the commit in the
+    /// list if it is one of those compared, else to a comparison of its own; Back returns. In a tab
+    /// of its own if asked to.
+    pub fn go_to_revision(&mut self, name: &str, own_tab: bool, cx: &mut Context<Self>) {
+        // As it is written, unless that is all of it.
+        let short = |name: &str, c: &Commit| if name.len() > SHORT { c.sha[..SHORT].to_owned() } else { name.to_owned() };
+        let known = |name: &str| self.named.known.get(name).map(|c| (short(name, c), c));
+        let (spec, listed) = match ends(name) {
+            Some((a, b, parted)) => {
+                let (Some((a, _)), Some((b, _))) = (known(a), known(b)) else { return };
+                (Some(if parted { DiffSpec::merge_base(&a, &b) } else { DiffSpec::direct(&a, &b) }), None)
+            }
+            None => {
+                let Some((name, commit)) = known(name) else { return };
+                (commit.parent.is_some().then(|| DiffSpec::direct(&format!("{name}^"), &name)), self.listed_commit(&commit.sha))
+            }
+        };
+        match (listed, spec) {
+            (_, Some(spec)) if own_tab => cx.emit(ReviewEvent::Compare(spec)),
+            // There already.
+            (Some(i), _) if self.shown == Selection::Commit(i) && self.selection == self.shown => {}
+            (None, Some(spec)) if self.explicit.as_ref() == Some(&spec) && self.shown == Selection::All && self.selection == self.shown => {}
+            (Some(i), _) => {
+                cx.emit(ReviewEvent::Jump(self.look()));
+                self.select(Selection::Commit(i), cx);
+            }
+            (None, Some(spec)) => {
+                cx.emit(ReviewEvent::Jump(self.look()));
+                self.compare_from_here(spec, cx);
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Asks git for the commits that comments here name, and aren't known yet.
+    fn follow_named(&mut self, cx: &mut Context<Self>) {
+        let looked = Some((self.comments.list_serial(), self.doc_serial));
+        if self.named.looked == looked {
+            return;
+        }
+        self.named.looked = looked;
+        let messages = || self.comments.shown.iter().flat_map(|s| &s.thread.messages);
+        let mut names: Vec<String> = Vec::new();
+        for m in messages() {
+            for name in crate::markdown::read(&m.text).revisions() {
+                match ends(name) {
+                    Some((a, b, _)) => names.extend([a.to_owned(), b.to_owned()]),
+                    None => names.push(name.to_owned()),
+                }
+            }
+        }
+        names.retain(|n| !self.named.known.contains_key(n));
+        names.sort_unstable();
+        names.dedup();
+        if names.is_empty() {
+            return;
+        }
+        let repo = self.repo.clone();
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async move { dv_core::commits::named(&repo, &names) }).await;
+            crate::pause("named").await;
+            this.update(cx, |this, cx| {
+                // Without them the names are just text.
+                this.named.known.extend(found.unwrap_or_default());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The file a message means by `path`: the one that is its path, else the only changed one it
     /// is the end of, or the only other one of the version shown.
     pub fn mentioned(&self, path: &str) -> Option<String> {
@@ -172,6 +341,7 @@ impl Review {
     /// Lists the files of the version shown if a comment here names another than a changed one by
     /// its path.
     pub(crate) fn follow_mentions(&mut self, cx: &mut Context<Self>) {
+        self.follow_named(cx);
         if self.leads.diff != self.doc_serial {
             self.leads = Leads { diff: self.doc_serial, ..Leads::default() };
         }
@@ -268,6 +438,40 @@ mod tests {
         let in_code = |code: &[Range<usize>]| find(text, code).into_iter().map(|m| text[m.at].to_owned()).collect::<Vec<_>>();
         assert_eq!(in_code(&[3..21, 23..29, 30..36]), ["docs/My notes.md:7", "notes.md:7", "a.ts:1", "b.ts:2"]);
         assert_eq!(in_code(&[]), ["notes.md:7", "a.ts:1", "/b.ts:2"]);
+    }
+
+    #[test]
+    fn commits_are_found_in_a_text() {
+        let found = |text: &'static str| revisions(text).into_iter().map(|at| &text[at]).collect::<Vec<_>>();
+        for (text, name) in [
+            ("Fixed in 6960e94.", "6960e94"),
+            ("(6960e94d)", "6960e94d"),
+            ("fix(6960E94D): x", "6960E94D"),
+            ("commit:6960e94, and", "6960e94"),
+            ("6960e94...", "6960e94"),
+            ("6960e94^ has it", "6960e94^"),
+            ("see 6960e94~2^2.", "6960e94~2^2"),
+            ("6960e94..a1b2c3d", "6960e94..a1b2c3d"),
+            ("6960e94^...a1b2c3d, say", "6960e94^...a1b2c3d"),
+            ("é 6960e94 é", "6960e94"),
+            ("6960e94's", "6960e94"),
+            ("6960e94 - done", "6960e94"),
+            ("20251222", "20251222"),
+            ("git diff 6960e94^!", "6960e94"),
+            ("6960e94^- is it", "6960e94"),
+            ("6960e94:src/a.ts:12", "6960e94"),
+        ] {
+            assert_eq!(found(text), [name], "{text}");
+        }
+        assert_eq!(found("6960e94, a1b2c3d and 6960e94/a1b2c3d"), ["6960e94", "a1b2c3d"], "a path isn't one");
+        for none in [
+            "6960e9", "6960e94x", "x6960e94", "v1.0-3-g6960e94", "3e91aae0-ef63-4f35-9c5e-fdb3345ea99d", "a1b2c3d.ts", "src/6960e94", "#6960e94", "6960e94..main", "main..6960e94",
+            "6960e94^{tree}", "6960e94@x", "6960e94_1", "", "..", "é",
+        ] {
+            assert_eq!(found(none), [""; 0], "{none}");
+        }
+        assert_eq!(ends("a..b"), Some(("a", "b", false)));
+        assert_eq!((ends("a^...b"), ends("a")), (Some(("a^", "b", true)), None));
     }
 
     #[test]

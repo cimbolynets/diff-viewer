@@ -356,7 +356,7 @@ impl Review {
                 return self.go_to_message(id, message, cx);
             }
             Way::Preset(p) => self.pick_preset(p, cx),
-            Way::Commit(spec) => self.set_explicit(spec, cx),
+            Way::Commit(spec) => self.compare_from_here(spec, cx),
         }
         // Once its comments are there.
         self.comments.going = Some((id, message));

@@ -10,7 +10,7 @@ use crate::switcher::{SwitchEntry, Switcher, SwitcherEvent};
 use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::ui::{TipExt, button, icon_button, icon_button_if, inner_button, segment, segments};
-use dv_core::RepoInfo;
+use dv_core::{DiffSpec, RepoInfo};
 use dv_core::compare::Preset;
 use dv_core::repo::{self, Head};
 use gpui::{
@@ -695,6 +695,24 @@ impl Workspace {
         }
     }
 
+    /// Compares `spec` in a tab after `from`, of the same branch: in the one that does already, if
+    /// there is one.
+    fn compare_beside(&mut self, from: &Entity<Review>, spec: &DiffSpec, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(cx);
+        let r = from.read(cx);
+        let (path, branch, comments_of) = (r.root(), r.branch_override().map(str::to_owned), r.branch_compared());
+        let same = |t: &Review| t.file.is_none() && t.explicit.as_ref() == Some(spec) && t.root() == path && t.branch_override() == branch.as_deref() && t.branch_compared().is_none_or(|b| comments_of.as_ref() == Some(&b));
+        let tab = self.tabs.iter().find(|t| same(t.read(cx))).cloned().unwrap_or_else(|| {
+            let tab = self.make_review(TabSpec { path: path.clone(), branch: branch.clone(), explicit: Some(spec.clone()), comments_of, ..TabSpec::default() }, true, window, cx);
+            self.insert_after(from, &tab);
+            tab
+        });
+        tab.update(cx, |t, cx| t.select(crate::commits_view::Selection::All, cx));
+        if let Some(ix) = self.tabs.iter().position(|t| *t == tab) {
+            self.activate(ix, window, cx);
+        }
+    }
+
     /// Closes what is open over the tab shown (but the settings), as something else takes
     /// the keys.
     fn close_overlays(&mut self, cx: &mut Context<Self>) {
@@ -782,6 +800,7 @@ impl Workspace {
                 let from = self.active_review().filter(|a| a.read(cx).in_place_of.as_ref() == Some(review)).cloned();
                 return self.open_file(from.as_ref().unwrap_or(review), file, *line, *keep, window, cx);
             }
+            ReviewEvent::Compare(spec) => return self.compare_beside(review, spec, window, cx),
             ReviewEvent::Locations { name, list } => return self.open_locations(review, name, list, window, cx),
             ReviewEvent::Go { to, rev, beside } => return self.go_to(review, to, rev.clone(), *beside, window, cx),
             ReviewEvent::Jump(look) => return self.jumped(review, look.clone(), window, cx),
@@ -837,6 +856,7 @@ impl Workspace {
             }
             ReviewEvent::CloseRequested
             | ReviewEvent::OpenFile { .. }
+            | ReviewEvent::Compare(_)
             | ReviewEvent::Locations { .. }
             | ReviewEvent::Go { .. }
             | ReviewEvent::Jump(_)

@@ -149,7 +149,8 @@ its messages, to go to any of them. Search them there (⌃3 again): by what they
 say, by file or by number; ↩ and ⇧↩ go through what is found. Right-click a comment there to resolve,
 reopen or delete it, mark its answers seen, or copy the message pointed at, all without leaving
 where you are in the diff; or to answer it, or open its line in the editor. A path with a line
-in a comment (`src/queue.ts:104`) is a link to it.
+in a comment (`src/queue.ts:104`) is a link to it. So is a commit (`6960e94`), to its diff, and what is
+between two (`6960e94..a1b2c3d`); ⌘-click opens a tab of its own, ⌘[ comes back.
 
 Since your comments, in Commits and one ⌥↓ from all changes, is what was changed after you last
 commented, in one diff: committed, amended, or rebased. What you write while reading it leaves it as

@@ -10,6 +10,7 @@ use crate::git::{GitError, PATCH_ARGS, Repo};
 use crate::model::{Diff, FileStatus};
 use crate::parse;
 use rayon::prelude::*;
+use std::collections::HashMap;
 
 /// One commit of a range.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +76,55 @@ fn log(repo: &Repo, extra: &[&str], range: &str) -> Result<Vec<Commit>, GitError
         status: "exit status: 0".into(),
         stderr: "unexpected output".into(),
     })
+}
+
+/// A commit that a text names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    /// Full object name.
+    pub sha: String,
+    /// Its first parent; none: a root commit.
+    pub parent: Option<String>,
+    /// The first line of its message.
+    pub subject: String,
+}
+
+/// The commits that `names` are, by name: each a hash or the start of one (`6960e94`), and what
+/// may come after it (`6960e94^`, `6960e94~2`). Those that are none, or of several, are left out.
+pub fn named(repo: &Repo, names: &[String]) -> Result<HashMap<String, Named>, GitError> {
+    if names.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let lines = |of: &mut dyn Iterator<Item = &str>| of.map(|n| format!("{n}\n")).collect::<String>();
+    // A partial clone would ask its remote for one it doesn't have.
+    let repo = repo.clone().offline();
+    let asked: Vec<String> = names.iter().map(|n| format!("{n}^{{commit}}")).collect();
+    let out = repo.run_with(&["cat-file", "--batch-check"], lines(&mut asked.iter().map(String::as_str)).as_bytes())?;
+    let out = String::from_utf8_lossy(&out);
+    // A line for each: `<sha> commit <size>`, or why there is none.
+    let is_commit = |line: &str| line.split_once(" commit ").map(|(sha, _)| sha.to_owned()).filter(|sha| sha.bytes().all(|b| b.is_ascii_hexdigit()));
+    let shas: Vec<(&String, String)> = names
+        .iter()
+        .zip(out.lines())
+        .filter_map(|(name, line)| Some((name, is_commit(line)?)))
+        // A branch can be called like the start of a hash.
+        .filter(|(name, sha)| name.contains(['^', '~']) || sha.starts_with(&name.to_ascii_lowercase()))
+        .collect();
+    if shas.is_empty() {
+        return Ok(HashMap::new());
+    }
+    // As the list of commits has them: a shallow clone's last has no parent, say.
+    let args = ["log", "--stdin", "--no-walk=unsorted", "--no-show-signature", "--no-notes", "--encoding=UTF-8", "-z", "--format=%H%x00%P%x00%s"];
+    let out = repo.run_with(&args, lines(&mut shas.iter().map(|(_, sha)| sha.as_str())).as_bytes())?;
+    let out = String::from_utf8_lossy(&out);
+    let fields: Vec<&str> = out.split('\0').collect();
+    let known: HashMap<&str, Named> = fields
+        .as_chunks()
+        .0
+        .iter()
+        .map(|&[sha, parents, subject]| (sha, Named { sha: sha.to_owned(), parent: parents.split_whitespace().next().map(str::to_owned), subject: subject.to_owned() }))
+        .collect();
+    Ok(shas.into_iter().filter_map(|(name, sha)| Some((name.clone(), known.get(sha.as_str())?.clone()))).collect())
 }
 
 /// Commits of `base..target` that no remote-tracking ref contains; `None` when the

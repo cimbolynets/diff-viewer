@@ -1144,6 +1144,7 @@ fn the_repositories_are_listed_when_the_first_tab_is_gone(cx: &mut TestAppContex
             branch: None,
             comparison: None,
             explicit: None,
+            comments_of: None,
             title: None,
             last: Some(last),
             file: None,

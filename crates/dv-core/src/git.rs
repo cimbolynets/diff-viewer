@@ -201,6 +201,15 @@ impl Repo {
         Ok(out.stdout)
     }
 
+    /// [`Repo::run`], with `input` given to it.
+    pub(crate) fn run_with(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>, GitError> {
+        let out = self.exec(args, Some(input))?;
+        if !out.status.success() {
+            return Err(failed(args, &out));
+        }
+        Ok(out.stdout)
+    }
+
     /// Like [`Repo::run`], but exit code `allowed` is an expected outcome (e.g. "not
     /// found") and yields `Ok(None)`.
     pub fn run_allowing(&self, args: &[&str], allowed: i32) -> Result<Option<Vec<u8>>, GitError> {

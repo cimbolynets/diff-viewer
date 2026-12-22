@@ -788,7 +788,18 @@ impl Review {
     /// The branch compared, if it was given by name, else the one checked out.
     pub(crate) fn branch_compared(&self) -> Option<String> {
         let info = self.info.as_ref()?;
-        Some(branch_compared(info, self.subject.as_ref()?, self.explicit.as_ref()))
+        Some(branch_compared(info, self.subject.as_ref()?, self.explicit.as_ref(), self.comments_of()))
+    }
+
+    /// The branch whose comments go with the refs compared, if they were gone to from one.
+    pub(crate) fn comments_of(&self) -> Option<&str> {
+        let spec = self.explicit.as_ref()?;
+        self.comments_of.iter().find(|(s, _)| s == spec).map(|(_, branch)| branch.as_str())
+    }
+
+    pub(crate) fn keep_comments_of(&mut self, spec: &DiffSpec, branch: String) {
+        self.comments_of.retain(|(s, _)| s != spec);
+        self.comments_of.push((spec.clone(), branch));
     }
 
     /// What the rounds of comments on `spec` are of, if it ends where their branch does. (HEAD on
@@ -2017,11 +2028,12 @@ fn kept_until_saved(
     }
 }
 
-/// [`Review::branch_compared`], in the repository `info` with `explicit` refs, if any.
-pub(crate) fn branch_compared(info: &RepoInfo, subject: &Subject, explicit: Option<&DiffSpec>) -> String {
+/// [`Review::branch_compared`], in the repository `info` with `explicit` refs, if any, gone to from
+/// branch `of`.
+pub(crate) fn branch_compared(info: &RepoInfo, subject: &Subject, explicit: Option<&DiffSpec>, of: Option<&str>) -> String {
     match explicit.map(|e| &e.target) {
         Some(Target::Rev(t)) if let Some((name, _)) = named_branch(info, t) => name.to_owned(),
-        _ => branch_of(info, subject),
+        _ => of.map_or_else(|| branch_of(info, subject), str::to_owned),
     }
 }
 

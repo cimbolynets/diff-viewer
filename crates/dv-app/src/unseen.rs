@@ -50,7 +50,7 @@ impl Workspace {
         }
         let of = |t: &Entity<Review>| {
             let r = t.read(cx);
-            let unread = r.branch_shown.is_none().then(|| (r.branch_override().map(str::to_owned), r.explicit.clone()));
+            let unread = r.branch_shown.is_none().then(|| (r.branch_override().map(str::to_owned), r.explicit.clone(), r.comments_of().map(str::to_owned)));
             r.file.is_none().then(|| (t.entity_id(), r.repo.clone(), unread))
         };
         let tabs: Vec<_> = self.tabs.iter().filter_map(of).collect();
@@ -63,11 +63,11 @@ impl Workspace {
                     let mut found = HashMap::new();
                     let mut infos: HashMap<PathBuf, Option<RepoInfo>> = HashMap::new();
                     for (tab, repo, unread) in tabs {
-                        if let Some((branch, explicit)) = unread
+                        if let Some((branch, explicit, of)) = unread
                             && let Some(info) = infos.entry(repo.path().to_owned()).or_insert_with(|| RepoInfo::load(repo.path()).ok())
                             && let Ok(subject) = branch.map_or_else(|| Subject::detect(info), |b| Subject::for_branch(info, &b))
                         {
-                            behind.branches.insert(tab, crate::comments::branch_compared(info, &subject, explicit.as_ref()));
+                            behind.branches.insert(tab, crate::comments::branch_compared(info, &subject, explicit.as_ref(), of.as_deref()));
                         }
                         if behind.repositories.contains_key(repo.path()) {
                             continue;

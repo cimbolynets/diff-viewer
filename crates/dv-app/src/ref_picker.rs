@@ -269,6 +269,16 @@ impl Review {
         cx.notify();
     }
 
+    /// Compares `spec`, whole, on the way from what is compared now: with the same branch's comments,
+    /// though its refs don't say whose they are.
+    pub(crate) fn compare_from_here(&mut self, spec: DiffSpec, cx: &mut Context<Self>) {
+        if let Some(branch) = self.branch_compared() {
+            self.keep_comments_of(&spec, branch);
+        }
+        self.set_explicit(spec, cx);
+        self.select(crate::commits_view::Selection::All, cx);
+    }
+
     /// The picker, to be placed under the chip of its side.
     pub fn render_ref_picker(&self, side: PickSide, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.ref_picker.as_ref().filter(|p| p.side == side)?;

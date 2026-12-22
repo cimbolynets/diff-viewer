@@ -120,16 +120,16 @@ impl Name {
             },
             Name::Reply => Page {
                 takes: "[...flags] N TEXT",
-                about: "Answer comment N, leaving it open.",
+                about: "Answer comment N, leaving it open. A commit (6960e94) or a line (src/a.ts:12) in TEXT is a link in the app.",
                 flags: &[AS],
                 examples: &[("dv reply 7 'Why not a set here?'", "")],
                 ..none
             },
             Name::Resolve => Page {
                 takes: "[...flags] N REASON",
-                about: "Resolve comment N, saying why.",
+                about: "Resolve comment N, saying why. A commit (6960e94) or a line (src/a.ts:12) in REASON is a link in the app.",
                 flags: &[AS],
-                examples: &[("dv resolve 7 'Uses a set now.'", "")],
+                examples: &[("dv resolve 7 'Uses a set now, in 6960e94.'", "")],
                 ..none
             },
             Name::Agents => Page {
