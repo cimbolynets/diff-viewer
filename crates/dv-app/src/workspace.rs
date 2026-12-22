@@ -249,7 +249,7 @@ impl Workspace {
             dv_navigation::keep(window.is_window_active());
             if window.is_window_active() && !crate::entrance::just_opened(cx) {
                 this.refresh_repos(cx);
-                this.refresh_tabs(cx);
+                this.come_back(window, cx);
                 this.prepare_lookups(cx);
             }
         });
@@ -473,6 +473,17 @@ impl Workspace {
         review
     }
 
+    fn come_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // One that is being read as its files change is read again after that.
+        if self.active_review().is_some_and(|r| r.read(cx).quietly && r.read(cx).is_reading()) {
+            for tab in self.tabs.iter().filter(|t| Some(*t) != self.active_review()) {
+                tab.update(cx, |r, _| r.stale = true);
+            }
+            return self.on_disk(crate::watch::News::Began, window, cx);
+        }
+        self.refresh_tabs(cx);
+    }
+
     /// Back in the app: the repositories may have changed meanwhile. The tab shown reads
     /// its comparison again now, the others when they are shown.
     pub fn refresh_tabs(&mut self, cx: &mut Context<Self>) {
@@ -491,10 +502,11 @@ impl Workspace {
                 continue;
             }
             tab.update(cx, |r, cx| if ix == self.active { refresh(r, cx) } else { r.stale = true });
-            // So is the list beside it, which may be in no tab.
-            if let Some(list) = tab.read(cx).lists.clone().filter(|l| ix == self.active && !self.tabs.contains(l)) {
-                list.update(cx, refresh);
-            }
+        }
+        // So is the list beside it, which may be in no tab.
+        let shown = self.active_review().map(|r| r.read(cx));
+        if let Some(list) = shown.and_then(|r| r.list_beside(cx).or_else(|| r.lists.clone().filter(|l| !self.tabs.contains(l)))) {
+            list.update(cx, refresh);
         }
     }
 
@@ -550,15 +562,17 @@ impl Workspace {
         self.close_overlays(cx);
         self.active = ix;
         let (split, one_file) = (self.split, self.one_file);
+        let mut stale = false;
         review.update(cx, |r, cx| {
             r.come_into_sight(split, one_file, cx);
             r.ensure_loaded(cx);
-            if r.stale {
+            stale = r.stale;
+            if stale {
                 r.refresh(cx);
             }
         });
         self.prepare_lookups(cx);
-        self.follow_disk(false, cx);
+        self.follow_disk(stale, cx);
         // At the start, with the repositories, after the first diff.
         if !self.refresh_pending {
             self.read_answers(cx);
@@ -776,14 +790,14 @@ impl Workspace {
         }
         let is_active = self.active_review() == Some(review);
         match ev {
-            ReviewEvent::Loaded { first } => {
+            ReviewEvent::Loaded { first, read } => {
                 let (info, key, dirty) = {
                     let r = review.read(cx);
                     (r.info.clone(), r.feature_key(), r.dirty)
                 };
                 if is_active {
                     self.active_key = key;
-                    self.follow_disk(true, cx);
+                    self.follow_disk(*read, cx);
                 }
                 if let Some(info) = info {
                     if let Some(r) = self.repos.iter_mut().find(|r| r.is(&info)) {

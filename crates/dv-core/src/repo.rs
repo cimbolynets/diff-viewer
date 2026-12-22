@@ -69,8 +69,10 @@ pub struct RepoInfo {
     pub identity: Option<String>,
     /// Display name: the main worktree's directory name.
     pub name: String,
-    /// HEAD of `root`.
+    /// HEAD of `root`: during a rebase the branch it is of, as that of the other worktrees.
     pub head: Head,
+    /// `root` is in the middle of a rebase: its branch is still where it was before, HEAD isn't.
+    pub rebasing: bool,
     /// Sorted by name.
     pub remotes: Vec<String>,
     /// The URL each remote is fetched from, as git uses it (`insteadOf` applied).
@@ -150,11 +152,12 @@ impl RepoInfo {
                 }
             }
         }
-        if let Some(w) = current.map(|i| &mut listed[i])
-            && matches!(w.head, Some(Head::Detached(_)))
-            && let Some(r) = rebased(&git_dir)
-        {
-            w.head = Some(Head::Branch(short_ref(&r)));
+        let mut rebasing = false;
+        for (i, w) in listed.iter_mut().enumerate().filter(|(_, w)| matches!(w.head, Some(Head::Detached(_)))) {
+            if let Some(r) = git_dir_of(&w.path).as_deref().and_then(rebased) {
+                w.head = Some(Head::Branch(short_ref(&r)));
+                rebasing |= current == Some(i);
+            }
         }
         let (remotes, fetch_urls) = parse_remotes(&remotes?);
         let Refs { mut branches, upstream_remote, remote_heads, remote_refs } = Refs::parse(&refs?);
@@ -212,7 +215,7 @@ impl RepoInfo {
             })
             .collect();
         let identity = directory_identity(&common_dir);
-        Ok(RepoInfo { root, linked, main_root, common_dir, identity, name, head, remotes, fetch_urls, remote, base, branches, worktrees })
+        Ok(RepoInfo { root, linked, main_root, common_dir, identity, name, head, rebasing, remotes, fetch_urls, remote, base, branches, worktrees })
     }
 
     /// The ref to compare branches with, in full: the local base branch if it exists, else
@@ -365,12 +368,26 @@ fn read_head(repo: &Repo) -> Result<Head, GitError> {
     Ok(head_from(symref, sha.map(|b| lossy(trim_newline(&b)))))
 }
 
-/// The ref HEAD is on (`refs/heads/x`), if it is on one, or will be once a rebase ends.
+/// The ref HEAD is on (`refs/heads/x`), if it is on one.
 pub fn head_ref(repo: &Repo) -> Result<Option<String>, GitError> {
-    if let Some(on) = repo.run_allowing(&["symbolic-ref", "-q", "HEAD"], 1)? {
-        return Ok(Some(lossy(trim_newline(&on))));
+    Ok(repo.run_allowing(&["symbolic-ref", "-q", "HEAD"], 1)?.map(|b| lossy(trim_newline(&b))))
+}
+
+/// [`head_ref`], or the one that HEAD is on again once a rebase ends: what [`RepoInfo::head`] is of.
+pub fn worked_on(repo: &Repo) -> Result<Option<String>, GitError> {
+    Ok(match head_ref(repo)? {
+        None => rebased(&repo.git_path(&["--git-dir"])?),
+        on => on,
+    })
+}
+
+/// The git directory of the worktree at `path`.
+fn git_dir_of(path: &Path) -> Option<PathBuf> {
+    let git = path.join(".git");
+    if git.is_dir() {
+        return Some(git);
     }
-    Ok(rebased(&repo.git_path(&["--git-dir"])?))
+    Some(path.join(std::fs::read_to_string(git).ok()?.strip_prefix("gitdir: ")?.trim_end_matches(['\r', '\n'])))
 }
 
 /// The branch being rebased in the worktree with the git directory `git_dir`.
@@ -439,6 +456,15 @@ pub fn status_and_left_out(worktree: &Path) -> Result<(Vec<StatusEntry>, HashSet
     let others = entries.iter().filter(|e| e.index == b'?' && e.path.ends_with('/'));
     let left_out = ignored.iter().chain(others).map(|e| worktree.join(&e.path)).collect();
     Ok((entries, left_out))
+}
+
+/// Whether git ignores all of `paths`: files of the worktree `worktree`, not of another repository in
+/// it, there or not.
+pub fn all_ignored(worktree: &Path, paths: &[PathBuf]) -> Result<bool, GitError> {
+    let Some(paths) = paths.iter().map(|p| p.to_str()).collect::<Option<Vec<&str>>>() else { return Ok(false) };
+    let ignored = Repo::new(worktree).offline().run_allowing(&[&["check-ignore", "--"][..], &paths].concat(), 1)?;
+    // One a line: a line break in a name is quoted.
+    Ok(ignored.is_some_and(|out| out.iter().filter(|&&b| b == b'\n').count() == paths.len()))
 }
 
 fn read_status(worktree: &Path, ignored: &str) -> Result<Vec<StatusEntry>, GitError> {

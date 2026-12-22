@@ -132,3 +132,199 @@ fn the_current_file_stays(cx: &mut TestAppContext) {
         review.read_with(cx, |r, _| assert_eq!(r.view(file), View::No));
     }
 }
+
+fn on_disk(cx: &mut TestAppContext) -> (Fixture, Entity<Workspace>, Entity<Review>, &mut VisualTestContext) {
+    let repo = at_work();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    (repo, ws, review, cx)
+}
+
+/// How far down the view line `no` of `path` is.
+fn height_of(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str, no: u32) -> f32 {
+    review.read_with(cx, |r, _| r.layout.top(row_at(r, path, no)) - r.scroll_y())
+}
+
+fn shows_line(r: &Review, path: &str, no: u32) -> bool {
+    r.doc.as_ref().unwrap().line_numbered(file_index(r, path), false, no).is_some()
+}
+
+/// Once it was gone to, a place left is forgotten: a later read stays where the reader is by then.
+#[gpui::test]
+fn a_place_left_is_gone_back_to_once(cx: &mut TestAppContext) {
+    let repo = at_work();
+    git(&repo.path, &["checkout", "-q", "-b", "work"]);
+    git(&repo.path, &["commit", "-q", "-am", "first"]);
+    edit(&repo, "c.ts", |i, l| if i == 60 { "let changed = 60;\n".into() } else { l });
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", true));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(crate::commits_view::Selection::Wip, cx));
+    cx.run_until_parked();
+    // The whole comparison is the same after it.
+    git(&repo.path, &["commit", "-q", "-am", "second"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.shown, crate::commits_view::Selection::All));
+    super::scroll_to(&review, cx, |r| r.layout.top(row_at(r, "a.ts", 4)));
+    let was = height_of(&review, cx, "a.ts", 4);
+    edit(&repo, "b.ts", |i, l| if i == 60 { "let other = 1;\n".into() } else { l });
+    refresh(&review, cx);
+    assert_eq!(height_of(&review, cx, "a.ts", 4), was);
+}
+
+/// The file at the top of the view, or the only one shown, is committed: what is under it stays.
+#[gpui::test]
+fn a_file_that_leaves_the_diff_takes_nothing_with_it(cx: &mut TestAppContext) {
+    let (repo, _ws, review, cx) = on_disk(cx);
+    for path in ["d.ts", "e.ts"] {
+        std::fs::write(repo.path.join(path), lines(40, |i| format!("let {path}{i} = {i};"))).unwrap();
+    }
+    cx.simulate_resize(size(px(1440.), px(400.)));
+    refresh(&review, cx);
+    // Its last line and a half.
+    super::scroll_to(&review, cx, |r| r.layout.top(row_at(r, "b.ts", 63)) - r.head_h() + 10.);
+    let was = height_of(&review, cx, "c.ts", 4);
+    git(&repo.path, &["commit", "-q", "-m", "b", "b.ts"]);
+    refresh(&review, cx);
+    assert_eq!(height_of(&review, cx, "c.ts", 4), was);
+    // All in view leaves: the next is shown from its header on.
+    super::scroll_to(&review, cx, |r| r.layout.top(row_at(r, "d.ts", 10)));
+    git(&repo.path, &["add", "d.ts"]);
+    git(&repo.path, &["commit", "-q", "-m", "d"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.scroll_y(), r.layout.top(r.doc.as_ref().unwrap().file_rows[file_index(r, "e.ts")] as usize)));
+    // So it is where one file is shown at a time.
+    review.update(cx, |r, cx| {
+        r.set_one_file(true, cx);
+        r.go_to_file(file_index(r, "c.ts"), cx);
+    });
+    cx.run_until_parked();
+    git(&repo.path, &["commit", "-q", "-m", "c", "c.ts"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.doc.as_ref().unwrap().diff.files[r.view_file].path(), "e.ts"));
+}
+
+/// Lines shown around the hunks stay shown, whichever hunks there are by then.
+#[gpui::test]
+fn lines_shown_around_stay_as_hunks_come(cx: &mut TestAppContext) {
+    let (repo, _ws, review, cx) = on_disk(cx);
+    // Under the only hunk of a.ts, and all between the two of b.ts.
+    review.update(cx, |r, cx| {
+        r.expand(file_index(r, "a.ts"), 1, false, cx);
+        r.expand(file_index(r, "b.ts"), 1, true, cx);
+    });
+    cx.run_until_parked();
+    let shown = |r: &Review, path: &str| (1..=90).filter(|&no| shows_line(r, path, no)).collect::<Vec<u32>>();
+    review.read_with(cx, |r, _| assert_eq!((shown(r, "a.ts"), shown(r, "b.ts")), ((2..=28).collect(), (17..=63).collect())));
+    super::scroll_to(&review, cx, |r| r.layout.top(row_at(r, "a.ts", 20)));
+    let was = height_of(&review, cx, "a.ts", 25);
+    edit(&repo, "a.ts", |i, l| if i == 80 { "let more = 80;\n".into() } else { l });
+    edit(&repo, "b.ts", |i, l| if i == 40 { "let more = 40;\n".into() } else { l });
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!((shown(r, "a.ts"), shown(r, "b.ts")), ((2..=28).chain(77..=83).collect(), (17..=63).collect())));
+    assert_eq!(height_of(&review, cx, "a.ts", 25), was);
+    // What is between is still there to be shown, and once it is, all is.
+    review.update(cx, |r, cx| r.expand(file_index(r, "a.ts"), 1, true, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(shown(r, "a.ts"), (2..=83).collect::<Vec<_>>()));
+    // Hunks that grow into the lines shown take only those.
+    edit(&repo, "b.ts", |i, l| if i == 18 { l + &lines(20, |k| format!("let grown{k} = 1;")) } else { l });
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(shown(r, "b.ts"), (16..=83).collect::<Vec<_>>()));
+    // And as a hunk goes, those around it stay.
+    git(&repo.path, &["commit", "-q", "-m", "b", "b.ts"]);
+    refresh(&review, cx);
+    edit(&repo, "b.ts", |i, l| if i == 30 || i == 60 { "let last = 1;\n".into() } else { l });
+    refresh(&review, cx);
+    review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 1, true, cx));
+    cx.run_until_parked();
+    git(&repo.path, &["checkout", "-q", "b.ts"]);
+    edit(&repo, "b.ts", |i, l| if i == 60 { "let last = 2;\n".into() } else { l });
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(shown(r, "b.ts"), (27..=63).collect::<Vec<_>>()));
+}
+
+/// Lines asked for while the diff is read again are shown in what was read.
+#[gpui::test]
+fn lines_asked_for_during_a_read_are_shown(cx: &mut TestAppContext) {
+    let (repo, _ws, review, cx) = on_disk(cx);
+    edit(&repo, "c.ts", |i, l| if i == 70 { "let more = 70;\n".into() } else { l });
+    let held = hold("refresh");
+    refresh(&review, cx);
+    review.update(cx, |r, cx| r.expand(file_index(r, "a.ts"), 1, false, cx));
+    cx.run_until_parked();
+    release(held, cx);
+    review.read_with(cx, |r, _| assert!(shows_line(r, "a.ts", 28) && shows_line(r, "c.ts", 70)));
+    // Not read yet when the diff is.
+    edit(&repo, "c.ts", |i, l| if i == 70 { "let more = 71;\n".into() } else { l });
+    let held = hold("refresh");
+    refresh(&review, cx);
+    review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 2, false, cx));
+    held.send(()).unwrap();
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(shows_line(r, "b.ts", 83) && contents(r).contains("let more = 71;")));
+}
+
+/// In split view what is selected is one side's: when that line changes it is let go.
+#[gpui::test]
+fn a_selection_is_of_its_own_side(cx: &mut TestAppContext) {
+    let (repo, _ws, review, cx) = on_disk(cx);
+    review.update(cx, |r, cx| r.set_split(true, cx));
+    cx.run_until_parked();
+    let select = |r: &mut Review, side| {
+        let row = row_at(r, "a.ts", 5) as u32;
+        r.text_sel = Some(TextSelection::new(r.doc.as_ref().unwrap(), TextPos { row, offset: 4 }, TextPos { row, offset: 6 }, side));
+    };
+    review.update(cx, |r, _| select(r, SelSide::New));
+    edit(&repo, "a.ts", |i, l| if i == 5 { "let \u{17e}\u{17e}\u{17e}anged = 6;\n".into() } else { l });
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.selection_text(), None));
+    // The other side's stays.
+    review.update(cx, |r, _| select(r, SelSide::Old));
+    edit(&repo, "a.ts", |i, l| if i == 5 { "let changed = 7;\n".into() } else { l });
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.selection_text().as_deref(), Some("a5")));
+}
+
+/// One file at a time, the file read in what was uncommitted is the one shown once it is committed.
+#[gpui::test]
+fn a_commit_leaves_the_only_file_shown(cx: &mut TestAppContext) {
+    let repo = at_work();
+    git(&repo.path, &["checkout", "-q", "-b", "work"]);
+    git(&repo.path, &["commit", "-q", "-am", "first"]);
+    edit(&repo, "c.ts", |i, l| if i == 60 { "let changed = 60;\n".into() } else { l });
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", true));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| {
+        r.set_one_file(true, cx);
+        r.select(crate::commits_view::Selection::Wip, cx);
+    });
+    cx.run_until_parked();
+    let shown = |r: &Review| r.doc.as_ref().unwrap().diff.files[r.view_file].path().to_owned();
+    review.read_with(cx, |r, _| assert_eq!(shown(r), "c.ts"));
+    cx.simulate_resize(size(px(1440.), px(300.)));
+    cx.run_until_parked();
+    let was = height_of(&review, cx, "c.ts", 60);
+    git(&repo.path, &["commit", "-q", "-am", "second"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!((r.shown, shown(r)), (crate::commits_view::Selection::All, "c.ts".to_owned())));
+    assert_eq!(height_of(&review, cx, "c.ts", 60), was);
+}
+
+/// The card of a file that isn't shown as lines, at the top of the view, doesn't move what is under it.
+#[gpui::test]
+fn a_card_at_the_top_stays(cx: &mut TestAppContext) {
+    let repo = at_work();
+    std::fs::write(repo.path.join("a.lock"), lines(2_000, |i| format!("package {i}"))).unwrap();
+    std::fs::write(repo.path.join("a.png"), b"\x89PNG\0\0").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    super::scroll_to(&review, cx, |r| {
+        let d = r.doc.as_ref().unwrap();
+        r.layout.top(d.file_rows[file_index(r, "a.png")] as usize + 1) - 10.
+    });
+    review.read_with(cx, |r, _| assert!(r.scroll_y() > 0. && r.doc.as_ref().unwrap().rows[r.top_row()].line().is_none()));
+    let was = height_of(&review, cx, "b.ts", 20);
+    edit(&repo, "c.ts", |i, l| if i == 70 { "let more = 70;\n".into() } else { l });
+    refresh(&review, cx);
+    assert_eq!(height_of(&review, cx, "b.ts", 20), was);
+}

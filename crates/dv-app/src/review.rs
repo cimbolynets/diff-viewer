@@ -92,8 +92,9 @@ impl TabSpec {
 
 pub enum ReviewEvent {
     /// The repository was read: project, branch and comparison are known. `first`: the
-    /// tab's first read (opening it adds its repository to the workspace).
-    Loaded { first: bool },
+    /// tab's first read (opening it adds its repository to the workspace). `read`: its diff is
+    /// read from now on, not since before.
+    Loaded { first: bool, read: bool },
     ComparisonChanged,
     Fetched,
     /// One-file or split mode changed (the title bar shows them).
@@ -183,9 +184,9 @@ pub struct Review {
     pub dirty: usize,
     /// What of the worktree isn't its: ignored, or another repository.
     pub(crate) left_out: std::sync::Arc<HashSet<PathBuf>>,
-    /// Where the reader was in a part of the changes that is none any more, until all of them are
-    /// read again.
-    pub(crate) left_at: Option<(String, crate::place::Place)>,
+    /// Where the reader was in a part of the changes that is none any more (its file, the place, and
+    /// where they were taken instead), until all of them are read again.
+    pub(crate) left_at: Option<(String, crate::place::Place, f32)>,
     /// It was read again as files changed: when that fails, nothing is said.
     pub(crate) quietly: bool,
     /// Short sha of the merge base of the current comparison.
@@ -518,7 +519,7 @@ pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec, out: &HashSet<String>, the
     std::thread::scope(|s| {
         let merge_base = s.spawn(|| merge_base(repo, spec));
         // What the working tree is on: another branch can be checked out by now.
-        let on = working_tree.then(|| s.spawn(|| repo::head_ref(repo).ok()));
+        let on = working_tree.then(|| s.spawn(|| repo::worked_on(repo).ok()));
         let loaded = load_after(repo, new_side.as_deref(), then, || DiffDocument::load_but(repo, spec, out));
         let merge_base = merge_base.join().expect(join);
         let checkout = on.and_then(|on| on.join().expect(join)).map(|symref| repo::head_from(symref, target.clone()));
@@ -802,7 +803,7 @@ impl Review {
         let r = from.read(cx);
         if r.repo.path() == self.repo.path() && r.branch_override == self.branch_override && self.subject.is_none() {
             (self.project, self.branch, self.dirty) = (r.project.clone(), r.branch.clone(), r.dirty);
-            (self.info, self.subject) = (r.info.clone(), r.subject.clone());
+            (self.info, self.subject, self.left_out) = (r.info.clone(), r.subject.clone(), r.left_out.clone());
             self.fetch_times = r.fetch_times.clone();
         }
         self.follow_revisions_of(from, cx);
@@ -1071,16 +1072,20 @@ impl Review {
                         }
                         // It can be another repository by now.
                         this.comments.forget_store();
+                        let mut read = true;
                         if this.file.is_some() {
                             this.follow_revisions(cx);
                             // Unless it was read again since (as a diff read it, say).
                             if (!first || matches!(this.state, LoadState::Failed(_))) && this.generation == generation {
                                 this.load_file(None, cx);
+                            } else {
+                                read = false;
                             }
                             this.apply_pending_target(cx);
                         } else if this.loaded_spec.is_some() && this.loaded_spec == this.spec() {
                             if first {
                                 // Already loading (or showing) this diff; the dirty count is new.
+                                read = false;
                                 this.branch_shown = this.branch_compared();
                                 this.commit_rows_changed();
                                 this.branch_known(cx);
@@ -1097,7 +1102,7 @@ impl Review {
                         } else {
                             this.reload(cx);
                         }
-                        cx.emit(ReviewEvent::Loaded { first });
+                        cx.emit(ReviewEvent::Loaded { first, read });
                     }
                     // What was read before stays: a file asked for meanwhile is looked for in it.
                     Err(e) if this.doc.is_some() => {
@@ -1199,13 +1204,18 @@ impl Review {
         let repo = self.repo.clone();
         let around = self.texts_shown();
         let then = self.doc.as_ref().map(|d| d.diff.clone());
+        let again = (spec.clone(), out.clone());
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
                     let read = read_diff(&repo, &spec, &out, then.as_deref())?;
                     // The patch doesn't have the lines shown around it.
-                    let around = crate::context::read_again(&repo, read.new_side.as_deref(), around);
+                    let now = |path: &str| {
+                        let was = then.as_ref()?.files.iter().position(|f| f.new_path.as_deref() == Some(path))?;
+                        read.doc.diff.files[read.carried.as_ref()?.file(was)?].new_path.clone()
+                    };
+                    let around = crate::context::read_again(&repo, read.new_side.as_deref(), around, now);
                     Ok::<_, dv_core::doc::LoadError>((read, around))
                 })
                 .await;
@@ -1236,13 +1246,22 @@ impl Review {
                     // The comments may have changed even if the diff didn't.
                     this.comments.stale = true;
                     cx.notify();
-                    let (read, around) = match loaded {
+                    let (mut read, around) = match loaded {
                         Ok(r) => r,
                         Err(e) => {
                             this.not_refreshed(&load_reason(e), cx);
                             break 'read;
                         }
                     };
+                    let carried = read.carried.take().unwrap_or_default();
+                    let same = carried.all_same() && this.doc.as_ref().is_some_and(|d| d.changes == read.doc.changes);
+                    let same = same && around.values().all(|(_, same)| *same);
+                    // Lines asked for meanwhile aren't in what was read: once more, with them.
+                    let more = this.texts_shown().iter().any(|(path, _)| !around.contains_key(path));
+                    if !same && (more || !this.pending_reveals.is_empty() || this.pending_line.is_some()) {
+                        this.read_again(again.0, again.1, cx);
+                        break 'read;
+                    }
                     this.branch_shown = this.branch_compared();
                     if shown == Selection::All {
                         this.read_on = read.checkout.clone();
@@ -1256,9 +1275,6 @@ impl Review {
                     } else {
                         this.part_read(shown, &read)
                     };
-                    let carried = read.carried.unwrap_or_default();
-                    let same = carried.all_same() && this.doc.as_ref().is_some_and(|d| d.changes == read.doc.changes);
-                    let same = same && around.values().all(|(_, same)| *same);
                     if !same || moved {
                         this.finder.refreshed();
                     }
@@ -1279,6 +1295,9 @@ impl Review {
                     }
                     this.commit_rows_changed();
                 }
+                if !this.diff_reading {
+                    this.left_at = None;
+                }
                 // A file asked for meanwhile is looked for in what was read.
                 this.apply_pending_target(cx);
             })
@@ -1294,13 +1313,20 @@ impl Review {
     /// around the hunks are from the files' `texts` now.
     pub fn replace_doc(&mut self, doc: DiffDocument, texts: &HashMap<String, (Option<String>, bool)>, carried: &Carried) {
         self.settle_scroll();
-        let (place, around, held) = (self.place(), self.revealed(), self.held_file());
-        let left = self.left_at.take();
+        let (places, held) = (self.places(), self.held_file());
+        // Unless they went on from there.
+        let left = self.left_at.take().filter(|l| l.2 == self.scroll_y());
         self.keep_for_palette();
         let Some(mut old) = self.doc.take() else { return self.set_doc(doc) };
         let states: Vec<Option<(bool, bool)>> = (0..doc.diff.files.len()).map(|f| carried.was(f).map(|w| (old.is_folded(w), old.is_card_open(w)))).collect();
         let (placed, came) = (self.comments.placed, std::mem::take(&mut self.doc_came));
-        let (view_file, find_file) = (carried.file(self.view_file), self.find.as_ref().and_then(|f| carried.file(f.file)));
+        // Instead of one that isn't there any more, the next one that is.
+        let next = |file: usize| {
+            let at = old.order.iter().position(|&f| f as usize == file)?;
+            old.order[at..].iter().chain(old.order[..at].iter().rev()).find_map(|&f| carried.file(f as usize))
+        };
+        let (next_place, view_file) = (places.first().and_then(|p| next(p.file)), next(self.view_file));
+        let (view_file, find_file) = (view_file, self.find.as_ref().and_then(|f| carried.file(f.file)));
         let views = std::mem::take(&mut self.views);
         // On its way to the file read, the tree is placed anew.
         let (side, followed) = (self.side_scroll.offset(), self.followed.take().filter(|_| self.tree_glide.take().is_none()));
@@ -1317,7 +1343,7 @@ impl Review {
         if !views.is_empty() {
             self.views = (0..states.len()).map(|f| carried.was(f).and_then(|w| views.get(w).copied()).unwrap_or_default()).collect();
         }
-        self.reveal_again(around, texts, carried);
+        self.reveal_again(&old, texts, carried);
         let Some(doc) = self.doc.as_mut() else { return };
         doc.take_colours(&mut old, carried);
         // Where the comments are is nearly right until they are read again.
@@ -1349,15 +1375,17 @@ impl Review {
         self.current_match = found.and_then(|m| self.search.matches.iter().position(|x| *x == m));
         self.rows_changed();
         self.keep_marks(self.pending_target.is_some());
-        if let Some((path, place)) = left
+        let doc = self.doc.as_ref();
+        let there = places.iter().find_map(|p| Some((p, carried.file(p.file).filter(|&f| doc.is_some_and(|d| d.is_shown(f)))?)));
+        if let Some((path, place, _)) = left
             && self.go_to_left(&path, &place)
         {
             return;
         }
-        if let Some(place) = place
-            && let Some(file) = carried.file(place.file)
-        {
-            self.go_back_to(&place, file);
+        match (there, next_place) {
+            (Some((place, file)), _) => self.go_back_to(place, file),
+            (None, Some(file)) => self.go_to_header(file),
+            (None, None) => {}
         }
         self.still_at(held.and_then(|f| carried.file(f)));
     }
@@ -2246,12 +2274,12 @@ impl Review {
 
     /// The worktree, when what is shown is its checkout: the text shown, while another is read
     /// (of another comparison, or a file's other revision).
-    fn checkout(&self) -> Option<&Path> {
+    pub(crate) fn checkout(&self) -> Option<&Path> {
         let info = self.info.as_ref()?;
         let subject = self.subject.as_ref()?;
         let target_is_checkout = match self.version(false)?.rev {
             None => true,
-            Some(r) => subject.checked_out && (r == subject.revs.branch || r == "HEAD"),
+            Some(r) => subject.checked_out && (r == subject.revs.branch && !info.rebasing || r == "HEAD"),
         };
         // A single commit's lines needn't match the file on disk.
         let on_disk = !matches!(self.before().map_or(self.shown, |b| b.sel()), Selection::Commit(_));

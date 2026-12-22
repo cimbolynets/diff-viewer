@@ -237,14 +237,133 @@ fn a_commit_leaves_the_reader_where_they_are(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert_eq!((r.shown, top(r)), (Selection::All, was.1)));
 }
 
+/// Slow reads have a pause between them, however much is written meanwhile.
+#[gpui::test]
+fn slow_reads_leave_a_pause(cx: &mut TestAppContext) {
+    let repo = at_work();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    let before = reads(&review, cx);
+    let held = hold("refresh");
+    changed(&ws, cx);
+    after(cx, 1_100);
+    for _ in 0..30 {
+        changed(&ws, cx);
+        after(cx, 300);
+    }
+    release(held, cx);
+    for _ in 0..5 {
+        changed(&ws, cx);
+        after(cx, 300);
+        assert_eq!(reads(&review, cx), before + 1);
+    }
+    after(cx, 1_000);
+    assert_eq!(reads(&review, cx), before + 2);
+}
+
+/// Back in the app while its files are being read: once more after that, not beside it.
+#[gpui::test]
+fn coming_back_waits_for_a_read_on_its_way(cx: &mut TestAppContext) {
+    let repo = at_work();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    let before = reads(&review, cx);
+    cx.deactivate_window();
+    let held = hold("info");
+    changed(&ws, cx);
+    after(cx, 1_100);
+    write(&repo, "a.ts", 1);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(reads(&review, cx), before + 1);
+    release(held, cx);
+    after(cx, 2_100);
+    assert_eq!(reads(&review, cx), before + 2);
+    assert!(shows(&review, cx, 1));
+}
+
+/// A list of what was found, beside a file it led to, follows the files as the file does.
+#[gpui::test]
+fn a_list_beside_a_file_is_read_with_it(cx: &mut TestAppContext) {
+    let repo = at_work();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let list = active(&ws, cx);
+    list.update_in(cx, |r, window, cx| r.search_repository_for(Some("let f60 ".into()), window, cx));
+    after(cx, 1_000);
+    assert_eq!(navigation::listed(&list, cx), ["feature.ts:60"]);
+    list.update(cx, |r, cx| r.select_found(0, cx));
+    after(cx, 1_000);
+    let file = active(&ws, cx);
+    assert!(file != list && file.read_with(cx, |r, cx| r.list_beside(cx).as_ref() == Some(&list)));
+    let text = std::fs::read_to_string(repo.path.join("feature.ts")).unwrap();
+    std::fs::write(repo.path.join("feature.ts"), "// first\n".to_owned() + &text).unwrap();
+    changed(&ws, cx);
+    after(cx, 2_100);
+    assert_eq!(navigation::listed(&list, cx), ["feature.ts:61"]);
+}
+
+/// A tab whose diff was read before its worktree was watched is read once more.
+#[gpui::test]
+fn a_first_read_that_was_not_watched_says_so(cx: &mut TestAppContext) {
+    let repo = at_work();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let told = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let spec = TabSpec { path: repo.path.clone(), explicit: Some(DiffSpec::working_tree("main", false)), ..TabSpec::default() };
+    let held = hold("info");
+    ws.update_in(cx, |w, window, cx| w.open(spec, None, true, false, window, cx));
+    let (review, t) = (active(&ws, cx), told.clone());
+    cx.update(|_, cx| {
+        cx.subscribe(&review, move |_, ev: &crate::review::ReviewEvent, _| {
+            if let crate::review::ReviewEvent::Loaded { first, read } = ev {
+                t.borrow_mut().push((*first, *read));
+            }
+        })
+        .detach();
+    });
+    release(held, cx);
+    refresh(&review, cx);
+    assert_eq!(*told.borrow(), [(true, false), (false, true)]);
+}
+
+/// In the middle of a rebase the branch is not what is on disk: what is written then isn't of a
+/// state it ended at, and its files aren't opened from there.
+#[gpui::test]
+fn a_rebase_is_no_state_of_the_branch(cx: &mut TestAppContext) {
+    let repo = at_work();
+    git(&repo.path, &["stash", "-q"]);
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", true));
+    let review = active(&ws, cx);
+    let (tree, head) = (DiffSpec::working_tree("main", true), DiffSpec::merge_base("main", "HEAD"));
+    let known = |r: &Review| (r.rounds_of(&tree).is_some(), r.rounds_of(&head).is_some());
+    let on_disk = |r: &Review| r.checkout().is_some();
+    review.read_with(cx, |r, _| assert_eq!(known(r), (true, true)));
+    review.update(cx, |r, cx| r.set_comparison(dv_core::compare::Comparison::new(dv_core::compare::Preset::LocalBase), cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(on_disk(r)));
+    review.update(cx, |r, cx| {
+        r.info.as_mut().unwrap().rebasing = true;
+        cx.notify();
+    });
+    review.read_with(cx, |r, _| assert!(known(r) == (false, false) && !on_disk(r)));
+}
+
 /// The system tells of what changes in a worktree, but not of what is ignored in it, nor of what
 /// the app itself does.
 #[test]
 fn the_system_tells_what_changes() {
     let repo = at_work();
-    std::fs::write(repo.path.join(".gitignore"), "out/\n").unwrap();
+    std::fs::write(repo.path.join(".gitignore"), "out/\n*.log\n").unwrap();
     std::fs::create_dir(repo.path.join("out")).unwrap();
     std::fs::write(repo.path.join("out/x"), "").unwrap();
+    // A submodule, with rules of its own.
+    let lib = at_work();
+    std::fs::write(lib.path.join(".gitignore"), "out/\n").unwrap();
+    git(&lib.path, &["add", ".gitignore"]);
+    git(&lib.path, &["commit", "-q", "-m", "rules"]);
+    git(&repo.path, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib.path.to_str().unwrap(), "lib"]);
+    std::fs::create_dir(repo.path.join("lib/out")).unwrap();
+    git(&repo.path, &["commit", "-q", "-m", "lib"]);
     git(&repo.path, &["worktree", "add", "-q", "-b", "side", "wt/side"]);
     let side = repo.path.join("wt/side");
     let places = |root: &Path| {
@@ -269,9 +388,25 @@ fn the_system_tells_what_changes() {
     dv_core::repo::status_and_left_out(&repo.path).unwrap();
     dv_core::DiffDocument::load(&r, &DiffSpec::working_tree("HEAD", false)).unwrap();
     assert_eq!(told.recv_timeout(Duration::from_millis(1_500)), Err(mpsc::RecvTimeoutError::Timeout));
+    // Those git doesn't know yet, or that are gone again, are asked for.
+    watch.forget();
+    for path in ["new.log", "lib/out/x", "lib/out/y"] {
+        std::fs::write(repo.path.join(path), "1").unwrap();
+    }
+    std::fs::remove_file(repo.path.join("new.log")).unwrap();
+    assert_eq!(next(), News::Changed);
+    quiet(800);
+    assert!(!watch.counts()());
+    std::fs::write(repo.path.join("lib/out/z"), "1").unwrap();
+    assert_eq!(told.recv_timeout(Duration::from_millis(1_500)), Err(mpsc::RecvTimeoutError::Timeout), "known by now");
+    std::fs::write(repo.path.join("lib/a.ts"), "1").unwrap();
+    assert_eq!(next(), News::Changed);
+    quiet(800);
+    assert!(watch.counts()());
     write(&repo, "a.ts", 1);
     assert_eq!(next(), News::Changed);
     quiet(800);
+    assert!(watch.counts()() && !watch.counts()(), "asked once");
     git(&repo.path, &["commit", "-q", "-am", "more"]);
     assert_eq!(next(), News::Changed);
     quiet(800);

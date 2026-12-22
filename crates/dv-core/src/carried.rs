@@ -4,7 +4,7 @@
 use crate::model::{Diff, FileDiff, LineKind};
 use rayon::prelude::*;
 use similar::{Algorithm, DiffOp};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -100,17 +100,23 @@ impl Carried {
     }
 }
 
-/// Which file of `then` each one of `now` is: that of the same path, or (renamed since) one that
-/// isn't there any more and comes from the same file.
+/// Which file of `then` each one of `now` is: that of the same paths, or path, or (renamed since)
+/// one that comes from the same file. A path can be there twice, taken out of the index and there on
+/// disk: none is two of them.
 fn same_files(then: &Diff, now: &Diff) -> Vec<Option<usize>> {
-    let by_path: HashMap<&str, usize> = then.files.iter().enumerate().map(|(i, f)| (f.path(), i)).collect();
-    let mut was: Vec<Option<usize>> = now.files.iter().map(|f| by_path.get(f.path()).copied()).collect();
-    let kept: HashSet<usize> = was.iter().flatten().copied().collect();
-    let gone = then.files.iter().enumerate().filter(|(i, _)| !kept.contains(i));
-    let by_origin: HashMap<&str, usize> = gone.filter_map(|(i, f)| Some((f.old_path.as_deref()?, i))).collect();
-    for (w, f) in was.iter_mut().zip(&now.files) {
-        if w.is_none() {
-            *w = f.old_path.as_deref().and_then(|p| by_origin.get(p).copied());
+    type Key<'a> = (Option<&'a str>, Option<&'a str>);
+    let keys: [fn(&FileDiff) -> Key; 3] =
+        [|f| (f.old_path.as_deref(), f.new_path.as_deref()), |f| (None, Some(f.path())), |f| (f.old_path.as_deref(), None)];
+    let mut was = vec![None; now.files.len()];
+    let mut taken = vec![false; then.files.len()];
+    for key in keys {
+        let left = then.files.iter().enumerate().filter(|&(i, _)| !taken[i]);
+        let mut left: HashMap<Key, usize> = left.map(|(i, f)| (key(f), i)).filter(|(k, _)| *k != (None, None)).collect();
+        for (w, f) in was.iter_mut().zip(&now.files).filter(|(w, _)| w.is_none()) {
+            *w = left.remove(&key(f));
+            if let Some(i) = *w {
+                taken[i] = true;
+            }
         }
     }
     was
@@ -203,5 +209,22 @@ mod tests {
         assert_eq!([c.number(&then, &now, 2, false, 12), c.number(&then, &now, 2, false, 40), c.number(&then, &now, 2, true, 11)], [Some(14), Some(42), Some(11)]);
         assert!(Carried::between(&then, &diff(&[same, ("b.ts", "@@ -10,4 +10,4 @@\n ten\n-old\n+new\n twelve\n last\n"), ("gone.ts", "@@ -1 +1 @@\n-x\n+y\n")])).all_same());
         assert!(!Carried::between(&then, &diff(&[same])).all_same());
+    }
+
+    /// A path can be there twice: taken out of the index, and there on disk.
+    #[test]
+    fn two_files_of_one_path_are_told_apart() {
+        let gone = "diff --git a/x b/x\ndeleted file mode 100644\n--- a/x\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-a\n";
+        let new = "diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n@@ -0,0 +1,1 @@\n+b\n";
+        let read = |s: String| crate::parse::parse(s.as_bytes()).unwrap();
+        let (both, one) = (read(format!("{gone}{new}")), read(new.to_owned()));
+        let c = Carried::between(&both, &both);
+        assert!(c.all_same());
+        assert_eq!((c.file(0), c.file(1)), (Some(0), Some(1)));
+        let c = Carried::between(&both, &one);
+        assert_eq!((c.file(0), c.file(1)), (None, Some(0)));
+        // One in place of the other is it, as before.
+        let c = Carried::between(&one, &read(gone.to_owned()));
+        assert_eq!(c.file(0), Some(0));
     }
 }

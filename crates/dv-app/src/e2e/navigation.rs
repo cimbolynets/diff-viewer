@@ -106,7 +106,7 @@ fn at(tab: &str, landed: &str) -> (String, Option<String>) {
 }
 
 /// The hits listed, as `path:line`.
-fn listed(review: &Entity<Review>, cx: &mut VisualTestContext) -> Vec<String> {
+pub(super) fn listed(review: &Entity<Review>, cx: &mut VisualTestContext) -> Vec<String> {
     review.read_with(cx, |r, _| r.found().expect("a list").hits.iter().map(|h| format!("{}:{}", h.path, h.line)).collect())
 }
 

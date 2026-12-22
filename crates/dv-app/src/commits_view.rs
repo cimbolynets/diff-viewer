@@ -564,7 +564,7 @@ impl Review {
         self.select(Selection::All, cx);
         if let Some((path, place)) = left {
             self.go_to_left(&path, &place);
-            self.left_at = self.diff_reading.then_some((path, place));
+            self.left_at = self.diff_reading.then(|| (path, place, self.scroll_y()));
         }
     }
 
@@ -572,6 +572,10 @@ impl Review {
     pub(crate) fn go_to_left(&mut self, path: &str, place: &crate::place::Place) -> bool {
         let file = self.doc.as_ref().and_then(|d| d.diff.files.iter().position(|f| f.path() == path));
         if let Some(file) = file {
+            if self.one_file && self.doc.as_ref().is_some_and(|d| d.is_shown(file)) {
+                self.view_file = file;
+                self.rows_changed();
+            }
             self.go_back_to(place, file);
         }
         file.is_some()

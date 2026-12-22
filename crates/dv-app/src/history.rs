@@ -255,12 +255,12 @@ impl Workspace {
         let r = from.read(cx);
         let spec = TabSpec { file: Some(file), temporary: true, last: None, ..TabSpec::from_state(&r.tab_state()) };
         // A language server needs the repository's identity before the tab has read it itself.
-        let (info, its_opener) = (r.info.clone(), r.opener.clone());
+        let (info, left_out, its_opener) = (r.info.clone(), r.left_out.clone(), r.opener.clone());
         let opener = if self.tabs.contains(from) { Some(from.downgrade()) } else { its_opener };
         let lists = list.filter(|l| l.read(cx).file.is_some()).cloned();
         let tab = self.make_review(spec, false, window, cx);
         tab.update(cx, |r, cx| {
-            (r.info, r.opener, r.has_panel, r.lists) = (info, opener, list.is_some(), lists);
+            (r.info, r.left_out, r.opener, r.has_panel, r.lists) = (info, left_out, opener, list.is_some(), lists);
             r.start_from(from, cx);
             r.start_at(rev, cx);
         });

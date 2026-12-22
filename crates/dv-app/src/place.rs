@@ -87,7 +87,31 @@ impl Place {
     }
 }
 
+impl Place {
+    /// The header of `file`, `y` under the pinned one.
+    fn header(file: usize, y: f32) -> Place {
+        Place { file, y, lines: Vec::new(), seen: Vec::new() }
+    }
+}
+
 impl Review {
+    /// The places in view, one in each file, from the top on: the first of those that are still there
+    /// is what stays.
+    pub(crate) fn places(&self) -> Vec<Place> {
+        let mut places: Vec<Place> = self.place().into_iter().collect();
+        let (Some(doc), Some(first)) = (self.doc.as_ref().filter(|_| !self.one_file), places.first().map(|p| p.file)) else { return places };
+        let (top, bottom) = (self.nav_y(), self.nav_y() + self.viewport_height());
+        let under = doc.order.iter().map(|&f| f as usize).skip_while(|&f| f != first).skip(1);
+        let headers = under.map(|f| (f, self.layout.top(doc.file_rows[f] as usize))).take_while(|&(_, y)| y < bottom);
+        places.extend(headers.map(|(f, y)| Place::header(f, y - top - self.head_h())));
+        places
+    }
+
+    /// Goes to the start of `file`.
+    pub(crate) fn go_to_header(&mut self, file: usize) {
+        self.go_back_to(&Place::header(file, -self.head_h()), file);
+    }
+
     pub(crate) fn place(&self) -> Option<Place> {
         let doc = self.doc.as_ref()?;
         // What is written in stays where it is.
@@ -105,7 +129,10 @@ impl Review {
             .filter_map(|r| Some((*at.get(&doc.rows[r].line()?)?, start(r))))
             .take(LINES)
             .collect();
-        let Some((first, last)) = place.seen.iter().map(|s| s.0).min().zip(place.seen.iter().map(|s| s.0).max()) else { return Some(place) };
+        let Some((first, last)) = place.seen.iter().map(|s| s.0).min().zip(place.seen.iter().map(|s| s.0).max()) else {
+            // It has no lines (a card, say): its header is what can be found again.
+            return Some(Place::header(file, start(doc.file_rows[file] as usize)));
+        };
         let from = first.saturating_sub(AROUND);
         place.lines = order[from..(last + AROUND + 1).min(order.len())].iter().map(|&l| Line::of(doc, l)).collect();
         place.seen.iter_mut().for_each(|s| s.0 -= from);
@@ -130,6 +157,7 @@ impl Review {
         let Some(doc) = self.doc.as_ref().filter(|d| d.is_shown(file)) else { return };
         let (row, y) = place.find(doc, file);
         // Into the row as far as before, but not past it.
-        self.set_scroll_y(self.layout.top(row) - y.max(-self.layout.height(row)) - self.head_h());
+        let y = if place.lines.is_empty() { y } else { y.max(-self.layout.height(row)) };
+        self.set_scroll_y(self.layout.top(row) - y - self.head_h());
     }
 }

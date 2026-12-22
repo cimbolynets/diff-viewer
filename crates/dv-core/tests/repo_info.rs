@@ -727,18 +727,24 @@ fn a_rebase_is_still_of_its_branch() {
     write(&r, "a.txt", b"main\n");
     commit_all(&r, "main", 3);
     git(&r, &["checkout", "-q", "work"]);
+    let other = sb.join("other");
+    git(&r, &["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
     for (how, begin) in [("--merge", "work"), ("--apply", "work"), ("--merge", &tip)] {
         git(&r, &["checkout", "-q", begin]);
         // It stops on a conflict.
         let out = std::process::Command::new("git").arg("-C").arg(&r).args(["-c", "user.name=t", "-c", "user.email=t@t", "rebase", how, "main"]).output().unwrap();
         assert!(!out.status.success());
-        let (info, on) = (RepoInfo::load(&r).unwrap(), repo::head_ref(&Repo::new(&r)).unwrap());
+        let (info, on) = (RepoInfo::load(&r).unwrap(), repo::worked_on(&Repo::new(&r)).unwrap());
+        assert_eq!(repo::head_ref(&Repo::new(&r)).unwrap(), None);
+        // As another worktree sees it too.
+        let other = RepoInfo::load(&other).unwrap();
+        assert_eq!((other.worktrees[0].head.clone(), other.rebasing), (info.head.clone(), false));
         if begin == "work" {
-            assert_eq!((&info.head, on.as_deref()), (&Head::Branch("work".into()), Some("refs/heads/work")), "{how}");
-            assert_eq!(info.worktrees[0].head, info.head);
+            assert_eq!((&info.head, on.as_deref(), info.rebasing), (&Head::Branch("work".into()), Some("refs/heads/work"), true), "{how}");
+            assert_eq!(info.worktrees, other.worktrees);
             assert_eq!(branch(&info, "work").worktree.as_ref(), Some(&r));
         } else {
-            assert!(matches!(info.head, Head::Detached(_)) && on.is_none());
+            assert!(matches!(info.head, Head::Detached(_)) && on.is_none() && !info.rebasing);
         }
         git(&r, &["rebase", "--abort"]);
     }
@@ -762,4 +768,8 @@ fn what_a_status_leaves_out() {
     let mut out: Vec<_> = out.iter().map(|p| p.strip_prefix(&r).unwrap().to_str().unwrap()).collect();
     out.sort_unstable();
     assert_eq!(out, ["c.log", "out/a.txt", "sub/out", "wt/inner"]);
+    // Those that came since, or are gone again, are asked for by name.
+    let all = |names: &[&str]| repo::all_ignored(&r, &names.iter().map(|n| r.join(n)).collect::<Vec<_>>()).unwrap();
+    assert!(all(&["d.log", "out/new", "a\nb.log", "sub/out/deep/x"]));
+    assert!(!all(&["d.log", "new/d.txt"]) && !all(&["out/kept.txt"]) && !all(&["d.txt"]));
 }

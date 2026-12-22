@@ -199,6 +199,8 @@ struct Reveal {
     /// Gap `h` is above hunk `h`; gap `hunks.len()` follows the last hunk.
     gap: u32,
     lines: Range<u32>,
+    /// Next to the hunk over them, not to the one under them.
+    under: bool,
 }
 
 /// A diff prepared for display. Files appear in `order` (the file tree's order); each file
@@ -522,20 +524,6 @@ impl DiffDocument {
         !self.file_reveals[file].is_empty()
     }
 
-    /// The gaps of `file` that have lines revealed, and how many.
-    pub fn revealed(&self, file: usize) -> Vec<(usize, u32)> {
-        let mut out: Vec<(usize, u32)> = Vec::new();
-        for &i in &self.file_reveals[file] {
-            let r = &self.reveals[i as usize];
-            let (gap, n) = (r.gap as usize, r.lines.end - r.lines.start);
-            match out.last_mut() {
-                Some(last) if last.0 == gap => last.1 += n,
-                _ => out.push((gap, n)),
-            }
-        }
-        out
-    }
-
     /// Whether `file`'s line rows show the two sides apart: split layout, and the file both
     /// removes and adds lines (otherwise its rows are one column, as unified).
     pub fn split_file(&self, file: usize) -> bool {
@@ -627,20 +615,15 @@ impl DiffDocument {
             let lines = &self.reveals[*i as usize].lines;
             self.diff.lines[if end { lines.end - 1 } else { lines.start } as usize].new_no as i64
         };
-        let (lo, hi) = match f.hunks.get(gap) {
-            // Above a hunk the revealed lines touch the hunk: what's hidden ends above them.
-            Some(h) => {
-                let lo = if gap == 0 { 1 } else { new_after(&f.hunks[gap - 1]) };
-                (lo, revealed.first().map_or(new_first(h), |i| new_no(i, false)) - 1)
-            }
-            // After the last hunk they touch it: what's hidden starts below them.
-            None => {
-                if self.ends_with_last_hunk(file) {
-                    return None;
-                }
-                let last = f.hunks.last()?;
-                (revealed.last().map_or(new_after(last), |i| new_no(i, true) + 1), file_lines? as i64)
-            }
+        // What's hidden is between those next to the hunk over the gap and those next to the one
+        // under it.
+        let (under, over) = revealed.split_at(revealed.partition_point(|&i| self.reveals[i as usize].under));
+        let from = if gap == 0 { 1 } else { new_after(&f.hunks[gap - 1]) };
+        let lo = under.last().map_or(from, |i| new_no(i, true) + 1);
+        let hi = match f.hunks.get(gap) {
+            Some(h) => over.first().map_or(new_first(h), |i| new_no(i, false)) - 1,
+            None if self.ends_with_last_hunk(file) => return None,
+            None => file_lines? as i64,
         };
         (1 <= lo && lo <= hi).then_some(lo as u32..=hi as u32)
     }
@@ -669,6 +652,46 @@ impl DiffDocument {
     /// lines that exist and touch the hunk are revealed. Costs a scan of `text` and a rebuild
     /// of the rows.
     pub fn reveal_context(&mut self, file: usize, gap: usize, text: &str, count: Option<u32>) -> u32 {
+        self.reveal(file, gap, text, count, gap == self.diff.files[file].hunks.len())
+    }
+
+    /// The runs of lines (first and last number on the new side) shown in `file` that go on past its
+    /// hunks.
+    pub fn shown_around(&self, file: usize) -> Vec<(u32, u32)> {
+        let mut runs: Vec<((u32, u32), bool)> = Vec::new();
+        for l in self.lines_of(file) {
+            let (no, revealed) = (self.diff.lines[l as usize].new_no, self.reveal_of(l).is_some());
+            match runs.last_mut() {
+                _ if no == 0 => {}
+                Some((run, past)) if run.1 + 1 == no => (run.1, *past) = (no, *past || revealed),
+                _ => runs.push(((no, no), revealed)),
+            }
+        }
+        runs.into_iter().filter(|r| r.1).map(|r| r.0).collect()
+    }
+
+    /// Shows `runs` in `file` ([`DiffDocument::shown_around`] in an earlier read, by the numbers the
+    /// lines have now) as far as they are next to one of its hunks. `text`: as
+    /// [`DiffDocument::reveal_context`] has it.
+    pub fn show_around(&mut self, file: usize, runs: &[(u32, u32)], text: &str) {
+        let total = count_lines(text);
+        let hunks = self.diff.files[file].hunks.len();
+        for gap in 0..=hunks {
+            let Some((lo, hi)) = self.hidden_lines(file, gap, Some(total)).map(RangeInclusive::into_inner) else { continue };
+            for &(from, to) in runs {
+                if from <= lo && to >= hi {
+                    self.reveal_context(file, gap, text, None);
+                } else if from <= lo && to >= lo {
+                    self.reveal(file, gap, text, Some(to - lo + 1), true);
+                } else if from <= hi && to >= hi && gap < hunks {
+                    self.reveal(file, gap, text, Some(hi - from + 1), false);
+                }
+            }
+        }
+    }
+
+    /// `under`: those nearest the hunk over the gap, else the one under it.
+    fn reveal(&mut self, file: usize, gap: usize, text: &str, count: Option<u32>, under: bool) -> u32 {
         let total = count_lines(text);
         let Some(hidden) = self.hidden_lines(file, gap, Some(total)) else {
             return 0;
@@ -676,11 +699,10 @@ impl DiffDocument {
         let (lo, hi) = hidden.into_inner();
         let n = count.map_or(hi - lo + 1, |c| c.min(hi - lo + 1));
         let f = &self.diff.files[file];
-        let trailing = gap == f.hunks.len();
         if n == 0 {
             return 0;
         }
-        let (first, last) = if trailing { (lo, lo + (n - 1)) } else { (hi - (n - 1), hi) };
+        let (first, last) = if under { (lo, lo + (n - 1)) } else { (hi - (n - 1), hi) };
         if last > total {
             return 0;
         }
@@ -709,12 +731,12 @@ impl DiffDocument {
         self.highlights.push_plain((end - start) as usize);
         self.unhighlighted_runs.push(highlight::Work::Lines { file: file as u32, lines: start..end });
         let ri = self.reveals.len() as u32;
-        self.reveals.push(Reveal { file: file as u32, gap: gap as u32, lines: start..end });
+        self.reveals.push(Reveal { file: file as u32, gap: gap as u32, lines: start..end, under });
         let ix = &self.file_reveals[file];
-        // A gap above a hunk grows upwards, the trailing gap downwards.
+        // Those next to the hunk over the gap grow downwards, the others upwards.
         let at = ix.partition_point(|&i| {
-            let g = self.reveals[i as usize].gap as usize;
-            if trailing { g <= gap } else { g < gap }
+            let r = &self.reveals[i as usize];
+            (r.gap as usize) < gap || r.gap as usize == gap && r.under
         });
         self.file_reveals[file].insert(at, ri);
         self.rebuild_rows();
@@ -922,6 +944,9 @@ impl DiffDocument {
                     }
                     let mut reveals = self.file_reveals[fi].iter().map(|&i| &self.reveals[i as usize]).peekable();
                     for (hi, h) in f.hunks.iter().enumerate() {
+                        while let Some(r) = reveals.next_if(|r| r.gap as usize == hi && r.under) {
+                            out.lines(&self.diff.lines, r.lines.clone(), split);
+                        }
                         let header_first = partly.contains(&hi);
                         if header_first {
                             out.push(RowKind::HunkHeader, hi as u32);
@@ -947,10 +972,10 @@ impl DiffDocument {
         self.rows.get(row).map(|r| r.file as usize).unwrap_or(0)
     }
 
-    /// The first line shown above hunk `hunk` of `file`, if some above that are still hidden:
-    /// the hunk's header is above it then.
+    /// The first of the lines shown next to hunk `hunk` of `file`, above it, if some above those are
+    /// still hidden: the hunk's header is above it then.
     fn partly_revealed(&self, file: usize, hunk: usize) -> Option<&Line> {
-        let &first = self.gap_reveals(file, hunk).first()?;
+        let &first = self.gap_reveals(file, hunk).iter().find(|&&i| !self.reveals[i as usize].under)?;
         (hunk < self.diff.files[file].hunks.len() && self.hidden_lines(file, hunk, None).is_some())
             .then(|| &self.diff.lines[self.reveals[first as usize].lines.start as usize])
     }

@@ -713,8 +713,9 @@ impl Review {
     pub(crate) fn rounds_of(&self, spec: &DiffSpec) -> Option<since::Query> {
         let (info, subject, branch) = (self.info.as_ref()?, self.subject.as_ref()?, self.branch_compared()?);
         let remote = match &spec.target {
-            Target::WorkingTree if !subject.detached => false,
-            Target::Rev(t) if !subject.detached && matches!(t.as_str(), "HEAD" | "@") => false,
+            // In the middle of a rebase neither is where the branch ends.
+            Target::WorkingTree if !subject.detached && !info.rebasing => false,
+            Target::Rev(t) if !subject.detached && !info.rebasing && matches!(t.as_str(), "HEAD" | "@") => false,
             Target::Rev(t) if self.explicit.is_some() => named_branch(info, t)?.1,
             Target::Rev(t) if *t == subject.revs.remote_branch => true,
             Target::Rev(t) if !subject.detached && *t == subject.revs.branch => false,

@@ -49,10 +49,10 @@ fn text_at(repo: &dv_core::Repo, rev: Option<&str>, path: &str) -> Option<String
 const READERS: usize = 8;
 
 /// The texts of `files` at `rev`, by path, with the marks they had: those that are another
-/// version by now, or gone, are `false`.
-pub(crate) fn read_again(repo: &dv_core::Repo, rev: Option<&str>, files: Vec<(String, u64)>) -> HashMap<String, (Option<String>, bool)> {
+/// version by now, or gone, are `false`. `now`: the path one has by now.
+pub(crate) fn read_again(repo: &dv_core::Repo, rev: Option<&str>, files: Vec<(String, u64)>, now: impl Fn(&str) -> Option<String> + Sync) -> HashMap<String, (Option<String>, bool)> {
     let read = |(path, was): &(String, u64)| {
-        let text = text_at(repo, rev, path);
+        let text = text_at(repo, rev, now(path).as_deref().unwrap_or(path));
         let same = text.as_ref().is_some_and(|t| mark(t) == *was);
         (path.clone(), (text, same))
     };
@@ -97,34 +97,6 @@ fn same_around(doc: &DiffDocument, file: usize, old: &str, new: &str) -> bool {
         Some(lines.iter().map(|l| l.trim_end_matches('\r').to_owned()).collect::<Vec<_>>())
     };
     around.into_iter().all(|(o, n)| lines(&old, o).is_some_and(|o| Some(o) == lines(&new, n)))
-}
-
-/// What is shown around one file's hunks: to show it again.
-pub struct Revealed {
-    /// Index in the document it is shown in.
-    pub file: usize,
-    path: String,
-    /// The lines of its hunks.
-    hunks: Vec<std::ops::Range<u32>>,
-    /// How many lines of which gap.
-    gaps: Vec<(usize, u32)>,
-}
-
-impl Revealed {
-    /// The gap of `f` that `gap` is in a later read, and how many of its lines still aren't in the
-    /// hunk they touch: of the one under them, or of the last hunk over them.
-    fn now(&self, (gap, lines): (usize, u32), f: &FileDiff, carried: &Carried) -> Option<(usize, u32)> {
-        let line = |l: u32| Some((l, carried.line(l)?));
-        let Some(under) = self.hunks.get(gap) else {
-            let last = self.hunks.last()?;
-            let (was, is) = last.clone().rev().find_map(line)?;
-            let end = f.hunks.last().map(|h| h.lines.clone()).filter(|h| h.contains(&is))?.end;
-            return Some((f.hunks.len(), (lines + (last.end - was)).saturating_sub(end - is)));
-        };
-        let (was, is) = under.clone().find_map(line)?;
-        let gap = f.hunks.iter().position(|h| h.lines.contains(&is))?;
-        Some((gap, (lines + (was - under.start)).saturating_sub(is - f.hunks[gap].lines.start)))
-    }
 }
 
 /// Whether a file can have unchanged lines outside its hunks.
@@ -184,37 +156,26 @@ impl Review {
             .collect()
     }
 
-    /// The lines shown around the hunks.
-    pub(crate) fn revealed(&self) -> Vec<Revealed> {
-        let Some(doc) = &self.doc else { return Vec::new() };
-        let of = |file: usize| Revealed {
-            file,
-            path: doc.diff.files[file].path().to_owned(),
-            hunks: doc.diff.files[file].hunks.iter().map(|h| h.lines.clone()).collect(),
-            gaps: doc.revealed(file),
-        };
-        (0..doc.diff.files.len()).filter(|&f| doc.has_revealed(f)).map(of).collect()
-    }
-
-    /// Shows them again in another read of the diff, with the files' texts as they are now, around
-    /// the hunks that are still there.
-    pub(crate) fn reveal_again(&mut self, revealed: Vec<Revealed>, texts: &HashMap<String, (Option<String>, bool)>, carried: &Carried) {
-        let Some(doc) = self.doc.as_mut().filter(|_| !revealed.is_empty()) else { return };
+    /// Shows the lines around the hunks that were in `then`, an earlier read of the diff, with the
+    /// files' `texts` as they are now.
+    pub(crate) fn reveal_again(&mut self, then: &DiffDocument, texts: &HashMap<String, (Option<String>, bool)>, carried: &Carried) {
+        let Some(doc) = self.doc.as_mut() else { return };
         let mut known = HashMap::new();
-        for r in revealed {
-            let (Some(f), Some((Some(text), _))) = (carried.file(r.file), texts.get(&r.path)) else { continue };
+        for was in (0..then.diff.files.len()).filter(|&f| then.has_revealed(f)) {
+            let text = then.diff.files[was].new_path.as_ref().and_then(|p| texts.get(p)?.0.as_ref());
+            let (Some(f), Some(text)) = (carried.file(was), text) else { continue };
             if !fits_diff(doc, f, text) {
                 continue;
             }
-            for &gap in &r.gaps {
-                if let Some((gap, lines)) = r.now(gap, &doc.diff.files[f], carried) {
-                    doc.reveal_context(f, gap, text, Some(lines));
-                }
-            }
+            let now = |no: u32| carried.number(&then.diff, &doc.diff, f, false, no);
+            let runs: Vec<(u32, u32)> = then.shown_around(was).into_iter().filter_map(|(from, to)| now(from).zip(now(to))).collect();
+            doc.show_around(f, &runs, text);
             known.insert(f, FileText::of(text));
         }
-        self.rows_changed();
-        self.put_texts_back(known);
+        if !known.is_empty() {
+            self.rows_changed();
+            self.put_texts_back(known);
+        }
     }
 
     /// The files are another version now, though the diff is the same: those not shown around

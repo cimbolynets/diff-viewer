@@ -47,11 +47,11 @@ pub struct TextSelection {
 
 impl TextSelection {
     pub(crate) fn new(doc: &DiffDocument, anchor: TextPos, head: TextPos, side: SelSide) -> TextSelection {
-        TextSelection { anchor, head, side, whole: false, keys: [row_key(doc, anchor.row), row_key(doc, head.row)] }
+        TextSelection { anchor, head, side, whole: false, keys: [row_key(doc, anchor.row, side), row_key(doc, head.row, side)] }
     }
 
     fn with_head(self, doc: &DiffDocument, head: TextPos) -> TextSelection {
-        TextSelection { head, keys: [self.keys[0], row_key(doc, head.row)], ..self }
+        TextSelection { head, keys: [self.keys[0], row_key(doc, head.row, self.side)], ..self }
     }
 
     /// It in a later read of the diff, where `line` and `file` say what its ends are on now.
@@ -95,10 +95,11 @@ impl TextSelection {
     }
 }
 
-fn row_key(doc: &DiffDocument, row: u32) -> RowKey {
+/// By the line on the selection's side, if there is one.
+fn row_key(doc: &DiffDocument, row: u32, side: SelSide) -> RowKey {
     match doc.rows.get(row as usize) {
         Some(r) if r.kind == RowKind::FileHeader => RowKey::Header(r.file),
-        Some(r) => r.line().map_or(RowKey::Other, RowKey::Line),
+        Some(r) => side_line(doc, row as usize, side).or(r.line()).map_or(RowKey::Other, RowKey::Line),
         None => RowKey::Other,
     }
 }
