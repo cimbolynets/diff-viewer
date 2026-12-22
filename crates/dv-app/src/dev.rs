@@ -472,7 +472,7 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                                 r.find.as_ref().map(|f| (f.file, f.query.clone(), f.current, f.result.matches.len())),
                                 r.query,
                                 r.scroll_y(),
-                                f32::from(-r.side_scroll.offset().y),
+                                f32::from(-r.list_scroll().offset().y),
                                 w.tab_labels(cx),
                                 w.active,
                                 crate::ui::panels(cx),

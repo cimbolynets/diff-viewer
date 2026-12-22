@@ -52,6 +52,11 @@ impl PathFilter {
         self.keep.is_empty() && self.drop.is_empty()
     }
 
+    /// Whether it asks for some paths, not only for others to go.
+    pub fn looks_for(&self) -> bool {
+        !self.keep.is_empty()
+    }
+
     pub fn matches_path(&self, path: &str) -> bool {
         self.matches_any(&[path.to_lowercase()])
     }

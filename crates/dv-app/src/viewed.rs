@@ -8,6 +8,8 @@ use dv_core::Target;
 use dv_core::marks::View;
 use dv_core::tree::TreeRow;
 use gpui::{App, Context};
+use std::collections::HashSet;
+use std::ops::Range;
 use std::path::Path;
 
 /// Whether `name` is of what is checked out: it names another commit once that changes.
@@ -106,9 +108,11 @@ impl Review {
         }
         let views = self.views_of(cx);
         if views == self.views {
-            return;
+            // Of other files, maybe.
+            return self.close_viewed_dirs();
         }
         let was = std::mem::replace(&mut self.views, views);
+        self.close_viewed_dirs();
         let Some(doc) = self.doc.as_ref() else { return };
         let viewed = |v: &[View], f: usize| v.get(f) == Some(&View::Yes);
         let turned: Vec<(usize, bool)> = (0..doc.diff.files.len())
@@ -174,8 +178,44 @@ impl Review {
 
     /// Whether all files of a row of the tree are viewed.
     pub(crate) fn row_viewed(&self, row: &TreeRow) -> bool {
-        let files = self.doc.as_ref().and_then(|d| d.order.get(row.files()));
+        self.all_viewed(row.files())
+    }
+
+    /// Whether the files at these places in the tree are all viewed.
+    fn all_viewed(&self, files: Range<usize>) -> bool {
+        let files = self.doc.as_ref().and_then(|d| d.order.get(files));
         files.is_some_and(|files| !files.is_empty() && files.iter().all(|&f| self.view(f as usize) == View::Yes))
+    }
+
+    /// The folders closed in the tree. While paths are looked for, what is found is shown.
+    pub(crate) fn closed_dirs(&self) -> HashSet<String> {
+        if self.filter.looks_for_paths() {
+            return self.found_closed.clone();
+        }
+        let opened = self.viewed_key().and_then(|key| self.opened_dirs.get(&key));
+        let viewed = self.viewed_dirs.iter().filter(|&d| !opened.is_some_and(|o| o.contains(d)));
+        self.collapsed_dirs.iter().chain(viewed).cloned().collect()
+    }
+
+    /// Closes the folders of the tree whose files are all viewed by now, and opens those with one
+    /// that isn't any more.
+    pub(crate) fn close_viewed_dirs(&mut self) {
+        let (Some(tree), Some(doc)) = (&self.tree, &self.doc) else { return };
+        let viewed = tree.dirs().into_iter().filter(|(_, files)| self.all_viewed(files.clone())).map(|d| d.0).collect();
+        // Opened by hand, one is so until something in it isn't viewed.
+        if let Some(key) = self.viewed_key().filter(|_| self.views_known())
+            && let Some(mut opened) = self.opened_dirs.remove(&key)
+            && !opened.is_empty()
+        {
+            for path in doc.order.iter().filter(|&&f| self.view(f as usize) != View::Yes).map(|&f| doc.diff.files[f as usize].path()) {
+                for (end, _) in path.match_indices('/') {
+                    opened.remove(&path[..end]);
+                }
+            }
+            self.opened_dirs.insert(key, opened);
+        }
+        self.viewed_dirs = viewed;
+        self.refresh_tree_in_place();
     }
 
     /// Unmarks every file of the comparison shown.

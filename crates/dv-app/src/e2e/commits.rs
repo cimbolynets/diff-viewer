@@ -82,9 +82,9 @@ fn the_list_is_where_it_was_after_a_commit(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     cx.simulate_keystrokes("ctrl-2");
-    let y = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| f32::from(-r.side_scroll.offset().y));
+    let y = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| f32::from(-r.list_scroll().offset().y));
     review.update(cx, |r, cx| {
-        r.side_scroll.set_offset(gpui::point(px(0.), px(-900.)));
+        r.list_scroll().set_offset(gpui::point(px(0.), px(-900.)));
         cx.notify();
     });
     cx.run_until_parked();

@@ -69,13 +69,12 @@ pub fn scroll_top(offset_y: f32, content: f32, viewport: f32) -> f32 {
     (-offset_y).clamp(0., (content - viewport).max(0.))
 }
 
-/// An animated scroll: eases out from `from` to `to`.
+/// An animated scroll: eases out from `from` to `to` over the glide duration setting.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glide {
     pub from: f32,
     pub to: f32,
     start: std::time::Instant,
-    takes: std::time::Duration,
     /// The position last set (to notice the user scrolling meanwhile).
     pub last: f32,
 }
@@ -83,12 +82,7 @@ pub struct Glide {
 impl Glide {
     /// `None` when there's nowhere to go.
     pub fn new(from: f32, to: f32, start: std::time::Instant) -> Option<Glide> {
-        ((to - from).abs() >= 0.5).then_some(Glide { from, to, start, takes: crate::smooth::GLIDE, last: from })
-    }
-
-    /// The same glide, taking `takes`.
-    pub fn over(self, takes: std::time::Duration) -> Glide {
-        Glide { takes, ..self }
+        ((to - from).abs() >= 0.5).then_some(Glide { from, to, start, last: from })
     }
 
     /// The same glide, having set the position to `y`.
@@ -98,7 +92,7 @@ impl Glide {
 
     /// The position at `now`, and whether the glide is over.
     pub fn at(&self, now: std::time::Instant) -> (f32, bool) {
-        let t = (now.saturating_duration_since(self.start).as_secs_f32() / self.takes.as_secs_f32()).min(1.);
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() / crate::smooth::GLIDE.as_secs_f32()).min(1.);
         let eased = 1. - (1. - t).powi(3);
         (self.from + (self.to - self.from) * eased, t >= 1.)
     }

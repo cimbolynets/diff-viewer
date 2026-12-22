@@ -85,15 +85,15 @@ impl FileTree {
         out
     }
 
-    /// Paths of every folder row (for collapsing all folders).
-    pub fn dir_paths(&self) -> Vec<String> {
+    /// The path of every folder there can be a row of, and its files ([`TreeRow::files`]).
+    pub fn dirs(&self) -> Vec<(String, Range<usize>)> {
         let mut out = Vec::new();
-        dirs(&self.root, "", &mut out);
+        dirs(&self.root, "", 0, &mut out);
         out
     }
 }
 
-fn dirs(dir: &Dir, prefix: &str, out: &mut Vec<String>) {
+fn dirs(dir: &Dir, prefix: &str, mut first: usize, out: &mut Vec<(String, Range<usize>)>) {
     for (name, child) in &dir.dirs {
         let mut path = join(prefix, name);
         let mut node = child;
@@ -102,8 +102,10 @@ fn dirs(dir: &Dir, prefix: &str, out: &mut Vec<String>) {
             path = join(&path, n);
             node = c;
         }
-        out.push(path.clone());
-        dirs(node, &path, out);
+        let files = first..first + node.file_count as usize;
+        out.push((path.clone(), files.clone()));
+        dirs(node, &path, first, out);
+        first = files.end;
     }
 }
 
@@ -266,7 +268,7 @@ mod tests {
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[1].kind, TreeRowKind::Dir { path: "src/a/b".into(), open: false });
         assert_eq!(t.file_order(&d), vec![0, 1, 2]);
-        assert_eq!(t.dir_paths(), vec!["src".to_owned(), "src/a/b".to_owned()]);
+        assert_eq!(t.dirs(), [("src".to_owned(), 0..2), ("src/a/b".to_owned(), 0..1)]);
     }
 
     #[test]

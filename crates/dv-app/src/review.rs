@@ -7,6 +7,7 @@ use crate::diff_pane;
 use crate::entrance::Arrival;
 use crate::file_tab::FileRef;
 use crate::palette::{Mode, Palette, PaletteEvent, Source};
+use crate::side_panel::TreePlace;
 use crate::glass::Glass;
 use crate::theme::*;
 use crate::vlist::Layout;
@@ -261,7 +262,14 @@ pub struct Review {
     pub tree: Option<FileTree>,
     pub tree_rows: Vec<TreeRow>,
     pub tree_layout: Layout,
+    /// The folders of the tree that the reader closed.
     pub collapsed_dirs: HashSet<String>,
+    /// Those whose files are all viewed, which are closed too, but for the ones opened again: by
+    /// what the marks are of ([`Review::viewed_key`]).
+    pub(crate) viewed_dirs: HashSet<String>,
+    pub(crate) opened_dirs: HashMap<String, HashSet<String>>,
+    /// While paths are looked for, the ones closed among those found.
+    pub(crate) found_closed: HashSet<String>,
     pub search_input: Entity<InputState>,
     pub filter_input: Entity<InputState>,
     /// Searches the comments' list.
@@ -338,7 +346,10 @@ pub struct Review {
     pub file_cols: Vec<u32>,
     /// Every line's width in columns, measured once per diff (see `diff_pane::line_columns`).
     pub line_cols: Vec<u32>,
+    /// The side panel's list, but for the tree of the diff's files: that has its own, and is where
+    /// it was left after another list.
     pub side_scroll: ScrollHandle,
+    pub(crate) tree_scroll: ScrollHandle,
     pub diff_focus: FocusHandle,
     pub palette: Option<Entity<Palette>>,
     /// The diff the open palette was opened on, once another took its place (by the serial it
@@ -350,10 +361,6 @@ pub struct Review {
     /// header was then: the current file while the view stays there (a short file at the
     /// end can't scroll its header to the top).
     nav_file: Option<(usize, f32, f32)>,
-    /// The file the tree was last scrolled to.
-    pub(crate) followed: Option<String>,
-    /// The tree on its way there.
-    pub(crate) tree_glide: Option<crate::vlist::Glide>,
     /// The file just gone to, while it is outlined.
     pub(crate) flash: Option<crate::flash::Flash>,
     /// Changes whenever the search's or the find bar's matches do.
@@ -448,6 +455,8 @@ pub(crate) struct Read {
 pub struct Stash {
     pub doc: DiffDocument,
     pub place: Option<crate::place::Place>,
+    /// The file last gone to, if the view was where that left it.
+    pub held: Option<usize>,
     pub cards: Option<crate::comments::Cards>,
     /// The file shown in one-file mode.
     pub view_file: Option<usize>,
@@ -455,6 +464,8 @@ pub struct Stash {
     pub texts: HashMap<usize, crate::context::FileText>,
     /// The side panel's tab, and its list's scroll offset.
     pub side: (Panel, f32),
+    /// Where its files' tree was.
+    pub tree: Option<TreePlace>,
     /// How its files were marked viewed ([`Review::views`]).
     pub views: Vec<dv_core::marks::View>,
 }
@@ -690,13 +701,15 @@ impl Review {
             file_cols: Vec::new(),
             line_cols: Vec::new(),
             side_scroll: ScrollHandle::new(),
+            tree_scroll: ScrollHandle::new(),
             diff_focus,
             palette: None,
             palette_diff: None,
             in_place_of: None,
             nav_file: None,
-            followed: None,
-            tree_glide: None,
+            opened_dirs: HashMap::new(),
+            found_closed: HashSet::new(),
+            viewed_dirs: HashSet::new(),
             flash: None,
             results_serial: 0,
             stale: false,
@@ -1312,7 +1325,7 @@ impl Review {
     /// around the hunks are from the files' `texts` now.
     pub fn replace_doc(&mut self, doc: DiffDocument, texts: &HashMap<String, (Option<String>, bool)>, carried: &Carried) {
         self.settle_scroll();
-        let (places, held) = (self.places(), self.held_file());
+        let (places, held, tree) = (self.places(), self.held_file(), self.tree_place());
         // Unless they went on from there.
         let left = self.left_at.take().filter(|l| l.2 == self.scroll_y());
         self.keep_for_palette();
@@ -1327,8 +1340,8 @@ impl Review {
         let (next_place, view_file) = (places.first().and_then(|p| next(p.file)), next(self.view_file));
         let (view_file, find_file) = (view_file, self.find.as_ref().and_then(|f| carried.file(f.file)));
         let views = std::mem::take(&mut self.views);
-        // On its way to the file read, the tree is placed anew.
-        let (side, followed) = (self.side_scroll.offset(), self.followed.take().filter(|_| self.tree_glide.take().is_none()));
+        let side = self.side_scroll.offset();
+        let tree = tree.and_then(|t| Some(TreePlace { file: next(t.file)?, ..t }));
         let scroll_x = std::mem::take(&mut self.scroll_x);
         let (selected, selecting) = (self.text_sel.take(), self.selecting);
         let (found, found_in_file) = (self.current(), self.find.as_ref().and_then(crate::find::Find::current_match));
@@ -1336,7 +1349,7 @@ impl Review {
         self.doc_came = came;
         // The panel lists nearly the same.
         self.side_scroll.set_offset(side);
-        self.followed = followed;
+        self.put_tree_back(tree);
         self.scroll_x = scroll_x.into_iter().filter_map(|(f, x)| Some((carried.file(f)?, x))).collect();
         // As they were of the same files: those that change since are unfolded.
         if !views.is_empty() {
@@ -1484,7 +1497,7 @@ impl Review {
                             this.follow_views(cx);
                         } else {
                             // A commit was picked and loaded first: keep this for "All changes".
-                            this.stash = Some(Stash { doc: read.doc, place: None, cards: None, view_file: None, texts: HashMap::new(), side: (Panel::default(), 0.), views: Vec::new() });
+                            this.stash = Some(Stash { doc: read.doc, place: None, held: None, cards: None, view_file: None, texts: HashMap::new(), tree: None, side: (Panel::default(), 0.), views: Vec::new() });
                         }
                         // Listed again meanwhile: by what the refs are now.
                         let ends = (!this.refresh_all).then_some(read.ends);
@@ -1543,7 +1556,8 @@ impl Review {
         doc.set_layout(if self.split { DocLayout::Split } else { DocLayout::Unified });
         let keep = crate::file_filter::apply(&self.filter, &mut doc);
         let tree = FileTree::build_with(&doc.diff, |f| keep[f]);
-        self.tree_rows = tree.rows(&doc.diff, &self.collapsed_dirs);
+        self.tree_rows = tree.rows(&doc.diff, &self.closed_dirs());
+        self.tree_scroll.set_offset(Default::default());
         self.tree_layout = crate::side_panel::tree_layout(self.tree_rows.len());
         self.tree = Some(tree);
         self.view_file = doc.order.first().map_or(0, |&f| f as usize);
@@ -1948,7 +1962,7 @@ impl Review {
 
     /// The rows changed: `held`, the file gone to before, is still the current one if any of it
     /// is in view.
-    fn still_at(&mut self, held: Option<usize>) {
+    pub(crate) fn still_at(&mut self, held: Option<usize>) {
         let Some((file, doc)) = held.zip(self.doc.as_ref()) else { return };
         let rows = diff_pane::file_span(doc, file);
         let (top, end) = (self.layout.top(rows.start), self.layout.top(rows.end));
@@ -2017,7 +2031,7 @@ impl Review {
 
     pub fn refresh_tree(&mut self) {
         if let (Some(tree), Some(doc)) = (&self.tree, &self.doc) {
-            self.tree_rows = tree.rows(&doc.diff, &self.collapsed_dirs);
+            self.tree_rows = tree.rows(&doc.diff, &self.closed_dirs());
             self.tree_layout = crate::side_panel::tree_layout(self.tree_rows.len());
         }
     }
@@ -2137,7 +2151,7 @@ impl Review {
     }
 
     /// The file last gone to, while the view is where that left it.
-    fn held_file(&self) -> Option<usize> {
+    pub(crate) fn held_file(&self) -> Option<usize> {
         let (doc, (file, y, header)) = (self.doc.as_ref()?, self.nav_file?);
         let there = doc.is_shown(file) && (self.nav_y() - y).abs() < 0.5 && (self.layout.top(doc.file_rows[file] as usize) - header).abs() < 0.5;
         there.then_some(file)
@@ -2431,7 +2445,6 @@ impl Review {
         // The files beside a file stay where they are.
         if self.file.is_none() || self.showing_results() {
             self.side_scroll.set_offset(point(px(0.), px(0.)));
-            self.followed = None;
         }
         // With no document, nothing is found.
         let found = self.doc.as_ref().map_or_else(|| Ok(SearchResult::default()), |doc| search(doc, &self.query, self.search_opts));
@@ -2563,7 +2576,9 @@ impl Review {
 
     pub fn toggle_search_opt(&mut self, f: impl FnOnce(&mut SearchOptions), cx: &mut Context<Self>) {
         f(&mut self.search_opts);
-        self.query_changed(cx);
+        if !self.query.is_empty() {
+            self.query_changed(cx);
+        }
         cx.notify();
     }
 
@@ -2619,7 +2634,17 @@ impl Review {
     }
 
     pub fn toggle_dir(&mut self, path: &str, cx: &mut Context<Self>) {
-        if !self.collapsed_dirs.remove(path) {
+        let key = self.viewed_key().unwrap_or_default();
+        if self.filter.looks_for_paths() {
+            if !self.found_closed.remove(path) {
+                self.found_closed.insert(path.to_owned());
+            }
+        } else if self.closed_dirs().contains(path) {
+            self.collapsed_dirs.remove(path);
+            if self.viewed_dirs.contains(path) {
+                self.opened_dirs.entry(key).or_default().insert(path.to_owned());
+            }
+        } else if !self.opened_dirs.get_mut(&key).is_some_and(|o| o.remove(path)) {
             self.collapsed_dirs.insert(path.to_owned());
         }
         self.refresh_tree();
@@ -2627,10 +2652,14 @@ impl Review {
     }
 
     pub fn set_all_dirs_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        self.collapsed_dirs = match (&self.tree, collapsed) {
-            (Some(t), true) => t.dir_paths().into_iter().collect(),
-            _ => HashSet::new(),
-        };
+        let closed: HashSet<String> = self.tree.iter().filter(|_| collapsed).flat_map(FileTree::dirs).map(|d| d.0).collect();
+        if self.filter.looks_for_paths() {
+            self.found_closed = closed;
+        } else {
+            let opened = if collapsed { HashSet::new() } else { self.viewed_dirs.clone() };
+            self.opened_dirs.insert(self.viewed_key().unwrap_or_default(), opened);
+            self.collapsed_dirs = closed;
+        }
         self.refresh_tree();
         cx.notify();
     }

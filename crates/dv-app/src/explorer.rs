@@ -361,7 +361,7 @@ impl Review {
             let (row, target) = match &r.kind {
                 TreeRowKind::Dir { path, open } => {
                     let (files, dir) = (files.clone(), path.clone());
-                    let row = dir_row(eid("explorer", ix), r, *open, false)
+                    let row = dir_row(eid("explorer", ix), r, *open, false, None)
                         .debug_selector(|| format!("explorer:{path}/"))
                         .hover(|s| s.bg(ca(HOVER)))
                         .on_click(move |_: &ClickEvent, _, cx| files.update(cx, |f, cx| f.toggle(&dir, cx)));

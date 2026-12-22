@@ -12,18 +12,13 @@ use dv_core::model::LineKind;
 use dv_core::search::SearchResult;
 use dv_core::tree::{TreeRow, TreeRowKind};
 use gpui::{
-    AnyElement, App, ClickEvent, Entity, Focusable, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, ClickEvent, Entity, Focusable, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
     StatefulInteractiveElement, StyledText, Styled, TextRun, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::{Icon, IconName};
 
 const H_TREE: f32 = 24.;
-/// Under the last row of a list.
-const LIST_FOOT: f32 = 10.;
-/// How long the tree takes to the file being read: longer than what the hand moves, as the eye is
-/// elsewhere.
-const FOLLOWS: std::time::Duration = std::time::Duration::from_millis(250);
 /// How much of a viewed file's row shows.
 const VIEWED_FADE: f32 = 0.5;
 const H_RESULT_FILE: f32 = 30.;
@@ -129,9 +124,9 @@ pub fn sticky_dirs(rows: &[dv_core::tree::TreeRow], y: f32, row_h: f32, max: usi
     (pinned, push)
 }
 
-/// A folder's row in the tree: chevron, name, counts.
-/// A folder of a tree; `viewed`: all its files are, and it is faded as they are.
-pub fn dir_row(id: gpui::ElementId, r: &dv_core::tree::TreeRow, open: bool, viewed: bool) -> gpui::Stateful<gpui::Div> {
+/// A folder of a tree: chevron, name, `count` and changes; `viewed`: all its files are, and it is
+/// faded as they are.
+pub fn dir_row(id: gpui::ElementId, r: &dv_core::tree::TreeRow, open: bool, viewed: bool, count: Option<AnyElement>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .size_full()
@@ -147,6 +142,7 @@ pub fn dir_row(id: gpui::ElementId, r: &dv_core::tree::TreeRow, open: bool, view
         .text_color(c(FG_FOLDER))
         .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(12.)).text_color(c(FG_DIM)))
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().when(viewed, |d| d.opacity(VIEWED_FADE)).child(r.label.clone()))
+        .children(count)
         .child(div().flex_none().when(viewed, |d| d.opacity(VIEWED_FADE)).child(counts(r.additions, r.deletions)))
 }
 
@@ -241,6 +237,25 @@ pub(crate) fn hit_row(
         .child(div().min_w_0().overflow_hidden().child(StyledText::new(SharedString::from(shown)).with_runs(runs)))
 }
 
+/// The first row seen of the tree, by its folder or its first file, and where it is on screen.
+#[derive(Clone)]
+pub struct TreePlace {
+    pub dir: Option<String>,
+    pub file: usize,
+    pub top: f32,
+}
+
+/// Where a list in the panel is scrolled to.
+fn scrolled_to(scroll: &ScrollHandle, layout: &Layout) -> f32 {
+    crate::vlist::scroll_top(f32::from(scroll.offset().y), layout.total() + 10., f32::from(scroll.bounds().size.height))
+}
+
+/// [`sticky_dirs`] of a tree in the panel.
+fn pinned_dirs(scroll: &ScrollHandle, tree: &[TreeRow], layout: &Layout) -> (Vec<usize>, f32) {
+    let (view, h) = (f32::from(scroll.bounds().size.height), ux(H_TREE));
+    sticky_dirs(tree, scrolled_to(scroll, layout), h, ((view * 0.4) / h).floor().max(1.) as usize)
+}
+
 impl Review {
     /// The side panel beside what this tab shows. A file gone to from a list has that list's, as it
     /// was there.
@@ -262,7 +277,8 @@ impl Review {
     /// `shows`: how far what the diff brought has faded in; `aside`: it is beside another tab's file.
     pub fn render_side_panel(&mut self, shows: f32, aside: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Trackpad input, in step with frames, before anything reads where things are.
-        crate::smooth::apply(&mut self.side_wheel_input, &self.side_scroll, window);
+        let scroll = self.list_scroll().clone();
+        crate::smooth::apply(&mut self.side_wheel_input, &scroll, window);
         self.update_found(window, cx);
         // A file has no diff to list: what is searched for, or the files of its version.
         let file = self.file.clone();
@@ -380,17 +396,12 @@ impl Review {
         self.side_list_with(layout, rows, None, cx)
     }
 
-    /// Where a side list is scrolled to.
-    fn side_y(&self, layout: &Layout) -> f32 {
-        crate::vlist::scroll_top(f32::from(self.side_scroll.offset().y), layout.total() + LIST_FOOT, f32::from(self.side_scroll.bounds().size.height))
-    }
-
     /// Visible part of a side list, with `overlay` (and its height) over its top: rows start
     /// under it.
     pub fn side_list_with(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, overlay: Option<(AnyElement, f32)>, cx: &Context<Self>) -> gpui::Div {
-        let content = layout.total() + LIST_FOOT;
-        let y = crate::vlist::scroll_top(f32::from(self.side_scroll.offset().y), content, f32::from(self.side_scroll.bounds().size.height));
-        let h = f32::from(self.side_scroll.bounds().size.height).max(600.);
+        let scroll = self.list_scroll();
+        let y = scrolled_to(scroll, layout);
+        let h = f32::from(scroll.bounds().size.height).max(600.);
         let clip = y + overlay.as_ref().map_or(0., |o| o.1);
         let children: Vec<AnyElement> = layout
             .visible(y, h, 4)
@@ -402,27 +413,25 @@ impl Review {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .track_scroll(&self.side_scroll)
+                .track_scroll(scroll)
                 .px(px(PANEL_INSET))
                 .child(
                     crate::smooth::content(div(), cx, |r| Some(&mut r.side_wheel_input))
                         .relative()
                         .w_full()
-                        .h(px(layout.total() + LIST_FOOT))
+                        .h(px(layout.total() + 10.))
                         .child(div().absolute().top(px(clip)).left_0().right_0().h(px((y + h - clip).max(0.))).overflow_hidden().children(children)),
                 ),
         )
         .children(overlay.map(|o| o.0))
-        .child(crate::ui::scrollbar("side-scrollbar", &self.side_scroll))
+        .child(crate::ui::scrollbar("side-scrollbar", scroll))
     }
 
     /// The folders of the rows at the top of the tree, pinned over it; a click scrolls back
     /// to the folder.
     pub fn render_pinned_dirs(&self, tree: &[TreeRow], layout: &Layout, cx: &Context<Self>) -> Option<(AnyElement, f32)> {
         let h = ux(H_TREE);
-        let view = f32::from(self.side_scroll.bounds().size.height);
-        let max = ((view * 0.4) / h).floor().max(1.) as usize;
-        let (pinned, push) = sticky_dirs(tree, self.side_y(layout), h, max);
+        let (pinned, push) = pinned_dirs(self.list_scroll(), tree, layout);
         if pinned.is_empty() {
             return None;
         }
@@ -435,11 +444,11 @@ impl Review {
                 let TreeRowKind::Dir { path, open } = &r.kind else { return div().into_any_element() };
                 // Pushed up, the innermost slides under its parent: clipped there.
                 let push = if k == n - 1 { push } else { 0. };
-                let row = dir_row(eid("tree-pinned", ix), r, *open, self.row_viewed(r))
+                let row = dir_row(eid("tree-pinned", ix), r, *open, self.row_viewed(r), None)
                     .hover(|s| s.bg(ca(HOVER)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         // The folder's own row where its pinned copy was: its first rows below.
-                        this.side_scroll.set_offset(gpui::point(px(0.), px(-(ix as f32 - k as f32) * h)));
+                        this.list_scroll().set_offset(gpui::point(px(0.), px(-(ix as f32 - k as f32) * h)));
                         cx.notify();
                     }));
                 let target = MenuTarget::Dir { path: path.to_string() };
@@ -474,44 +483,57 @@ impl Review {
         ))
     }
 
-    /// Scrolls the tree to the file being read, once that is another one that is out of view.
-    fn follow_file(&mut self, window: &mut Window, cx: &gpui::App) {
-        let now = cx.background_executor().now();
-        if self.side_wheel_input.active() {
-            self.tree_glide = None;
-        }
-        crate::smooth::step(&mut self.tree_glide, &self.side_scroll, now, window);
-        let (Some(doc), Some(file)) = (&self.doc, self.current_file()) else { return };
-        let view = f32::from(self.side_scroll.bounds().size.height);
-        if view <= 0. || self.followed.as_deref() == Some(doc.diff.files[file].path()) {
-            return;
-        }
-        // Shown anew, it is there at once.
-        let glides = self.followed.is_some() && !cx.reduce_motion();
-        self.followed = Some(doc.diff.files[file].path().to_owned());
-        // In a folder that is closed, it has no row.
-        let Some(ix) = self.tree_rows.iter().position(|r| matches!(r.kind, TreeRowKind::File { file: f } if f == file)) else { return };
-        let (y, top, h) = (self.tree_glide.map_or_else(|| self.side_y(&self.tree_layout), |g| g.to), self.tree_layout.top(ix), ux(H_TREE));
-        // Its folders are pinned over the top.
-        let pinned = (self.tree_rows[ix].depth as f32 * h).min(view * 0.4);
-        if top >= y + pinned && top + h <= y + view {
-            return;
-        }
-        let to = (top - view * 0.4).clamp(0., (self.tree_layout.total() + LIST_FOOT - view).max(0.));
-        // From no further than can be followed.
-        let from = if glides { self.side_y(&self.tree_layout).clamp(to - view, to + view) } else { to };
-        self.side_scroll.set_offset(gpui::point(px(0.), px(-from)));
-        self.tree_glide = crate::vlist::Glide::new(from, to, now).map(|g| g.over(FOLLOWS));
-        if self.tree_glide.is_some() {
-            window.request_animation_frame();
+    /// Where the list in the panel is scrolled to.
+    pub(crate) fn list_scroll(&self) -> &ScrollHandle {
+        if self.tree_shown() { &self.tree_scroll } else { &self.side_scroll }
+    }
+
+    /// Whether the panel lists the files of the diff.
+    fn tree_shown(&self) -> bool {
+        self.file.is_none() && !self.showing_results() && (self.panel == Panel::Files || self.panel == Panel::Commits && self.in_commit())
+    }
+
+    /// Lists the tree's rows anew after folders of it closed or opened: the rest stays where it is
+    /// on screen, and a folder that closed is where its files were.
+    pub(crate) fn refresh_tree_in_place(&mut self) {
+        let was = self.tree_place();
+        self.refresh_tree();
+        self.put_tree_back(was);
+    }
+
+    /// Where the tree is, to be put back after its rows changed; none at its top, where it stays.
+    pub(crate) fn tree_place(&self) -> Option<TreePlace> {
+        let y = Some(scrolled_to(&self.tree_scroll, &self.tree_layout)).filter(|&y| y > 0.)?;
+        let under = pinned_dirs(&self.tree_scroll, &self.tree_rows, &self.tree_layout).0.len() as f32 * ux(H_TREE);
+        let at = self.tree_layout.row_at(y + under);
+        let row = self.tree_rows.get(at)?;
+        let dir = match &row.kind {
+            TreeRowKind::Dir { path, .. } => Some(path.clone()),
+            TreeRowKind::File { .. } => None,
+        };
+        let file = *self.doc.as_ref()?.order.get(row.first as usize)? as usize;
+        Some(TreePlace { dir, file, top: self.tree_layout.top(at) - y })
+    }
+
+    pub(crate) fn put_tree_back(&mut self, was: Option<TreePlace>) {
+        let (Some(was), Some(doc)) = (was, &self.doc) else { return };
+        let dir = |r: &TreeRow| matches!((&r.kind, &was.dir), (TreeRowKind::Dir { path, .. }, Some(dir)) if path == dir);
+        let file = || self.tree_row_at(doc.order.iter().position(|&f| f as usize == was.file)?);
+        if let Some(row) = self.tree_rows.iter().position(dir).or_else(file) {
+            self.tree_scroll.set_offset(gpui::point(px(0.), px((was.top - self.tree_layout.top(row)).min(0.))));
         }
     }
 
-    fn render_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.follow_file(window, cx);
+    /// The row of the file at this place in the tree, or of the closed folder it is in.
+    pub(crate) fn tree_row_at(&self, place: usize) -> Option<usize> {
+        self.tree_rows.iter().position(|r| !matches!(r.kind, TreeRowKind::Dir { open: true, .. }) && r.files().contains(&place))
+    }
+
+    fn render_tree(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let pinned = self.render_pinned_dirs(&self.tree_rows, &self.tree_layout, cx);
         let Some(doc) = &self.doc else { return div().into_any_element() };
-        let (current, serial) = (self.current_file(), self.doc_serial);
+        let serial = self.doc_serial;
+        let current = self.current_file().and_then(|file| self.tree_row_at(doc.order.iter().position(|&f| f as usize == file)?));
         let new_in = self.new_in_files();
         // How many comments each file has: room for the most its count says.
         let mut on_file: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
@@ -540,9 +562,18 @@ impl Review {
             let el = match &r.kind {
                 TreeRowKind::Dir { path, open } => {
                     let path = path.clone();
-                    dir_row(eid("tree", ix), r, *open, self.row_viewed(r))
+                    // What is new in it is seen while it is closed too.
+                    let files = doc.order.get(r.files()).filter(|_| !*open && !new_in.is_empty()).unwrap_or_default();
+                    let (new, answers) = files.iter().filter_map(|&f| new_in.get(&(f as usize))).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+                    let count = (new > 0).then(|| {
+                        let on: usize = files.iter().filter_map(|&f| on_file.get(&(f as usize))).sum();
+                        let count = crate::comments_panel::comment_count(format!("tree-comments-in-{ix}"), 0, new, on.to_string().len());
+                        count.id(eid("tree-comments-in", ix)).tip_keys(crate::unseen::says_new(answers), Some("U")).into_any_element()
+                    });
+                    dir_row(eid("tree", ix), r, *open, self.row_viewed(r), count)
                         .debug_selector(move || format!("tree-row-{ix}"))
-                        .hover(|s| s.bg(ca(HOVER)))
+                        .when(current == Some(ix), |d| d.glass_row(true))
+                        .when(current != Some(ix), |d| d.hover(|s| s.bg(ca(HOVER))))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_dir(&path, cx)))
                         .into_any_element()
                 }
@@ -556,8 +587,8 @@ impl Review {
                     base.relative()
                         .debug_selector(move || format!("tree-row-{ix}"))
                         .text_color(c(FG))
-                        .when(current == Some(file), |d| d.glass_row(true))
-                        .when(current != Some(file), |d| d.hover(|s| s.bg(ca(HOVER))))
+                        .when(current == Some(ix), |d| d.glass_row(true))
+                        .when(current != Some(ix), |d| d.hover(|s| s.bg(ca(HOVER))))
                         .child(crate::file_mark::edge_bar(f.status, 5., 2.5))
                         .child(crate::file_mark::letter(f.status))
                         .when(viewed, |d| {
@@ -578,8 +609,6 @@ impl Review {
                         .child(faded(div().flex_none().debug_selector(move || format!("tree-counts-{ix}")).child(counts(r.additions, r.deletions))))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.emit(crate::review::ReviewEvent::Jump(this.look()));
-                            // Its row stays under the pointer, also one that is cut off.
-                            this.followed = this.doc.as_ref().map(|d| d.diff.files[file].path().to_owned());
                             this.go_to_file(file, cx)
                         }))
                         .into_any_element()

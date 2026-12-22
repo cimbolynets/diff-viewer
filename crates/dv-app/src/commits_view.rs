@@ -466,6 +466,8 @@ impl Review {
                     self.set_doc(stash.doc);
                     // Folded as they were left, but for those marked or unmarked since.
                     self.views = stash.views;
+                    self.close_viewed_dirs();
+                    self.put_tree_back(stash.tree);
                     self.follow_views(cx);
                     if let Some(f) = stash.view_file.filter(|&f| self.doc.as_ref().is_some_and(|d| d.is_shown(f))) {
                         self.view_file = f;
@@ -477,6 +479,7 @@ impl Review {
                     self.put_texts_back(stash.texts);
                     if let Some(place) = stash.place {
                         self.go_back_to(&place, place.file);
+                        self.still_at(stash.held);
                     }
                     self.commit_rows_changed();
                     if self.lists_shown() {
@@ -525,12 +528,13 @@ impl Review {
                 match loaded {
                     Ok(loaded) => {
                         if this.shown == Selection::All {
-                            let (place, cards, view_file) = (this.place(), this.comments.cards(), Some(this.view_file));
+                            let (place, held, cards, view_file) = (this.place(), this.held_file(), this.comments.cards(), Some(this.view_file));
                             let texts = std::mem::take(&mut this.file_texts);
                             let side = (this.panel, if this.lists_shown() { f32::from(this.side_scroll.offset().y) } else { 0. });
+                            let tree = this.tree_place();
                             this.keep_for_palette();
                             let views = std::mem::take(&mut this.views);
-                            this.stash = this.doc.take().map(|doc| Stash { doc, place, cards, view_file, texts, side, views });
+                            this.stash = this.doc.take().map(|doc| Stash { doc, place, held, cards, view_file, texts, side, tree, views });
                         }
                         if this.lists_shown() {
                             this.side_scroll.set_offset(gpui::point(px(0.), px(0.)));

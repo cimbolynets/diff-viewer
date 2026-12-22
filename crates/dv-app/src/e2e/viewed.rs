@@ -385,7 +385,7 @@ fn a_folder_is_marked_from_its_menu(cx: &mut TestAppContext) {
     };
     let app = row(cx, "src/app");
     super::explorer::pick(cx, &app, 1);
-    assert_eq!(viewed(cx), ("src/app/a.ts src/app/deep/b.ts".into(), "app deep".into()));
+    assert_eq!(viewed(cx), ("src/app/a.ts src/app/deep/b.ts".into(), "app".into()));
     review.read_with(cx, |r, _| assert!(folded(r, "src/app/a.ts") && folded(r, "src/app/deep/b.ts") && !folded(r, "src/application.ts")));
     // With one of them left, the rest is marked; with none, they aren't any more.
     review.update(cx, |r, cx| r.toggle_viewed(file_index(r, "src/app/a.ts"), cx));
@@ -399,6 +399,10 @@ fn a_folder_is_marked_from_its_menu(cx: &mut TestAppContext) {
     // So is a file, after opening it whole.
     let lib = review.read_with(cx, |r, _| r.tree_rows.iter().position(|t| t.label == "z.ts").unwrap());
     for now in ["lib/z.ts", ""] {
+        if now.is_empty() {
+            review.update(cx, |r, cx| r.toggle_dir("lib", cx));
+            cx.run_until_parked();
+        }
         super::explorer::pick(cx, &format!("tree-row-{lib}"), 2);
         assert_eq!(viewed(cx).0, now);
     }
@@ -408,6 +412,172 @@ fn a_folder_is_marked_from_its_menu(cx: &mut TestAppContext) {
     let app = row(cx, "src/app");
     super::explorer::pick(cx, &app, 1);
     assert_eq!(viewed(cx), ("src/app/a.ts src/app/deep/b.ts".into(), "app".into()));
+}
+
+/// The tree's rows: a folder's label ends with `/`, or with `…` if it is closed; the one marked as
+/// what is read is in brackets.
+fn tree(r: &Review) -> String {
+    let at = |r: &Review| r.current_file().and_then(|file| r.tree_row_at(r.doc.as_ref()?.order.iter().position(|&f| f as usize == file)?));
+    let row = |(ix, t): (usize, &dv_core::tree::TreeRow)| {
+        let end = match t.kind {
+            dv_core::tree::TreeRowKind::Dir { open: true, .. } => "/",
+            dv_core::tree::TreeRowKind::Dir { .. } => "…",
+            _ => "",
+        };
+        let label = format!("{}{end}", t.label);
+        if at(r) == Some(ix) { format!("[{label}]") } else { label }
+    };
+    r.tree_rows.iter().enumerate().map(row).collect::<Vec<_>>().join(" ")
+}
+
+/// A folder whose files are all viewed is closed, until it is opened, or one isn't viewed any more.
+#[gpui::test]
+fn a_folder_all_viewed_is_closed(cx: &mut TestAppContext) {
+    let text = |name: &str, changed: bool| lines(30, |i| if i == 10 && changed { format!("{name} changed") } else { format!("{name}{i}") });
+    let repo = Fixture::new(&["a/one.ts", "a/two.ts", "b/deep/three.ts", "b/four.ts", "five.ts"].map(|p| (p, text(p, false), text(p, true))));
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    focus_diff(&review, cx);
+    let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| tree(r));
+    let mark = |cx: &mut VisualTestContext, files: &[&str], viewed: bool| {
+        review.update(cx, |r, cx| {
+            let files: Vec<usize> = files.iter().map(|p| file_index(r, p)).collect();
+            r.mark_viewed(&files, viewed, cx);
+        });
+        cx.run_until_parked();
+    };
+    let toggle = |cx: &mut VisualTestContext, dir: &str| {
+        review.update(cx, |r, cx| r.toggle_dir(dir, cx));
+        cx.run_until_parked();
+    };
+    assert_eq!(shown(cx), "a/ [one.ts] two.ts b/ deep/ three.ts four.ts five.ts");
+    cx.simulate_keystrokes("v");
+    assert_eq!(shown(cx), "a/ [one.ts] two.ts b/ deep/ three.ts four.ts five.ts");
+    mark(cx, &["a/two.ts"], true);
+    assert_eq!(shown(cx), "[a…] b/ deep/ three.ts four.ts five.ts", "what is read is in it");
+    // Opened by hand, it stays so, also when all is read again.
+    toggle(cx, "a");
+    assert_eq!(shown(cx), "a/ [one.ts] two.ts b/ deep/ three.ts four.ts five.ts");
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    std::fs::write(repo.path.join("five.ts"), "other\n").unwrap();
+    git(&repo.path, &["commit", "-q", "-am", "other"]);
+    refresh(&review, cx);
+    assert_eq!(shown(cx), "a/ [one.ts] two.ts b/ deep/ three.ts four.ts five.ts");
+    // Closed by hand, and once more when all of it is viewed again.
+    toggle(cx, "a");
+    assert_eq!(shown(cx), "[a…] b/ deep/ three.ts four.ts five.ts");
+    toggle(cx, "a");
+    mark(cx, &["a/two.ts"], false);
+    mark(cx, &["a/two.ts"], true);
+    assert_eq!(shown(cx), "[a…] b/ deep/ three.ts four.ts five.ts");
+    // One in another: each is closed when its own are viewed.
+    mark(cx, &["b/deep/three.ts"], true);
+    assert_eq!(shown(cx), "[a…] b/ deep… four.ts five.ts");
+    mark(cx, &["b/four.ts"], true);
+    assert_eq!(shown(cx), "[a…] b… five.ts");
+    toggle(cx, "b");
+    assert_eq!(shown(cx), "[a…] b/ deep… four.ts five.ts");
+    // One closed by hand stays closed, whatever is viewed.
+    review.update(cx, |r, cx| r.set_all_dirs_collapsed(false, cx));
+    assert_eq!(shown(cx), "a/ [one.ts] two.ts b/ deep/ three.ts four.ts five.ts");
+    review.update(cx, |r, cx| r.set_all_dirs_collapsed(true, cx));
+    mark(cx, &["b/four.ts"], false);
+    assert_eq!(shown(cx), "[a…] b… five.ts");
+    review.update(cx, |r, cx| r.set_all_dirs_collapsed(false, cx));
+    mark(cx, &["a/one.ts"], false);
+    mark(cx, &["a/one.ts"], true);
+    assert_eq!(shown(cx), "[a…] b/ deep/ three.ts four.ts five.ts");
+    // What a filter leaves out doesn't count, and what it looks for is shown.
+    for (filter, there) in [("!four", "[a…] b/deep/ three.ts five.ts"), ("one", "a/ [one.ts]"), ("", "[a…] b/ deep/ three.ts four.ts five.ts")] {
+        review.update_in(cx, |r, window, cx| r.set_filter_for_script(filter, window, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), there, "{filter:?}");
+    }
+    // With one that came since, or changed, there is something to look at in it.
+    std::fs::write(repo.path.join("a/new.ts"), "new\n").unwrap();
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "new"]);
+    refresh(&review, cx);
+    assert_eq!(shown(cx), "a/ new.ts [one.ts] two.ts b/ deep/ three.ts four.ts five.ts");
+    // A commit has marks of its own; the file gone to before it is the one that is read after it.
+    for (sel, there) in [(Selection::Commit(0), "a/ [one.ts] two.ts b/ deep/ three.ts four.ts five.ts"), (Selection::All, "a/ new.ts [one.ts] two.ts b/ deep/ three.ts four.ts five.ts")] {
+        review.update(cx, |r, cx| r.select(sel, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), there);
+    }
+}
+
+/// What is looked for is shown, in a folder closed by hand too; which is closed again after.
+#[gpui::test]
+fn a_path_looked_for_is_shown_in_a_closed_folder(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&["a/one.ts", "a/two.ts", "b/three.ts"].map(|p| (p, String::new(), format!("{p}\n"))));
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| tree(r));
+    let filter = |cx: &mut VisualTestContext, text: &str| {
+        review.update_in(cx, |r, window, cx| r.set_filter_for_script(text, window, cx));
+        cx.run_until_parked();
+    };
+    review.update(cx, |r, cx| r.set_all_dirs_collapsed(true, cx));
+    assert_eq!(shown(cx), "[a…] b…");
+    filter(cx, "one");
+    assert_eq!(shown(cx), "a/ [one.ts]");
+    // Closed while it is looked for, it is until something else is.
+    review.update(cx, |r, cx| r.toggle_dir("a", cx));
+    assert_eq!(shown(cx), "[a…]");
+    review.update(cx, |r, cx| r.toggle_dir("a", cx));
+    assert_eq!(shown(cx), "a/ [one.ts]");
+    review.update(cx, |r, cx| r.set_all_dirs_collapsed(true, cx));
+    assert_eq!(shown(cx), "[a…]");
+    filter(cx, "t");
+    assert_eq!(shown(cx), "a/ [one.ts] two.ts b/ three.ts");
+    filter(cx, "");
+    assert_eq!(shown(cx), "[a…] b…");
+    filter(cx, "!two");
+    assert_eq!(shown(cx), "[a…] b…");
+}
+
+/// A folder that closes is where its files were, and the rest of the tree stays where it is.
+#[gpui::test]
+fn the_tree_stays_in_place_as_folders_of_it_close(cx: &mut TestAppContext) {
+    let files: Vec<(String, String, String)> = (10..90).map(|i| (format!("src/part{}/f{i}.ts", i / 10), String::new(), format!("{i}\n"))).collect();
+    let repo = Fixture::new(&files.iter().map(|(p, a, b)| (p.as_str(), a.clone(), b.clone())).collect::<Vec<_>>());
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    // Where a row is in the panel, by its label.
+    let at = |r: &Review, label: &str| r.tree_rows.iter().position(|t| t.label == label).map(|ix| r.tree_layout.top(ix) + f32::from(r.list_scroll().offset().y));
+    let mark = |cx: &mut VisualTestContext, dir: &str, viewed: bool| {
+        review.update(cx, |r, cx| r.mark_viewed(&r.files_in(dir), viewed, cx));
+        cx.run_until_parked();
+    };
+    let h = review.read_with(cx, |r, _| r.tree_layout.height(0));
+    review.update(cx, |r, cx| {
+        let row = r.tree_rows.iter().position(|t| t.label == "f55.ts").unwrap();
+        r.list_scroll().set_offset(gpui::point(px(0.), px(-r.tree_layout.top(row) + 2. * h)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let was = review.read_with(cx, |r, _| (at(r, "f55.ts"), at(r, "f60.ts")));
+    assert_eq!(was.0, Some(2. * h), "under its folders");
+    // Over it, and under it.
+    for (dir, viewed) in [("src/part2", true), ("src/part7", true), ("src/part2", false)] {
+        mark(cx, dir, viewed);
+        assert_eq!(review.read_with(cx, |r, _| (at(r, "f55.ts"), at(r, "f60.ts"))), was, "{dir}");
+    }
+    // While another list is in its place, too.
+    for viewed in [true, false] {
+        for panel in [crate::commits_view::Panel::Comments, crate::commits_view::Panel::Files] {
+            review.update(cx, |r, cx| r.set_panel(panel, cx));
+            cx.run_until_parked();
+            if panel != crate::commits_view::Panel::Files {
+                mark(cx, "src/part2", viewed);
+            }
+        }
+        assert_eq!(review.read_with(cx, |r, _| (at(r, "f55.ts"), at(r, "f60.ts"))), was, "{viewed}");
+    }
+    mark(cx, "src/part7", false);
+    mark(cx, "src/part5", true);
+    assert_eq!(review.read_with(cx, |r, _| at(r, "part5")), Some(2. * h));
 }
 
 /// What is read stays where it is as files over it fold.

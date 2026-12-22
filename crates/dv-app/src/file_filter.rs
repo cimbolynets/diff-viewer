@@ -3,6 +3,7 @@
 //! navigation and the commits' file lists. The menu under the funnel chooses them.
 
 use crate::file_mark::Kind;
+use crate::side_panel::TreePlace;
 use crate::glass;
 use crate::popup;
 use crate::review::{Review, app_icon};
@@ -39,6 +40,11 @@ impl FileFilter {
 
     pub fn shows(&self, file: &FileDiff) -> bool {
         self.paths.matches(file) && (!self.hides_kind_of(file.path()) || self.asked_for.contains(file.path()))
+    }
+
+    /// Whether a path is looked for, not only some left out.
+    pub(crate) fn looks_for_paths(&self) -> bool {
+        self.paths.looks_for()
     }
 
     fn hides_kind_of(&self, path: &str) -> bool {
@@ -168,7 +174,10 @@ impl Review {
         self.filter.text = text;
         if paths != self.filter.paths {
             self.filter.paths = paths;
+            self.found_closed.clear();
             self.filter_changed(cx);
+            // What is found is listed from the top.
+            self.tree_scroll.set_offset(Default::default());
         }
         cx.notify();
     }
@@ -217,23 +226,27 @@ impl Review {
         self.settle_scroll();
         let current = self.current_file();
         let y = self.scroll_y();
+        let tree = self.tree_place();
         let Some(doc) = self.doc.as_mut() else { return };
         let into = current.map(|f| y - self.layout.top(doc.file_rows[f] as usize));
         let before = doc.order.clone();
         let keep = apply(&self.filter, doc);
-        let tree = FileTree::build_with(&doc.diff, |f| keep[f]);
-        self.tree_rows = tree.rows(&doc.diff, &self.collapsed_dirs);
-        self.tree_layout = crate::side_panel::tree_layout(self.tree_rows.len());
-        self.tree = Some(tree);
-        let next = current.and_then(|f| {
+        self.tree = Some(FileTree::build_with(&doc.diff, |f| keep[f]));
+        // The file itself, or the next one that is shown.
+        let next = |f: usize| {
             let at = before.iter().position(|&o| o as usize == f)?;
             let shown = |&&o: &&u32| doc.is_shown(o as usize);
             before[at..].iter().find(shown).or_else(|| before[..at].iter().rev().find(shown)).map(|&o| o as usize)
-        });
+        };
+        let tree = tree.and_then(|t| Some(TreePlace { file: next(t.file)?, ..t }));
+        let next = current.and_then(next);
         if !doc.is_shown(self.view_file) {
             self.view_file = next.or_else(|| doc.order.first().map(|&f| f as usize)).unwrap_or(0);
         }
         let place = next.map(|f| (doc.file_rows[f] as usize, if next == current { into.unwrap_or(0.) } else { 0. }));
+        self.refresh_tree();
+        self.close_viewed_dirs();
+        self.put_tree_back(tree);
         self.rows_changed();
         // The shown commit lists its files: the filter's.
         self.commit_rows_changed();

@@ -432,6 +432,26 @@ fn a_folded_files_header_counts_its_comments_with_new_answers(cx: &mut TestAppCo
     review.read_with(cx, |r, _| assert!(r.pins().is_empty()));
 }
 
+/// So does a folder closed in the tree, which it is by itself once its files are viewed.
+#[gpui::test]
+fn a_closed_folder_counts_its_comments_with_new_answers(cx: &mut TestAppContext) {
+    let repo = repo();
+    let ids = [leave(&repo, "src/a.ts", Side::New, (22, 22), "why?"), leave(&repo, "src/b.ts", Side::New, (21, 21), "and this?")];
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.mark_viewed(&r.files_in("src"), true, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tree-comments-in-0-new").is_none(), "none new");
+    for id in ids {
+        store(&repo).reply(id, Some("Claude"), "because").unwrap();
+    }
+    tell(&ws, cx, &repo);
+    assert!(cx.debug_bounds("tree-comments-in-0-says-2").is_some());
+    review.update(cx, |r, cx| r.toggle_dir("src", cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tree-comments-in-0-new").is_none(), "its files tell");
+}
+
 /// A folded section of the list tells of the new answers its rows would.
 #[gpui::test]
 fn a_folded_section_tells_of_its_new_answers(cx: &mut TestAppContext) {
