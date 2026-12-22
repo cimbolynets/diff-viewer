@@ -38,19 +38,14 @@ fn set_apart() -> Option<PathBuf> {
     std::env::var_os(dv_cli::ipc::STATE_DIR_ENV).filter(|d| !d.is_empty()).map(PathBuf::from)
 }
 
-fn library() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join("Library")
-}
-
 /// The app's state directory.
 pub fn dir() -> PathBuf {
-    set_apart().unwrap_or_else(|| library().join("Application Support/Diff Viewer"))
+    set_apart().unwrap_or_else(dv_cli::ipc::state_dir)
 }
 
 /// Where what can be made again is kept.
 pub fn caches() -> PathBuf {
-    set_apart().map_or_else(|| library().join("Caches/Diff Viewer"), |d| d.join("caches"))
+    set_apart().map_or_else(dv_cli::ipc::caches_dir, |d| d.join("caches"))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

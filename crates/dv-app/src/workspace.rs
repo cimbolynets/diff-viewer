@@ -187,7 +187,7 @@ fn window_state(window: &Window) -> WindowState {
 
 /// `~/…` for paths in the home directory.
 pub fn display_path(p: &Path) -> String {
-    if let Some(home) = std::env::var_os("HOME")
+    if let Some(home) = std::env::home_dir()
         && let Ok(rest) = p.strip_prefix(&home)
     {
         return format!("~/{}", rest.display());

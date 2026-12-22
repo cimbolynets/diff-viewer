@@ -46,13 +46,20 @@ pub fn state_dir() -> PathBuf {
     state_dir_from(var, std::env::home_dir())
 }
 
+/// Where what the app can make again is kept, unless it is with its state.
+pub fn caches_dir() -> PathBuf {
+    library(std::env::home_dir()).join("Caches/Diff Viewer")
+}
+
+/// Where the system has the folders of apps.
+fn library(home: Option<PathBuf>) -> PathBuf {
+    home.filter(|h| !h.as_os_str().is_empty()).unwrap_or_else(|| PathBuf::from("/tmp")).join("Library")
+}
+
 /// [`state_dir`] for the given `$DV_STATE_DIR` and home directory (empty values count as
 /// unset).
 fn state_dir_from(state_dir: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
-    let set = |p: &PathBuf| !p.as_os_str().is_empty();
-    state_dir.filter(set).unwrap_or_else(|| {
-        home.filter(set).unwrap_or_else(|| PathBuf::from("/tmp")).join("Library/Application Support/Diff Viewer")
-    })
+    state_dir.filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| library(home).join("Application Support/Diff Viewer"))
 }
 
 /// `$DV_SOCKET`, else `dv.sock` in the app's [`state_dir`]. The app listens where this says.

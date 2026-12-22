@@ -209,8 +209,8 @@ pub fn name_of(text: &str) -> String {
 /// A key no other text has.
 pub fn new_key() -> u64 {
     loop {
-        // SAFETY: arc4random has no preconditions.
-        let key = unsafe { (u64::from(libc::arc4random()) << 32) | u64::from(libc::arc4random()) };
+        // Its keys are random.
+        let key = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0u8);
         if key != 0 {
             return key;
         }
