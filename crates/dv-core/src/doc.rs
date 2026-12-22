@@ -12,7 +12,7 @@ use crate::model::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::parse::{self, ParseError};
 use crate::tree::FileTree;
 use crate::worddiff;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
 use std::time::{Duration, Instant};
 
@@ -271,18 +271,10 @@ pub enum LoadError {
 impl DiffDocument {
     /// Loads and prepares the diff `spec` describes.
     pub fn load(repo: &Repo, spec: &DiffSpec) -> Result<(DiffDocument, LoadTimings), LoadError> {
-        Self::load_but(repo, spec, &HashSet::new())
-    }
-
-    /// [`DiffDocument::load`] without the files at the paths `out`.
-    pub fn load_but(repo: &Repo, spec: &DiffSpec, out: &HashSet<String>) -> Result<(DiffDocument, LoadTimings), LoadError> {
         let t0 = Instant::now();
         let raw = repo.diff(spec)?;
         let t1 = Instant::now();
-        let mut diff = parse::parse(&raw)?;
-        if !out.is_empty() {
-            diff = diff.without(|f| f.is_all_in(out));
-        }
+        let diff = parse::parse(&raw)?;
         drop(raw);
         let t2 = Instant::now();
         let mut doc = DiffDocument::new(diff);

@@ -85,7 +85,9 @@ use review::TabSpec;
 use workspace::Workspace;
 
 fn main() {
+    let keep_objects = || dv_core::git::keep_objects_in(persist::dir().join("objects"));
     if std::env::args_os().nth(1).is_some_and(|s| s == dv_navigation::WORKER_ARG) {
+        keep_objects();
         if let Err(e) = dv_navigation::run_worker() {
             eprintln!("dv: navigation worker: {e}");
             std::process::exit(1);
@@ -179,6 +181,7 @@ fn main() {
     } else {
         state
     };
+    keep_objects();
 
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         // Scripted and benchmark runs stay in the background: no Dock icon, never the

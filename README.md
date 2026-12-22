@@ -3,7 +3,8 @@
 A native, read-only git diff viewer for macOS, with a command line for agents. It never
 writes to a repository, except `git fetch` when you press Fetch. (In a partial clone git also
 downloads the files a diff needs that aren't there yet, when you open that diff. With a split
-index, git updates the time of the shared index file whenever it reads it.)
+index, git updates the time of the shared index file whenever it reads it; and once a branch you
+commented on is on another base, that of some of its objects.)
 
 ## Install
 
@@ -70,7 +71,7 @@ viewed, and the tree ticks it instead of its icon. A mark is of the file's chang
 shown: new commits or a rebase that leave the change as it was keep it, and once it changed the
 header says so. A commit shown alone, uncommitted changes, and each round of what changed since
 your comments, have marks of their own. Right-click a folder in the tree to mark all it lists; it
-fades once all of them are viewed. ⇧⌘P has Clear viewed marks.
+fades and closes once all of them are viewed. ⇧⌘P has Clear viewed marks.
 
 ## Search and filter
 
@@ -144,8 +145,8 @@ in a comment (`src/queue.ts:104`) is a link to it.
 
 Since your comments, in Commits and one ⌥↓ from all changes, is what was changed after you last
 commented, in one diff: committed, amended, or rebased. What you write while reading it leaves it as
-it is; the next commit begins another round. After a rebase, files that only the base changed are left
-out; in the others the base's changes show too.
+it is; the next commit begins another round. After a rebase, or with the base merged in, what the base
+changed is left out. How a conflict was settled is a change.
 
 A comment belongs to its branch (under its new name too, if you rename it) and to the commit it
 was written on, and is found again by its text: it moves with its lines, through renames, rebases
@@ -172,7 +173,8 @@ If you disagree or need an answer, run `dv reply N '…'` instead and leave it o
 ```
 
 They are kept in `~/Library/Application Support/Diff Viewer/comments`, with the files viewed and
-the answers seen (the agents in `agents` next to it), never in the repository.
+the answers seen (the agents in `agents` next to it), never in the repository. What git makes for
+these rounds after a rebase goes to `objects`, for a month.
 
 ## Code navigation
 

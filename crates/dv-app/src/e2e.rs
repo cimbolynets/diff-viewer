@@ -128,6 +128,7 @@ fn open_spec<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (En
 fn start<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     // Settings and the workspace are kept in the repository's `.git`.
     crate::persist::TEST_DIR.set(Some(repo.join(".git/dv-state")));
+    dv_core::git::keep_objects_in(std::env::temp_dir().join(format!("dv-objects-{}", std::process::id())));
     cx.update(|cx| {
         gpui_component::init(cx);
         crate::settings::init(cx);

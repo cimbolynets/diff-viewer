@@ -24,7 +24,7 @@ fn project() -> Fixture {
 }
 
 pub(super) fn version(rev: Option<&str>) -> Version {
-    Version { rev: rev.map(str::to_owned), label: rev.unwrap_or("working tree").to_owned(), base: false }
+    Version { rev: rev.map(str::to_owned), label: rev.unwrap_or("working tree").to_owned(), base: false, made_from: None }
 }
 
 /// Opens a whole file from the tab shown.

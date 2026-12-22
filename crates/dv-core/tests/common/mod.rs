@@ -48,9 +48,15 @@ pub struct Sandbox {
     pub path: PathBuf,
 }
 
+/// Where git makes objects for the app in this run's tests.
+pub fn objects() -> PathBuf {
+    std::env::temp_dir().join(format!("dv-objects-{}", std::process::id()))
+}
+
 impl Sandbox {
     pub fn new() -> Sandbox {
         let dir = tempfile::tempdir().expect("tempdir");
+        dv_core::git::keep_objects_in(objects());
         let path = dir.path().canonicalize().unwrap();
         Sandbox { _dir: dir, path }
     }

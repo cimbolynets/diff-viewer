@@ -697,7 +697,7 @@ mod tests {
                 last: Some(Explicit { base: "origin/main".into(), target: Some("feat".into()), merge_base: true }),
                 file: Some(crate::file_tab::FileRef {
                     path: "src/a.rs".into(),
-                    version: crate::file_tab::Version { rev: Some("feat".into()), label: "feat".into(), base: false },
+                    version: crate::file_tab::Version { rev: Some("feat".into()), label: "feat".into(), base: false, made_from: None },
                 }),
                 temporary: false,
             }],

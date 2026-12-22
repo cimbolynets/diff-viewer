@@ -50,7 +50,7 @@ impl Review {
             Selection::Wip => uncommitted(&self.part(Selection::Wip)?.old),
             Selection::Since => {
                 let part = self.part(Selection::Since)?;
-                let on = format!("since {} on {}", part.old, self.branch_shown.as_ref()?);
+                let on = format!("since {} on {}", part.from, self.branch_shown.as_ref()?);
                 Some(if part.new.is_some() { on } else { format!("{on} in {}", worktree()?) })
             }
         }

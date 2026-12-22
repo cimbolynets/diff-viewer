@@ -116,7 +116,7 @@ impl Timeline {
 
     /// Where `version` is, which `commit` is the commit of (if it is known).
     fn at(&self, version: &Version, commit: Option<&str>) -> At {
-        let rev = version.rev.as_deref();
+        let rev = version.known_as();
         let is = |k: &Kind| match k {
             Kind::Commit(_) => false,
             Kind::Base => version.base && self.base.as_ref().is_some_and(|b| b.rev.as_deref() == rev),

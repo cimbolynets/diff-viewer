@@ -268,10 +268,16 @@ pub fn held(me: EntityId, cx: &App) -> HashSet<u64> {
     holders.0.iter().filter(|(_, h)| h.entity_id() == me || open_tab(h, me, cx)).map(|(k, _)| *k).collect()
 }
 
-/// Forgets the texts not changed for a month, and the files no text is on, in the background.
+/// Forgets the texts not changed for a month, and the files no text is on, in the background; and
+/// what git made for the app that long ago.
 pub fn prune(cx: &mut App) {
     let drafts = Drafts::new(&crate::persist::dir());
-    cx.background_executor().spawn(async move { drafts.prune() }).detach();
+    cx.background_executor()
+        .spawn(async move {
+            drafts.prune();
+            dv_core::git::prune_objects();
+        })
+        .detach();
 }
 
 #[cfg(test)]

@@ -60,6 +60,8 @@ pub enum Selection {
 pub(crate) struct Part {
     of: Selection,
     pub old: String,
+    /// The commit that `old` is, or was before it was moved onto another base ([`Since::from`]).
+    pub from: String,
     /// `None`: the working tree.
     pub new: Option<String>,
     /// The last commit in it, or under the working tree.
@@ -69,7 +71,7 @@ pub(crate) struct Part {
 }
 
 /// What the changes since the comments shown are between: read again, they are others if this is.
-type Round = (String, std::sync::Arc<HashSet<String>>, String);
+type Round = (String, String, String);
 
 pub struct Commits {
     /// The range's ends, resolved.
@@ -291,7 +293,7 @@ impl Review {
 
     fn round(&self) -> Option<Round> {
         let CommitsState::Ready(c) = &self.commits else { return None };
-        c.since.as_ref().map(|s| (s.from.clone(), s.out.clone(), c.target_sha.clone()))
+        c.since.as_ref().map(|s| (s.from.clone(), s.old.clone(), c.target_sha.clone()))
     }
 
     /// The commits were read, with what changed since the comments, which was `was`: those
@@ -311,7 +313,7 @@ impl Review {
         }
         match self.since_spec() {
             // The files can be others under the same commit.
-            Some((spec, out)) if !same || spec.target == Target::WorkingTree => self.read_again(spec, out, cx),
+            Some((spec, from)) if !same || spec.target == Target::WorkingTree => self.read_again(spec, Some(from), cx),
             // Its branch can be called otherwise by now.
             Some(_) => {
                 let now = self.branch_compared();
@@ -326,15 +328,15 @@ impl Review {
         }
     }
 
-    /// The diff of what changed since the user's comments, and the paths left out of it.
-    fn since_spec(&self) -> Option<(DiffSpec, std::sync::Arc<HashSet<String>>)> {
+    /// The diff of what changed since the user's comments, and the commit they were written on.
+    fn since_spec(&self) -> Option<(DiffSpec, String)> {
         let CommitsState::Ready(c) = &self.commits else { return None };
         let since = c.since.as_ref()?;
         let target = match &self.loaded_spec.as_ref()?.target {
             Target::Rev(_) => Target::Rev(c.target_sha.clone()),
             Target::WorkingTree => Target::WorkingTree,
         };
-        Some((since.spec(&target, CONTEXT), since.out.clone()))
+        Some((since.spec(&target, CONTEXT), since.from.clone()))
     }
 
     /// Commits listed before it was known which branch is compared are listed again, for what
@@ -358,9 +360,10 @@ impl Review {
     }
 
     /// Takes what `sel` was read as; whether it is between others than before.
-    pub(crate) fn part_read(&mut self, sel: Selection, read: &crate::review::Read) -> bool {
-        let part = Part { of: sel, old: read.old_side.clone(), new: read.new_side.clone(), tip: read.ends.1.clone(), checkout: read.checkout.clone() };
-        let same = self.part(sel).is_some_and(|p| (&p.old, &p.new) == (&part.old, &part.new));
+    pub(crate) fn part_read(&mut self, sel: Selection, read: &crate::review::Read, from: Option<String>) -> bool {
+        let old = read.old_side.clone();
+        let part = Part { of: sel, from: from.unwrap_or_else(|| old.clone()), old, new: read.new_side.clone(), tip: read.ends.1.clone(), checkout: read.checkout.clone() };
+        let same = self.part(sel).is_some_and(|p| (&p.from, &p.old, &p.new) == (&part.from, &part.old, &part.new));
         self.part = Some(part);
         !same
     }
@@ -451,9 +454,10 @@ impl Review {
             Part(Box<crate::review::Read>),
         }
         type Load = Box<dyn FnOnce() -> Result<Loaded, String> + Send>;
-        let part = |spec: DiffSpec, out: std::sync::Arc<HashSet<String>>| -> Load {
+        let mut from = None;
+        let part = |spec: DiffSpec| -> Load {
             let repo = self.repo.clone();
-            Box::new(move || crate::review::read_diff(&repo, &spec, &out, None).map(|r| Loaded::Part(r.into())).map_err(|e| e.to_string()))
+            Box::new(move || crate::review::read_diff(&repo, &spec, None).map(|r| Loaded::Part(r.into())).map_err(|e| e.to_string()))
         };
         let load: Load = match sel {
             Selection::All => {
@@ -500,10 +504,11 @@ impl Review {
                 })
             }
             Selection::Since => {
-                let Some((spec, out)) = self.since_spec() else { return };
-                part(spec, out)
+                let Some((spec, on)) = self.since_spec() else { return };
+                from = Some(on);
+                part(spec)
             }
-            Selection::Wip => part(DiffSpec::working_tree("HEAD", false), Default::default()),
+            Selection::Wip => part(DiffSpec::working_tree("HEAD", false)),
         };
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -534,7 +539,7 @@ impl Review {
                         let doc = match loaded {
                             Loaded::Commit(doc) => *doc,
                             Loaded::Part(read) => {
-                                this.part_read(sel, &read);
+                                this.part_read(sel, &read, from);
                                 this.catch_up_checkout(read.checkout, cx);
                                 read.doc
                             }
@@ -610,7 +615,6 @@ impl Review {
         if panel != self.panel {
             self.panel = panel;
             self.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
-            self.followed = None;
             self.rerun_commit_search(cx);
             cx.notify();
         }

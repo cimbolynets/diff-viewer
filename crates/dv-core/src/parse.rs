@@ -376,27 +376,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_diff_without_some_files_is_that_of_the_others() {
-        let file = |name: &str, hunks: &str| format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n{hunks}");
-        let files = [
-            file("a", "@@ -1,2 +1,2 @@ first\n one\n-two\n+2\n@@ -9 +9 @@ fn second()\n-nine\n+9\n"),
-            file("b", "@@ -1 +1 @@\n-long as it is\n+short\n\\ No newline at end of file\n"),
-            "diff --git a/mode b/mode\nold mode 100644\nnew mode 100755\n".to_owned(),
-            file("d", "@@ -3,0 +4 @@ fn section()\n+é\n"),
-        ];
-        let all = parse(files.concat().as_bytes()).unwrap();
-        // Each of them kept or not.
-        for kept in 0..16 {
-            let is_kept = |i: usize| kept >> i & 1 == 1;
-            let index = |f: &FileDiff| ["a", "b", "mode", "d"].iter().position(|n| *n == f.path()).unwrap();
-            let without = all.clone().without(|f| !is_kept(index(f)));
-            let of: String = files.iter().enumerate().filter(|(i, _)| is_kept(*i)).map(|(_, f)| f.as_str()).collect();
-            let alone = parse(of.as_bytes()).unwrap();
-            assert_eq!((without.files, without.lines, without.text), (alone.files, alone.lines, alone.text), "{kept:04b}");
-        }
-    }
-
-    #[test]
     fn line_numbers_past_a_u32_are_malformed() {
         let head = "diff --git a/a b/a\n--- a/a\n+++ b/a\n";
         let empty_sides = ["@@ -4294967295,0 +1 @@\n+x\n", "@@ -1 +4294967295,0 @@\n-x\n"];

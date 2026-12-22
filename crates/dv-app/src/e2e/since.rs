@@ -209,24 +209,122 @@ fn a_round_has_what_isnt_committed_if_the_comparison_does(cx: &mut TestAppContex
     assert_eq!((&t.commit, t.uncommitted), (&tip(&repo), true));
 }
 
-/// Rebased, the files that only the base changed aren't the agent's.
+/// Rebased, only what the agent changed is in it, also of a file that the base changed as well. It is
+/// called by the commit reviewed, and its marks stay.
 #[gpui::test]
 fn a_rebased_round_leaves_out_what_the_base_changed(cx: &mut TestAppContext) {
     let repo = repo();
+    let start = tip(&repo);
     leave(&repo, "src/a.ts", Side::New, (22, 22), "Why?");
-    git(&repo.path, &["checkout", "-q", "main"]);
-    std::fs::write(repo.path.join("src/base.ts"), "base\n").unwrap();
-    git(&repo.path, &["add", "-A"]);
-    git(&repo.path, &["commit", "-q", "-m", "on main"]);
-    git(&repo.path, &["checkout", "-q", "feature"]);
-    git(&repo.path, &["rebase", "-q", "main"]);
+    let on_main = |no: usize| {
+        git(&repo.path, &["checkout", "-q", "main"]);
+        change(&repo, "src/b.ts", no, "on main", Some("on main"));
+        git(&repo.path, &["checkout", "-q", "feature"]);
+        git(&repo.path, &["rebase", "-q", "main"]);
+    };
+    on_main(34);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     review.read_with(cx, |r, _| assert!(!rows(r).contains(&Selection::Since), "the same changes"));
     change(&repo, "src/b.ts", 5, "fixed", Some("fix"));
     refresh(&review, cx);
     show_since(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!(added(r), one("src/b.ts", "fixed")));
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("v");
+    for again in [false, true] {
+        if again {
+            on_main(37);
+            refresh(&review, cx);
+        }
+        review.read_with(cx, |r, _| {
+            assert_eq!((r.shown, added(r), r.view(0)), (Selection::Since, one("src/b.ts", "fixed"), View::Yes));
+            let (part, version) = (r.part(Selection::Since).unwrap(), r.version(true).unwrap());
+            assert_eq!((&part.from, &*version.label), (&start, &start[..7]));
+            assert!(part.old != start && version.rev.as_ref() == Some(&part.old));
+        });
+    }
+    // Its old side can be opened, and commented on.
+    cx.simulate_keystrokes("v");
+    comment_on(&review, cx, "src/b.ts", Side::Old, (5, 5));
+    send(cx, "Better before");
+    let t = threads(&repo);
+    assert_eq!((&t[1].commit, t[1].side), (&tip(&repo), Side::Old));
+    review.update(cx, |r, cx| {
+        let old = r.version(true).unwrap();
+        cx.emit(crate::review::ReviewEvent::OpenFile { file: crate::file_tab::FileRef { path: "src/b.ts".into(), version: old }, line: Some(5), keep: false });
+    });
+    cx.run_until_parked();
+    let file = active(&ws, cx);
+    assert!(file != review && file.read_with(cx, |r, _| contents(r).contains("on main") && !contents(r).contains("fixed")));
+}
+
+/// Counted from another commit with the same code, it is another round, with its own marks.
+#[gpui::test]
+fn a_round_from_another_commit_has_marks_of_its_own_at_once(cx: &mut TestAppContext) {
+    let repo = repo();
+    let on_main = |no: usize| {
+        git(&repo.path, &["checkout", "-q", "main"]);
+        change(&repo, "src/b.ts", no, "on main", Some("on main"));
+        git(&repo.path, &["checkout", "-q", "feature"]);
+        git(&repo.path, &["rebase", "-q", "main"]);
+    };
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "Why?");
+    let first = tip(&repo);
+    on_main(34);
+    let id = leave(&repo, "src/a.ts", Side::New, (22, 22), "And this?");
+    on_main(37);
+    change(&repo, "src/b.ts", 5, "fixed", Some("fix"));
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    show_since(&review, cx);
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("v");
+    let old = review.read_with(cx, |r, _| {
+        assert_eq!(r.view(0), View::Yes);
+        r.part(Selection::Since).unwrap().old.clone()
+    });
+    review.update(cx, |r, cx| {
+        r.delete_message(id, 1, cx);
+        r.delete_message(id, 1, cx);
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let part = r.part(Selection::Since).unwrap();
+        assert_eq!((&part.from, &part.old), (&first, &old));
+        assert_eq!((r.view(0), r.doc.as_ref().unwrap().is_folded(0)), (View::No, false));
+    });
+}
+
+/// A file as it was reviewed is among its revisions once the base is merged in; and can be read
+/// when the app hasn't kept what it made of it.
+#[gpui::test]
+fn a_file_of_the_older_side_of_a_round_is_that_of_the_commit_reviewed(cx: &mut TestAppContext) {
+    let repo = repo();
+    change(&repo, "src/b.ts", 5, "reviewed", Some("reviewed"));
+    leave(&repo, "src/b.ts", Side::New, (5, 5), "Why?");
+    let reviewed = tip(&repo);
+    git(&repo.path, &["checkout", "-q", "main"]);
+    change(&repo, "src/b.ts", 34, "on main", Some("on main"));
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    git(&repo.path, &["merge", "-q", "--no-edit", "main"]);
+    change(&repo, "src/b.ts", 5, "fixed", Some("fix"));
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    show_since(&review, cx);
+    let old = review.read_with(cx, |r, _| r.version(true).unwrap());
+    assert!(old.rev.as_ref() != Some(&reviewed) && *old.label == reviewed[..7]);
+    super::explorer::open_file(&ws, cx, "src/b.ts", old.clone());
+    let said = |cx: &mut VisualTestContext| active(&ws, cx).update(cx, |r, cx| (r.revision_chip_says(cx), contents(r).contains("on main"), contents(r).contains("reviewed")));
+    assert_eq!(said(cx), (format!("{} reviewed", &reviewed[..7]), true, true));
+    let steps = active(&ws, cx).read_with(cx, |r, cx| r.placed(cx).map(|p| p.steps.map(|s| s.is_some())));
+    assert_eq!(steps, Some([true, true]));
+    cx.simulate_keystrokes("alt-down");
+    cx.run_until_parked();
+    assert!(!said(cx).2, "the one before");
+    // Gone by now.
+    super::explorer::open_file(&ws, cx, "src/b.ts", crate::file_tab::Version { rev: Some("1".repeat(40)), ..old });
+    assert_eq!(said(cx), (format!("{} reviewed", &reviewed[..7]), false, true));
+    assert_eq!(super::explorer::listed(cx, &["src/b.ts"]), ["src/b.ts"]);
 }
 
 /// Its files are marked viewed on their own, and again in each round.

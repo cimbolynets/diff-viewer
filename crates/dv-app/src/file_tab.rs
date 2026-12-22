@@ -27,18 +27,26 @@ pub struct Version {
     pub label: String,
     /// The old side of a comparison.
     pub base: bool,
+    /// The commit that was reviewed, where `rev` is what the app made of it on a newer base
+    /// ([`dv_core::since`]): kept for a month, and in no history.
+    pub made_from: Option<String>,
 }
 
 impl Version {
     /// What is on disk.
     pub fn working_tree(base: bool) -> Version {
-        Version { rev: None, label: "working tree".to_owned(), base }
+        Version { rev: None, label: "working tree".to_owned(), base, made_from: None }
     }
 
     /// A branch, tag or commit, called `label`: a commit by the start of its hash.
     pub fn of(rev: String, label: &str, base: bool) -> Version {
         let hash = label.len() == 40 && label.bytes().all(|b| b.is_ascii_hexdigit());
-        Version { rev: Some(rev), label: if hash { &label[..7] } else { label }.to_owned(), base }
+        Version { rev: Some(rev), label: if hash { &label[..7] } else { label }.to_owned(), base, made_from: None }
+    }
+
+    /// The revision it is to the user.
+    pub fn known_as(&self) -> Option<&str> {
+        self.made_from.as_deref().or(self.rev.as_deref())
     }
 }
 
@@ -141,8 +149,8 @@ impl Review {
             Selection::Wip if base => named(self.part(sel)?.old.clone(), "HEAD"),
             Selection::Wip => working_tree(),
             Selection::Since if base => {
-                let old = self.part(sel)?.old.clone();
-                named(old.clone(), &old)
+                let part = self.part(sel)?;
+                Version { made_from: Some(part.from.clone()).filter(|f| *f != part.old), ..named(part.old.clone(), &part.from) }
             }
             Selection::All | Selection::Since => {
                 let spec = self.shown_spec.as_ref()?;
@@ -235,8 +243,13 @@ impl Review {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
-                    let rev = match commit.as_ref().or(file.version.rev.as_ref()) {
-                        Some(r) => Some(repo::resolve(&repo, r).ok().flatten().ok_or_else(|| format!("No revision {r}"))?),
+                    let version = &file.version;
+                    let rev = match commit.as_ref().or(version.rev.as_ref()) {
+                        Some(r) => {
+                            // What was made of a commit isn't kept for ever: then it is as it was.
+                            let mut there = [Some(r), version.made_from.as_ref()].into_iter().flatten().filter_map(|r| repo::resolve(&repo, r).ok().flatten());
+                            Some(there.next().ok_or_else(|| format!("No revision {}", version.known_as().unwrap_or(r)))?)
+                        }
                         None => None,
                     };
                     if !file.is_chosen() {
@@ -263,7 +276,8 @@ impl Review {
                 this.shown_file = Some(read_as);
                 match loaded {
                     Ok((doc, rev)) => {
-                        if !listed {
+                        let as_it_was = rev.is_some() && this.shown_file.as_ref().is_some_and(|f| f.version.made_from == rev);
+                        if !listed || as_it_was {
                             this.list_version(rev.clone(), cx);
                         }
                         if this.new_side.replace(rev).is_some() && again {
@@ -295,7 +309,7 @@ impl Review {
                     }
                     Err(e) => {
                         if !listed {
-                            this.list_version(this.file.as_ref().and_then(|f| f.version.rev.clone()), cx);
+                            this.list_version(this.file.as_ref().and_then(|f| f.version.known_as().map(str::to_owned)), cx);
                         }
                         this.state = LoadState::Failed(e.into());
                         (this.doc, this.new_side) = (None, None);

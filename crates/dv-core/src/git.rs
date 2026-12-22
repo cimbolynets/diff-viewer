@@ -2,13 +2,16 @@
 
 use rayon::prelude::*;
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufReader, Read, Write};
 use std::ops::ControlFlow;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 /// Why a git operation failed.
 #[derive(Debug, thiserror::Error)]
@@ -76,6 +79,43 @@ const REPO_ENV: [&str; 16] = [
     "GIT_NOGLOB_PATHSPECS",
     "GIT_ICASE_PATHSPECS",
 ];
+
+/// Object directories to read besides a repository's own.
+const ALSO_READ: &str = "GIT_ALTERNATE_OBJECT_DIRECTORIES";
+
+/// The app's own directory for the objects it has git make ([`Making`]).
+static OBJECTS: OnceLock<PathBuf> = OnceLock::new();
+
+/// Objects that git makes for the app go to `dir`, and are read from there. Until this is told,
+/// none can be made.
+pub fn keep_objects_in(dir: PathBuf) {
+    // git is run in other folders.
+    OBJECTS.set(std::path::absolute(&dir).unwrap_or(dir)).ok();
+}
+
+/// Removes the objects made more than a month ago.
+pub fn prune_objects() {
+    let old = Duration::from_secs(30 * 86_400);
+    let files = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let Some(own) = OBJECTS.get() else { return };
+    for path in files(own).into_iter().flat_map(|p| if p.is_dir() { files(&p) } else { vec![p] }) {
+        let made = path.symlink_metadata().and_then(|m| m.modified());
+        if made.is_ok_and(|t| t.elapsed().is_ok_and(|e| e > old)) {
+            std::fs::remove_file(path).ok();
+        }
+    }
+}
+
+/// `dir` as an entry of [`ALSO_READ`]: quoted, as a `:` would end it.
+fn entry(dir: &Path) -> OsString {
+    let mut out = b"\"".to_vec();
+    for &b in dir.as_os_str().as_bytes() {
+        out.extend(matches!(b, b'"' | b'\\').then_some(b'\\'));
+        out.push(b);
+    }
+    out.push(b'"');
+    OsString::from_vec(out)
+}
 
 /// The new side of a diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,6 +253,10 @@ impl Repo {
                 "-c", "diff.autoRefreshIndex=false",
                 // It would start a daemon, and make files in `.git` for it.
                 "-c", "core.fsmonitor=false",
+                // What a partial clone lacks is fetched as it is read, and git may clean up after that:
+                // the objects that are in the app's directory too would go from the repository.
+                "-c", "maintenance.auto=false",
+                "-c", "gc.auto=0",
             ]);
         if converts {
             for c in self.textconv_cache_off()? {
@@ -225,6 +269,12 @@ impl Repo {
         if self.offline {
             cmd.env("GIT_NO_LAZY_FETCH", "1");
         }
+        // Not for a fetch: it leaves out what it finds there, which the repository would then lack.
+        if args.first() != Some(&"fetch")
+            && let Some(own) = OBJECTS.get().filter(|d| d.is_dir())
+        {
+            cmd.env(ALSO_READ, entry(own));
+        }
         cmd.args(args)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -236,23 +286,21 @@ impl Repo {
     }
 
     fn exec(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output, GitError> {
-        let mut cmd = self.command(args)?;
-        let Some(input) = input else {
-            return Ok(cmd.output()?);
-        };
-        cmd.stdin(Stdio::piped());
-        let mut child = cmd.spawn()?;
-        let mut stdin = child.stdin.take().expect("piped stdin");
-        // Write from another thread: git may fill the stdout pipe before it has read
-        // all of its input.
-        let out = std::thread::scope(|s| {
-            let writer = s.spawn(move || stdin.write_all(input));
-            let out = child.wait_with_output();
-            // A write error (git exited early) shows up in the exit status.
-            let _ = writer.join();
-            out
-        })?;
-        Ok(out)
+        output(self.command(args)?, input)
+    }
+
+    /// For commands that make objects of the repository's.
+    pub(crate) fn making(&self) -> Result<Making, GitError> {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let own = OBJECTS.get().ok_or_else(|| std::io::Error::other("no folder for objects"))?;
+        std::fs::create_dir_all(own)?;
+        Ok(Making {
+            git: Repo { path: own.clone(), offline: self.offline },
+            git_dir: self.git_path(&["--git-dir"])?,
+            objects: entry(&self.git_path(&["--git-path", "objects"])?),
+            drivers: self.config_matching(r"^merge\..*\.driver$")?.into_iter().map(|(name, _)| format!("--config-env={name}={MERGE}")).collect(),
+            index: own.join(format!("index-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))),
+        })
     }
 
     /// A command that goes on while it is written to and read from.
@@ -516,6 +564,77 @@ impl Repo {
             })
             .collect();
         Ok((attrs, big))
+    }
+}
+
+/// Runs `cmd` to its end, with `input`.
+fn output(mut cmd: Command, input: Option<&[u8]>) -> Result<Output, GitError> {
+    let Some(input) = input else {
+        return Ok(cmd.output()?);
+    };
+    cmd.stdin(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    // Write from another thread: git may fill the stdout pipe before it has read
+    // all of its input.
+    let out = std::thread::scope(|s| {
+        let writer = s.spawn(move || stdin.write_all(input));
+        let out = child.wait_with_output();
+        // A write error (git exited early) shows up in the exit status.
+        let _ = writer.join();
+        out
+    })?;
+    Ok(out)
+}
+
+/// Git making objects from those of a repository: what is new goes to the app's own directory, and
+/// nothing to the repository, where git only renews the time of what it would have made again. It
+/// has an index of its own, and runs none of the repository's hooks, filters and merge drivers.
+pub(crate) struct Making {
+    git: Repo,
+    git_dir: PathBuf,
+    objects: OsString,
+    index: PathBuf,
+    /// Settings that have [`MERGE`] run instead of the repository's merge drivers.
+    drivers: Vec<String>,
+}
+
+/// The variable with the command that merges a file as git itself does with `-X theirs`.
+const MERGE: &str = "DV_MERGE";
+
+impl Making {
+    /// What `args` print; of a merge, also with conflicts.
+    pub(crate) fn run(&self, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, GitError> {
+        const SET: [&str; 16] = [
+            // The files' own attributes are looked for in the directory git runs in.
+            "-c", "core.attributesFile=/dev/null",
+            "-c", "core.hooksPath=/dev/null",
+            "-c", "core.splitIndex=false",
+            "-c", "core.sparseCheckout=false",
+            "-c", "merge.renames=true",
+            "-c", "merge.directoryRenames=true",
+            "-c", "merge.default=text",
+            "-c", "merge.renormalize=false",
+        ];
+        let drivers: Vec<&str> = self.drivers.iter().map(String::as_str).collect();
+        let mut cmd = self.git.command(&[&SET, &*drivers, args].concat())?;
+        cmd.env(MERGE, "git merge-file -q --theirs %A %O %B");
+        // At the top of a working tree of its own: paths are relative to where git runs.
+        cmd.env("GIT_DIR", &self.git_dir).env("GIT_WORK_TREE", self.git.path());
+        cmd.env("GIT_INDEX_FILE", &self.index).env("GIT_OBJECT_DIRECTORY", self.git.path()).env(ALSO_READ, &self.objects);
+        // The same commit each time it is made.
+        for who in ["AUTHOR", "COMMITTER"] {
+            cmd.env(format!("GIT_{who}_NAME"), "dv").env(format!("GIT_{who}_EMAIL"), "dv").env(format!("GIT_{who}_DATE"), "@0 +0000");
+        }
+        let out = output(cmd, input)?;
+        let conflicts = args.first() == Some(&"merge-tree") && out.status.code() == Some(1);
+        if out.status.success() || conflicts { Ok(out.stdout) } else { Err(failed(args, &out)) }
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.index).ok();
     }
 }
 
