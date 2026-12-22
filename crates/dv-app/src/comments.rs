@@ -1284,7 +1284,7 @@ impl Review {
             // As its buttons: what is written in it comes first.
             self.reply_to_comment(id, window, cx);
         } else if open {
-            self.resolve_comment(id, cx);
+            self.be_done_with(id, cx);
         } else {
             self.reopen_comment(id, cx);
         }
@@ -1760,6 +1760,14 @@ impl Review {
         }
         self.heights_changed();
         cx.notify();
+    }
+
+    /// Resolves comment `id` where all of it can be read: what is said in it is seen, though it folds.
+    pub(crate) fn be_done_with(&mut self, id: u32, cx: &mut Context<Self>) {
+        if let Some(last) = self.comments.thread(id).and_then(|s| s.thread.messages.last()).map(|m| m.id) {
+            self.see_comment(id, last, cx);
+        }
+        self.resolve_comment(id, cx);
     }
 
     pub fn resolve_comment(&mut self, id: u32, cx: &mut Context<Self>) {

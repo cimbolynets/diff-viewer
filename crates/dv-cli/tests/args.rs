@@ -184,7 +184,7 @@ fn help_and_version() {
     assert_eq!(parse(&["-V"]), Command::Version);
 }
 
-const COMMANDS: [&str; 10] = ["open", "info", "files", "diff", "search", "log", "comments", "reply", "resolve", "agents"];
+const COMMANDS: [&str; 11] = ["open", "info", "files", "diff", "search", "log", "comments", "comment", "reply", "resolve", "agents"];
 
 #[test]
 fn a_commands_help_has_its_flags_and_no_others() {

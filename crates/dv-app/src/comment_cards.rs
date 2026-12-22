@@ -696,7 +696,11 @@ impl Review {
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
-                .child(if t.is_open() { app_icon("message-square").size(px(ux(15.))).flex_none().text_color(c(NOTE_COUNT)) } else { check() })
+                .child(match t.begun_by() {
+                    _ if !t.is_open() => check().into_any_element(),
+                    None => app_icon("message-square").size(px(ux(15.))).flex_none().text_color(c(NOTE_COUNT)).into_any_element(),
+                    agent => avatar(agent, ux(15.), cx).debug_selector(move || format!("folded-agent-{id}")).into_any_element(),
+                })
                 .when(numbered, |d| d.child(number_tag(number)))
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_MUTED)).child(crate::markdown::read(&t.messages[0].text).title()))
                 // Answers not seen yet: before the tag of its lines, which stays where it is as this
@@ -821,7 +825,7 @@ impl Review {
                 let toggle = text_button(eid("comment-toggle", id as usize), if open { "Resolve" } else { "Reopen" })
                     .debug_selector(move || format!("comment-toggle-{id}"))
                     .tip_keys(if open { "Resolve" } else { "Reopen" }, Some("⇧C"))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| if open { this.resolve_comment(id, cx) } else { this.reopen_comment(id, cx) }));
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| if open { this.be_done_with(id, cx) } else { this.reopen_comment(id, cx) }));
                 card.child(
                     foot.border_t_1()
                         .border_color(ca(HAIRLINE))
@@ -853,14 +857,15 @@ impl Review {
         let small = |id: &'static str, icon: &str| {
             inner_button(eid(id, key), app_icon(icon)).debug_selector(move || format!("{id}-{thread}-{message}"))
         };
-        // The user's own, shown with the pointer on it.
-        let actions = (m.agent.is_none() && edit.is_none()).then(|| {
+        // Of the user's own, and to be rid of a comment an agent began; shown with the pointer on it.
+        let (own, first) = (m.agent.is_none(), message == s.thread.messages[0].id);
+        let actions = ((own || first) && edit.is_none()).then(|| {
             let delete = cx.listener(move |this, _: &ClickEvent, _, cx| this.delete_message(thread, message, cx));
             let row = div().flex_none().flex().items_center().gap(px(2.));
             if asked {
                 // The first message takes the replies with it.
                 return row.child(
-                    delete_pill(eid("message-delete-now", key), message == s.thread.messages[0].id && replies > 0)
+                    delete_pill(eid("message-delete-now", key), first && replies > 0)
                         .debug_selector(move || format!("message-delete-now-{thread}-{message}"))
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                             this.comments.confirm_delete = None;
@@ -871,7 +876,9 @@ impl Review {
             }
             row.invisible()
                 .group_hover(group.clone(), |s| s.visible())
-                .child(small("message-edit", "pencil").tip("Edit").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.edit_message(thread, message, window, cx))))
+                .when(own, |d| {
+                    d.child(small("message-edit", "pencil").tip("Edit").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.edit_message(thread, message, window, cx))))
+                })
                 .child(small("message-delete", "trash").tip("Delete").on_click(delete))
         });
         let pictured = m.agent.as_deref().is_some_and(|name| crate::agents::avatar(name, cx).is_some());

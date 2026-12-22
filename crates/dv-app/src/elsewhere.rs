@@ -642,7 +642,7 @@ impl Review {
                 text_button(eid("comment-toggle", id as usize), toggle)
                     .debug_selector(move || format!("comment-toggle-{id}"))
                     .tip_keys(toggle, Some("⇧C"))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| if open { this.resolve_comment(id, cx) } else { this.reopen_comment(id, cx) })),
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| if open { this.be_done_with(id, cx) } else { this.reopen_comment(id, cx) })),
             )
             .child(div().flex_1())
             .children(way)

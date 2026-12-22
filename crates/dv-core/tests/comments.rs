@@ -231,6 +231,29 @@ fn a_thread_goes_through_replies_resolving_and_reopening() {
     assert_eq!(s.threads().unwrap(), [t]);
 }
 
+/// What an agent begins is the user's once they answer it. They can delete all of it, and in it only
+/// their own.
+#[test]
+fn an_agent_begins_a_comment() {
+    let f = Fixture::new();
+    let store = f.store();
+    let commit = git(&f.path, &["rev-parse", "HEAD"]);
+    let new = NewThread { branch: "feature", commit: &commit, uncommitted: false, path: "src/total.rs", side: Side::New, start: LINE, end: LINE, text: " Overflows? ", content: FILE.as_bytes() };
+    let t = store.add_by(&new, "Codex").unwrap();
+    assert_eq!((t.begun_by(), t.is_the_users(), t.messages[0].text.as_str()), (Some("Codex"), false, "Overflows?"));
+    assert_eq!(store.threads().unwrap(), std::slice::from_ref(&t));
+    store.reply(t.id, Some("Claude"), "It does").unwrap();
+    let t = store.reply(t.id, None, "Fix it").unwrap();
+    assert_eq!((t.begun_by(), t.is_the_users()), (Some("Codex"), true));
+    assert!(matches!(store.delete(t.id, 2), Err(CommentError::Missing(_))), "an agent's answer");
+    let t = store.delete(t.id, 3).unwrap().unwrap();
+    assert!(!t.is_the_users());
+    assert_eq!(store.delete(t.id, 1).unwrap(), None);
+    assert!(store.threads().unwrap().is_empty() && store.saved(&t).is_err());
+    let own = f.comment();
+    assert_eq!((own.begun_by(), own.is_the_users()), (None, true));
+}
+
 #[test]
 fn deleting_takes_the_saved_copy_with_the_last_comment_and_never_reuses_a_number() {
     let f = Fixture::new();

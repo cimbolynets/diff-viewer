@@ -36,6 +36,9 @@ const H_REPLY: f32 = 18.;
 /// Between a comment and its answers: the line that unfolds them, or just a line.
 const H_FOLD: f32 = 20.;
 const H_LINE: f32 = 10.;
+/// The picture of an agent before what it said, and the space after it.
+const AVATAR: f32 = 16.;
+const AVATAR_GAP: f32 = 6.;
 /// Inside a card, above and below; between its parts; and between cards.
 pub(crate) const PAD_Y: f32 = 7.;
 const PART_GAP: f32 = 3.;
@@ -53,6 +56,8 @@ const PREVIEW_BYTES: usize = 600;
 const BEFORE_HIT: usize = 12;
 /// Chars sure to be seen in [`MAX_ROWS`] rows, and in one.
 const ROOM: usize = 48;
+/// The same beside an agent's picture.
+const ROOM_BESIDE: usize = 40;
 const ROOM_ROW: usize = 22;
 
 type Text = (SharedString, Vec<TextRun>);
@@ -219,13 +224,14 @@ fn card<'a>(s: &'a Shown, whole: bool, new: Option<u32>, hits: Option<Hits>, wid
     let (weight, fg, accent, text) = if open { (FontWeight::SEMIBOLD, FG, NOTE_COUNT, FG_MUTED) } else { (FontWeight::MEDIUM, FG_DIM, FG_DIM, FG_DIM) };
     let runs = [run(path.len(), weight, fg), run(place.len() - path.len(), weight, accent)];
     let part = |r: Range<usize>| (SharedString::from(place[r.clone()].to_owned()), clip(&runs, r, &place_hits));
-    let text = preview(&t.messages[0].text, c(text), hits_in, if open { ROOM } else { ROOM_ROW });
+    let (room, width) = if t.begun_by().is_some() { (ROOM_BESIDE, width - ux(AVATAR) - AVATAR_GAP) } else { (ROOM, width) };
+    let text = preview(&t.messages[0].text, c(text), hits_in, if open { room } else { ROOM_ROW });
     Some(Card {
         s,
         name: part(name..path.len()),
         lines: part(path.len()..place.len()),
         number: (number.clone().into(), clip(&[TextRun { font: gpui::Font { weight: FontWeight::SEMIBOLD, ..font(MONO_FONT) }, ..run(number.len(), FontWeight::SEMIBOLD, if open { FG_MUTED } else { FG_DIM }) }], 0..number.len(), &number_hits)),
-        rows: if open { text_rows(text.0.clone(), &text.1, width, tx(12.5), window).clamp(1, MAX_ROWS) } else { 1 },
+        rows: if open { text_rows(text.0.clone(), &text.1, width, tx(TEXT), window).clamp(1, MAX_ROWS) } else { 1 },
         text,
         replies: if whole { answers } else { one.map_or(&[][..], std::slice::from_ref) }
             .iter()
@@ -553,6 +559,13 @@ impl Review {
         let text = self
             .listed_message(card, &t.messages[0], cx)
             .h(px(card.rows as f32 * ux(H_TEXT)))
+            .gap(px(AVATAR_GAP))
+            // On its first line. One without is the user's.
+            .children(t.begun_by().map(|agent| {
+                part(div().h(px(ux(H_TEXT))).flex_none().flex().items_center())
+                    .debug_selector(move || format!("comment-row-agent-{id}"))
+                    .child(avatar(Some(agent), ux(AVATAR), cx))
+            }))
             .child(part(div()).flex_1().min_w_0().flex().child(text));
         let line = match &card.fold {
             Some(says) => Some(self.messages_fold(card, says.clone(), cx)),
@@ -566,11 +579,11 @@ impl Review {
                 self.listed_message(card, m, cx)
                     .h(px(ux(H_REPLY)))
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(AVATAR_GAP))
                     .text_size(tx(SECONDARY))
                     .text_color(c(FG_DIM))
                     .whitespace_nowrap()
-                    .child(avatar(m.agent.as_deref(), ux(16.), cx))
+                    .child(avatar(m.agent.as_deref(), ux(AVATAR), cx))
                     .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(styled(said)))
                     .into_any_element()
             })
@@ -655,13 +668,13 @@ impl Review {
             .mt(px(PART_GAP))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(AVATAR_GAP))
             .text_size(tx(SMALL))
             .whitespace_nowrap()
             .text_color(c(FG_DIM))
             .hover(|s| s.text_color(c(FG)))
             // Over the pictures of who answered.
-            .child(div().w(px(ux(16.))).flex_none().flex().justify_center().child(Icon::new(if whole { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(ux(13.)))))
+            .child(div().w(px(ux(AVATAR))).flex_none().flex().justify_center().child(Icon::new(if whole { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(ux(13.)))))
             .child(says)
             .child(div().flex_1().child(hairline()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

@@ -146,6 +146,7 @@ pub fn run(args: Vec<OsString>, env: &Env, out: &mut dyn Write, err: &mut dyn Wr
         Command::Search(a) => commands::search(&a, env, out),
         Command::Log(a) => commands::log(&a, env, out),
         Command::Comments(a) => comments::list(&a, env, out),
+        Command::Comment(a) => comments::comment(&a, env, out),
         Command::Reply(a) => comments::reply(&a, env, out),
         Command::Resolve(a) => comments::resolve(&a, env, out),
         Command::Agents(a) => agents::run(&a, env, out),

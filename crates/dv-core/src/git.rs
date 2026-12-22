@@ -767,6 +767,11 @@ const BIG_FILE_THRESHOLD: u64 = 512 << 20;
 /// git looks for a NUL byte in this many leading bytes to detect binary content.
 const BINARY_PROBE: usize = 8000;
 
+/// Whether git takes `content` for binary, unless its attributes say.
+pub fn is_binary(content: &[u8]) -> bool {
+    content[..content.len().min(BINARY_PROBE)].contains(&0)
+}
+
 /// Reads `path`; with `probe`, only the start of a file that is binary by that.
 fn read_probing(path: &Path, probe: bool) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
@@ -818,7 +823,7 @@ fn untracked_patch(top: &Path, path: &[u8], attr: DiffAttr, big: u64) -> Option<
     let binary = match (attr, &content) {
         (_, None) | (DiffAttr::Binary, _) => true,
         (DiffAttr::Text, _) => false,
-        (DiffAttr::Auto, Some(c)) => c[..c.len().min(BINARY_PROBE)].contains(&0),
+        (DiffAttr::Auto, Some(c)) => is_binary(c),
     };
     let content = content.unwrap_or_default();
     if binary {

@@ -44,7 +44,7 @@ dv comments             # the review comments you left on this branch
 | J K, ⇧J ⇧K, M ⇧M | next and previous hunk, file, comment |
 | F, ⇧F | fold the file, all files |
 | V, ⇧V | mark the file viewed, go to the next one not viewed |
-| U, ⇧U | next and previous new answer |
+| U, ⇧U | next and previous new message |
 | C, ⇧C | comment on the lines selected, or answer the comment gone to; resolve or reopen it |
 | S, ⌥Z, ⌘+ ⌘− ⌘0 | split or unified, word wrap, text size |
 | ⌘1–⌘9, ⇧⌘T | go to a tab (⌘9: the last one), open the closed one again |
@@ -135,19 +135,31 @@ dv reply 7 'Why not a set here?'   # answers, without resolving it
 dv resolve 7 'Uses a set now.'     # resolves, saying why
 ```
 
-An answer you haven't seen is tagged New on its card and in the list. The Comments tab, the file's
-row in the tree and the header of a folded file count the comments with new answers, and the
-scroll ruler pins them; a tab that isn't shown counts its own. An answer is seen once it has been on screen for a moment, in the
-active window; a reply of yours sees what came before it. U and ⇧U go through them in the order
-of the list, and Mark all answers seen (⇧⌘P) clears them.
+An agent can begin comments too, when you ask it for a review:
 
-The open window shows answers as they come. A comment shows what you and the agent said last; the
+```sh
+dv comment src/a.ts:12-15 'Same as `sum` in src/b.ts:4.'   # lines as they are on disk
+dv comment --old src/a.ts:9 'Was this needed?'             # removed ones, as the old side numbers them
+dv comments --agents                                       # those it or others began, with yours
+```
+
+They have the agent's picture in the list, and count as open like yours; delete those you don't want.
+They are what an agent thinks, not what you asked for: `dv comments` only counts them, until you
+answer one ("Fix it").
+
+What an agent said that you haven't seen is tagged New on its card and in the list. The Comments tab,
+the file's row in the tree and the header of a folded file count the comments with new messages, and
+the scroll ruler pins them; a tab that isn't shown counts its own. A message is seen once it has been
+on screen for a moment, in the active window; a reply of yours sees what came before it. U and ⇧U go
+through them in the order of the list, and Mark all messages seen (⇧⌘P) clears them.
+
+The open window shows messages as they come. A comment shows what you and the agent said last; the
 line over it opens the earlier messages, and the arrow in its corner folds it to a line. Resolved
 comments are folded; a reply of yours opens one again. The Comments tab of the side
 panel lists all of the branch's: a click goes to what was said last, and the arrow on a card lists
 its messages, to go to any of them. Search them there (⌃3 again): by what they and their answers
 say, by file or by number; ↩ and ⇧↩ go through what is found. Right-click a comment there to resolve,
-reopen or delete it, mark its answers seen, or copy the message pointed at, all without leaving
+reopen or delete it, mark it seen, or copy the message pointed at, all without leaving
 where you are in the diff; or to answer it, or open its line in the editor. A path with a line
 in a comment (`src/queue.ts:104`) is a link to it. So is a commit (`6960e94`), to its diff, and what is
 between two (`6960e94..a1b2c3d`); ⌘-click opens a tab of its own, ⌘[ comes back.

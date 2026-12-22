@@ -17,7 +17,7 @@ struct Page {
 
 const JSON: (&str, &str) = ("--json", "JSON, for scripts");
 const BRANCH: (&str, &str) = ("--branch=<B>", "Local branch B instead of the one checked out");
-const AS: (&str, &str) = ("--as=<NAME>", "Who answers (Claude in Claude Code, else Agent)");
+const AS: (&str, &str) = ("--as=<NAME>", "Who writes (Claude in Claude Code, else Agent)");
 
 /// What to compare: the branch's default preset (see `dv info`) without any of these.
 const COMPARED: &[(&str, &str)] = &[
@@ -32,7 +32,7 @@ const COMPARED: &[(&str, &str)] = &[
 ];
 
 impl Name {
-    const ALL: [Name; 10] = [Name::Open, Name::Info, Name::Files, Name::Diff, Name::Search, Name::Log, Name::Comments, Name::Reply, Name::Resolve, Name::Agents];
+    const ALL: [Name; 11] = [Name::Open, Name::Info, Name::Files, Name::Diff, Name::Search, Name::Log, Name::Comments, Name::Comment, Name::Reply, Name::Resolve, Name::Agents];
 
     pub(crate) fn of(s: &str) -> Option<Name> {
         Name::ALL.into_iter().find(|n| n.name() == s)
@@ -47,6 +47,7 @@ impl Name {
             Name::Search => "search",
             Name::Log => "log",
             Name::Comments => "comments",
+            Name::Comment => "comment",
             Name::Reply => "reply",
             Name::Resolve => "resolve",
             Name::Agents => "agents",
@@ -110,11 +111,29 @@ impl Name {
             Name::Comments => Page {
                 takes: "[...flags] [N...] [PATH]",
                 about: "The review comments left in the app on this branch, with their code: the open ones, or only N.",
-                flags: &[("--all", "List the resolved ones too, each in a line"), BRANCH, JSON],
+                flags: &[
+                    ("--all", "List the resolved ones too, each in a line"),
+                    ("--agents", "Those too that agents began and the user hasn't answered"),
+                    BRANCH,
+                    JSON,
+                ],
                 examples: &[
                     ("dv comments", "What is still open"),
                     ("dv comments 7", "One in full, open or resolved"),
                     ("dv comments --all", "Which ones there are"),
+                ],
+                ..none
+            },
+            Name::Comment => Page {
+                takes: "[...flags] WHERE TEXT",
+                about: "Comment on lines yourself, as a review does. WHERE is PATH:LINE or PATH:FIRST-LAST, as the file is on disk.",
+                flags: &[("--old", "Removed lines, by their numbers on the old side of dv diff with the same flags"), AS],
+                compares: true,
+                examples: &[
+                    ("dv comment src/a.ts:12 'Is null when the list is empty.'", ""),
+                    ("dv comment src/a.ts:12-15 'Same as `sum` in src/b.ts:4.'", ""),
+                    ("dv comment --old src/a.ts:9 'Was this needed?'", "A removed line"),
+                    ("dv comments --agents --all", "What was said before"),
                 ],
                 ..none
             },
@@ -150,7 +169,7 @@ impl Name {
 }
 
 /// The commands, as `dv help` lists them: an example of what each takes, and what it does.
-const COMMANDS: [(Name, &str, &str); 10] = [
+const COMMANDS: [(Name, &str, &str); 11] = [
     (Name::Open, "./src", "Open a repository, directory or file in the app"),
     (Name::Info, "", "The repository, its branches and worktrees"),
     (Name::Files, "", "Files that changed"),
@@ -158,6 +177,7 @@ const COMMANDS: [(Name, &str, &str); 10] = [
     (Name::Search, "TODO", "Find in the diff"),
     (Name::Log, "", "The commits compared"),
     (Name::Comments, "", "Review comments left in the app: the open ones"),
+    (Name::Comment, "src/a.ts:12 'Why?'", "Comment on lines yourself"),
     (Name::Reply, "7 'Why not a set?'", "Answer one, leaving it open"),
     (Name::Resolve, "7 'Uses a set now.'", "Resolve one, saying why"),
     (Name::Agents, "", "Who answers, as the app shows them"),
@@ -175,7 +195,7 @@ pub fn text(of: Option<Name>, ink: Ink) -> String {
                 out.push('\n');
             }
             let named = format!("{:<10}", name.name());
-            let named = if matches!(name, Name::Comments | Name::Reply | Name::Resolve | Name::Agents) { ink.other(named) } else { ink.command(named) };
+            let named = if matches!(name, Name::Comments | Name::Comment | Name::Reply | Name::Resolve | Name::Agents) { ink.other(named) } else { ink.command(named) };
             out += &line(&format!("  {named}{}  {does}", ink.dim(format!("{example:<21}"))));
         }
         out += &format!("\n  {:<31}  The flags of a command, with examples\n\n{}\n", "<command> --help", heading("Flags:"));

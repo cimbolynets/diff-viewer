@@ -123,7 +123,7 @@ pub(crate) fn open_request(a: &OpenArgs, env: &Env) -> Result<crate::OpenRequest
 /// `f` as a path relative to the worktree root: absolute paths inside it are made
 /// relative; `./` and trailing slashes are dropped; `.` is the root itself (empty); `..`
 /// is refused.
-fn repo_path(f: &str, root: &Path) -> Result<String, Failure> {
+pub(crate) fn repo_path(f: &str, root: &Path) -> Result<String, Failure> {
     let p = Path::new(f);
     if p.is_absolute() {
         // The root is a real path; resolve symlinks in `f` (its parent, if it's gone).
@@ -165,7 +165,7 @@ fn as_in_git(path: &str, root: &Path) -> String {
 }
 
 /// Explicit refs must exist (presets only offer refs that do).
-fn check_refs(info: &RepoInfo, r: &Resolved) -> Result<(), Failure> {
+pub(crate) fn check_refs(info: &RepoInfo, r: &Resolved) -> Result<(), Failure> {
     if r.comparison.is_some() {
         return Ok(());
     }

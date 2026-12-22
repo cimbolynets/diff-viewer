@@ -25,7 +25,7 @@ pub const SEEN_AFTER: Duration = Duration::from_millis(650);
 
 /// What a counter of new answers says when pointed at.
 pub fn says_new(answers: usize) -> String {
-    if answers == 1 { "1 new answer".to_owned() } else { format!("{answers} new answers") }
+    if answers == 1 { "1 new message".to_owned() } else { format!("{answers} new messages") }
 }
 
 /// The comments of the repositories the tabs are of, for those not shown: they don't read them.
@@ -370,7 +370,7 @@ impl Review {
                 self.comments.show_current = true;
                 self.jump_to_message(id, message, cx);
             }
-            None => self.say_done("No new answers".into(), cx),
+            None => self.say_done("No new messages".into(), cx),
         }
     }
 }

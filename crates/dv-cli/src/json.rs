@@ -256,9 +256,12 @@ pub struct Agent {
 #[derive(Clone, Debug, Serialize)]
 pub struct Comments {
     pub branch: String,
-    /// How many there are of each on the branch, listed here or not.
+    /// How many there are of each on the branch, listed here or not: without those of `agents`,
+    /// unless they are asked for.
     pub open: usize,
     pub resolved: usize,
+    /// Open ones that agents began, and the user hasn't answered.
+    pub agents: usize,
     pub comments: Vec<Comment>,
 }
 

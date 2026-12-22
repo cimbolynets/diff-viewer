@@ -98,6 +98,17 @@ impl Thread {
         self.resolved.is_none()
     }
 
+    /// The agent that began it; none: the user.
+    pub fn begun_by(&self) -> Option<&str> {
+        self.messages.first()?.agent.as_deref()
+    }
+
+    /// Whether the user wrote in it: the comment, or an answer to an agent's. One they didn't is what
+    /// an agent thinks, nothing they asked for.
+    pub fn is_the_users(&self) -> bool {
+        self.messages.iter().any(|m| m.agent.is_none())
+    }
+
     /// Whether it is about `branch`, whose own commits are `own`: also if it was made on one
     /// of those under another name.
     pub fn is_about(&self, branch: &str, own: &HashSet<String>) -> bool {
@@ -398,6 +409,15 @@ impl Store {
 
     /// [`Store::add`], begun while reviewing `reviewed`.
     pub fn add_on(&self, new: &NewThread<'_>, reviewed: Option<Reviewed>) -> Result<Thread> {
+        self.begin(new, None, reviewed)
+    }
+
+    /// Adds a comment that `agent` begins.
+    pub fn add_by(&self, new: &NewThread<'_>, agent: &str) -> Result<Thread> {
+        self.begin(new, Some(agent), None)
+    }
+
+    fn begin(&self, new: &NewThread<'_>, agent: Option<&str>, reviewed: Option<Reviewed>) -> Result<Thread> {
         let text = clean(new.text)?;
         let dir = self.dir_or_new()?;
         let _lock = lock(dir)?;
@@ -425,7 +445,7 @@ impl Store {
             saved,
             resolved: None,
             last_message: 1,
-            messages: vec![Message { id: 1, agent: None, text, time: now(), edited: None, reviewed }],
+            messages: vec![Message { id: 1, agent: agent.map(str::to_owned), text, time: now(), edited: None, reviewed }],
         };
         // The number first: a crash in between skips one, and never gives one out twice.
         repo.next += 1;
@@ -495,14 +515,14 @@ impl Store {
         })
     }
 
-    /// Deletes the user's message `message`; the first one takes the whole comment with it
-    /// (then there is none left to return).
+    /// Deletes message `message`, the user's, or the one an agent began the comment with. The first
+    /// one takes the whole comment with it (then there is none left to return).
     pub fn delete(&self, id: u32, message: u32) -> Result<Option<Thread>> {
         let dir = self.dir()?.ok_or(CommentError::Missing(id))?;
         let _lock = lock(dir)?;
         let path = thread_path(dir, id);
         let mut t = read_thread(&path, id)?;
-        let at = t.messages.iter().position(|m| m.id == message && m.agent.is_none()).ok_or(CommentError::Missing(id))?;
+        let at = t.messages.iter().position(|m| m.id == message).filter(|&at| at == 0 || t.messages[at].agent.is_none()).ok_or(CommentError::Missing(id))?;
         if at > 0 {
             t.last_message = last_message(&t);
             t.messages.remove(at);

@@ -20,6 +20,7 @@ pub enum Command {
     Search(SearchArgs),
     Log(LogArgs),
     Comments(CommentsArgs),
+    Comment(CommentArgs),
     Reply(AnswerArgs),
     Resolve(AnswerArgs),
     Agents(AgentsArgs),
@@ -150,7 +151,24 @@ pub struct CommentsArgs {
     pub branch: Option<String>,
     /// Resolved ones too.
     pub all: bool,
+    /// Those too that agents began, and the user hasn't answered.
+    pub agents: bool,
     pub json: bool,
+}
+
+/// `dv comment`: one an agent begins.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommentArgs {
+    pub file: String,
+    /// Its first and last line.
+    pub lines: (u32, u32),
+    pub text: String,
+    /// The name to write as.
+    pub name: Option<String>,
+    /// Lines of the old side: removed ones.
+    pub old: bool,
+    /// Which branch, and with `old` the comparison whose old side is meant.
+    pub compare: CompareOpts,
 }
 
 /// `dv reply` and `dv resolve`.
@@ -249,6 +267,7 @@ pub enum Name {
     Search,
     Log,
     Comments,
+    Comment,
     Reply,
     Resolve,
     Agents,
@@ -261,7 +280,7 @@ fn parse_command(name: Name, args: Vec<OsString>, mut foreground: bool) -> Resul
     let (mut file, mut line, mut new_tab) = (None, None, false);
     let mut files = Vec::new();
     let (mut json, mut regex, mut case_sensitive) = (false, false, false);
-    let (mut all, mut author, mut avatar) = (false, None, None);
+    let (mut all, mut agents, mut old, mut author, mut avatar) = (false, false, false, None, None);
     while let Some(arg) = lx.next()? {
         let opt = match arg {
             Arg::Value(v) => {
@@ -277,9 +296,11 @@ fn parse_command(name: Name, args: Vec<OsString>, mut foreground: bool) -> Resul
             (_, "help") => return Ok(Command::Help(Some(name))),
             (_, "version") => return Ok(Command::Version),
             (Name::Info | Name::Files | Name::Diff | Name::Search | Name::Log | Name::Comments | Name::Agents, "json") => json = true,
-            (Name::Info | Name::Comments, "branch") => set_once(&mut cmp.branch, lx.string()?, "--branch")?,
+            (Name::Info | Name::Comments | Name::Comment, "branch") => set_once(&mut cmp.branch, lx.string()?, "--branch")?,
             (Name::Comments, "all") => all = true,
-            (Name::Reply | Name::Resolve, "as") => set_once(&mut author, lx.string()?, "--as")?,
+            (Name::Comments, "agents") => agents = true,
+            (Name::Comment, "old") => old = true,
+            (Name::Comment | Name::Reply | Name::Resolve, "as") => set_once(&mut author, lx.string()?, "--as")?,
             (Name::Agents, "avatar") => set_once(&mut avatar, PathBuf::from(lx.value()?), "--avatar")?,
             (Name::Info | Name::Comments | Name::Reply | Name::Resolve | Name::Agents, _) => return Err(format!("unknown option --{opt}")),
             (Name::Open, "foreground") => foreground = true,
@@ -303,6 +324,14 @@ fn parse_command(name: Name, args: Vec<OsString>, mut foreground: bool) -> Resul
         let a = parse_answer(positionals, author, if name == Name::Reply { "TEXT" } else { "REASON" })?;
         return Ok(if name == Name::Reply { Command::Reply(a) } else { Command::Resolve(a) });
     }
+    if name == Name::Comment {
+        let (file, lines) = parse_where(positionals.next())?;
+        let text = parse_text(positionals, "TEXT")?;
+        if !old && cmp != (CompareOpts { branch: cmp.branch.clone(), ..Default::default() }) {
+            return Err("what is compared only matters with --old".into());
+        }
+        return Ok(Command::Comment(CommentArgs { file, lines, text, name: author, old, compare: cmp }));
+    }
     if name == Name::Agents {
         return parse_agents(positionals, avatar, json).map(Command::Agents);
     }
@@ -320,8 +349,10 @@ fn parse_command(name: Name, args: Vec<OsString>, mut foreground: bool) -> Resul
         let (numbers, others): (Vec<_>, Vec<_>) = positionals.map(|a| comment_number(&a.to_string_lossy()).ok_or(a)).partition(Result::is_ok);
         ids = numbers.into_iter().flatten().collect();
         positionals = others.into_iter().filter_map(Result::err).collect::<Vec<_>>().into_iter();
-        if all && !ids.is_empty() {
-            return Err("--all lists them all: leave it out with N".into());
+        for (given, flag) in [(all, "--all"), (agents, "--agents")] {
+            if given && !ids.is_empty() {
+                return Err(format!("{flag} says which to list: leave it out with N"));
+            }
         }
     }
     let path = positionals.next().map(PathBuf::from);
@@ -341,8 +372,8 @@ fn parse_command(name: Name, args: Vec<OsString>, mut foreground: bool) -> Resul
         Name::Diff => Command::Diff(DiffArgs { path, compare: cmp, files, json }),
         Name::Search => Command::Search(SearchArgs { query, path, compare: cmp, regex, case_sensitive, json }),
         Name::Log => Command::Log(LogArgs { path, compare: cmp, json }),
-        Name::Comments => Command::Comments(CommentsArgs { ids, path, branch: cmp.branch, all, json }),
-        Name::Reply | Name::Resolve | Name::Agents => unreachable!("parsed above"),
+        Name::Comments => Command::Comments(CommentsArgs { ids, path, branch: cmp.branch, all, agents, json }),
+        Name::Comment | Name::Reply | Name::Resolve | Name::Agents => unreachable!("parsed above"),
     })
 }
 
@@ -357,6 +388,27 @@ fn parse_answer(mut args: impl Iterator<Item = OsString>, name: Option<String>, 
     let id = args.next().ok_or("missing N, the comment's number")?;
     let id = id.to_string_lossy();
     let n = comment_number(&id).ok_or_else(|| format!("N is a comment's number, not {id}"))?;
+    Ok(AnswerArgs { id: n, text: parse_text(args, what)?, name })
+}
+
+/// `PATH:LINE` or `PATH:FIRST-LAST`: the lines a comment is on.
+fn parse_where(arg: Option<OsString>) -> Result<(String, (u32, u32)), String> {
+    let arg = arg.ok_or("missing WHERE, as src/a.ts:12 or src/a.ts:12-15")?;
+    let arg = arg.into_string().map_err(|_| "WHERE is not valid UTF-8")?;
+    let line = |n: &str| n.parse::<u32>().ok().filter(|&n| n > 0);
+    let found = arg.rsplit_once(':').filter(|(file, _)| !file.is_empty()).and_then(|(file, lines)| {
+        let (first, last) = lines.split_once('-').unwrap_or((lines, lines));
+        Some((file.to_owned(), (line(first)?, line(last)?)))
+    });
+    let (file, (first, last)) = found.ok_or_else(|| format!("WHERE is a file and its lines, as src/a.ts:12 or src/a.ts:12-15, not {arg}"))?;
+    if first > last {
+        return Err(format!("WHERE goes from the first line to the last: {file}:{last}-{first}"));
+    }
+    Ok((file, (first, last)))
+}
+
+/// One argument of text, called `what`, and nothing after it.
+fn parse_text(mut args: impl Iterator<Item = OsString>, what: &str) -> Result<String, String> {
     let text = args.next().ok_or_else(|| format!("missing {what}"))?;
     let text = text.into_string().map_err(|_| format!("{what} is not valid UTF-8"))?;
     if text.trim().is_empty() {
@@ -365,7 +417,7 @@ fn parse_answer(mut args: impl Iterator<Item = OsString>, name: Option<String>, 
     if let Some(extra) = args.next() {
         return Err(format!("unexpected argument {}: quote {what}", extra.to_string_lossy()));
     }
-    Ok(AnswerArgs { id: n, text, name })
+    Ok(text)
 }
 
 /// Nothing (list them), `add NAME` or `remove NAME`.

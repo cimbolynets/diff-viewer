@@ -377,7 +377,7 @@ fn u_goes_to_the_next_unseen_answer_in_the_order_of_the_list(cx: &mut TestAppCon
     cx.run_until_parked();
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
     cx.simulate_keystrokes("u");
-    review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("No new answers")));
+    review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("No new messages")));
 }
 
 /// Where comments are counted, those with new answers are; where an answer is shown, its tag says

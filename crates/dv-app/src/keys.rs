@@ -27,7 +27,7 @@ const COLUMNS: [&[Group]; 2] = [
                 ("Next, previous hunk", &["J K", "F7 ⇧F7"]),
                 ("Next, previous file", &["⇧J ⇧K"]),
                 ("Next, previous comment", &["M ⇧M"]),
-                ("Next, previous new answer", &["U ⇧U"]),
+                ("Next, previous new message", &["U ⇧U"]),
                 ("Definition", &["D", "F12"]),
                 ("References", &["R", "⇧F12"]),
                 ("Back, forward", &["⌘[ ⌘]", "⌃- ⌃⇧-"]),
