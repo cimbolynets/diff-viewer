@@ -5,7 +5,6 @@ use crate::{GitError, Repo};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::path::{Component, Path, PathBuf};
@@ -105,15 +104,7 @@ fn worktree_file(root: &Path, path: &str, bytes: &mut Vec<u8>) -> io::Result<Sou
         if meta.len() > MAX_FILE_BYTES as u64 {
             return Ok(Source::Unavailable);
         }
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(target_os = "macos")]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            // O_NOFOLLOW_ANY | O_NONBLOCK: no symlink or FIFO if the path changed after stat.
-            options.custom_flags(0x20000000 | 0x00000004);
-        }
-        let file = options.open(full)?;
+        let file = crate::physical::open(&full)?;
         if !file.metadata()?.is_file() {
             return Ok(Source::Excluded);
         }

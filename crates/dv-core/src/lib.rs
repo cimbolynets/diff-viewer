@@ -17,6 +17,7 @@ pub mod highlight;
 pub mod marks;
 pub mod model;
 pub mod parse;
+pub mod physical;
 pub mod process;
 pub mod repo;
 pub mod search;

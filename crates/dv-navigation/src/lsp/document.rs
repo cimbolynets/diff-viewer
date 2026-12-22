@@ -1,14 +1,12 @@
 use std::collections::HashSet;
-use std::ffi::CString;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::ffi::OsStrExt;
+use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
+use dv_core::physical::open_beneath;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
@@ -57,6 +55,7 @@ impl Worktree {
         let path = relative.to_str().context("Working-tree path is not UTF-8")?.to_owned();
         let uri = Url::from_file_path(&canonical)
             .map_err(|()| anyhow::anyhow!("Cannot represent the working-tree path as a file URL"))?;
+        // Links within the repository are fine, but not one that replaced a part of it since.
         let file = open_beneath(&self.directory, relative).context("Cannot open the working-tree file")?;
         let metadata = file.metadata()?;
         ensure!(metadata.is_file(), "Language server locations require a regular file");
@@ -76,30 +75,6 @@ impl Worktree {
         }
         Ok(Document { path, uri: uri.into(), text, lines, lone_cr })
     }
-}
-
-// Canonicalization permits symlinks within the repository. Open the canonical
-// components relative to the already-open root, without following a symlink
-// that replaced any component after canonicalization. O_NONBLOCK prevents a
-// FIFO substituted at the leaf from blocking before we can verify its type.
-fn open_beneath(root: &File, relative: &Path) -> io::Result<File> {
-    let mut parts = relative.components().peekable();
-    let mut parent = root.try_clone()?;
-    while let Some(Component::Normal(part)) = parts.next() {
-        let part = CString::new(part.as_bytes())?;
-        let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        if parts.peek().is_some() {
-            flags |= libc::O_DIRECTORY;
-        }
-        // SAFETY: parent and part are live for the call, and no create flag needs a mode.
-        let fd = unsafe { libc::openat(parent.as_raw_fd(), part.as_ptr(), flags) };
-        if fd == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: a successful openat returns a new descriptor owned by this function.
-        parent = unsafe { File::from_raw_fd(fd) };
-    }
-    Ok(parent)
 }
 
 #[derive(Clone)]

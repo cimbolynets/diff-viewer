@@ -588,15 +588,9 @@ fn starts_binary(path: &Path) -> bool {
 /// The regular file at `path`, open to read: a symlink or anything else there (a pipe, which
 /// would wait for a writer) fails instead.
 fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    // No link anywhere in it (`path` is from the physical top level): a folder made a link
-    // since it was checked is refused too, as the snapshot's reads refuse it. O_NOFOLLOW_ANY,
-    // which macOS takes only without O_NOFOLLOW.
-    #[cfg(target_os = "macos")]
-    const NOFOLLOW: i32 = 0x20000000;
-    #[cfg(not(target_os = "macos"))]
-    const NOFOLLOW: i32 = libc::O_NOFOLLOW;
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    // `path` is from the physical top level: a folder made a link since it was checked is refused
+    // too, as the snapshot's reads refuse it.
+    let file = crate::physical::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }
