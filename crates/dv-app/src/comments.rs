@@ -689,6 +689,10 @@ struct AsShown {
 
 impl AsShown {
     fn of(doc: &DiffDocument, file: usize) -> AsShown {
+        // Its hunks aren't of the old side: all of it is known.
+        if let Some(s) = &doc.diff.files[file].since_viewed {
+            return AsShown { hunks: vec![(0, usize::MAX, 0, s.now.lines().map(str::to_owned).collect())] };
+        }
         let side = |lines: std::ops::Range<u32>| {
             let lines = doc.diff.lines[lines.start as usize..lines.end as usize].iter();
             lines.filter(|l| matches!(l.kind, LineKind::Context | LineKind::Added)).map(|l| doc.diff.line_text(l).to_owned()).collect()

@@ -1147,7 +1147,9 @@ impl Review {
     fn go_to_numbered(&mut self, file: usize, base: bool, no: u32, cx: &mut Context<Self>) {
         let Some(line) = self.line_numbered(file, base, no) else {
             // An old line that isn't shown is around the hunks: it has a new number too.
-            let hunks = &self.doc.as_ref().expect("has the file").diff.files[file].hunks;
+            let f = &self.doc.as_ref().expect("has the file").diff.files[file];
+            let no = f.since_viewed.as_ref().filter(|_| base).map_or(no, |s| s.was_at(no));
+            let hunks = &f.hunks;
             let before = hunks.iter().take_while(|h| h.old_start + h.old_count <= no);
             let moved: i64 = if base { before.map(|h| i64::from(h.new_count) - i64::from(h.old_count)).sum() } else { 0 };
             self.go_to_line(file, (i64::from(no) + moved).max(1) as u32, cx);

@@ -33,6 +33,7 @@ mod refresh;
 mod revisions;
 mod settings;
 mod since;
+mod since_viewed;
 mod unseen;
 mod view;
 mod viewed;

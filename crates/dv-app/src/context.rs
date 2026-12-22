@@ -4,8 +4,9 @@
 use crate::commits_view::Selection;
 use crate::review::Review;
 use dv_core::carried::Carried;
-use dv_core::model::{FileDiff, FileStatus, LineKind};
 use dv_core::DiffDocument;
+use dv_core::doc::has_gaps;
+use dv_core::model::LineKind;
 use gpui::Context;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -99,11 +100,6 @@ fn same_around(doc: &DiffDocument, file: usize, old: &str, new: &str) -> bool {
     around.into_iter().all(|(o, n)| lines(&old, o).is_some_and(|o| Some(o) == lines(&new, n)))
 }
 
-/// Whether a file can have unchanged lines outside its hunks.
-pub fn has_gaps(f: &FileDiff) -> bool {
-    !f.binary && !f.hunks.is_empty() && !matches!(f.status, FileStatus::Added | FileStatus::Deleted)
-}
-
 /// Rows a "more lines below" strip sits under: the last line of each file that may hide
 /// lines after its last hunk (and isn't known not to), as sorted row indices.
 pub fn trailing_rows(doc: &DiffDocument, done: &std::collections::HashSet<usize>) -> Vec<u32> {
@@ -144,10 +140,11 @@ impl Review {
         })
     }
 
-    /// The files whose hidden lines are shown, as they were read: path and mark.
+    /// The files whose hidden lines are shown, as they were read: path and mark. Those of a file that
+    /// only what is new is shown of came with the diff.
     pub(crate) fn texts_shown(&self) -> Vec<(String, u64)> {
         let Some(doc) = &self.doc else { return Vec::new() };
-        let shown = self.file_texts.iter().filter(|(f, _)| doc.has_revealed(**f));
+        let shown = self.file_texts.iter().filter(|(f, _)| doc.has_revealed(**f) && doc.diff.files[**f].since_viewed.is_none());
         shown
             .filter_map(|(&f, t)| match t {
                 FileText::Read { mark, .. } => Some((doc.diff.files[f].new_path.clone()?, *mark)),
@@ -162,8 +159,14 @@ impl Review {
         let Some(doc) = self.doc.as_mut() else { return };
         let mut known = HashMap::new();
         for was in (0..then.diff.files.len()).filter(|&f| then.has_revealed(f)) {
-            let text = then.diff.files[was].new_path.as_ref().and_then(|p| texts.get(p)?.0.as_ref());
-            let (Some(f), Some(text)) = (carried.file(was), text) else { continue };
+            let Some(f) = carried.file(was) else { continue };
+            let since = doc.diff.files[f].since_viewed.as_ref().map(|s| s.now.clone());
+            // With another part of its change shown, what was revealed around the first isn't.
+            if since.is_some() != then.diff.files[was].since_viewed.is_some() {
+                continue;
+            }
+            let read = || then.diff.files[was].new_path.as_ref().and_then(|p| texts.get(p)?.0.as_deref());
+            let Some(text) = since.as_deref().or_else(read) else { continue };
             if !fits_diff(doc, f, text) {
                 continue;
             }
@@ -230,13 +233,15 @@ impl Review {
         if !self.texts_reading.insert(file) {
             return;
         }
-        let old = if rev.is_none() { self.old_source(file) } else { None };
+        // One that only what is new is shown of came with the diff.
+        let known = self.doc.as_ref().and_then(|d| Some(d.diff.files[file].since_viewed.as_ref()?.now.to_string()));
+        let old = if rev.is_none() && known.is_none() { self.old_source(file) } else { None };
         let serial = self.doc_serial;
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
             let (read, old) = cx
                 .background_executor()
-                .spawn(async move { (text_at(&repo, rev.as_deref(), &path), old.and_then(|(rev, path)| text_at(&repo, Some(&rev), &path))) })
+                .spawn(async move { (known.or_else(|| text_at(&repo, rev.as_deref(), &path)), old.and_then(|(rev, path)| text_at(&repo, Some(&rev), &path))) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.doc_serial == serial {

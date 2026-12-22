@@ -806,14 +806,17 @@ impl Review {
         // file's card, which pushes the header up.
         let (sticky_file, push) = self.sticky_header();
         let clip = if whole { y } else { y + self.head_h() + push };
+        // From where to where a file's card is, near the view.
+        let card_part = |f: usize| {
+            let top = (self.layout.top(doc.file_rows[f] as usize) + CARD_GAP).max(y - 100.);
+            (top, self.layout.top(file_span(doc, f).end).min(y + h + 100.))
+        };
         // A card is drawn in slices; its shadow is one, around the part of it near the view.
         let shadows: Vec<AnyElement> = on_screen
             .iter()
             .filter(|_| !whole)
             .map(|&f| {
-                let span = file_span(doc, f);
-                let top = (self.layout.top(doc.file_rows[f] as usize) + CARD_GAP).max(y - 100.);
-                let bottom = self.layout.top(span.end).min(y + h + 100.);
+                let (top, bottom) = card_part(f);
                 div()
                     .absolute()
                     .top(px(top - clip))
@@ -823,6 +826,15 @@ impl Review {
                     .rounded(px(CARD_RADIUS))
                     .shadow(glass::card_shadow())
                     .into_any_element()
+            })
+            .collect();
+        // Around a file that only what is new is shown of: over its card's edges, where nothing moves.
+        let frames: Vec<AnyElement> = on_screen
+            .iter()
+            .filter(|&&f| !whole && doc.diff.files[f].since_viewed.is_some())
+            .map(|&f| {
+                let (top, bottom) = card_part(f);
+                new_frame().debug_selector(move || format!("new-frame-{f}")).top(px(top - clip - 1.)).left(px(CARD_INSET - 1.)).right(px(CARD_INSET - 1.)).h(px((bottom - top + 2.).max(0.))).border_2().rounded(px(CARD_RADIUS + 1.)).into_any_element()
             })
             .collect();
         // The row with the field typed in is there wherever the view is: else the keys would go nowhere.
@@ -934,6 +946,7 @@ impl Review {
             .px(px(CARD_INSET))
             .child(
                 div()
+                    .relative()
                     .size_full()
                     .rounded_t(px(CARD_RADIUS))
                     // Over its card's rows; pushed up, it is all that shows of the card.
@@ -948,7 +961,14 @@ impl Review {
                             inset: false,
                         }])
                     })
-                    .child(self.file_header(doc, sticky_file, Some(push), cx)),
+                    .child(self.file_header(doc, sticky_file, Some(push), cx))
+                    .when(doc.diff.files[sticky_file].since_viewed.is_some(), |d| {
+                        let frame = new_frame().top(px(-1.)).left(px(-1.)).right(px(-1.)).rounded_t(px(CARD_RADIUS + 1.));
+                        d.child(match push < 0. || self.ends_at_header(sticky_file) {
+                            true => frame.bottom(px(-1.)).border_2().rounded_b(px(CARD_RADIUS + 1.)),
+                            false => frame.bottom_0().border_t_2().border_l_2().border_r_2(),
+                        })
+                    }),
             ));
 
         let marks = self.render_marks(clip);
@@ -1061,6 +1081,7 @@ impl Review {
                                     .overflow_hidden()
                                     .children(shadows)
                                     .children(rows)
+                                    .children(frames)
                                     .children(marks)
                                     .children(end),
                             ),
@@ -1303,7 +1324,13 @@ impl Review {
         };
         // Over the sign: the plus that comments on the line.
         let group = SharedString::from(format!("line-{row}-{}", side as u8));
-        let plus = (self.file.is_none() && takes_comments(line.kind)).then(|| {
+        // One that was viewed and is gone may be on neither side.
+        let on_side = match side {
+            Side::Both => line.old_no.max(line.new_no),
+            Side::Old => line.old_no,
+            Side::New => line.new_no,
+        };
+        let plus = (self.file.is_none() && takes_comments(line.kind) && on_side > 0).then(|| {
             let numbers = if side == Side::Both { self.numbers_w() } else { m.gutter_w };
             self.plus_button(row, sel_side, numbers, group.clone(), cx)
         });
@@ -1333,6 +1360,41 @@ impl Review {
             .into_any_element()
     }
 
+    /// Whether file `file`'s header is all there is of its card: it is folded.
+    fn ends_at_header(&self, file: usize) -> bool {
+        let Some(doc) = &self.doc else { return true };
+        doc.rows.get(doc.file_rows[file] as usize + 1).is_none_or(|n| n.kind == RowKind::FileHeader)
+    }
+
+    /// The button that shows only what is new in file `file`, or all of its change again: the same
+    /// either way, that nothing beside it moves.
+    fn since_viewed_button(&self, file: usize, sticky: bool, said: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let on = self.wants_since_viewed(file);
+        div()
+            .id(eid(if sticky { "since-viewed-sticky" } else { "since-viewed" }, file))
+            .debug_selector(move || format!("since-viewed-{file}"))
+            .flex_none()
+            .h(px(ux(20.)))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .border_1()
+            .border_color(c(NEW_EDGE))
+            .text_size(tx(SMALL))
+            .map(|d| match on {
+                true => d.bg(c(NEW_EDGE)).text_color(c(ON_NEW)),
+                false => d.bg(ca(OUTDATED_BG)).text_color(c(OUTDATED_FG)).hover(|s| s.bg(ca(NEW_HOVER))),
+            })
+            .child(if said { "New since viewed" } else { "New" })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .tip_keys(if on { "Show the whole change" } else { "Show only what is new since you viewed it" }, Some("⌥V"))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.toggle_since_viewed(file, cx)
+            }))
+    }
+
     /// `pinned`: at the top of the view, and how far pushed up (see [`Review::sticky_header`]).
     pub fn file_header(&self, doc: &DiffDocument, file: usize, pinned: Option<f32>, cx: &mut Context<Self>) -> impl IntoElement {
         let sticky = pinned.is_some();
@@ -1356,7 +1418,7 @@ impl Review {
         self.header_text.borrow_mut().push(crate::selection::HeaderText { row, sticky, layout: text.layout().clone(), painted: painted.clone() });
         let _ = name;
         // The card's top; all of a folded file's card, or of one pushed out of view.
-        let alone = pinned.is_some_and(|push| push < 0.) || !doc.rows.get(row as usize + 1).is_some_and(|n| n.kind != RowKind::FileHeader);
+        let alone = pinned.is_some_and(|push| push < 0.) || self.ends_at_header(file);
         div()
             .id(eid(if sticky { "sticky-header" } else { "header" }, file))
             .relative()
@@ -1419,7 +1481,10 @@ impl Review {
                 d.child(from)
             })
             .when(generated, |d| d.child(tag("generated", FG_DIM, NUMBER_BG)))
-            .when(view == View::Changed, |d| d.child(tag("changed since viewed", OUTDATED_FG, OUTDATED_BG)))
+            .when(view == View::Changed, |d| match self.has_since_viewed(file) {
+                true => d.child(self.since_viewed_button(file, sticky, says_viewed, cx)),
+                false => d.child(tag("changed since viewed", OUTDATED_FG, OUTDATED_BG)),
+            })
             .child(div().flex_1())
             // Folded, its comments with answers not seen yet, as the file's row of the tree counts them.
             .when(folded && self.row_w() >= ux(NEW_COUNTED_FROM), |d| {
@@ -1432,7 +1497,12 @@ impl Review {
                     )
                 })
             })
-            .child(counts(f.additions as u64, f.deletions as u64))
+            .child({
+                let counted = |(add, del): (u32, u32)| counts(add as u64, del as u64);
+                // As wide with the button on as off, that it stays where it is.
+                let other = self.since_viewed_counts(file).map(|new| if f.since_viewed.is_some() { f.counts() } else { new });
+                div().flex().flex_none().flex_col().items_end().child(counted((f.additions, f.deletions))).children(other.map(|n| div().h_0().overflow_hidden().child(counted(n))))
+            })
             .when(!f.binary, |d| {
                 d.child(header_icon(if sticky { "open-sticky" } else { "open" }, file, "file-text").tip("Open whole file").on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
@@ -1482,6 +1552,11 @@ impl Review {
                 )
             })
     }
+}
+
+/// What tells a file that only what is new is shown of from the others.
+fn new_frame() -> gpui::Div {
+    div().absolute().border_color(c(NEW_EDGE))
 }
 
 /// An icon button at the end of a file's header.

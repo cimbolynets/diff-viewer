@@ -7,7 +7,7 @@
 //! what the file holds at that moment, and files are replaced whole.
 
 use crate::compare::Subject;
-use crate::files::{FileError, io_at, lock, read_json, sha, write_atomic, write_json};
+use crate::files::{FileError, io_at, lock, read_json, sha, write_atomic, write_json, write_unsynced};
 use crate::git::{GitError, Repo};
 use crate::repo::{Head, RepoInfo, directory_identity};
 use serde::{Deserialize, Serialize};
@@ -193,6 +193,7 @@ struct RepoFile {
 
 const REPO_FILE: &str = "repo.json";
 const SAVED_DIR: &str = "files";
+const VIEWED_DIR: &str = "viewed";
 
 /// The comments of one repository.
 #[derive(Debug)]
@@ -400,6 +401,34 @@ impl Store {
         }
         texts.insert(t.saved.clone(), Arc::downgrade(&text));
         Ok(text)
+    }
+
+    /// Keeps a copy of a file marked viewed, and gives its name.
+    pub fn keep_viewed(&self, text: &str) -> Result<String> {
+        let (dir, name) = (self.dir_or_new()?.join(VIEWED_DIR), sha(text.as_bytes()));
+        let path = dir.join(&name);
+        if self.viewed(&name).is_none() {
+            fs::create_dir_all(&dir).map_err(io_at(&dir))?;
+            // Of many files at once: not waited for on the disk. One cut short isn't what its name says.
+            write_unsynced(&path, text.as_bytes())?;
+        }
+        Ok(name)
+    }
+
+    /// The copy `name` of a file marked viewed, if it is there whole.
+    pub fn viewed(&self, name: &str) -> Option<String> {
+        let bytes = fs::read(self.dir().ok()??.join(VIEWED_DIR).join(name)).ok()?;
+        String::from_utf8(bytes).ok().filter(|t| sha(t.as_bytes()) == name)
+    }
+
+    /// Removes the copies of files marked viewed but for those named.
+    pub fn keep_only_viewed(&self, names: &HashSet<&str>) {
+        let Ok(Some(dir)) = self.dir() else { return };
+        for e in fs::read_dir(dir.join(VIEWED_DIR)).into_iter().flatten().flatten() {
+            if !e.file_name().to_str().is_some_and(|n| names.contains(n)) {
+                fs::remove_file(e.path()).ok();
+            }
+        }
     }
 
     /// Adds the user's comment.

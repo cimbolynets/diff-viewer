@@ -74,9 +74,16 @@ pub struct FileDiff {
     pub hunks: Vec<Hunk>,
     pub additions: u32,
     pub deletions: u32,
+    /// Its hunks are only what is new since it was marked viewed.
+    pub since_viewed: Option<Box<crate::since_viewed::SinceViewed>>,
 }
 
 impl FileDiff {
+    /// Lines added and removed by all of its change, however much of it the hunks are.
+    pub fn counts(&self) -> (u32, u32) {
+        self.since_viewed.as_ref().map_or((self.additions, self.deletions), |s| (s.additions, s.deletions))
+    }
+
     /// The path to show: the new path, or the old one for deletions.
     pub fn path(&self) -> &str {
         self.new_path.as_deref().or(self.old_path.as_deref()).unwrap_or("")
@@ -119,10 +126,10 @@ impl Diff {
     }
 
     pub fn additions(&self) -> u64 {
-        self.files.iter().map(|f| f.additions as u64).sum()
+        self.files.iter().map(|f| f.counts().0 as u64).sum()
     }
 
     pub fn deletions(&self) -> u64 {
-        self.files.iter().map(|f| f.deletions as u64).sum()
+        self.files.iter().map(|f| f.counts().1 as u64).sum()
     }
 }

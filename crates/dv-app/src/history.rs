@@ -127,7 +127,8 @@ impl Review {
             let top = self.top_row();
             let (row, line) = doc.rows.get(top..)?.iter().enumerate().filter(|(_, r)| r.kind == RowKind::Line).find_map(|(i, r)| {
                 let l = if r.right != NO_ROW { r.right } else { r.index };
-                Some((top + i, doc.diff.lines.get(l as usize)?))
+                // One that is on neither side can't be found again.
+                Some((top + i, doc.diff.lines.get(l as usize).filter(|l| l.old_no.max(l.new_no) > 0)?))
             })?;
             let base = line.new_no == 0;
             let file = &doc.diff.files[doc.rows[row].file as usize];

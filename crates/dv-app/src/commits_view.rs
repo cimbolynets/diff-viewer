@@ -339,7 +339,7 @@ impl Review {
     }
 
     /// The diff of what changed since the user's comments, and the commit they were written on.
-    fn since_spec(&self) -> Option<(DiffSpec, String)> {
+    pub(crate) fn since_spec(&self) -> Option<(DiffSpec, String)> {
         let CommitsState::Ready(c) = &self.commits else { return None };
         let since = c.since.as_ref()?;
         let target = match &self.loaded_spec.as_ref()?.target {
@@ -416,7 +416,7 @@ impl Review {
     /// and the next removes is no change), once loaded.
     pub fn all_changes_counts(&self) -> Option<(u64, u64)> {
         let doc = if self.shown == Selection::All { self.doc.as_ref() } else { self.stash.as_ref().map(|s| &s.doc) }?;
-        Some(doc.diff.files.iter().fold((0, 0), |(a, d), f| (a + f.additions as u64, d + f.deletions as u64)))
+        Some((doc.diff.additions(), doc.diff.deletions()))
     }
 
     // ---- selection -------------------------------------------------------------------
@@ -477,7 +477,7 @@ impl Review {
         let mut from = None;
         let part = |spec: DiffSpec| -> Load {
             let repo = self.repo.clone();
-            Box::new(move || crate::review::read_diff(&repo, &spec, None).map(|r| Loaded::Part(r.into())).map_err(|e| e.to_string()))
+            Box::new(move || crate::review::read_diff(&repo, &spec, None, None).map(|r| Loaded::Part(r.into())).map_err(|e| e.to_string()))
         };
         let load: Load = match sel {
             Selection::All => {
@@ -485,7 +485,7 @@ impl Review {
                     let left = std::mem::replace(&mut self.shown, Selection::All);
                     self.set_doc(stash.doc);
                     // Folded as they were left, but for those marked or unmarked since.
-                    self.views = stash.views;
+                    (self.views, self.since_viewed) = (stash.views, stash.since_viewed);
                     self.close_viewed_dirs();
                     self.put_tree_back(stash.tree);
                     self.follow_views(cx);
@@ -553,13 +553,14 @@ impl Review {
                             let side = (this.panel, if this.lists_shown() { f32::from(this.side_scroll.offset().y) } else { 0. });
                             let tree = this.tree_place();
                             this.keep_for_palette();
-                            let views = std::mem::take(&mut this.views);
-                            this.stash = this.doc.take().map(|doc| Stash { doc, place, held, cards, view_file, texts, side, tree, views });
+                            let (views, since_viewed) = (std::mem::take(&mut this.views), std::mem::take(&mut this.since_viewed));
+                            this.stash = this.doc.take().map(|doc| Stash { doc, place, held, cards, view_file, texts, side, tree, views, since_viewed });
                         }
                         if this.lists_shown() {
                             this.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         }
                         this.shown = sel;
+                        this.since_viewed.clear();
                         let doc = match loaded {
                             Loaded::Commit(doc) => *doc,
                             Loaded::Part(read) => {

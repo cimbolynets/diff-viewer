@@ -143,6 +143,7 @@ fn handle_header_line(
             hunks: Vec::new(),
             additions: 0,
             deletions: 0,
+            since_viewed: None,
         });
         return Ok(());
     }

@@ -94,6 +94,7 @@ pub enum Command {
     SeeAll,
     FoldFile,
     MarkViewed,
+    SinceViewed,
     NextUnviewed,
     ClearViewed,
     ToggleWrap,
@@ -138,6 +139,7 @@ impl Command {
         Command::ExpandAllFolders,
         Command::FoldFile,
         Command::MarkViewed,
+        Command::SinceViewed,
         Command::NextUnviewed,
         Command::ClearViewed,
         Command::NextUnseen,
@@ -217,6 +219,7 @@ impl Command {
             Command::ToggleResolved => "Resolve or reopen comment",
             Command::FoldFile => "Fold file",
             Command::MarkViewed => "Mark file viewed",
+            Command::SinceViewed => "Toggle new since viewed",
             Command::NextUnviewed => "Next file not viewed",
             Command::ClearViewed => "Clear viewed marks",
             Command::NextUnseen => "Next new message",
@@ -259,6 +262,7 @@ impl Command {
                 | ExpandAllFolders
                 | FoldFile
                 | MarkViewed
+                | SinceViewed
                 | NextUnviewed
                 | ClearViewed
                 | NextComment
@@ -277,7 +281,7 @@ impl Command {
         use Command::*;
         matches!(
             self,
-            FoldFile | MarkViewed | GoToDefinition | FindReferences | FindInFile | GoToLine | CopyPath | CopyRelativePath | Window(WindowCommand::OpenInEditor)
+            FoldFile | MarkViewed | SinceViewed | GoToDefinition | FindReferences | FindInFile | GoToLine | CopyPath | CopyRelativePath | Window(WindowCommand::OpenInEditor)
         )
     }
 
@@ -301,6 +305,7 @@ impl Command {
             Command::ToggleResolved => "⇧C",
             Command::FoldFile => "F",
             Command::MarkViewed => "V",
+            Command::SinceViewed => "⌥V",
             Command::NextUnviewed => "⇧V",
             Command::NextUnseen => "U",
             Command::ToggleWrap => "⌥Z",
@@ -349,6 +354,7 @@ impl Command {
             Command::ToggleResolved => review.toggle_resolved(window, cx),
             Command::FoldFile => review.fold_current(cx),
             Command::MarkViewed => review.mark_current_viewed(cx),
+            Command::SinceViewed => review.toggle_current_since_viewed(cx),
             Command::NextUnviewed => review.next_unviewed(cx),
             Command::ClearViewed => review.clear_viewed(cx),
             Command::NextUnseen => review.next_unseen(true, cx),
@@ -450,7 +456,7 @@ impl Palette {
             .iter()
             .map(|&f| {
                 let d = &doc.diff.files[f as usize];
-                FileEntry { file: f as usize, path: d.path().to_owned(), status: d.status, additions: d.additions, deletions: d.deletions }
+                FileEntry { file: f as usize, path: d.path().to_owned(), status: d.status, additions: d.counts().0, deletions: d.counts().1 }
             })
             .collect()
     }

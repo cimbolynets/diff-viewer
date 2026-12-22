@@ -1,7 +1,8 @@
 //! What became of the files and lines of a diff in a later read of it: what was held on to in the
 //! first is found again in the second.
 
-use crate::model::{Diff, FileDiff, LineKind};
+use crate::marks::change_of;
+use crate::model::{Diff, FileDiff, Line, LineKind};
 use rayon::prelude::*;
 use similar::{Algorithm, DiffOp};
 use std::collections::HashMap;
@@ -51,7 +52,7 @@ impl Carried {
     pub fn of(then: &Diff, now: &Diff, was: Vec<Option<usize>>) -> Carried {
         let lines: Vec<Option<(Range<u32>, Lines)>> = was.par_iter().zip(&now.files).map(|(w, g)| {
             let f = &then.files[(*w)?];
-            let lines = if same_file(then, f, now, g) { Lines::Same(g.line_range().start) } else { Lines::Changed(lines_now(then, f, now, g)) };
+            let lines = if same_file(then, f, now, g) { Lines::Same(g.line_range().start) } else { Lines::Changed(same_lines(then, f, now, g).unwrap_or_else(|| lines_now(then, f, now, g))) };
             Some((f.line_range(), lines))
         }).collect();
         let mut from: Vec<(u32, usize)> = lines.iter().enumerate().filter_map(|(f, l)| Some((l.as_ref()?.0.start, f))).filter(|&(_, f)| lines[f].as_ref().is_some_and(|l| !l.0.is_empty())).collect();
@@ -131,6 +132,7 @@ pub(crate) fn same_file(a: &Diff, f: &FileDiff, b: &Diff, g: &FileDiff) -> bool 
         && f.similarity == g.similarity
         && f.old_mode == g.old_mode
         && f.new_mode == g.new_mode
+        && f.since_viewed == g.since_viewed
         && f.hunks.len() == g.hunks.len()
         && f.hunks.iter().zip(&g.hunks).all(|(h, i)| {
             (h.old_start, h.old_count, h.new_start, h.new_count) == (i.old_start, i.old_count, i.new_start, i.new_count)
@@ -141,6 +143,21 @@ pub(crate) fn same_file(a: &Diff, f: &FileDiff, b: &Diff, g: &FileDiff) -> bool 
             let (l, m) = (&a.lines[x as usize], &b.lines[y as usize]);
             l.kind == m.kind && l.cr == m.cr && l.old_no == m.old_no && l.new_no == m.new_no && a.line_text(l) == b.line_text(m)
         })
+}
+
+/// Where each line of `f` is in `g`, if more or less is shown there of the same change (what is new since
+/// it was viewed): the one with its number.
+fn same_lines(then: &Diff, f: &FileDiff, now: &Diff, g: &FileDiff) -> Option<Vec<u32>> {
+    let change = |d: &Diff, f: &FileDiff| f.since_viewed.as_ref().map_or_else(|| change_of(d, f, None), |s| s.change.clone());
+    let viewed = |f: &FileDiff| f.since_viewed.as_ref().map(|s| s.viewed.clone());
+    if viewed(f) == viewed(g) || change(then, f) != change(now, g) {
+        return None;
+    }
+    // A line that is new now is told by where it is there, another by where it was.
+    let key = |l: &Line| if l.new_no > 0 { (true, l.new_no) } else { (false, l.old_no) };
+    let there: HashMap<_, u32> = g.line_range().map(|l| (key(&now.lines[l as usize]), l)).filter(|(k, _)| k.1 > 0).collect();
+    let at = |l: &Line| there.get(&key(l)).copied().filter(|&m| now.line_text(&now.lines[m as usize]) == then.line_text(l));
+    Some(f.line_range().map(|l| at(&then.lines[l as usize]).unwrap_or(GONE)).collect())
 }
 
 /// Where each line of `f` is in `g`: a removed one among the removed, others among the others.

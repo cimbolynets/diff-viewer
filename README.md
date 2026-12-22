@@ -43,7 +43,7 @@ dv comments             # the review comments you left on this branch
 | ⇧⌘E | all the files, in a tab of their own |
 | J K, ⇧J ⇧K, M ⇧M | next and previous hunk, file, comment |
 | F, ⇧F | fold the file, all files |
-| V, ⇧V | mark the file viewed, go to the next one not viewed |
+| V, ⇧V, ⌥V | mark the file viewed, go to the next one not viewed, show only what is new since then |
 | U, ⇧U | next and previous new message |
 | C, ⇧C | comment on the lines selected, or answer the comment gone to; resolve or reopen it |
 | S, ⌥Z, ⌘+ ⌘− ⌘0 | split or unified, word wrap, text size |
@@ -71,10 +71,15 @@ the same text selected.
 
 Tick Viewed in a file's header, or press V, and the file folds; ⇧V goes to the next one not
 viewed, and the tree ticks it instead of its icon. A mark is of the file's change in the comparison
-shown: new commits or a rebase that leave the change as it was keep it, and once it changed the
-header says so. A commit shown alone, uncommitted changes, and each round of what changed since
-your comments, have marks of their own. Right-click a folder in the tree to mark all it lists; it
-fades and closes once all of them are viewed. ⇧⌘P has Clear viewed marks.
+shown: new commits or a rebase that leave the change as it was keep it. A commit shown alone,
+uncommitted changes, and each round of what changed since your comments, have marks of their own.
+Right-click a folder in the tree to mark all it lists; it fades and closes once all of them are
+viewed. ⇧⌘P has Clear viewed marks.
+
+A file viewed that changed has New since viewed in its header (or press ⌥V): it then shows only what
+is new, in an amber frame, until you press it again or mark the file viewed. New is all that came after
+you last marked it, with updates added as they come; what only the base changed isn't. Where that can't
+be told (an image, a file's mode), the header only says that it changed.
 
 ## Search and filter
 

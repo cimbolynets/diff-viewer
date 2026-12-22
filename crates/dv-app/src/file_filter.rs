@@ -332,7 +332,7 @@ impl Review {
         let (adds, dels) = if shown == all {
             (doc.diff.additions(), doc.diff.deletions())
         } else {
-            doc.order.iter().map(|&f| &doc.diff.files[f as usize]).fold((0, 0), |(a, d), f| (a + f.additions as u64, d + f.deletions as u64))
+            doc.order.iter().map(|&f| &doc.diff.files[f as usize]).fold((0, 0), |(a, d), f| (a + f.counts().0 as u64, d + f.counts().1 as u64))
         };
         let room = crate::ui::panels(cx).side_w - crate::glass::GAP - 2. - 2. * PANEL_TEXT;
         let totals = Totals { shown, all, adds, dels, viewed: self.viewed_shown() };

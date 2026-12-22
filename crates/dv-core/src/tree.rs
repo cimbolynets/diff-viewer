@@ -55,7 +55,7 @@ impl FileTree {
         for (i, f) in diff.files.iter().enumerate().filter(|&(i, _)| keep(i)) {
             let path = f.path();
             let parts: Vec<&str> = path.split('/').collect();
-            let (a, d) = (f.additions as u64, f.deletions as u64);
+            let (a, d) = (f.counts().0 as u64, f.counts().1 as u64);
             let mut node = &mut root;
             node.additions += a;
             node.deletions += d;
@@ -144,8 +144,8 @@ fn walk(dir: &Dir, prefix: &str, (depth, mut first): (u32, u64), diff: &Diff, co
             depth,
             label: name,
             kind: TreeRowKind::File { file: i },
-            additions: f.additions as u64,
-            deletions: f.deletions as u64,
+            additions: f.counts().0 as u64,
+            deletions: f.counts().1 as u64,
             file_count: 1,
             first,
         });

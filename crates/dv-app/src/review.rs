@@ -14,6 +14,7 @@ use crate::vlist::Layout;
 use dv_core::carried::Carried;
 use dv_core::compare::{Comparison, Loc, Preset, Subject};
 use dv_core::model::Diff;
+use dv_core::since_viewed::Marked;
 use dv_core::repo::{self, RepoInfo};
 use dv_core::search::{SearchOptions, SearchResult, literal, search};
 use dv_core::tree::{FileTree, TreeRow};
@@ -450,8 +451,20 @@ pub struct Review {
     /// Files whose lines around the hunks aren't the old side's, as read: edited since, or
     /// git's doing if a refresh finds the same diff.
     pub(crate) doubted: HashMap<String, u64>,
+    /// The viewed files that only what is new is to be shown of ([`Review::toggle_since_viewed`]).
+    pub(crate) since_viewed: HashSet<Which>,
+    /// The one that was asked for: its header stays where it is in what is read next, if the reader
+    /// is still where they were (how far down, in which file).
+    pub(crate) header_kept: Option<(usize, (f32, Option<usize>))>,
+    /// The diff ([`Review::doc_serial`]) that what the files viewed are was last kept for.
+    pub(crate) kept_for: u64,
+    /// The diff ([`Review::doc_serial`]) that what is new in was asked for last.
+    pub(crate) news_asked: u64,
     _subscriptions: Vec<Subscription>,
 }
+
+/// A file, whatever its name is by now ([`dv_core::marks::which`]).
+pub(crate) type Which = (bool, String);
 
 /// A comparison's diff, and the commits its sides were then.
 pub(crate) struct Read {
@@ -489,6 +502,8 @@ pub struct Stash {
     pub tree: Option<TreePlace>,
     /// How its files were marked viewed ([`Review::views`]).
     pub views: Vec<dv_core::marks::View>,
+    /// [`Review::since_viewed`].
+    pub since_viewed: HashSet<Which>,
 }
 
 /// Loads a document with `load`, its first screen highlighted: each hunk from where it is in its
@@ -520,8 +535,9 @@ fn load_after<T, E>(repo: &Repo, rev: Option<&str>, then: Option<&Diff>, load: i
     })
 }
 
-/// Reads `spec`'s diff, its first screen highlighted, or what changed since it was `then`.
-pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec, then: Option<&Diff>) -> Result<Read, dv_core::doc::LoadError> {
+/// Reads `spec`'s diff, its first screen highlighted, or what changed since it was `then`; with
+/// what is new in the files `marked` viewed.
+pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec, then: Option<&Diff>, marked: Option<&Marked>) -> Result<Read, dv_core::doc::LoadError> {
     let join = "git thread panicked";
     let commit = |rev: &str| repo::resolve(repo, rev).ok().flatten();
     let target = match &spec.target {
@@ -551,7 +567,7 @@ pub(crate) fn read_diff(repo: &Repo, spec: &DiffSpec, then: Option<&Diff>) -> Re
         let merge_base = s.spawn(|| merge_base(repo, spec));
         // What the working tree is on: another branch can be checked out by now.
         let on = working_tree.then(|| s.spawn(|| repo::worked_on(repo).ok()));
-        let loaded = load_after(repo, new_side.as_deref(), then, || DiffDocument::load(repo, spec));
+        let loaded = load_after(repo, new_side.as_deref(), then, || DiffDocument::load_since(repo, spec, marked));
         let merge_base = merge_base.join().expect(join);
         let checkout = on.and_then(|on| on.join().expect(join)).map(|symref| repo::head_from(symref, target.clone()));
         let (doc, timings, carried) = loaded?;
@@ -768,6 +784,10 @@ impl Review {
             read_on: None,
             caught_up_to: None,
             doubted: HashMap::new(),
+            since_viewed: HashSet::new(),
+            header_kept: None,
+            kept_for: 0,
+            news_asked: 0,
             _subscriptions: subs,
         };
         if load {
@@ -1262,11 +1282,12 @@ impl Review {
         let around = self.texts_shown();
         let then = self.doc.as_ref().map(|d| d.diff.clone());
         let again = spec.clone();
+        let marked = self.marked(cx);
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
-                    let read = read_diff(&repo, &spec, then.as_deref())?;
+                    let read = read_diff(&repo, &spec, then.as_deref(), marked.as_ref())?;
                     // The patch doesn't have the lines shown around it.
                     let now = |path: &str| {
                         let was = then.as_ref()?.files.iter().position(|f| f.new_path.as_deref() == Some(path))?;
@@ -1307,6 +1328,7 @@ impl Review {
                         Ok(r) => r,
                         Err(e) => {
                             this.not_refreshed(&load_reason(e), cx);
+                            this.since_viewed_unread();
                             break 'read;
                         }
                     };
@@ -1338,12 +1360,18 @@ impl Review {
                     if !same {
                         this.replace_doc(read.doc, &around, &carried);
                         this.follow_views(cx);
-                    } else if moved {
-                        this.drop_texts();
-                        this.follow_views(cx);
                     } else {
-                        this.forget_failed_texts();
+                        let news = std::mem::replace(&mut this.doc.as_mut().expect("the same").news, read.doc.news);
+                        if moved {
+                            this.drop_texts();
+                        } else {
+                            this.forget_failed_texts();
+                        }
+                        if moved || this.doc.as_ref().is_some_and(|d| d.news != news) {
+                            this.follow_views(cx);
+                        }
                     }
+                    this.since_viewed_read();
                     // The range may have other commits, or the same ones may be pushed now. (Of
                     // what changed since the comments, they were read before it.)
                     let ends = (shown == Selection::All).then_some(read.ends);
@@ -1371,6 +1399,13 @@ impl Review {
     pub fn replace_doc(&mut self, doc: DiffDocument, texts: &HashMap<String, (Option<String>, bool)>, carried: &Carried) {
         self.settle_scroll();
         let (places, held, tree) = (self.places(), self.held_file(), self.tree_place());
+        // Not of one marked viewed meanwhile.
+        let asked = self.header_kept.take().filter(|&(f, _)| self.view(f) != dv_core::marks::View::Yes);
+        let here = (self.scroll_y(), self.current_file());
+        let header = asked.and_then(|(f, at)| {
+            let top = self.layout.top(*self.doc.as_ref()?.file_rows.get(f)? as usize);
+            Some((f, (at == here).then_some(top - here.0)))
+        });
         // Unless they went on from there.
         let left = self.left_at.take().filter(|l| l.2 == self.scroll_y());
         self.keep_for_palette();
@@ -1413,6 +1448,12 @@ impl Review {
             Some((carried.number(&old.diff, &doc.diff, f, base, no)?, of(&doc.diff.files[f])?))
         });
         doc.set_displays(|f| states[f]);
+        // What is asked for of a file is to be seen.
+        let header = header.and_then(|(f, y)| Some((carried.file(f).filter(|&f| doc.is_shown(f))?, y)));
+        if let Some((f, _)) = header {
+            doc.set_folded(f, false);
+            doc.set_card_open(f, true);
+        }
         if let Some(f) = view_file.filter(|&f| doc.is_shown(f)) {
             self.view_file = f;
         }
@@ -1432,6 +1473,12 @@ impl Review {
         self.current_match = found.and_then(|m| self.search.matches.iter().position(|x| *x == m));
         self.rows_changed();
         self.keep_marks(self.pending_target.is_some());
+        if let Some((f, Some(y))) = header {
+            let top = self.doc.as_ref().map_or(0., |d| self.layout.top(d.file_rows[f] as usize));
+            self.set_scroll_y(top - y.max(0.));
+            // The one the keys are about, however little of it there is now.
+            return self.went_to(f);
+        }
         let doc = self.doc.as_ref();
         let there = places.iter().find_map(|p| Some((p, carried.file(p.file).filter(|&f| doc.is_some_and(|d| d.is_shown(f)))?)));
         if let Some((path, place, _)) = left
@@ -1499,6 +1546,7 @@ impl Review {
     pub fn load_doc(&mut self, spec: DiffSpec, cx: &mut Context<Self>) {
         self.hold_what_is_shown();
         self.loaded_spec = Some(spec.clone());
+        self.since_viewed.clear();
         self.generation += 1;
         self.drop_refresh();
         let generation = self.generation;
@@ -1523,7 +1571,7 @@ impl Review {
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(async move { read_diff(&repo, &spec, None) })
+                .spawn(async move { read_diff(&repo, &spec, None, None) })
                 .await;
             crate::pause("diff").await;
             this.update(cx, |this, cx| {
@@ -1544,7 +1592,7 @@ impl Review {
                             this.follow_views(cx);
                         } else {
                             // A commit was picked and loaded first: keep this for "All changes".
-                            this.stash = Some(Stash { doc: read.doc, place: None, held: None, cards: None, view_file: None, texts: HashMap::new(), tree: None, side: (Panel::default(), 0.), views: Vec::new() });
+                            this.stash = Some(Stash { doc: read.doc, place: None, held: None, cards: None, view_file: None, texts: HashMap::new(), tree: None, side: (Panel::default(), 0.), views: Vec::new(), since_viewed: HashSet::new() });
                         }
                         // Listed again meanwhile: by what the refs are now.
                         let ends = (!this.refresh_all).then_some(read.ends);
@@ -1609,6 +1657,7 @@ impl Review {
         self.tree = Some(tree);
         self.view_file = doc.order.first().map_or(0, |&f| f as usize);
         self.nav_file = None;
+        self.header_kept = None;
         self.flash = None;
         self.doc_serial += 1;
         self.views.clear();
@@ -2643,6 +2692,7 @@ impl Review {
         let header_screen_y = self.layout.top(doc.file_rows[file] as usize) - scroll_y;
         let folded = doc.is_folded(file);
         doc.set_folded(file, !folded);
+        self.header_kept = None;
         let header_row = doc.file_rows[file] as usize;
         self.rows_changed();
         let new_top = self.layout.top(header_row);
@@ -2935,6 +2985,7 @@ impl Review {
             .on_action(cx.listener(|this, _: &CollapseAllFiles, _, cx| this.set_all_folded(true, cx)))
             .on_action(cx.listener(|this, _: &FoldFile, _, cx| this.fold_current(cx)))
             .on_action(cx.listener(|this, _: &MarkViewed, _, cx| this.mark_current_viewed(cx)))
+            .on_action(cx.listener(|this, _: &SinceViewed, _, cx| this.toggle_current_since_viewed(cx)))
             .on_action(cx.listener(|this, _: &NextUnviewed, _, cx| this.next_unviewed(cx)))
             .on_action(cx.listener(|this, _: &FoldAllFiles, _, cx| this.fold_all(cx)))
             .on_action(cx.listener(|this, _: &NextComment, _, cx| this.next_comment(true, cx)))

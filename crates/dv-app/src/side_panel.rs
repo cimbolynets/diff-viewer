@@ -233,7 +233,7 @@ pub(crate) fn hit_row(
         .cursor_pointer()
         .when(selected, |d| d.glass_row(true))
         .when(!selected, |d| d.hover(|s| s.bg(ca(HOVER))))
-        .child(div().w(px(26.)).flex_none().text_right().text_color(c(FG_LINE_NO)).child(no.to_string()))
+        .child(div().w(px(26.)).flex_none().text_right().text_color(c(FG_LINE_NO)).when(no > 0, |d| d.child(no.to_string())))
         .child(div().w(px(10.)).flex_none().when_some(sign, |d, (sign, color)| d.text_color(color).child(sign)))
         .child(div().min_w_0().overflow_hidden().child(StyledText::new(SharedString::from(shown)).with_runs(runs)))
 }

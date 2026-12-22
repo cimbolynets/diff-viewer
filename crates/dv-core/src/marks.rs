@@ -50,6 +50,12 @@ pub fn change_of(diff: &Diff, f: &FileDiff, stat: Option<&str>) -> String {
     h.digest().to_string()[..16].to_owned()
 }
 
+/// Which file one is by its old and its new path: that of the old one, whatever its name is now, or a
+/// new one. A mark is of the same file under another name too, and of one that is gone.
+pub fn which<'a>(old: Option<&'a str>, new: Option<&'a str>) -> (bool, &'a str) {
+    (old.is_some(), old.or(new).unwrap_or_default())
+}
+
 /// Files marked viewed, by comparison (named as the app names it).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Viewed {
@@ -70,6 +76,19 @@ pub struct Mark {
     pub old: Option<String>,
     pub new: Option<String>,
     pub change: String,
+    /// What it was, once that is kept.
+    pub sides: Option<Sides>,
+}
+
+/// What a file marked viewed was ([`crate::since_viewed`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Sides {
+    /// The blob it was compared with: none if it was new.
+    pub on: Option<String>,
+    /// Its copy ([`crate::comments::Store::viewed`]).
+    pub was: String,
+    /// Its old and new mode, as the diff said.
+    pub modes: [Option<String>; 2],
 }
 
 /// Whether a file is marked viewed.
@@ -85,14 +104,11 @@ pub enum View {
 impl Viewed {
     /// How each of `files` (old path, new path, change) is marked in comparison `key`.
     pub fn of<'a>(&self, key: &str, files: impl Iterator<Item = (Option<&'a str>, Option<&'a str>, &'a str)>) -> Vec<View> {
-        let marks: HashMap<(Option<&str>, Option<&str>), &str> = match self.comparisons.get(key) {
-            Some(m) => m.files.iter().map(|f| ((f.old.as_deref(), f.new.as_deref()), f.change.as_str())).collect(),
-            None => HashMap::new(),
-        };
+        let marks = self.marks(key);
         files
-            .map(|(old, new, change)| match marks.get(&(old, new)) {
+            .map(|(old, new, change)| match marks.get(&which(old, new)) {
                 None => View::No,
-                Some(&c) if c == change => View::Yes,
+                Some(m) if m.change == change => View::Yes,
                 Some(_) => View::Changed,
             })
             .collect()
@@ -102,15 +118,35 @@ impl Viewed {
     /// change, or (none) not.
     pub fn set(&mut self, key: &str, files: &[(Option<&str>, Option<&str>, Option<&str>)], now: i64) {
         let marks = self.comparisons.entry(key.to_owned()).or_default();
-        let set: HashSet<_> = files.iter().map(|&(old, new, _)| (old, new)).collect();
-        marks.files.retain(|m| !set.contains(&(m.old.as_deref(), m.new.as_deref())));
+        let set: HashSet<_> = files.iter().map(|&(old, new, _)| which(old, new)).collect();
+        marks.files.retain(|m| !set.contains(&which(m.old.as_deref(), m.new.as_deref())));
         marks.files.extend(files.iter().filter_map(|&(old, new, change)| {
-            Some(Mark { old: old.map(str::to_owned), new: new.map(str::to_owned), change: change?.to_owned() })
+            Some(Mark { old: old.map(str::to_owned), new: new.map(str::to_owned), change: change?.to_owned(), sides: None })
         }));
         marks.marked = now;
         if marks.files.is_empty() {
             self.comparisons.remove(key);
         }
+    }
+
+    /// The marks of comparison `key`, by the file they are of ([`which`]).
+    pub fn marks(&self, key: &str) -> HashMap<(bool, &str), &Mark> {
+        self.comparisons.get(key).into_iter().flat_map(|m| &m.files).map(|f| (which(f.old.as_deref(), f.new.as_deref()), f)).collect()
+    }
+
+    /// Notes what files marked viewed in comparison `key` were: of those not marked otherwise since.
+    pub fn keep_sides(&mut self, key: &str, of: Vec<Mark>) {
+        let mut of: HashMap<_, _> = of.into_iter().map(|m| ((m.old, m.new, m.change), m.sides)).collect();
+        for m in self.comparisons.get_mut(key).into_iter().flat_map(|m| &mut m.files) {
+            if let Some(sides) = of.remove(&(m.old.clone(), m.new.clone(), m.change.clone())) {
+                m.sides = sides;
+            }
+        }
+    }
+
+    /// The copies that marks are of ([`Sides::was`]).
+    pub fn copies(&self) -> HashSet<&str> {
+        self.comparisons.values().flat_map(|m| &m.files).filter_map(|m| Some(m.sides.as_ref()?.was.as_str())).collect()
     }
 
     /// Notes that comparison `key` is shown at `now`: its marks are kept as long as if one was
@@ -228,6 +264,9 @@ mod tests {
         assert_eq!(v.of("main...f", files("1")), [View::Yes, View::No, View::No]);
         assert_eq!(v.of("main...f", files("2")), [View::Changed, View::No, View::No]);
         assert_eq!(v.of("main..f", files("1")), [View::No; 3], "another comparison");
+        // Renamed or gone, it is the same file; one that is new isn't.
+        let one = |old: Option<&'static str>, new: Option<&'static str>| v.of("main...f", [(old, new, "3")].into_iter())[0];
+        assert_eq!([one(Some("a.rs"), Some("z.rs")), one(Some("a.rs"), None), one(Some("z.rs"), Some("a.rs"))], [View::Changed, View::Changed, View::No]);
         // Marked again, it is of the change it has now; unmarked, it is no more.
         v.set("main...f", &[(Some("a.rs"), Some("a.rs"), Some("2"))], 200);
         assert_eq!(v.of("main...f", files("2"))[0], View::Yes);

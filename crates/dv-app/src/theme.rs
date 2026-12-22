@@ -285,6 +285,12 @@ pub const NUMBER_BG: Tone = t(0xffffff17, 0x14223a14);
 /// A comment whose lines changed, and the lines it was written on.
 pub const OUTDATED_FG: Tone = role(|r| r.amber);
 pub const OUTDATED_BG: Tone = role(|r| alpha(r.amber, if r.light { 0.13 } else { 0.18 }));
+/// The frame of a file that only what is new is shown of, and its button's: as bright as the dark
+/// mode's in the light one too, where the text's amber is brown. The button filled with it, and
+/// pointed at.
+pub const NEW_EDGE: Tone = role(|r| if r.light { mix(r.amber, 0xffb800, 0.7) } else { r.amber });
+pub const ON_NEW: Tone = role(|r| if r.light { r.fg } else { r.base });
+pub const NEW_HOVER: Tone = role(|r| alpha(r.amber, if r.light { 0.24 } else { 0.32 }));
 pub const COMMENTED_BG: Tone = role(|r| alpha(r.amber, if r.light { 0.12 } else { 0.14 }));
 pub const NOTE_COUNT: Tone = role(|r| r.accent);
 pub const RULER_NOTE: Tone = role(|r| r.accent);
@@ -761,6 +767,7 @@ mod tests {
                 let got = contrast(text.get(), ground);
                 assert!(got >= least, "{theme:?} light={light}: {what} {got:.2}");
             };
+            check("the button of what is new", ON_NEW, NEW_EDGE.get(), 4.5);
             let (panel, chrome) = (PANEL_BG.get(), TITLE_BG.get());
             let rows = [panel, chrome].map(|g| over(SELECTION.get(), g));
             let grounds = [WINDOW_BG.get(), panel, chrome, FILE_HEADER_BG.get(), FILE_HEADER_HOVER.get(), POPOVER_BG.get(), rows[0], rows[1]];

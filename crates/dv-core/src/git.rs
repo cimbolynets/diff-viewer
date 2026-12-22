@@ -155,6 +155,15 @@ impl DiffSpec {
         DiffSpec { base: base.into(), target: Target::WorkingTree, merge_base, context: 3 }
     }
 
+    /// The revision its old side is of.
+    pub(crate) fn old_side(&self, repo: &Repo) -> Option<String> {
+        let target = match &self.target {
+            Target::Rev(t) => t,
+            Target::WorkingTree => "HEAD",
+        };
+        if self.merge_base { crate::repo::merge_base(repo, &self.base, target).ok()? } else { Some(self.base.clone()) }
+    }
+
     /// `base...target` / `base..target`; for the working tree only meant for logs.
     pub fn range(&self) -> String {
         let dots = if self.merge_base { "..." } else { ".." };
@@ -431,6 +440,18 @@ impl Repo {
         if matches!(out.status.code(), Some(0 | 1)) { Ok(out.stdout) } else { Err(failed(&args, &out)) }
     }
 
+    /// What the repository's settings say of how lines are matched for diffs, for [`compare_files`].
+    pub(crate) fn diff_settings(&self) -> Result<Vec<String>, GitError> {
+        Ok(self.config_matching(r"^diff\.(algorithm|indentheuristic)$")?.into_iter().map(|(k, v)| if v.is_empty() { k } else { format!("{k}={v}") }).collect())
+    }
+
+    /// Those of `paths` whose diffs show something else than git has of them: a text conversion.
+    pub(crate) fn converted(&self, paths: &[&str]) -> Result<std::collections::HashSet<String>, GitError> {
+        let top = Repo::new(self.toplevel()?);
+        let (attributes, _) = top.attributes(&paths.iter().map(|p| p.as_bytes()).collect::<Vec<_>>())?;
+        Ok(paths.iter().zip(attributes).filter(|(_, a)| a.converted).map(|(p, _)| (*p).to_owned()).collect())
+    }
+
     /// Top level of the worktree containing `self.path()`.
     pub fn toplevel(&self) -> Result<PathBuf, GitError> {
         self.git_path(&["--show-toplevel"])
@@ -485,7 +506,7 @@ impl Repo {
     }
 
     /// The content of `blob`, as diffs show a file of it at `path`.
-    fn read_blob(&self, blob: &str, path: Option<&str>) -> Result<Vec<u8>, GitError> {
+    pub(crate) fn read_blob(&self, blob: &str, path: Option<&str>) -> Result<Vec<u8>, GitError> {
         match path {
             Some(path) => self.run(&["cat-file", "--textconv", &format!("--path={path}"), blob]),
             None => self.run(&["cat-file", "blob", blob]),
@@ -577,6 +598,24 @@ impl Repo {
             .collect();
         Ok((attrs, big))
     }
+}
+
+/// The patch between two files in `dir`, a folder outside of any repository, as they are: with nothing
+/// converted, whatever git's own settings say. `settings` are for this one.
+pub(crate) fn compare_files(dir: &Path, [from, to]: [&str; 2], settings: &[String], args: &[&str]) -> Result<Vec<u8>, GitError> {
+    let mut all = vec!["-c", "core.autocrlf=false", "-c", "core.attributesFile=/dev/null"];
+    all.extend(settings.iter().flat_map(|s| ["-c", s.as_str()]));
+    all.push("diff");
+    all.extend(PATCH_ARGS);
+    // That they are text is known.
+    all.extend(["--no-textconv", "--text"]);
+    all.extend(args);
+    all.extend(["--no-index", "--", from, to]);
+    let mut cmd = Repo::new(dir).command(&all)?;
+    cmd.env("GIT_ATTR_NOSYSTEM", "1").env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap_or(dir));
+    let out = output(cmd, None)?;
+    // Exit 1: they differ.
+    if matches!(out.status.code(), Some(0 | 1)) { Ok(out.stdout) } else { Err(failed(&all, &out)) }
 }
 
 /// Runs `cmd` to its end, with `input`.

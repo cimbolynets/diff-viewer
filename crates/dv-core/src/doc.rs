@@ -10,6 +10,7 @@ use crate::carried::Carried;
 use crate::highlight::{self, Highlights};
 use crate::model::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::parse::{self, ParseError};
+use crate::since_viewed::{Marked, New};
 use crate::tree::FileTree;
 use crate::worddiff;
 use std::collections::HashMap;
@@ -223,6 +224,8 @@ pub struct DiffDocument {
     /// Each file's change as viewed marks know it ([`crate::marks::change_of`]): none until
     /// [`DiffDocument::find_changes`].
     pub changes: Vec<String>,
+    /// What is new in files whose change isn't the one marked viewed, by file.
+    pub news: HashMap<usize, New>,
     /// Files not highlighted yet.
     unhighlighted: Vec<bool>,
     /// Revealed runs not highlighted yet.
@@ -271,13 +274,24 @@ pub enum LoadError {
 impl DiffDocument {
     /// Loads and prepares the diff `spec` describes.
     pub fn load(repo: &Repo, spec: &DiffSpec) -> Result<(DiffDocument, LoadTimings), LoadError> {
+        DiffDocument::load_since(repo, spec, None)
+    }
+
+    /// [`DiffDocument::load`], with what is new in the files marked viewed, and only that of those it
+    /// is asked for of.
+    pub fn load_since(repo: &Repo, spec: &DiffSpec, marked: Option<&Marked>) -> Result<(DiffDocument, LoadTimings), LoadError> {
         let t0 = Instant::now();
         let raw = repo.diff(spec)?;
         let t1 = Instant::now();
-        let diff = parse::parse(&raw)?;
+        let mut diff = parse::parse(&raw)?;
+        let mut news = HashMap::new();
+        if let Some(marked) = marked {
+            (diff, news) = marked.alone(repo, &|| spec.old_side(repo), spec.context, &raw, diff)?;
+        }
         drop(raw);
         let t2 = Instant::now();
         let mut doc = DiffDocument::new(diff);
+        doc.news = news;
         doc.context = Some(spec.context);
         let t3 = Instant::now();
         Ok((doc, LoadTimings { git: t1 - t0, parse: t2 - t1, prepare: t3 - t2 }))
@@ -329,6 +343,7 @@ impl DiffDocument {
             hunks: vec![hunk],
             additions: 0,
             deletions: 0,
+            since_viewed: None,
         });
         let mut doc = DiffDocument::new(diff);
         // It was asked for: never a card, whatever kind of file it is.
@@ -351,7 +366,7 @@ impl DiffDocument {
             let m = std::fs::symlink_metadata(tree?.join(path)).ok()?;
             Some(format!("{} {}.{} {}", m.size(), m.mtime(), m.mtime_nsec(), m.ino()))
         };
-        self.changes = diff.files.par_iter().map(|f| crate::marks::change_of(diff, f, stat(f).as_deref())).collect();
+        self.changes = diff.files.par_iter().map(|f| f.since_viewed.as_ref().map_or_else(|| crate::marks::change_of(diff, f, stat(f).as_deref()), |s| s.change.clone())).collect();
     }
 
     pub fn new(diff: Diff) -> DiffDocument {
@@ -379,6 +394,7 @@ impl DiffDocument {
             changed,
             highlights,
             changes: Vec::new(),
+            news: HashMap::new(),
             unhighlighted,
             unhighlighted_runs: Vec::new(),
             tree_order: order.clone(),
@@ -491,7 +507,12 @@ impl DiffDocument {
 
     /// Skip to the hunk or revealed gap containing this side's line.
     pub fn line_numbered(&self, file: usize, base: bool, no: u32) -> Option<u32> {
-        let hunks = &self.diff.files.get(file)?.hunks;
+        let f = self.diff.files.get(file)?;
+        // Its hunks count other lines than the old side's.
+        if base && f.since_viewed.is_some() {
+            return self.lines_of(file).find(|&l| no > 0 && self.diff.lines[l as usize].old_no == no);
+        }
+        let hunks = &f.hunks;
         let first = if base { old_first } else { new_first };
         let after = if base { old_after } else { new_after };
         let gap = hunks.partition_point(|h| after(h) <= i64::from(no));
@@ -709,11 +730,13 @@ impl DiffDocument {
         }
         let start = self.diff.lines.len() as u32;
         let diff = std::sync::Arc::make_mut(&mut self.diff);
+        let since = diff.files[file].since_viewed.as_deref();
         for (new_no, t) in (first..=last).zip(text.split('\n').skip(first as usize - 1)) {
             let (t, cr) = t.strip_suffix('\r').map_or((t, false), |t| (t, true));
             let s = diff.text.len() as u32;
             diff.text.push_str(t);
             let old_no = u32::try_from(new_no as i64 - shift).unwrap_or(0);
+            let old_no = since.map_or(old_no, |s| s.old_no(old_no));
             let range = s..diff.text.len() as u32;
             diff.lines.push(Line { kind: LineKind::Context, old_no, new_no, text: range, cr });
             self.changed.push_plain();
@@ -1015,12 +1038,18 @@ impl DiffDocument {
 
     /// `@@ -a,b +c,d @@` for a hunk header row: the hunk, and the lines shown between.
     pub fn hunk_label(&self, row: &Row) -> String {
-        let h = &self.diff.files[row.file as usize].hunks[row.index as usize];
-        if let Some(first) = self.partly_revealed(row.file as usize, row.index as usize) {
-            let more = (new_first(h) - first.new_no as i64) as u32;
-            return format!("@@ -{},{} +{},{} @@", first.old_no, h.old_count + more, first.new_no, h.new_count + more);
+        let f = &self.diff.files[row.file as usize];
+        let h = &f.hunks[row.index as usize];
+        let first = self.partly_revealed(row.file as usize, row.index as usize);
+        let more = first.map_or(0, |first| (new_first(h) - first.new_no as i64) as u32);
+        let (mut old, mut old_count) = (first.map_or(h.old_start, |f| f.old_no), h.old_count + more);
+        if let Some(s) = &f.since_viewed {
+            // What the lines of its old side are numbered by.
+            let from = (old_first(h) as u32).saturating_sub(more);
+            let [from, after] = [from, from + old_count].map(|l| s.old_at(l));
+            (old, old_count) = (from - u32::from(from == after), after - from);
         }
-        format!("@@ -{},{} +{},{} @@", h.old_start, h.old_count, h.new_start, h.new_count)
+        format!("@@ -{old},{old_count} +{},{} @@", first.map_or(h.new_start, |f| f.new_no), h.new_count + more)
     }
 
     /// Text of file `file`'s card, e.g. `Lockfile · 1,234 lines`.
@@ -1118,8 +1147,8 @@ impl RowSink<'_> {
 }
 
 /// Whether a file's diff can hide unchanged lines: both sides exist and it has hunks.
-fn has_gaps(f: &FileDiff) -> bool {
-    !f.binary && !f.hunks.is_empty() && !matches!(f.status, FileStatus::Added | FileStatus::Deleted)
+pub fn has_gaps(f: &FileDiff) -> bool {
+    !f.binary && !f.hunks.is_empty() && (f.since_viewed.is_some() || !matches!(f.status, FileStatus::Added | FileStatus::Deleted))
 }
 
 /// First line of a hunk on one side (`start`, `count`); a hunk with no lines on that side
@@ -1131,7 +1160,7 @@ fn first_line(start: u32, count: u32) -> i64 {
 /// Where line `old` of `file`'s old side is on the new one. Of a removed line: the one now there, or
 /// the last if it was at the end.
 pub fn now_at(diff: &Diff, file: usize, old: u32) -> u32 {
-    let old = i64::from(old);
+    let old = i64::from(diff.files[file].since_viewed.as_ref().map_or(old, |s| s.was_at(old)));
     let mut moved = 0;
     for h in &diff.files[file].hunks {
         let after = old_first(h) + i64::from(h.old_count);
@@ -1140,7 +1169,13 @@ pub fn now_at(diff: &Diff, file: usize, old: u32) -> u32 {
         }
         if old < after {
             let lines = &diff.lines[h.lines.start as usize..h.lines.end as usize];
-            let next = lines.iter().skip_while(|l| i64::from(l.old_no) < old).find(|l| l.new_no > 0);
+            let mut at = old_first(h);
+            let mut before = |l: &Line| {
+                let counted = matches!(l.kind, LineKind::Context | LineKind::Removed);
+                at += i64::from(counted);
+                !counted || at <= old
+            };
+            let next = lines.iter().skip_while(|l| before(l)).find(|l| l.new_no > 0);
             return next.map_or_else(|| (new_after(h) - 1).max(1) as u32, |l| l.new_no);
         }
         moved = new_after(h) - after;
@@ -1148,20 +1183,20 @@ pub fn now_at(diff: &Diff, file: usize, old: u32) -> u32 {
     (old + moved).max(1) as u32
 }
 
-fn new_first(h: &Hunk) -> i64 {
+pub(crate) fn new_first(h: &Hunk) -> i64 {
     first_line(h.new_start, h.new_count)
 }
 
-fn old_first(h: &Hunk) -> i64 {
+pub(crate) fn old_first(h: &Hunk) -> i64 {
     first_line(h.old_start, h.old_count)
 }
 
 /// First new-side line after a hunk.
-fn new_after(h: &Hunk) -> i64 {
+pub(crate) fn new_after(h: &Hunk) -> i64 {
     new_first(h) + h.new_count as i64
 }
 
-fn old_after(h: &Hunk) -> i64 {
+pub(crate) fn old_after(h: &Hunk) -> i64 {
     old_first(h) + h.old_count as i64
 }
 

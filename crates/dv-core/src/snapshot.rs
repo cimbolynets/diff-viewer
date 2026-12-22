@@ -342,7 +342,7 @@ impl Texts {
         for &path in paths.iter().filter(|p| plain(p)) {
             let read = match &mut self.rev {
                 Some((rev, blobs)) => match blobs.as_mut().map(|b| b.read_named(&format!("{rev}:{path}"), &mut bytes)) {
-                    Some(Ok(read)) => read,
+                    Some(Ok(read)) => read.is_some(),
                     Some(Err(_)) => {
                         // What git says next can't be told from the rest of this answer.
                         *blobs = None;
@@ -368,14 +368,14 @@ pub fn stamp(path: &Path) -> Option<String> {
 }
 
 /// A git process that objects are read from one at a time.
-struct Blobs {
+pub(crate) struct Blobs {
     process: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
 }
 
 impl Blobs {
-    fn open(repo: &Repo) -> Result<Blobs, GitError> {
+    pub(crate) fn open(repo: &Repo) -> Result<Blobs, GitError> {
         let mut process = repo.piped(&["cat-file", "--batch-command"])?;
         let stdin = process.stdin.take().expect("piped stdin");
         let stdout = BufReader::new(process.stdout.take().expect("piped stdout"));
@@ -391,13 +391,13 @@ impl Blobs {
         self.contents(oid, bytes)
     }
 
-    /// Reads the blob `name` names (such as `rev:path`) into `bytes`; false if there is none, it
-    /// is another kind of object, or is too large.
-    fn read_named(&mut self, name: &str, bytes: &mut Vec<u8>) -> Result<bool, GitError> {
+    /// Reads the blob `name` names (such as `rev:path`) into `bytes`, and says which it is; none if
+    /// there is none, it is another kind of object, or is too large.
+    pub(crate) fn read_named(&mut self, name: &str, bytes: &mut Vec<u8>) -> Result<Option<String>, GitError> {
         writeln!(self.stdin, "info {name}")?;
         match named_blob(&mut self.stdout)? {
-            Some((oid, size)) if size <= MAX_FILE_BYTES => self.contents(&oid, bytes),
-            _ => Ok(false),
+            Some((oid, size)) if size <= MAX_FILE_BYTES => Ok(self.contents(&oid, bytes)?.then_some(oid)),
+            _ => Ok(None),
         }
     }
 

@@ -20,7 +20,7 @@ pub struct Kept {
     pub seen: Seen,
     /// Read: until then it is empty. Without a store (it couldn't be read) nothing is written.
     pub read: bool,
-    store: Option<Arc<Store>>,
+    pub store: Option<Arc<Store>>,
 }
 
 /// Of each repository, by its common folder.
@@ -50,6 +50,8 @@ pub fn read(common: &Path, repo: &Repo, cx: &mut App) {
                 let store = Store::open(&dir, &repo)?;
                 let mut viewed: Viewed = own(&store, VIEWED_FILE);
                 viewed.forget_before(dv_core::comments::now() - KEPT_FOR);
+                // Nothing is marked before this is read.
+                store.keep_only_viewed(&viewed.copies());
                 let seen: Seen = own(&store, SEEN_FILE);
                 Ok::<_, dv_core::comments::CommentError>((Arc::new(store), viewed, seen))
             })

@@ -64,6 +64,7 @@ const COLUMNS: [&[Group]; 2] = [
                 ("Fold all files", &["⇧F"]),
                 ("Mark viewed", &["V"]),
                 ("Next not viewed", &["⇧V"]),
+                ("New since viewed", &["⌥V"]),
                 ("Split or unified", &["S"]),
                 ("Word wrap", &["⌥Z"]),
                 ("Text size", &["⌘+ ⌘− ⌘0"]),

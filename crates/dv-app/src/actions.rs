@@ -86,6 +86,7 @@ actions!(
         FoldFile,
         FoldAllFiles,
         MarkViewed,
+        SinceViewed,
         NextUnviewed,
         NextUnseen,
         PrevUnseen,
@@ -221,6 +222,7 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("f", FoldFile, Some(DIFF_KEYS)),
         KeyBinding::new("v", MarkViewed, Some(DIFF_KEYS)),
         KeyBinding::new("shift-v", NextUnviewed, Some(DIFF_KEYS)),
+        KeyBinding::new("alt-v", SinceViewed, Some(DIFF_KEYS)),
         KeyBinding::new("u", NextUnseen, Some(DIFF_KEYS)),
         KeyBinding::new("shift-u", PrevUnseen, Some(DIFF_KEYS)),
         KeyBinding::new("shift-f", FoldAllFiles, Some(DIFF_KEYS)),
@@ -279,7 +281,7 @@ mod tests {
             assert!(p.depth_of(&diff).is_some(), "{} works in the diff", k.key());
             assert!(p.depth_of(&field).is_none(), "{} types in a field inside the diff", k.key());
         }
-        assert_eq!(typing_keys, 34, "c d r s ?; shift-c shift-r; f j k m n u v space, plain and with shift; alt-z; presets, twice");
+        assert_eq!(typing_keys, 35, "c d r s ?; shift-c shift-r; f j k m n u v space, plain and with shift; alt-z alt-v; presets, twice");
     }
 
     /// The bindings of `k`, in the diff.
