@@ -2881,3 +2881,25 @@ fn a_place_in_an_answer_is_gone_to(cx: &mut TestAppContext) {
         assert!(on_screen(r, row_of(r, "src/same.ts", 70)));
     });
 }
+
+/// What the Comments tab says is in its middle: with a count beside the word, and without one once
+/// every comment is resolved.
+#[gpui::test]
+fn the_comments_tab_says_it_in_its_middle(cx: &mut TestAppContext) {
+    let repo = repo();
+    for line in 20..32 {
+        leave(&repo, "src/a.ts", Side::New, (line, line), "x");
+    }
+    let (ws, cx) = open(cx, &repo.path);
+    let off = |cx: &mut VisualTestContext, last: &'static str| {
+        let [tab, word, last] = ["panel-comments", "panel-comments-label", last].map(|s| cx.debug_bounds(s).unwrap_or_else(|| panic!("no {s}")));
+        f32::from((word.left() - tab.left()) - (tab.right() - last.right())).abs()
+    };
+    assert!(off(cx, "panel-comments-count") < 1.);
+    for id in 1..=12 {
+        store(&repo).resolve(id, None, None).unwrap();
+    }
+    tell(&ws, cx, &repo);
+    let off = off(cx, "panel-comments-label");
+    assert!(off < 1., "{off}");
+}

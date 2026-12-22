@@ -674,16 +674,16 @@ impl Review {
         // All as wide, whatever the counts are; a narrow panel has room for the words only.
         let narrow = crate::ui::panels(cx).side_w < ux(270.);
         let commits_count = (!count.is_empty() && !narrow).then(|| div().text_size(tx(SMALL)).text_color(c(FG_DIM)).child(count).into_any_element());
-        // The comments' count, in a box as wide as the counter it becomes while some have answers
-        // not seen yet: the words don't move. A narrow panel shows the counter only.
+        // The count of open comments, if any is, in a box as wide as the counter it becomes while some
+        // have answers not seen yet: the words don't move. A narrow panel shows the counter only.
         let new = self.unseen.len();
-        let room = crate::file_filter::in_thousands_room(self.comments.shown.len() as u64);
+        let room = crate::file_filter::in_thousands_room(open.max(new) as u64);
         let comments_count = if new > 0 {
             let counter = crate::ui::count_box("panel-comments".into(), false, crate::file_filter::in_thousands(new as u64), true, room).id("panel-comments-new");
             Some(counter.tip_keys(crate::unseen::says_new(self.new_answers_here()), Some("U")).into_any_element())
         } else {
-            let says = if open > 0 { crate::file_filter::in_thousands(open as u64) } else { String::new() };
-            (!self.comments.shown.is_empty() && !narrow).then(|| crate::ui::count_box("panel-comments".into(), false, says, false, room).text_color(c(FG_DIM)).into_any_element())
+            let says = crate::file_filter::in_thousands(open as u64);
+            (open > 0 && !narrow).then(|| crate::ui::count_box("panel-comments".into(), false, says, false, room).text_color(c(FG_DIM)).into_any_element())
         };
         let tab = |id: &'static str, label: &'static str, keys: &'static str, count: Option<AnyElement>, on: bool| {
             // Too narrow for both, the words give way, not the count.
