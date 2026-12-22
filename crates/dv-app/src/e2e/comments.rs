@@ -2903,3 +2903,25 @@ fn the_comments_tab_says_it_in_its_middle(cx: &mut TestAppContext) {
     let off = off(cx, "panel-comments-label");
     assert!(off < 1., "{off}");
 }
+
+/// Whether any of the field being typed in is on screen.
+fn field_there(review: &Entity<Review>, cx: &mut VisualTestContext) -> bool {
+    let area = review.read_with(cx, |r, _| r.diff_scroll.bounds());
+    cx.debug_bounds("draft-field").is_some_and(|f| f.bottom() > area.top() && f.top() < area.bottom())
+}
+
+/// A field scrolled out of view has the keys still: what is typed goes in it, and brings it back.
+#[gpui::test]
+fn a_field_out_of_view_is_typed_in_still(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
+    cx.simulate_input("half ");
+    scroll_to(&review, cx, |r| r.max_scroll());
+    assert!(!field_there(&review, cx), "out of view");
+    cx.simulate_input("a comment");
+    cx.run_until_parked();
+    assert_eq!(texts(&review, cx), ["half a comment"]);
+    assert!(field_seen(&review, cx));
+}

@@ -824,7 +824,12 @@ impl Review {
                     .into_any_element()
             })
             .collect();
+        // The row with the field typed in is there wherever the view is: else the keys would go nowhere.
+        let typed_in = self.comments.focused.and_then(|d| self.comments.card_of(d));
+        let typed_in = typed_in.and_then(|card| self.comments.slots.iter().find(|s| s.cards.contains(&card))).map(|s| s.row as usize);
+        let typed_in = typed_in.filter(|&ix| !range.contains(&ix) && (!self.one_file || doc.rows[ix].file as usize == self.view_file));
         let rows: Vec<AnyElement> = range
+            .chain(typed_in)
             .map(|ix| {
                 let h = self.layout.height(ix);
                 if whole {
