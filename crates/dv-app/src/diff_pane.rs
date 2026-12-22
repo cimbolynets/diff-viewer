@@ -991,7 +991,7 @@ impl Review {
             // A file's card holds it; a comparison's cards are in it.
             .map(|d| if whole { d.min_h_0() } else { d.mb(px(PANEL_FOOT)) })
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
-                if ev.modifiers.platform
+                if ev.modifiers.secondary(cx)
                     && let Some(name) = this.link_at(ev.position, cx)
                 {
                     return this.go_to_definition(name, window, cx);
@@ -1010,7 +1010,7 @@ impl Review {
                 Some(MouseButton::Left) => this.select_drag(ev.position, cx),
                 _ => {
                     this.let_go_of_comment(ev.position, cx);
-                    this.point(ev.position, ev.modifiers.platform, window, cx)
+                    this.point(ev.position, ev.modifiers.secondary(cx), window, cx)
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.select_release(cx)))

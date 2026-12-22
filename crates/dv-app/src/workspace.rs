@@ -1514,7 +1514,7 @@ impl Render for Workspace {
                 if let Some(r) = this.active_review().cloned() {
                     r.update(cx, |r, cx| {
                         if let Some(p) = r.pointer() {
-                            r.point(p, ev.modifiers.platform, window, cx);
+                            r.point(p, ev.modifiers.secondary(cx), window, cx);
                         }
                     });
                 }

@@ -691,7 +691,7 @@ impl Palette {
         }
         let row = popup::row(eid("palette", ix), ix == self.selected)
             .when(ix == self.selected, |d| d.debug_selector(|| "palette-selected".to_owned()))
-            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.pick(ix, if ev.modifiers().platform { How::NewTab } else { How::Here }, cx)));
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.pick(ix, if ev.modifiers().secondary(cx) { How::NewTab } else { How::Here }, cx)));
         // Where in the file selected.
         let line = self.line.filter(|_| ix == self.selected).map(|n| popup::aside(format!("Line {n}")));
         match &self.items[ix] {

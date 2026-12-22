@@ -347,7 +347,7 @@ fn feature_row(workspace: &WeakEntity<Workspace>, ws: &Workspace, f: &Feature, f
             )
         })
         .on_click(move |ev: &ClickEvent, window, cx| {
-            let new_tab = ev.modifiers().platform;
+            let new_tab = ev.modifiers().secondary(cx);
             w.update(cx, |ws, cx| ws.open_feature(&feature, new_tab, window, cx)).ok();
         })
 }

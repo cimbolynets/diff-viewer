@@ -536,7 +536,7 @@ fn link_button(id: ((usize, usize), usize, usize), at: Bounds<Pixels>, goal: Goa
             cx.stop_propagation();
             match &goal {
                 Goal::Page(page) => cx.open_url(page),
-                Goal::Place { file, line, go } => go(file, *line, ev.modifiers().platform, cx),
+                Goal::Place { file, line, go } => go(file, *line, ev.modifiers().secondary(cx), cx),
             }
         })
         .into_any_element()

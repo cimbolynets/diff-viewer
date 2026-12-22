@@ -165,7 +165,7 @@ impl Switcher {
             Item::Entry(i, hits) => (*i, hits),
         };
         let row = popup::row(eid("switch", ix), ix == self.selected)
-            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.pick(ix, ev.modifiers().platform, cx)));
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.pick(ix, ev.modifiers().secondary(cx), cx)));
         // What is said of it takes the room that is left.
         let beside = |text: String| {
             div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(text)
