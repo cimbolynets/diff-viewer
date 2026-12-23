@@ -1,7 +1,8 @@
 //! Read-only access to a repository through the `git` CLI.
 
+use crate::model::FileStatus;
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{BufReader, Read, Write};
 use std::ops::ControlFlow;
@@ -58,6 +59,10 @@ pub(crate) const PATCH_ARGS: [&str; 8] = [
     "--inter-hunk-context=0",
     "-O/dev/null",
 ];
+
+/// Most files that git is told of besides those asked for, as it looks through all of them for each file
+/// that changed.
+const MOST_OTHERS: usize = 200;
 
 /// Variables that point git at a repository (a hook has them), or change what paths mean:
 /// git is told the repository with `-C` alone.
@@ -387,42 +392,118 @@ impl Repo {
 
     /// Raw patch for `spec`, in the format `parse::parse` expects.
     pub fn diff(&self, spec: &DiffSpec) -> Result<Vec<u8>, GitError> {
-        let u = format!("-U{}", spec.context);
-        let range = spec.range();
-        let mut args = vec!["diff"];
-        args.extend(PATCH_ARGS);
-        args.push(&u);
-        match &spec.target {
-            Target::Rev(_) => {
-                args.extend(["--end-of-options", &range, "--"]);
-                self.run(&args)
+        self.with_untracked(spec, &[], || self.patches(spec, &self.sides(spec), &[]))
+    }
+
+    /// [`Repo::diff`] of `paths` alone: files, or folders with all that is in them, from the top level.
+    /// Each patch is as the whole diff has it. Those of other files may be among them.
+    pub fn diff_of(&self, spec: &DiffSpec, paths: &[String]) -> Result<Vec<u8>, GitError> {
+        // A name that isn't UTF-8 is known here only by what stands in for it.
+        if paths.iter().any(|p| p.is_empty() || p.contains(char::REPLACEMENT_CHARACTER)) {
+            return self.diff(spec);
+        }
+        self.with_untracked(spec, paths, || self.patches_of(spec, paths))
+    }
+
+    /// [`Repo::diff_of`] without the untracked files.
+    fn patches_of(&self, spec: &DiffSpec, paths: &[String]) -> Result<Vec<u8>, GitError> {
+        let sides = self.sides(spec);
+        let patches = self.patches(spec, &sides, paths)?;
+        // Git pairs a file that is gone with a new one only among those it is given.
+        let one_sided = |l: &[u8]| [&b"new file mode "[..], b"deleted file mode ", b"rename from "].iter().any(|h| l.starts_with(h));
+        if !patches.split(|&b| b == b'\n').any(one_sided) {
+            return Ok(patches);
+        }
+        let asked = |name: &str| paths.iter().any(|p| is_within(name, p));
+        let ours = |(from, to): &(String, String)| asked(from) || asked(to);
+        let renames: BTreeSet<_> = self.renames(&sides)?.into_iter().filter(ours).collect();
+        let as_in_whole = |patches: &[u8]| {
+            let files = crate::parse::parse(patches).map(|d| d.files).unwrap_or_default();
+            let renamed = files.into_iter().filter(|f| f.status == FileStatus::Renamed).filter_map(|f| f.old_path.zip(f.new_path));
+            renamed.filter(ours).collect::<BTreeSet<_>>() == renames
+        };
+        if as_in_whole(&patches) {
+            return Ok(patches);
+        }
+        let others: Vec<String> = renames.iter().flat_map(|(from, to)| [from, to]).filter(|p| !asked(p)).cloned().collect();
+        if (1..=MOST_OTHERS).contains(&others.len()) {
+            let patches = self.patches(spec, &sides, &[paths, &others].concat())?;
+            if as_in_whole(&patches) {
+                return Ok(patches);
             }
+        }
+        self.patches(spec, &sides, &[])
+    }
+
+    /// What `tracked` gives, and the patches of the untracked files where `spec` is about the working
+    /// tree: of `paths`, or all.
+    fn with_untracked(&self, spec: &DiffSpec, paths: &[String], tracked: impl FnOnce() -> Result<Vec<u8>, GitError>) -> Result<Vec<u8>, GitError> {
+        if spec.target != Target::WorkingTree {
+            return tracked();
+        }
+        std::thread::scope(|s| {
+            let untracked = s.spawn(|| self.untracked_patches(paths));
+            let tracked = tracked();
+            let untracked = untracked.join().expect("untracked patches thread panicked");
+            let mut out = tracked?;
+            out.extend(untracked?);
+            Ok(out)
+        })
+    }
+
+    /// What `git diff` is told to compare for `spec`.
+    fn sides(&self, spec: &DiffSpec) -> Vec<String> {
+        let end = "--end-of-options".to_owned();
+        match &spec.target {
+            Target::Rev(_) => vec![end, spec.range()],
             Target::WorkingTree => {
                 // One of them where there are several, as `base...branch` does: git itself refuses
                 // that here, and says there is none.
                 let from = if spec.merge_base { crate::repo::merge_base(self, &spec.base, "HEAD").ok().flatten() } else { None };
-                if spec.merge_base && from.is_none() {
-                    args.push("--merge-base");
+                match from {
+                    None if spec.merge_base => vec!["--merge-base".to_owned(), end, spec.base.clone()],
+                    from => vec![end, from.unwrap_or_else(|| spec.base.clone())],
                 }
-                args.extend(["--end-of-options", from.as_deref().unwrap_or(&spec.base), "--"]);
-                std::thread::scope(|s| {
-                    let untracked = s.spawn(|| self.untracked_patches());
-                    let tracked = self.run(&args);
-                    let untracked = untracked.join().expect("untracked patches thread panicked");
-                    let mut out = tracked?;
-                    out.extend(untracked?);
-                    Ok(out)
-                })
             }
         }
     }
 
-    /// Patches that add every untracked, non-ignored file, as `git diff --no-index --
-    /// /dev/null <path>` prints them minus the `index` line. Files are read here rather
-    /// than with one git process each; files that can't be read show as binary.
-    fn untracked_patches(&self) -> Result<Vec<u8>, GitError> {
+    /// The patches between `sides`, of `paths` or all; untracked files are in none.
+    fn patches(&self, spec: &DiffSpec, sides: &[String], paths: &[String]) -> Result<Vec<u8>, GitError> {
+        let u = format!("-U{}", spec.context);
+        let only = pathspecs(paths);
+        let mut args = vec!["diff"];
+        args.extend(PATCH_ARGS);
+        args.push(&u);
+        args.extend(sides.iter().map(String::as_str));
+        args.push("--");
+        args.extend(only.iter().map(String::as_str));
+        self.run(&args)
+    }
+
+    /// The files renamed between `sides`: the old path and the new one of each.
+    fn renames(&self, sides: &[String]) -> Result<Vec<(String, String)>, GitError> {
+        let mut args = vec!["diff"];
+        args.extend(PATCH_ARGS);
+        args.extend(["--name-status", "-z", "--diff-filter=R"]);
+        args.extend(sides.iter().map(String::as_str));
+        args.push("--");
+        let out = self.run(&args)?;
+        let name = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        // Records of `R<similarity> NUL <old> NUL <new> NUL`.
+        let fields: Vec<&[u8]> = out.split(|&b| b == 0).collect();
+        Ok(fields.chunks_exact(3).map(|f| (name(f[1]), name(f[2]))).collect())
+    }
+
+    /// Patches that add every untracked, non-ignored file (of `paths`, or all), as `git diff
+    /// --no-index -- /dev/null <path>` prints them minus the `index` line. Files are read here
+    /// rather than with one git process each; files that can't be read show as binary.
+    fn untracked_patches(&self, paths: &[String]) -> Result<Vec<u8>, GitError> {
         let top = Repo::new(self.toplevel()?);
-        let list = top.run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+        let mut args = vec!["ls-files", "--others", "--exclude-standard", "-z", "--"];
+        let only = pathspecs(paths);
+        args.extend(only.iter().map(String::as_str));
+        let list = top.run(&args)?;
         // Entries ending in `/` are nested repositories.
         let paths: Vec<&[u8]> = list.split(|&b| b == 0).filter(|p| !p.is_empty() && !p.ends_with(b"/")).collect();
         if paths.is_empty() {
@@ -787,6 +868,16 @@ fn failed(args: &[&str], out: &Output) -> GitError {
         status: out.status.to_string(),
         stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
     }
+}
+
+/// Whether the file `path` is `wanted`, or lies in that folder (empty: the top one).
+pub fn is_within(path: &str, wanted: &str) -> bool {
+    wanted.is_empty() || path.strip_prefix(wanted).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// `paths` from the top level, as they are: a `*` in one is a `*`.
+fn pathspecs(paths: &[String]) -> Vec<String> {
+    paths.iter().map(|p| format!(":(top,literal){p}")).collect()
 }
 
 /// Whether `path` is a plain relative one: nothing outside the worktree, no `.`/`..` tricks.

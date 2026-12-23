@@ -6,6 +6,7 @@ use crate::ink::Ink;
 use crate::json;
 use crate::request::{self, Compare, ResolveError, Resolved, git_message, preset_list, preset_name};
 use dv_core::compare::Subject;
+use dv_core::git::is_within;
 use dv_core::model::{Diff, FileDiff, FileStatus, LineKind};
 use dv_core::repo::{self, Head};
 use dv_core::search::{self, SearchOptions};
@@ -200,7 +201,16 @@ impl Query {
 
     /// The raw patch and its parse.
     fn load(&self) -> Result<(Vec<u8>, Diff), Failure> {
-        let raw = Repo::new(&self.info.root).diff(&self.resolved.spec).map_err(|e| git_message(&e))?;
+        self.parsed(Repo::new(&self.info.root).diff(&self.resolved.spec))
+    }
+
+    /// [`Query::load`] of `paths`; other files may be among them.
+    fn load_of(&self, paths: &[String]) -> Result<(Vec<u8>, Diff), Failure> {
+        self.parsed(Repo::new(&self.info.root).diff_of(&self.resolved.spec, paths))
+    }
+
+    fn parsed(&self, raw: Result<Vec<u8>, GitError>) -> Result<(Vec<u8>, Diff), Failure> {
+        let raw = raw.map_err(|e| git_message(&e))?;
         let diff = dv_core::parse::parse(&raw).map_err(|e| format!("cannot parse the diff: {e}"))?;
         Ok((raw, diff))
     }
@@ -370,11 +380,7 @@ pub(crate) fn files(a: &FilesArgs, env: &Env, out: Out) -> Result<(), Failure> {
 
 /// Whether `f` is `wanted` or lies in directory `wanted` (empty: the whole repository).
 fn matches_path(f: &FileDiff, wanted: &str) -> bool {
-    wanted.is_empty()
-        || [f.old_path.as_deref(), f.new_path.as_deref()]
-            .into_iter()
-            .flatten()
-            .any(|p| p == wanted || (p.starts_with(wanted) && p.as_bytes().get(wanted.len()) == Some(&b'/')))
+    [f.old_path.as_deref(), f.new_path.as_deref()].into_iter().flatten().any(|p| is_within(p, wanted))
 }
 
 /// The raw patch split into one section per `diff --git` header.
@@ -392,17 +398,17 @@ fn sections(raw: &[u8]) -> Vec<&[u8]> {
 
 pub(crate) fn diff(a: &DiffArgs, env: &Env, out: Out) -> Result<(), Failure> {
     let q = Query::new(a.path.as_deref(), &a.compare, env)?;
-    let (raw, diff) = q.load()?;
-    let keep: Option<Vec<bool>> = if a.files.is_empty() {
+    let wanted = a.files.iter().map(|f| repo_path(f, &q.info.root)).collect::<Result<Vec<_>, _>>()?;
+    let (raw, diff) = if wanted.is_empty() { q.load()? } else { q.load_of(&wanted)? };
+    let keep: Option<Vec<bool>> = if wanted.is_empty() {
         None
     } else {
         let mut keep = vec![false; diff.files.len()];
         let mut missing = Vec::new();
-        for given in &a.files {
-            let wanted = repo_path(given, &q.info.root)?;
+        for (given, wanted) in a.files.iter().zip(&wanted) {
             let mut hit = false;
             for (k, f) in diff.files.iter().enumerate() {
-                if matches_path(f, &wanted) {
+                if matches_path(f, wanted) {
                     keep[k] = true;
                     hit = true;
                 }
