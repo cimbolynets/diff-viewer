@@ -102,6 +102,10 @@ impl Commits {
     }
 }
 
+/// What was read for [`Commits`]: the list, those unpushed, what changed since the comments, what the
+/// base is behind, and the range's ends.
+type Listed = (std::sync::Arc<Vec<Commit>>, Option<HashSet<String>>, Option<Box<Since>>, Option<Box<Behind>>, String, String);
+
 pub enum CommitsState {
     Loading,
     Ready(Commits),
@@ -131,7 +135,7 @@ impl Review {
 
     /// Lists the comparison's commits on a background thread: between the commits `ends`, if
     /// its refs were read already; and finds what changed since the user's comments. The ones
-    /// listed stay until then.
+    /// listed stay until then; the first ones are there before that is found.
     pub fn load_commits(&mut self, spec: &DiffSpec, ends: Option<(String, String)>, cx: &mut Context<Self>) {
         self.commit_reads += 1;
         self.commits_reading = true;
@@ -151,7 +155,14 @@ impl Review {
             CommitsState::Ready(c) => Some((c.base_sha.clone(), c.target_sha.clone(), c.list.clone())),
             _ => None,
         };
+        let (tell, listed) = futures::channel::oneshot::channel();
+        let tell = matches!(self.commits, CommitsState::Loading).then_some(tell);
+        let last = if tell.is_some() { "commits-found" } else { "commits" };
         cx.spawn(async move |this, cx| {
+            let commits = |(list, unpushed, since, behind, base_sha, target_sha): Listed| {
+                let (range_label, of, upstream) = (range_label.clone(), of.clone(), upstream.clone());
+                Commits { base_sha, target_sha, range_label, list, unpushed, since, of, upstream, behind, rows: Vec::new(), layout: Layout::default() }
+            };
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
@@ -191,13 +202,26 @@ impl Review {
                             Ok::<_, String>,
                         );
                         let unpushed = commits::unpushed(&repo, &b, &t).ok().flatten();
+                        if let (Some(tell), Ok(list)) = (tell, &list) {
+                            tell.send((list.clone(), unpushed.clone(), None, None, b.clone(), t.clone())).ok();
+                        }
                         let join = "git thread panicked";
                         (list, unpushed, since.join().expect(join), behind.join().expect(join))
                     });
-                    Ok::<_, String>((list?, unpushed, since, behind, b, t))
+                    Ok::<Listed, String>((list?, unpushed, since, behind, b, t))
+                });
+            if let Ok(first) = listed.await {
+                crate::pause("commits").await;
+                this.update(cx, |this, cx| {
+                    if this.commit_reads == read && this.generation == generation {
+                        this.commits_read(CommitsState::Ready(commits(first)), cx);
+                        cx.notify();
+                    }
                 })
-                .await;
-            crate::pause("commits").await;
+                .ok();
+            }
+            let loaded = loaded.await;
+            crate::pause(last).await;
             this.update(cx, |this, cx| {
                 if this.commit_reads != read {
                     return;
@@ -206,23 +230,8 @@ impl Review {
                 if this.generation != generation {
                     return;
                 }
-                let commits = match loaded {
-                    Ok((list, unpushed, since, behind, base_sha, target_sha)) => CommitsState::Ready(Commits {
-                        base_sha,
-                        target_sha,
-                        range_label,
-                        list,
-                        unpushed,
-                        since,
-                        of,
-                        upstream,
-                        behind,
-                        rows: Vec::new(),
-                        layout: Layout::default(),
-                    }),
-                    Err(e) => CommitsState::Failed(e.into()),
-                };
-                this.commits_read(commits, cx);
+                let now = loaded.map_or_else(|e| CommitsState::Failed(e.into()), |l| CommitsState::Ready(commits(l)));
+                this.commits_read(now, cx);
                 this.branch_known(cx);
                 cx.notify();
             })
@@ -296,7 +305,7 @@ impl Review {
         }
         self.look_into_commit(cx);
         self.commit_rows_changed();
-        self.comments.stale = true;
+        self.comments.stale |= self.comments_go_with_commits();
         self.rerun_commit_search(cx);
         self.follow_round(round, cx);
     }
@@ -355,7 +364,9 @@ impl Review {
         if let (CommitsState::Ready(_), Some(spec)) = (&self.commits, self.loaded_spec.clone())
             && !(self.branch_listed() && matches!(&self.commits, CommitsState::Ready(c) if c.upstream == self.base_upstream()))
         {
-            self.load_commits(&spec, None, cx);
+            // They are between the same two commits still.
+            let ends = if let CommitsState::Ready(c) = &self.commits { Some((c.base_sha.clone(), c.target_sha.clone())) } else { None };
+            self.load_commits(&spec, ends, cx);
         }
     }
 

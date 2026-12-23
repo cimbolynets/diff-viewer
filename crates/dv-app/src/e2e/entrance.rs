@@ -1,4 +1,4 @@
-//! How the window comes up: once, with everything there.
+//! How the window comes up: once, with its diff.
 
 use super::*;
 use crate::entrance;
@@ -23,7 +23,7 @@ fn opening(cx: &mut VisualTestContext) -> bool {
 }
 
 #[gpui::test]
-fn the_window_waits_for_the_diff_and_what_comes_with_it(cx: &mut TestAppContext) {
+fn the_window_waits_for_the_diff(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (diff, ws, cx) = coming_up(cx, &repo);
     pass(cx, 100);
@@ -39,20 +39,52 @@ fn the_window_waits_for_the_diff_and_what_comes_with_it(cx: &mut TestAppContext)
     pass(cx, 20);
     assert!(!opening(cx), "shown as soon as it is complete");
     active(&ws, cx).read_with(cx, |r, _| {
-        assert!(r.doc.is_some() && !r.comments.stale && !r.comments.reading);
-        assert!(matches!(&r.commits, crate::commits_view::CommitsState::Ready(c) if c.list.len() == 1));
-        assert!(r.area_w > 0., "laid out");
+        assert!(r.doc.is_some() && r.area_w > 0., "laid out");
     });
     assert!(request(cx), "later ones do");
+}
+
+/// What is around the diff comes in its own time.
+#[gpui::test]
+fn the_window_does_not_wait_for_commits_or_the_sidebar(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (commits, repos) = (hold("commits"), hold("repos"));
+    let (ws, cx) = start(cx, &repo.path, DiffSpec::merge_base("main", "feature"));
+    cx.deactivate_window();
+    cx.update(|window, cx| entrance::begin(ws.clone(), true, window, cx));
+    pass(cx, 20);
+    assert!(!opening(cx));
+    let listed = |cx: &mut VisualTestContext| (active(&ws, cx).read_with(cx, |r, _| matches!(r.commits, crate::commits_view::CommitsState::Ready(_))), ws.read_with(cx, |w, _| !w.repos_reading));
+    assert_eq!(listed(cx), (false, false));
+    release(commits, cx);
+    release(repos, cx);
+    assert_eq!(listed(cx), (true, true));
+}
+
+/// Nor for its background to be drawn: that is there from the last time, or comes when it is.
+#[gpui::test]
+fn the_window_does_not_wait_for_its_background(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let drawn = hold("backdrop");
+    let (ws, cx) = start(cx, &repo.path, DiffSpec::merge_base("main", "feature"));
+    cx.deactivate_window();
+    cx.update(|window, cx| entrance::begin(ws.clone(), true, window, cx));
+    pass(cx, 20);
+    assert!(!opening(cx));
+    // What there is first is as blurred as behind glass.
+    let shown = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::backdrop::shown(cx).map(|b| b.sharp.size(0).width > b.frost.size(0).width));
+    assert_eq!(shown(cx), Some(false));
+    release(drawn, cx);
+    assert_eq!(shown(cx), Some(true));
 }
 
 #[gpui::test]
 fn a_slow_diff_holds_the_window_up_only_so_long(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (diff, ws, cx) = coming_up(cx, &repo);
-    pass(cx, 400);
+    pass(cx, 250);
     assert!(opening(cx));
-    pass(cx, 150);
+    pass(cx, 100);
     assert!(!opening(cx));
     let review = active(&ws, cx);
     assert!(review.read_with(cx, |r, _| r.doc.is_none()));

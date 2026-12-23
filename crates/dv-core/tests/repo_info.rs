@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use dv_core::Repo;
+use dv_core::{DiffSpec, Repo};
 use dv_core::repo::{self, Branch, Head, RepoInfo, StatusEntry, Worktree};
 
 fn branch(info: &RepoInfo, name: &str) -> Branch {
@@ -772,4 +772,70 @@ fn what_a_status_leaves_out() {
     let all = |names: &[&str]| repo::all_ignored(&r, &names.iter().map(|n| r.join(n)).collect::<Vec<_>>()).unwrap();
     assert!(all(&["d.log", "out/new", "a\nb.log", "sub/out/deep/x"]));
     assert!(!all(&["d.log", "new/d.txt"]) && !all(&["out/kept.txt"]) && !all(&["d.txt"]));
+}
+
+/// What a comparison is read from is another once anything in it may be.
+#[test]
+fn a_state_is_the_same_until_something_changes() {
+    let sb = Sandbox::new();
+    let r = sb.init("proj");
+    write(&r, "a.txt", b"a\n");
+    write(&r, "b.txt", b"b\n");
+    commit_all(&r, "one", 1);
+    write(&r, "a.txt", b"changed\n");
+    let state = |spec: &DiffSpec| repo::State::read(&RepoInfo::load(&r).unwrap(), &repo::status(&r).unwrap(), spec);
+    let spec = DiffSpec::working_tree("main", true);
+    let mut was = state(&spec).unwrap();
+    assert!(state(&spec).as_ref() == Some(&was) && was.holds());
+    assert_ne!(state(&DiffSpec::working_tree("main", false)).as_ref(), Some(&was), "another comparison");
+    let mut differs = |what: &str| {
+        let now = state(&spec).unwrap();
+        assert!(now != was && !was.holds(), "{what}");
+        was = now;
+        assert!(was.holds());
+    };
+    write(&r, "a.txt", b"CHANGED\n");
+    differs("a file that was changed already, as long as before");
+    write(&r, "b.txt", b"b too\n");
+    differs("another file");
+    write(&r, "new.txt", b"");
+    differs("a new file");
+    git(&r, &["add", "a.txt"]);
+    differs("the index");
+    git(&r, &["commit", "-q", "-m", "two"]);
+    differs("a commit");
+    git(&r, &["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
+    differs("a remote's branch");
+    git(&r, &["config", "diff.algorithm", "patience"]);
+    differs("a setting");
+    std::fs::write(r.join(".git/info/attributes"), "*.txt -diff\n").unwrap();
+    differs("an attribute");
+    // Written again as it is in the last commit: it isn't uncommitted.
+    let at = was.clone();
+    write(&r, "a.txt", b"CHANGED\n");
+    assert_eq!(state(&spec), Some(at));
+    // A submodule can have other commits with nothing to see from here.
+    let sub = sb.init("sub");
+    write(&sub, "s.txt", b"s\n");
+    commit_all(&sub, "s", 1);
+    git(&r, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sub.to_str().unwrap(), "mod"]);
+    assert_eq!(state(&spec), None);
+}
+
+/// Where the git directory is can be told without git.
+#[test]
+fn the_git_directory_of_each_worktree() {
+    let sb = Sandbox::new();
+    let r = sb.init("proj");
+    write(&r, "a/b.txt", b"a\n");
+    commit_all(&r, "one", 1);
+    git(&r, &["worktree", "add", "-q", "-b", "wt", "../linked"]);
+    let bare = sb.join("bare.git");
+    git(&r, &["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    git(&bare, &["worktree", "add", "-q", "../of-bare", "main"]);
+    for root in ["proj", "linked", "of-bare"].map(|p| sb.join(p)) {
+        let info = RepoInfo::load(&root).unwrap();
+        assert_eq!(repo::shared_git_dir(&root), Some((info.common_dir, info.linked)), "{root:?}");
+    }
+    assert_eq!(repo::shared_git_dir(&r.join("a")), None, "not a worktree's top");
 }

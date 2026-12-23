@@ -56,14 +56,21 @@ impl Workspace {
         self.follow_disk(false, cx);
     }
 
-    /// Follows the files of the tab shown, once it is known where they are. `read`: they are being
-    /// read now.
+    /// Follows the files of the tab shown. `read`: they are being read now, as they are where the
+    /// tab's repository isn't known yet.
     pub(crate) fn follow_disk(&mut self, read: bool, cx: &gpui::App) {
         let Some(r) = self.active_review().map(|r| r.read(cx)) else { return };
-        let Some(info) = &r.info else { return };
-        self.live.root = Some(info.root.clone());
+        let places = match &r.info {
+            Some(i) => Places { root: i.root.clone(), common_dir: i.common_dir.clone(), linked: i.linked.clone(), left_out: r.left_out.clone() },
+            None => match Places::at(r.spec_path()) {
+                Some(p) => p,
+                None => return,
+            },
+        };
+        let read = read || r.info.is_none();
+        self.live.root = Some(places.root.clone());
         if let Some(w) = &self.live.watch {
-            w.follow(Places { root: info.root.clone(), common_dir: info.common_dir.clone(), linked: info.linked.clone(), left_out: r.left_out.clone() }, read);
+            w.follow(places, read);
         }
     }
 

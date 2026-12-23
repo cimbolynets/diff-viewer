@@ -576,3 +576,22 @@ fn a_round_knows_the_base_shown_and_what_is_pushed(cx: &mut TestAppContext) {
     refresh(&review, cx);
     assert_eq!(listed(cx, Preset::LocalBase), ("main".into(), false), "not pulled yet");
 }
+
+/// Finding what changed since the comments takes a while: the commits don't wait for it.
+#[gpui::test]
+fn commits_are_listed_before_what_changed_is_found(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "Why?");
+    change(&repo, "src/b.ts", 5, "fixed", Some("fix"));
+    let (ws, cx) = start(cx, &repo.path, DiffSpec::merge_base("main", "feature"));
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| assert_eq!(rows(r), [Selection::All, Selection::Since, Selection::Commit(1), Selection::Commit(0)]));
+    // The comments were read once, with the commits listed.
+    review.read_with(cx, |r, _| assert_eq!((r.comments.shown.len(), r.comments.reads()), (1, 1)));
+    let found = hold("commits-found");
+    review.update(cx, |r, cx| r.load_doc(DiffSpec::merge_base("main", "feature"), cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(rows(r), [Selection::All, Selection::Commit(1), Selection::Commit(0)]));
+    release(found, cx);
+    review.read_with(cx, |r, _| assert_eq!(rows(r), [Selection::All, Selection::Since, Selection::Commit(1), Selection::Commit(0)]));
+}

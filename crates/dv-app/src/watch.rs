@@ -39,6 +39,12 @@ const OF_ONE: [&str; 7] = ["HEAD", "index", "refs", "reftable", "config.worktree
 const OF_ALL: [&str; 6] = ["refs", "packed-refs", "reftable", "config", "info", "shallow"];
 
 impl Places {
+    /// Those of the worktree at `root`, before git was asked about it.
+    pub fn at(root: &Path) -> Option<Places> {
+        let (common_dir, linked) = repo::shared_git_dir(root)?;
+        Some(Places { root: root.to_owned(), common_dir, linked, left_out: Arc::default() })
+    }
+
     /// The directories to watch, with all in them.
     fn roots(&self) -> Vec<&Path> {
         let mut roots = vec![self.root.as_path()];

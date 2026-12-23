@@ -1,16 +1,14 @@
-//! How the window comes up: in one piece. It stays off the screen until what it opens with is
-//! there (the background, the diff with its commits and comments, the sidebar), or for
-//! [`PATIENCE`], and fades in with what there is by then. What comes later fades in on its own
+//! How the window comes up: with its diff. It stays off the screen until that is there, or for
+//! [`PATIENCE`], and fades in with what there is by then. What comes later (commits, comments,
+//! the sidebar's repositories, a background drawn for the first time) takes its place on its own
 //! ([`Arrival`]), also in tabs opened afterwards.
 
 use crate::workspace::Workspace;
 use gpui::{App, Entity, Global, Window};
 use std::time::{Duration, Instant};
 
-/// How long the window waits for a slow diff.
-const PATIENCE: Duration = Duration::from_millis(500);
-/// And for its background, which is quick to draw: nothing may keep the window away.
-const LAST: Duration = Duration::from_millis(1500);
+/// How long the window waits for a slow diff: nothing may keep it away.
+const PATIENCE: Duration = Duration::from_millis(300);
 const FADE: Duration = Duration::from_millis(160);
 /// How long a tab keeps the look of the one whose place it took while it comes: after that it is
 /// shown as it comes.
@@ -44,11 +42,10 @@ pub fn begin(ws: Entity<Workspace>, background: bool, window: &mut Window, cx: &
             loop {
                 let waited = cx.background_executor().now() - opened;
                 let there = cx.update(|_, cx| {
-                    let drawn = !crate::backdrop::drawing(cx);
-                    let settled = ws.update(cx, |ws, cx| ws.settle(cx));
-                    drawn && (settled || waited >= PATIENCE)
+                    let read = ws.update(cx, |ws, cx| ws.settle(cx));
+                    read && crate::backdrop::is_there(cx)
                 });
-                if waited >= LAST || there.unwrap_or(true) {
+                if waited >= PATIENCE || there.unwrap_or(true) {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_millis(8)).await;

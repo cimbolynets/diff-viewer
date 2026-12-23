@@ -205,6 +205,11 @@ pub struct Review {
     pub(crate) left_at: Option<(String, crate::place::Place, f32)>,
     /// It was read again as files changed: when that fails, nothing is said.
     pub(crate) quietly: bool,
+    /// What the diff shown was read from, if that is known: while it is the same, there is nothing to
+    /// read again.
+    state_read: Option<repo::State>,
+    /// What it is to be read from next.
+    state_next: Option<repo::State>,
     /// Short sha of the merge base of the current comparison.
     pub merge_base: Option<SharedString>,
     pub fetch: FetchState,
@@ -425,7 +430,7 @@ pub struct Review {
     /// The repository is being read.
     reading_repo: bool,
     /// The same for refreshes of the diff shown.
-    diff_reads: u64,
+    pub(crate) diff_reads: u64,
     /// The latest of them is on its way.
     pub(crate) diff_reading: bool,
     /// Bumped by each read of the commits: only the latest counts.
@@ -680,6 +685,8 @@ impl Review {
             dirty: 0,
             left_out: Default::default(),
             quietly: false,
+            state_read: None,
+            state_next: None,
             left_at: None,
             merge_base: None,
             fetch: FetchState::Idle,
@@ -866,16 +873,14 @@ impl Review {
         self.follow_revisions_of(from, cx);
     }
 
-    /// Whether the diff, its commits and its comments are there, or can't be.
+    /// Whether the diff is there, or can't be.
     pub fn settle(&mut self, cx: &mut Context<Self>) -> bool {
-        if matches!(self.state, LoadState::Loading) || matches!(self.commits, CommitsState::Loading) {
-            return false;
-        }
+        let there = !matches!(self.state, LoadState::Loading);
         // Drawing does this otherwise.
-        if self.comments.stale {
+        if there && self.comments.stale {
             self.load_comments(cx);
         }
-        !self.comments.reading
+        there
     }
 
     /// Re-targets an open tab: a new comparison and/or a file to show.
@@ -1079,6 +1084,8 @@ impl Review {
         self.repo_reads += 1;
         self.reading_repo = true;
         let (read, generation) = (self.repo_reads, self.generation);
+        // At first the diff is read beside it: that can be of another state.
+        let spec = self.loaded_spec.clone().filter(|_| !first);
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -1088,9 +1095,11 @@ impl Review {
                         Some(b) => Subject::for_branch(&info, b)?,
                         None => Subject::detect(&info)?,
                     };
-                    let (dirty, left_out) = repo::status_and_left_out(&info.root).map(|(s, out)| (s.len(), out)).unwrap_or_default();
+                    let status = repo::status_and_left_out(&info.root).ok();
+                    let state = status.as_ref().zip(spec).and_then(|((s, _), spec)| repo::State::read(&info, s, &spec));
+                    let (dirty, left_out) = status.map(|(s, out)| (s.len(), out)).unwrap_or_default();
                     let fetched = repo::fetch_times(&Repo::new(&info.root), &info);
-                    Ok::<_, dv_core::GitError>((info, subject, dirty, left_out, fetched))
+                    Ok::<_, dv_core::GitError>((info, subject, dirty, left_out, fetched, state))
                 })
                 .await;
             crate::pause("info").await;
@@ -1100,7 +1109,7 @@ impl Review {
                 }
                 this.reading_repo = false;
                 match loaded {
-                    Ok((info, subject, dirty, left_out, fetched)) => {
+                    Ok((info, subject, dirty, left_out, fetched, state)) => {
                         this.project = info.name.clone().into();
                         this.branch = subject.branch.clone().into();
                         (this.dirty, this.left_out) = (dirty, left_out.into());
@@ -1130,6 +1139,10 @@ impl Review {
                         if elsewhere {
                             this.explicit = None;
                         }
+                        // It can be another repository by now, in the same place too.
+                        if this.info.as_ref().is_none_or(|i| (&i.common_dir, &i.identity) != (&info.common_dir, &info.identity)) {
+                            this.comments.forget_store();
+                        }
                         this.info = Some(info);
                         // Marks are of its repository: a diff that came first has them now.
                         this.want_marks(cx);
@@ -1147,8 +1160,6 @@ impl Review {
                         {
                             this.fetch = FetchState::Idle;
                         }
-                        // It can be another repository by now.
-                        this.comments.forget_store();
                         let mut read = true;
                         if this.file.is_some() {
                             this.follow_revisions(cx);
@@ -1172,7 +1183,12 @@ impl Review {
                                 this.apply_pending_target(cx);
                             } else if matches!(this.state, LoadState::Failed(_)) {
                                 this.reload(cx);
+                            } else if state.is_some() && state == this.state_read && this.is_whole() {
+                                // Neither moved on.
+                                this.forget_failed_texts();
+                                this.look_for_comments(cx);
                             } else {
+                                this.state_next = state;
                                 // The same comparison: its refs or files may have moved on.
                                 this.refresh_diff(cx);
                             }
@@ -1216,6 +1232,18 @@ impl Review {
     pub(crate) fn is_reading(&self) -> bool {
         let on_its_way = self.selection != self.shown || matches!(self.state, LoadState::Loading);
         self.reading_repo || self.diff_reading || self.reading_file || self.commits_reading || self.comments.reading || on_its_way
+    }
+
+    /// Whether all there is to read of what is shown was read.
+    fn is_whole(&self) -> bool {
+        let shown = matches!(self.state, LoadState::Ready) && matches!(self.commits, CommitsState::Ready(_)) && self.selection == self.shown;
+        shown && !(self.diff_reading || self.commits_reading || self.refresh_all || self.read_again)
+    }
+
+    /// [`Review::refresh`], once it is known that the files are others than those shown.
+    pub(crate) fn catch_up_with_files(&mut self, cx: &mut Context<Self>) {
+        self.state_read = None;
+        self.refresh(cx);
     }
 
     /// Whether the reader is in the middle of what another diff would take from them.
@@ -1277,6 +1305,8 @@ impl Review {
         let (Some(whole), shown) = (self.loaded_spec.clone(), self.shown) else { return };
         self.diff_reads += 1;
         self.diff_reading = true;
+        self.state_read = None;
+        let state = self.state_next.take();
         let (generation, serial, read_no) = (self.generation, self.doc_serial, self.diff_reads);
         let repo = self.repo.clone();
         let around = self.texts_shown();
@@ -1379,12 +1409,29 @@ impl Review {
                         this.load_commits(&whole, ends, cx);
                     }
                     this.commit_rows_changed();
+                    this.keep_state(state, cx);
                 }
                 if !this.diff_reading {
                     this.left_at = None;
                 }
                 // A file asked for meanwhile is looked for in what was read.
                 this.apply_pending_target(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// What is shown was read since the repository was in `state`: it is of that, if it still is.
+    fn keep_state(&mut self, state: Option<repo::State>, cx: &mut Context<Self>) {
+        let Some(state) = state else { return };
+        let read = self.diff_reads;
+        cx.spawn(async move |this, cx| {
+            let held = cx.background_executor().spawn(async move { state.holds().then_some(state) }).await;
+            this.update(cx, |this, _| {
+                if this.diff_reads == read {
+                    this.state_read = held;
+                }
             })
             .ok();
         })
@@ -1628,6 +1675,7 @@ impl Review {
     fn drop_refresh(&mut self) {
         self.diff_reads += 1;
         self.diff_reading = false;
+        (self.state_read, self.state_next) = (None, None);
     }
 
     /// Takes which commits the sides of the whole comparison are.

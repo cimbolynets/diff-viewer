@@ -147,6 +147,8 @@ pub struct Comments {
     pub(crate) store: Option<Arc<Store>>,
     /// The branch's comments, by number.
     pub shown: Vec<Shown>,
+    /// The others of the repository.
+    others: Vec<Thread>,
     pub drafts: Vec<Draft>,
     next_draft: u32,
     /// Back when the comment is opened again.
@@ -399,6 +401,12 @@ impl Comments {
     }
 
     /// Reads another repository's comments from now on, if there is another one here.
+    /// How often they were read.
+    #[cfg(all(test, feature = "dev-tools"))]
+    pub fn reads(&self) -> u64 {
+        self.generation
+    }
+
     pub fn forget_store(&mut self) {
         self.store = None;
     }
@@ -827,12 +835,48 @@ impl Review {
         Some(since::Query { branch, target: spec.target.clone(), remote, bases, base, pushed })
     }
 
-    /// Reads the branch's comments and finds where they are in the diff shown.
+    /// Reads the branch's comments and finds where they are in the diff shown. Those on its commits
+    /// are among them: once these are listed.
     pub fn load_comments(&mut self, cx: &mut Context<Self>) {
-        if self.versions_shown().is_some() && self.comment_branch().is_some() {
+        let listed = !matches!(self.commits, CommitsState::Loading);
+        if listed && self.versions_shown().is_some() && self.comment_branch().is_some() {
             self.comments.stale = false;
             self.read_comments(None, cx);
         }
+    }
+
+    /// Nothing else changed: reads them again if there are others than those last read.
+    pub(crate) fn look_for_comments(&mut self, cx: &mut Context<Self>) {
+        let c = &self.comments;
+        let Some(store) = c.store.clone().filter(|_| c.placed && !c.stale) else {
+            self.comments.stale = true;
+            return cx.notify();
+        };
+        let mut known: Vec<Thread> = c.shown.iter().map(|s| &s.thread).chain(&c.others).cloned().collect();
+        known.sort_by_key(|t| t.id);
+        cx.spawn(async move |this, cx| {
+            let same = cx.background_executor().spawn(async move {
+                let mut now = store.threads().unwrap_or_default();
+                now.sort_by_key(|t| t.id);
+                now == known
+            });
+            if !same.await {
+                this.update(cx, |this, cx| {
+                    this.comments.stale = true;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Whether other comments show now that these commits are listed, or their places are others.
+    pub(crate) fn comments_go_with_commits(&self) -> bool {
+        let c = &self.comments;
+        let (CommitsState::Ready(list), Some(branch), true) = (&self.commits, self.comment_branch(), c.placed && !c.reading) else { return true };
+        let own: HashSet<String> = list.list.iter().map(|c| c.sha.clone()).collect();
+        !c.drafts.is_empty() || !c.kept.is_empty() || c.shown.iter().any(|s| !s.thread.is_about(&branch, &own)) || c.others.iter().any(|t| t.is_about(&branch, &own))
     }
 
     /// [`Review::load_comments`], after making `change` (which ends the draft it saves).
@@ -1065,7 +1109,7 @@ impl Review {
     fn show_comments(&mut self, found: Found, cx: &mut Context<Self>) {
         let branch = self.comment_branch().unwrap_or_default();
         let c = &mut self.comments;
-        c.shown = found.shown;
+        (c.shown, c.others) = (found.shown, found.others);
         c.list_serial += 1;
         c.placed = true;
         // What an answer is to can be deleted: the message changed, then it is a reply; the
@@ -1143,7 +1187,7 @@ impl Review {
         if on_disk.into_iter().all(fits) {
             self.comments.caught_up = false;
         } else if !std::mem::replace(&mut self.comments.caught_up, true) {
-            self.refresh(cx);
+            self.catch_up_with_files(cx);
         }
     }
 
@@ -1212,7 +1256,7 @@ impl Review {
                 let Some((code, differs, source)) = code else {
                     this.keep_text(id, cx);
                     this.say("The file can't be read".into(), cx);
-                    this.refresh(cx);
+                    this.catch_up_with_files(cx);
                     return this.heights_changed();
                 };
                 if let Some(d) = this.comments.drafts.iter_mut().find(|d| d.id == id)
@@ -1227,7 +1271,7 @@ impl Review {
                 // Closed with Esc meanwhile.
                 this.settle_kept_texts(cx);
                 if differs {
-                    this.refresh(cx);
+                    this.catch_up_with_files(cx);
                 }
             })
             .ok();
@@ -2145,6 +2189,7 @@ struct Found {
     drafts: Vec<(u32, Located, bool)>,
     /// Every comment of the repository.
     all: HashSet<u32>,
+    others: Vec<Thread>,
 }
 
 /// The comments of `branch` (or on one of its `own` commits), and where they and `drafts`
@@ -2152,7 +2197,7 @@ struct Found {
 fn read(store: &Store, repo: &Repo, branch: &str, own: &HashSet<String>, base: Option<&str>, drafts: &[(u32, Code)], [at, latest]: [&Versions; 2]) -> Result<Found, CommentError> {
     let mut threads = store.threads()?;
     let all = threads.iter().map(|t| t.id).collect();
-    threads.retain(|t| t.is_about(branch, own));
+    let others = threads.extract_if(.., |t| !t.is_about(branch, own)).collect();
     let mut code = threads.iter().map(|t| Code::of(store, t)).collect::<Result<Vec<_>, _>>()?;
     code.extend(drafts.iter().map(|(_, c)| c.clone()));
     let mut found = follow::locate(repo, &code, at)?;
@@ -2176,7 +2221,7 @@ fn read(store: &Store, repo: &Repo, branch: &str, own: &HashSet<String>, base: O
         .enumerate()
         .map(|(i, ((thread, at), code))| Shown { past: !thread.is_open() && behind.contains(&thread.commit), deleted: deleted.contains(&i), thread, at, code })
         .collect();
-    Ok(Found { shown, drafts, all })
+    Ok(Found { shown, drafts, all, others })
 }
 
 /// Whether a comment can be on a line of this kind.

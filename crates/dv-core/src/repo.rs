@@ -2,7 +2,8 @@
 //! the base branch, plus status, merge bases and revision lookup. All of it reads only,
 //! except [`fetch`].
 
-use crate::git::{GitError, Repo};
+use crate::git::{DiffSpec, GitError, Repo, Target};
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -390,6 +391,17 @@ fn git_dir_of(path: &Path) -> Option<PathBuf> {
     Some(path.join(std::fs::read_to_string(git).ok()?.strip_prefix("gitdir: ")?.trim_end_matches(['\r', '\n'])))
 }
 
+/// The git directory shared by the worktrees of the one at `root` (its top level), and git's name of
+/// that one, as [`RepoInfo`] has them: without asking git, for before that is read.
+pub fn shared_git_dir(root: &Path) -> Option<(PathBuf, Option<String>)> {
+    let own = git_dir_of(root)?;
+    let (common, linked) = match std::fs::read_to_string(own.join("commondir")) {
+        Ok(to) => (own.join(to.trim_end_matches(['\r', '\n'])), Some(file_name(&own))),
+        Err(_) => (own, None),
+    };
+    Some((common.canonicalize().ok()?, linked))
+}
+
 /// The branch being rebased in the worktree with the git directory `git_dir`.
 fn rebased(git_dir: &Path) -> Option<String> {
     let read = |dir: &str| std::fs::read_to_string(git_dir.join(dir).join("head-name")).ok();
@@ -449,6 +461,12 @@ pub fn status(worktree: &Path) -> Result<Vec<StatusEntry>, GitError> {
     read_status(worktree, "--ignored=no")
 }
 
+/// How many files are uncommitted in each of `worktrees`, by its path.
+pub fn dirty_counts(worktrees: &[Worktree]) -> HashMap<PathBuf, usize> {
+    let there = worktrees.par_iter().filter(|w| !w.prunable);
+    there.map(|w| (w.path.clone(), status(&w.path).map_or(0, |s| s.len()))).collect()
+}
+
 /// [`status`], and what is left out of it: the ignored files, or directories where all is, and
 /// other repositories in the worktree.
 pub fn status_and_left_out(worktree: &Path) -> Result<(Vec<StatusEntry>, HashSet<PathBuf>), GitError> {
@@ -456,6 +474,55 @@ pub fn status_and_left_out(worktree: &Path) -> Result<(Vec<StatusEntry>, HashSet
     let others = entries.iter().filter(|e| e.index == b'?' && e.path.ends_with('/'));
     let left_out = ignored.iter().chain(others).map(|e| worktree.join(&e.path)).collect();
     Ok((entries, left_out))
+}
+
+/// What a comparison is read from, short of reading it: while this is the same, so is the diff, and
+/// what git says of its commits. Only of one taken before the diff was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    spec: DiffSpec,
+    /// The commits its ends are.
+    ends: [Option<String>; 2],
+    info: RepoInfo,
+    /// Every ref with the object it is at.
+    refs: Vec<u8>,
+    /// The files that aren't as in the last commit, and git's settings, with what tells one version
+    /// of each from another.
+    files: Vec<(StatusEntry, Option<String>)>,
+    settings: Vec<Option<String>>,
+}
+
+impl State {
+    /// As `spec` is in the repository of `info` now; none where that can't be told. `status`: that of
+    /// the worktree, read just now.
+    pub fn read(info: &RepoInfo, status: &[StatusEntry], spec: &DiffSpec) -> Option<State> {
+        let repo = Repo::new(&info.root).offline();
+        let target = if let Target::Rev(t) = &spec.target { t } else { "HEAD" };
+        let (base, target, refs) = std::thread::scope(|s| {
+            let base = s.spawn(|| resolve(&repo, &spec.base));
+            let target = s.spawn(|| resolve(&repo, target));
+            let refs = repo.run(&["for-each-ref", "--format=%(objectname) %(refname) %(symref)"]);
+            let join = "git thread panicked";
+            (base.join().expect(join), target.join().expect(join), refs)
+        });
+        let mut files = Vec::new();
+        for e in status {
+            let path = info.root.join(&e.path);
+            // Another repository, in the diff as a submodule: it can change without its folder.
+            if path.symlink_metadata().is_ok_and(|m| m.is_dir()) && !e.path.ends_with('/') {
+                return None;
+            }
+            files.push((e.clone(), crate::snapshot::link_stamp(&path)));
+        }
+        let settings = ["config", "config.worktree", "info/attributes", "info/exclude"].map(|f| crate::snapshot::stamp(&info.common_dir.join(f)));
+        Some(State { spec: spec.clone(), ends: [base.ok()?, target.ok()?], info: info.clone(), refs: refs.ok()?, files, settings: settings.to_vec() })
+    }
+
+    /// Whether it is still like this: then what was read meanwhile is of this.
+    pub fn holds(&self) -> bool {
+        let now = status(&self.info.root).ok().and_then(|s| State::read(&self.info, &s, &self.spec));
+        now.as_ref() == Some(self)
+    }
 }
 
 /// Whether git ignores all of `paths`: files of the worktree `worktree`, not of another repository in

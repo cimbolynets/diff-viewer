@@ -362,9 +362,17 @@ impl Texts {
 
 /// What tells one version of a file on disk from another without reading it.
 pub fn stamp(path: &Path) -> Option<String> {
+    path.metadata().ok().as_ref().map(stamp_of)
+}
+
+/// The same of a link itself, not of what it leads to.
+pub(crate) fn link_stamp(path: &Path) -> Option<String> {
+    path.symlink_metadata().ok().as_ref().map(stamp_of)
+}
+
+fn stamp_of(m: &std::fs::Metadata) -> String {
     use std::os::unix::fs::MetadataExt;
-    let m = path.metadata().ok()?;
-    Some(format!("{}.{}.{}.{}.{}.{}", m.ino(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()))
+    format!("{}.{}.{}.{}.{}.{}", m.ino(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
 }
 
 /// A git process that objects are read from one at a time.

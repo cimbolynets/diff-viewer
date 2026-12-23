@@ -207,8 +207,8 @@ pub struct Workspace {
     window: Option<WindowState>,
     /// Repositories are read after the first diff loads.
     refresh_pending: bool,
-    /// They were read, so the sidebar has what it lists.
-    repos_read: bool,
+    /// They are being read.
+    pub(crate) repos_reading: bool,
     sidebar: Entity<Sidebar>,
     switcher: Option<Entity<Switcher>>,
     keys: Option<Entity<crate::keys::Keys>>,
@@ -307,7 +307,7 @@ impl Workspace {
             recents: state.recents.clone(),
             window: Some(window_state(window)),
             refresh_pending: false,
-            repos_read: false,
+            repos_reading: false,
             active_key: None,
             sidebar,
             switcher: None,
@@ -362,10 +362,9 @@ impl Workspace {
         review
     }
 
-    /// Whether what is shown has all come, or can't.
+    /// Whether the diff shown has come, or can't.
     pub fn settle(&self, cx: &mut Context<Self>) -> bool {
-        let review = self.active_review().is_none_or(|r| r.clone().update(cx, |r, cx| r.settle(cx)));
-        review && (self.repos_read || !crate::ui::panels(cx).sidebar_open)
+        self.active_review().is_none_or(|r| r.clone().update(cx, |r, cx| r.settle(cx)))
     }
 
     pub fn active_review(&self) -> Option<&Entity<Review>> {
@@ -906,7 +905,10 @@ impl Workspace {
             if r.info.is_none() || found_main {
                 r.path = main.filter(|_| found_main).unwrap_or_else(|| r.path.clone());
                 r.info = Some(info);
-                self.refresh_repos(cx);
+                // Its other worktrees are read with the others.
+                if found_main || !(self.refresh_pending || self.repos_reading) {
+                    self.refresh_repos(cx);
+                }
             }
             return;
         }
@@ -927,7 +929,9 @@ impl Workspace {
             dirty: HashMap::new(),
             error: None,
         });
-        self.refresh_repos(cx);
+        if !self.refresh_pending {
+            self.refresh_repos(cx);
+        }
     }
 
     pub fn repo_color(&self, main_root: &Path) -> u32 {
@@ -940,6 +944,10 @@ impl Workspace {
         self.read_answers(cx);
         let paths: Vec<PathBuf> = self.repos.iter().map(|r| r.path.clone()).collect();
         self.repo_reads += 1;
+        self.repos_reading = !paths.is_empty();
+        if paths.is_empty() {
+            return;
+        }
         let read = self.repo_reads;
         cx.spawn(async move |this, cx| {
             let loaded = cx
@@ -949,24 +957,18 @@ impl Workspace {
                         .into_iter()
                         .map(|p| {
                             let info = RepoInfo::load(&p);
-                            let dirty: HashMap<PathBuf, usize> = match &info {
-                                Ok(i) => i
-                                    .worktrees
-                                    .iter()
-                                    .filter(|w| !w.prunable)
-                                    .map(|w| (w.path.clone(), repo::status(&w.path).map_or(0, |s| s.len())))
-                                    .collect(),
-                                Err(_) => HashMap::new(),
-                            };
+                            let dirty = info.as_ref().map(|i| repo::dirty_counts(&i.worktrees)).unwrap_or_default();
                             (p, info, dirty)
                         })
                         .collect::<Vec<_>>()
                 })
                 .await;
+            crate::pause("repos").await;
             this.update(cx, |this, cx| {
                 if this.repo_reads != read {
                     return;
                 }
+                this.repos_reading = false;
                 for (path, info, dirty) in loaded {
                     let Some(r) = this.repos.iter_mut().find(|r| r.path == path) else { continue };
                     match info {
@@ -979,7 +981,6 @@ impl Workspace {
                         Err(e) => r.error = Some(e.to_string().into()),
                     }
                 }
-                this.repos_read = true;
                 // The same repository added through two of its worktrees shows once.
                 let mut seen = std::collections::HashSet::new();
                 this.repos.retain(|r| seen.insert(r.info.as_ref().map_or_else(|| r.path.clone(), |i| i.common_dir.clone())));

@@ -320,7 +320,7 @@ impl Review {
         let Some(doc) = &self.doc else { return };
         self.say(format!("{} changed since the diff was read", doc.diff.files[file].path()).into(), cx);
         if self.text_source(file).is_some_and(|(rev, _)| rev.is_none()) {
-            self.refresh(cx);
+            self.catch_up_with_files(cx);
         }
     }
 

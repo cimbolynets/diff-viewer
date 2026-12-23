@@ -1,8 +1,9 @@
 //! What lies behind the glass: a pattern of the app's or an image of the user's, filling the
 //! window, and a blurred copy of it, which is what shows through a pane of glass (GPUI can't
-//! blur what it has drawn). Both are made off the main thread. The light and the dark look have
-//! a background each; the user's images are toned for the look they are in, so that text on the
-//! glass stays readable.
+//! blur what it has drawn). Both are made off the main thread, and kept on disk for the next
+//! start: some patterns take seconds of computing. The light and the dark look have a background
+//! each; the user's images are toned for the look they are in, so that text on the glass stays
+//! readable.
 
 use crate::patterns::{self, ASPECT, Painter, Pattern, Tone};
 use gpui::{App, Bounds, Global, Pixels, RenderImage, Window, WindowBackgroundAppearance, point, size};
@@ -10,6 +11,8 @@ use dv_cli::picture;
 use image::{DynamicImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -61,6 +64,7 @@ const TILE: u32 = 640;
 type Key = (Background, bool);
 
 /// The background as it is drawn.
+#[derive(Clone)]
 pub struct Images {
     pub sharp: Arc<RenderImage>,
     /// A little blurred: bent in steps, it shows none.
@@ -91,8 +95,14 @@ pub fn shown(cx: &App) -> Option<&Images> {
 }
 
 /// Whether a background chosen isn't shown yet.
+#[cfg(feature = "dev-tools")]
 pub fn drawing(cx: &App) -> bool {
     cx.try_global::<Backdrop>().is_some_and(|b| b.drawing)
+}
+
+/// Whether there is something behind the glass, or nothing to wait for.
+pub fn is_there(cx: &App) -> bool {
+    cx.try_global::<Backdrop>().is_none_or(|b| b.images.is_some() || !b.drawing)
 }
 
 /// Where an image lies to fill the window: a pattern from the top left, where it is made to
@@ -114,7 +124,7 @@ pub fn window_background(b: &Background) -> WindowBackgroundAppearance {
 }
 
 /// Shows `background` in the light or the dark look, once it is drawn; what is shown stays
-/// until then.
+/// until then. With nothing shown, its blurred copy comes first, which is there soon.
 pub fn follow(background: &Background, light: bool, cx: &mut App) {
     let key = (background.clone(), light);
     let b = cx.default_global::<Backdrop>();
@@ -132,15 +142,32 @@ pub fn follow(background: &Background, light: bool, cx: &mut App) {
         return show(&key, None, cx);
     }
     cx.global_mut::<Backdrop>().drawing = true;
+    let file = kept_dir().join(if light { "light" } else { "dark" });
     cx.spawn(async move |cx| {
-        let wanted = key.clone();
+        let (wanted, at) = (key.clone(), file.clone());
+        let kept = cx.background_executor().spawn(async move { Images::read(&at, stamp(&wanted)) });
+        if let Some(images) = kept.await {
+            return cx.update(|cx| show(&key, Some(images), cx));
+        }
+        let wanted = key.0.clone();
         // None if its file is gone: plain ground.
-        let images = cx.background_executor().spawn(async move {
-            let source = Source::load(&wanted.0)?;
-            Some(Images { frost: source.frost(light), soft: source.soft(light), sharp: source.sharp(light) })
+        let source = cx.background_executor().spawn(async move { Source::load(&wanted).map(|s| (s.frost(light), s)) });
+        let Some((frost, source)) = source.await else {
+            return cx.update(|cx| show(&key, None, cx));
+        };
+        cx.update(|cx| {
+            if shown(cx).is_none() {
+                show(&key, Some(Images { sharp: frost.clone(), soft: frost.clone(), frost: frost.clone() }), cx);
+                cx.global_mut::<Backdrop>().drawing = true;
+            }
         });
-        let images = images.await;
-        cx.update(|cx| show(&key, images, cx));
+        let images = cx.background_executor().spawn(async move { Images { frost, soft: source.soft(light), sharp: source.sharp(light) } }).await;
+        crate::pause("backdrop").await;
+        cx.update(|cx| show(&key, Some(images.clone()), cx));
+        let written = cx.background_executor().spawn(async move { images.write(&file, stamp(&key)) });
+        if let Err(e) = written.await {
+            eprintln!("dv: can't keep the background: {e}");
+        }
     })
     .detach();
 }
@@ -153,12 +180,71 @@ fn show(key: &Key, images: Option<Images>, cx: &mut App) {
     }
     b.drawing = false;
     b.pattern = matches!(key.0, Background::Pattern(_));
+    let now: Vec<_> = images.iter().flat_map(Images::all).cloned().collect();
     if let Some(old) = std::mem::replace(&mut b.images, images) {
-        for image in [old.sharp, old.soft, old.frost] {
-            cx.drop_image(image, None);
+        for image in old.all().into_iter().filter(|i| !now.iter().any(|n| Arc::ptr_eq(i, n))) {
+            cx.drop_image(image.clone(), None);
         }
     }
     cx.refresh_windows();
+}
+
+// ---- kept on disk ---------------------------------------------------------------------
+
+/// Where the images of the background each look has are kept.
+fn kept_dir() -> PathBuf {
+    crate::persist::caches().join("backgrounds")
+}
+
+/// What the images of `key` are made of: made of anything else, they are others.
+fn stamp((background, light): &Key) -> u64 {
+    let mut h = DefaultHasher::new();
+    // The code that draws them.
+    (include_bytes!("patterns.rs"), include_bytes!("backdrop.rs"), WIDTH).hash(&mut h);
+    (background, light).hash(&mut h);
+    if let Background::Image(name) = background {
+        let file = std::fs::metadata(images_dir().join(name));
+        file.ok().map(|m| (m.len(), m.modified().ok())).hash(&mut h);
+    }
+    h.finish()
+}
+
+impl Images {
+    fn all(&self) -> [&Arc<RenderImage>; 3] {
+        [&self.sharp, &self.soft, &self.frost]
+    }
+
+    /// Keeps them in `file`: the stamp, then each image's size and its pixels, as they are drawn.
+    fn write(&self, file: &Path, stamp: u64) -> std::io::Result<()> {
+        let mut out = stamp.to_le_bytes().to_vec();
+        for image in self.all() {
+            let size = image.size(0);
+            for side in [size.width.0, size.height.0] {
+                out.extend((side as u32).to_le_bytes());
+            }
+            out.extend(image.as_bytes(0).unwrap_or_default());
+        }
+        crate::persist::write_atomic(file, &out)
+    }
+
+    /// Those kept in `file`, if they are whole and of this stamp.
+    fn read(file: &Path, stamp: u64) -> Option<Images> {
+        let mut file = std::fs::File::open(file).ok()?;
+        let mut head = [0; 8];
+        file.read_exact(&mut head).ok()?;
+        if u64::from_le_bytes(head) != stamp {
+            return None;
+        }
+        let mut next = || {
+            file.read_exact(&mut head).ok()?;
+            let [w, h] = [0, 4].map(|i| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]));
+            let len = w as u64 * h as u64 * 4;
+            let mut pixels = Vec::with_capacity(len.min(1 << 26) as usize);
+            (&mut file).take(len).read_to_end(&mut pixels).ok()?;
+            Some(render(RgbaImage::from_raw(w, h, pixels).filter(|i| i.width() > 0)?))
+        };
+        Some(Images { sharp: next()?, soft: next()?, frost: next()? })
+    }
 }
 
 /// A small picture of a background, once [`draw_thumbs`] has drawn it.
@@ -422,7 +508,10 @@ fn image_of(w: usize, h: usize, at: impl Fn(usize, usize) -> [f32; 3] + Sync) ->
             *out = [b, g, r, 255];
         }
     });
-    let image = RgbaImage::from_raw(w as u32, h as u32, bytes.into_flattened()).unwrap_or_default();
+    render(RgbaImage::from_raw(w as u32, h as u32, bytes.into_flattened()).unwrap_or_default())
+}
+
+fn render(image: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
 }
 
@@ -461,6 +550,36 @@ mod tests {
             let here = Background::Pattern(p);
             assert_eq!((here.clone().fitting(light), here.fitting(!light)), (Background::Pattern(p), Background::default_for(!light)));
         }
+    }
+
+    #[test]
+    fn images_drawn_once_are_read_the_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::persist::TEST_DIR.set(Some(dir.path().to_owned()));
+        let source = Source::load(&Background::Pattern(Pattern::Koi)).unwrap();
+        let drawn = Images { sharp: source.sharp(true), soft: source.soft(true), frost: source.frost(true) };
+        let key = |p, light| stamp(&(Background::Pattern(p), light));
+        let (file, koi) = (kept_dir().join("light"), key(Pattern::Koi, true));
+        assert!(Images::read(&file, koi).is_none());
+        drawn.write(&file, koi).unwrap();
+        let read = Images::read(&file, koi).expect("kept");
+        for (a, b) in drawn.all().into_iter().zip(read.all()) {
+            assert_eq!((a.size(0), bytes(a)), (b.size(0), bytes(b)));
+        }
+        for other in [key(Pattern::Koi, false), key(Pattern::Mist, true)] {
+            assert!(Images::read(&file, other).is_none(), "another's");
+        }
+        // One cut short, as by a full disk.
+        let all = std::fs::read(&file).unwrap();
+        std::fs::write(&file, &all[..all.len() - 1]).unwrap();
+        assert!(Images::read(&file, koi).is_none());
+        // An image of the user's by the same name, but another.
+        let own = (Background::Image("a.png".into()), true);
+        std::fs::create_dir_all(images_dir()).unwrap();
+        std::fs::write(images_dir().join("a.png"), "one").unwrap();
+        let before = stamp(&own);
+        std::fs::write(images_dir().join("a.png"), "another").unwrap();
+        assert_ne!(stamp(&own), before);
     }
 
     #[test]

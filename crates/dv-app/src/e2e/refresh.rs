@@ -1498,3 +1498,44 @@ fn fetch_takes_the_remote_of_the_branch_reviewed(cx: &mut TestAppContext) {
     assert_eq!(git_out(&repo.path, &["rev-parse", "refs/remotes/fork/feature"]), moved[1], "fork fetched");
     assert_ne!(git_out(&repo.path, &["rev-parse", "refs/remotes/origin/feature"]), moved[0], "origin left alone");
 }
+
+/// Read again with nothing changed, only the repository is: not the diff, nor what goes with it.
+#[gpui::test]
+fn what_has_not_changed_is_not_read_again(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    write(&repo, "a.ts", "base\nuncommitted\n");
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    let diffs = |cx: &mut VisualTestContext| {
+        refresh(&review, cx);
+        review.read_with(cx, |r, _| (r.diff_reads, contents(r).contains("uncommitted"), r.is_reading()))
+    };
+    // The first was read beside the repository.
+    let (first, ..) = diffs(cx);
+    assert_eq!([diffs(cx), diffs(cx)], [(first, true, false); 2]);
+    // Its comments can be others all the same.
+    comments::store(&repo).add(&dv_core::comments::NewThread {
+        branch: "feature",
+        commit: &dv_core::repo::resolve(&dv_core::Repo::new(&repo.path), "HEAD").unwrap().unwrap(),
+        uncommitted: false,
+        path: "a.ts",
+        side: dv_core::comments::Side::New,
+        start: 1,
+        end: 1,
+        text: "Why?",
+        content: b"base\nuncommitted\n",
+    }).unwrap();
+    assert_eq!(diffs(cx), (first, true, false));
+    review.read_with(cx, |r, _| assert_eq!(r.comments.shown.len(), 1));
+    write(&repo, "a.ts", "base\nuncommitted, too\n");
+    assert_eq!(diffs(cx), (first + 1, true, false));
+    review.read_with(cx, |r, _| assert!(contents(r).contains("too\n")));
+    // A file written while its diff is read is looked at again.
+    write(&repo, "a.ts", "base\nfirst uncommitted\n");
+    let held = hold("refresh");
+    refresh(&review, cx);
+    write(&repo, "a.ts", "base\nsecond uncommitted\n");
+    release(held, cx);
+    assert_eq!(diffs(cx), (first + 3, true, false));
+    review.read_with(cx, |r, _| assert!(contents(r).contains("second")));
+}

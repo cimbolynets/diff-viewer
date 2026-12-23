@@ -507,7 +507,7 @@ fn is_link(path: &Path) -> bool {
 /// Writes `path` through a temporary file and a rename, so it is never half written. The
 /// temporary name is this process's: two apps saving at once don't mix their writes. A link
 /// stays one: what it points at is written.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let path = if is_link(path) { &std::fs::canonicalize(path)? } else { path };
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
