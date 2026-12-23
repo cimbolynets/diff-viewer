@@ -300,8 +300,9 @@ impl Provider for Compiler {
     }
 }
 
-/// Once nothing is asked, the compiler's process tidies up for this many steps, from the start and
-/// from the middle: what it no longer needs grows into gigabytes else.
+/// Once nothing is asked, the compiler's process tidies up for this many steps, from the second (what
+/// is prepared comes in parts, one right after another) and again from the middle: what it no longer
+/// needs grows into gigabytes else.
 const TIDYING: u32 = 8;
 const STEP: Duration = Duration::from_millis(250);
 
@@ -325,7 +326,7 @@ pub fn run_worker() -> Result<()> {
     loop {
         let line = match lines.try_recv() {
             Err(mpsc::TryRecvError::Empty) if tidied < TIDYING => {
-                if tidied % (TIDYING / 2) == 0 {
+                if tidied % (TIDYING / 2) == 1 {
                     compiler.tidy();
                 }
                 RunLoop::run(STEP);
