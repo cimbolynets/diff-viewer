@@ -578,6 +578,19 @@ mod tests {
         assert_eq!(lines[1][0], Span { start: 0, end: 3, style: Style::Keyword });
     }
 
+    /// Whether a paragraph is a table is asked with a pattern that tries every way to take the code
+    /// in its first line apart: it is given up on soon, as it always was in the end.
+    #[test]
+    fn prose_with_code_in_it_is_highlighted_soon() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let line = "Set `a` and `b` in `c`, then `d` and `e`, so that `f` has `g` of `h`; see `i` and `j` too.";
+            tx.send(styled("notes.md", &[line, ""].repeat(100))).ok();
+        });
+        let styles = rx.recv_timeout(std::time::Duration::from_secs(2)).expect("in time");
+        assert!(styles.iter().step_by(2).all(|l| !l.is_empty()), "its code stands out");
+    }
+
     /// A syntax can go round between its rules at one place for good (Svelte's, after a line
     /// comment in an expression): highlighting goes on past it.
     #[test]

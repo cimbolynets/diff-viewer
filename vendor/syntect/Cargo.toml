@@ -1,7 +1,9 @@
-# syntect 5.3.0 from crates.io, with one change: in src/parsing/parser.rs, `ParseState::parse_line`
+# syntect 5.3.0 from crates.io, with two changes. In src/parsing/parser.rs, `ParseState::parse_line`
 # goes on one character after many matches at one place that consume nothing, instead of
 # going round between rules there for good (as Svelte's syntax does after a line comment in an
-# expression). Its examples, tests, benchmarks and bundled syntaxes are left out.
+# expression). In src/parsing/regex.rs, a match is given up on sooner (Markdown's rule for tables
+# took 40 ms for a paragraph with some code in it). Its examples, tests, benchmarks and bundled
+# syntaxes are left out.
 
 [package]
 edition = "2021"

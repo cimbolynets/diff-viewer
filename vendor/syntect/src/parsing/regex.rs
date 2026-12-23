@@ -145,6 +145,10 @@ mod regex_impl {
         Region::with_capacity(8)
     }
 
+    /// How often a match at one place goes back to try another way before it is given up on.
+    /// Oniguruma's own 10 million take 40 ms.
+    const MOST_RETRIES: u32 = 100_000;
+
     impl Regex {
         pub fn new(regex_str: &str) -> Result<Regex, Box<dyn Error + Send + Sync + 'static>> {
             let result = onig::Regex::with_options(
@@ -171,13 +175,15 @@ mod regex_impl {
             end: usize,
             region: Option<&mut Region>,
         ) -> bool {
+            let mut param = MatchParam::default();
+            param.set_retry_limit_in_match(MOST_RETRIES);
             let matched = self.regex.search_with_param(
                 text,
                 begin,
                 end,
                 SearchOptions::SEARCH_OPTION_NONE,
                 region,
-                MatchParam::default(),
+                param,
             );
 
             // If there's an error during search, treat it as non-matching.
