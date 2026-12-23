@@ -21,6 +21,7 @@ use gpui::{
 use gpui::AppContext;
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, IconName};
+use std::cell::Cell;
 
 pub const H_CARD: f32 = 50.;
 /// The strip under a file's last line that shows the lines after its last hunk.
@@ -109,13 +110,58 @@ pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], notes: 
     }))
 }
 
-/// Wrapping for [`layout`]: the columns of a side of a split row and of a one-column row,
-/// and every line's width in columns.
+/// Wrapping for [`layout`]: the columns of a side of a split row and of a one-column row, and what
+/// is known of every line.
 #[derive(Clone, Copy)]
 pub struct Wrap<'a> {
     pub split: usize,
     pub full: usize,
-    pub line_cols: &'a [u32],
+    pub widths: &'a Widths,
+}
+
+/// How wide a document's lines are. Of a document with other lines nothing here holds.
+#[derive(Default)]
+pub struct Widths {
+    /// Every line's width in columns, tabs expanded.
+    cols: Vec<u32>,
+    /// The rows a line last took when wrapped, and the columns it was wrapped at (0: it wasn't):
+    /// a layout is made whenever a row changes, and wrapping is most of its work.
+    rows: Vec<Cell<(u16, u16)>>,
+}
+
+impl Widths {
+    /// Measures the lines added since the last time.
+    pub fn measure(&mut self, doc: &DiffDocument) {
+        let n = doc.diff.lines.len();
+        if self.cols.len() > n {
+            self.clear();
+        }
+        self.cols.extend((self.cols.len()..n).map(|l| crate::wrap::columns(&shown_text(doc, l)) as u32));
+        self.rows.resize(n, Cell::default());
+    }
+
+    pub fn clear(&mut self) {
+        self.cols.clear();
+        self.rows.clear();
+    }
+
+    /// The width of line `l` in columns.
+    fn of(&self, doc: &DiffDocument, l: usize) -> u32 {
+        self.cols.get(l).copied().unwrap_or_else(|| crate::wrap::columns(&shown_text(doc, l)) as u32)
+    }
+
+    /// The rows line `l`, which is wider than `cols`, takes when wrapped at them.
+    fn long_rows(&self, doc: &DiffDocument, l: usize, cols: usize) -> usize {
+        let known = self.rows[l].get();
+        if known.0 as usize == cols {
+            return known.1 as usize;
+        }
+        let rows = crate::wrap::long_rows(&shown_text(doc, l), cols);
+        if let (Ok(cols), Ok(rows)) = (cols.try_into(), rows.try_into()) {
+            self.rows[l].set((cols, rows));
+        }
+        rows
+    }
 }
 
 /// Rows a line row takes when wrapped: its longer side's.
@@ -124,12 +170,11 @@ pub fn line_rows(doc: &DiffDocument, r: &dv_core::doc::Row, w: Wrap<'_>) -> usiz
     [r.index, r.right]
         .into_iter()
         .filter(|&l| l != NO_ROW)
-        .map(|l| match w.line_cols.get(l as usize) {
-            Some(&n) if n as usize <= cols => 1,
+        .map(|l| match l as usize {
+            l if w.widths.cols[l] as usize <= cols => 1,
             // Git's word on the last line is drawn in one.
-            _ if doc.diff.lines[l as usize].kind == LineKind::NoNewline => 1,
-            Some(_) => crate::wrap::long_rows(&shown_text(doc, l as usize), cols),
-            None => crate::wrap::rows(&shown_text(doc, l as usize), cols),
+            l if doc.diff.lines[l].kind == LineKind::NoNewline => 1,
+            l => w.widths.long_rows(doc, l, cols),
         })
         .max()
         .unwrap_or(1)
@@ -154,16 +199,6 @@ pub fn line_breaks(doc: &DiffDocument, line: usize, cols: usize) -> Vec<usize> {
 fn end_note(doc: &DiffDocument, line: usize) -> Option<String> {
     let Some((more, changed)) = doc.left_out(line) else { return doc.tells_cr(line).then(|| "␍".to_owned()) };
     Some(format!(" ⋯ {} more{}", dv_core::doc::fmt_thousands(more as u64), if changed { ", changed" } else { "" }))
-}
-
-/// Every line's width in columns (tabs expanded), extended to lines added since `known`.
-pub fn line_columns(doc: &DiffDocument, known: &mut Vec<u32>) {
-    let n = doc.diff.lines.len();
-    if known.len() > n {
-        known.clear();
-    }
-    let from = known.len();
-    known.extend((from..n).map(|l| crate::wrap::columns(&shown_text(doc, l)) as u32));
 }
 
 /// How line cells draw their text: scrolled sideways by `x`, or wrapped at `cols`.
@@ -264,13 +299,12 @@ impl Review {
         }
         if self.file_cols[file] == u32::MAX {
             let span = file_span(doc, file);
-            line_columns(doc, &mut self.line_cols);
             self.file_cols[file] = doc.rows[span]
                 .iter()
                 .filter(|r| r.kind == RowKind::Line)
                 .flat_map(|r| [r.index, r.right])
                 .filter(|&l| l != NO_ROW)
-                .map(|l| self.line_cols[l as usize])
+                .map(|l| self.widths.of(doc, l as usize))
                 .max()
                 .unwrap_or(0);
         }
@@ -1626,6 +1660,25 @@ fn path_text(path: &str, dir_len: usize, status: dv_core::model::FileStatus, sel
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Laid out again at the same width, at another, and with more lines: as if for the first time.
+    #[test]
+    fn a_layout_that_knows_its_lines_is_as_one_that_doesnt() {
+        let line = |i: usize| format!("+\tlet value_{i} = compute(first_{i}, second, third, fourth); // {}\n", "é漢 ".repeat(i % 7));
+        let added: String = (0..40).map(line).collect();
+        let patch = format!("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1,40 @@\n-old\n{added}");
+        let mut doc = DiffDocument::new(dv_core::parse::parse(patch.as_bytes()).unwrap());
+        let tops = |doc: &DiffDocument, widths: &mut Widths, split, full| {
+            widths.measure(doc);
+            let l = layout(doc, None, &[], &[], Some(Wrap { split, full, widths }), false);
+            (0..=l.len()).map(|r| l.top(r)).collect::<Vec<_>>()
+        };
+        let mut known = Widths::default();
+        for (is_split, split, full) in [(false, 20, 50), (false, 20, 50), (true, 20, 50), (true, 31, 70), (false, 31, 70), (false, 20, 50)] {
+            doc.set_layout(if is_split { dv_core::doc::Layout::Split } else { dv_core::doc::Layout::Unified });
+            assert_eq!(tops(&doc, &mut known, split, full), tops(&doc, &mut Widths::default(), split, full), "{is_split} {split} {full}");
+        }
+    }
 
     #[test]
     fn tabs_expand_with_an_offset_map() {

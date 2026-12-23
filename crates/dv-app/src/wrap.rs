@@ -72,20 +72,7 @@ const fn breaks_after(c: char) -> bool {
     c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '{' | '}' | '[' | ']' | '/' | '.' | '-' | ':' | '=' | '&' | '|' | '>' | '+')
 }
 
-/// How many rows `text` (tabs not expanded) takes at `cols` columns.
-pub fn rows(text: &str, cols: usize) -> usize {
-    let cols = cols.max(1);
-    // Bytes never undercount characters: most lines are settled without looking further.
-    if text.len() <= cols && !text.contains('\t') {
-        return 1;
-    }
-    if columns(text) <= cols {
-        return 1;
-    }
-    long_rows(text, cols)
-}
-
-/// [`rows`] of a text already known to be wider than `cols`.
+/// How many rows `text` (tabs not expanded), which is wider than `cols`, takes at `cols` columns.
 pub fn long_rows(text: &str, cols: usize) -> usize {
     let cols = cols.max(1);
     if text.contains('\t') {
@@ -132,6 +119,10 @@ const ASCII_BREAKS: [bool; 256] = {
 
 /// Columns `text` takes with tabs expanded (the width a line needs unwrapped).
 pub fn columns(text: &str) -> usize {
+    // Every line of a diff is measured, and most are ASCII.
+    if text.is_ascii() {
+        return text.len() + text.bytes().filter(|&b| b == b'\t').count() * (crate::diff_pane::TAB_WIDTH - 1);
+    }
     text.chars().map(char_cols).sum()
 }
 
@@ -166,6 +157,10 @@ pub fn split_runs<T: Clone>(runs: &[(usize, T)], cuts: &[usize]) -> Vec<Vec<(usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rows(text: &str, cols: usize) -> usize {
+        if columns(text) <= cols.max(1) { 1 } else { long_rows(text, cols) }
+    }
 
     fn wrapped(text: &str, cols: usize) -> Vec<&str> {
         let b = breaks(text, cols);
@@ -228,6 +223,8 @@ mod tests {
         assert_eq!(rows("\tx", 4), 2, "a tab takes four columns");
         assert_eq!(columns("\tx"), 5);
         assert_eq!(columns("héllo"), 5);
+        let ascii: String = (0..128u8).map(char::from).collect();
+        assert_eq!(columns(&ascii), ascii.chars().map(char_cols).sum::<usize>());
         // rows() agrees with breaks() on the expanded text.
         let text = "fn main() { println!(\"{}\", some_long_identifier_name + another_one); }";
         for cols in 4..40 {

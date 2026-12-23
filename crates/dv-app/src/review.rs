@@ -375,8 +375,8 @@ pub struct Review {
     pub wrapped_w: f32,
     /// Widest line of each file in columns (`u32::MAX`: not measured yet).
     pub file_cols: Vec<u32>,
-    /// Every line's width in columns, measured once per diff (see `diff_pane::line_columns`).
-    pub line_cols: Vec<u32>,
+    /// How wide the diff's lines are.
+    pub widths: diff_pane::Widths,
     /// The side panel's list, but for the tree of the diff's files: that has its own, and is where
     /// it was left after another list.
     pub side_scroll: ScrollHandle,
@@ -754,7 +754,7 @@ impl Review {
             area_w: 0.,
             wrapped_w: 0.,
             file_cols: Vec::new(),
-            line_cols: Vec::new(),
+            widths: Default::default(),
             side_scroll: ScrollHandle::new(),
             tree_scroll: ScrollHandle::new(),
             diff_focus,
@@ -1717,7 +1717,7 @@ impl Review {
         self.views.clear();
         self.comments.placed = false;
         self.comments.stale = true;
-        self.line_cols.clear();
+        self.widths.clear();
         self.file_texts.clear();
         self.texts_reading.clear();
         self.pending_reveals.clear();
@@ -2027,9 +2027,9 @@ impl Review {
         if let Some(doc) = &self.doc {
             self.trailing = if self.file.is_some() { Vec::new() } else { crate::context::trailing_rows(doc, &self.trailing_done) };
             if cols.is_some() {
-                diff_pane::line_columns(doc, &mut self.line_cols);
+                self.widths.measure(doc);
             }
-            let wrap = cols.map(|(full, split)| diff_pane::Wrap { split, full, line_cols: &self.line_cols });
+            let wrap = cols.map(|(full, split)| diff_pane::Wrap { split, full, widths: &self.widths });
             self.comments.place(doc, self.shown, self.stash.as_ref());
             self.layout = diff_pane::layout(doc, self.one_file.then_some(self.view_file), &self.trailing, &self.comments.slots, wrap, self.file.is_some());
             self.diff_laid_out_for = Some((self.wrap, crate::theme::metrics()));
