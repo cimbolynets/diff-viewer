@@ -467,6 +467,36 @@ fn hunks_are_highlighted_as_in_their_files_first_and_later_and_in_a_commit(cx: &
     check(cx, "the commit", &["src/a.ts"]);
 }
 
+/// Of a lock file, a folded one and one that is filtered out, nothing is highlighted until it shows.
+#[gpui::test]
+fn what_doesnt_show_is_highlighted_once_it_does(cx: &mut TestAppContext) {
+    let text = |name: &str| lines(80, |i| format!("const {name}{i} = 'text';"));
+    let repo = Fixture::new(&[("a.ts", String::new(), text("a")), ("b.ts", String::new(), text("b")), ("c.ts", String::new(), text("c")), ("package-lock.json", String::new(), lines(80, |i| format!("\"d{i}\": \"text\",")))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let coloured = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| {
+            let doc = r.doc.as_ref().unwrap();
+            let is = |f: &dv_core::model::FileDiff| f.line_range().all(|l| !doc.highlights.line(l as usize).is_empty());
+            doc.diff.files.iter().map(is).collect::<Vec<_>>()
+        })
+    };
+    // Before the first frame's work is done, two go out of sight.
+    review.update_in(cx, |r, window, cx| {
+        r.toggle_fold(1, cx);
+        r.set_filter_for_script("!c.ts", window, cx);
+        r.highlight(cx);
+    });
+    assert_eq!(coloured(cx), [true, false, false, false]);
+    review.update(cx, |r, cx| r.toggle_fold(1, cx));
+    assert_eq!(coloured(cx), [true, true, false, false]);
+    review.update_in(cx, |r, window, cx| r.set_filter_for_script("", window, cx));
+    assert_eq!(coloured(cx), [true, true, true, false]);
+    review.update(cx, |r, cx| r.toggle_card(3, cx));
+    assert_eq!(coloured(cx), [true, true, true, true]);
+}
+
 /// The rows of a wrapped line go on under its first character: what is pointed at there, and where
 /// a name is drawn, is what is seen.
 #[gpui::test]

@@ -355,11 +355,12 @@ pub struct FileSpans {
     pub counts: Vec<u32>,
 }
 
-/// Lines to highlight: a file of the patch, or a run of its unchanged lines shown later
-/// (consecutive lines of `file`, at `lines` in `Diff::lines`).
+/// Lines to highlight: a file of the patch, its first ones ahead of the rest, or a run of its
+/// unchanged lines shown later (consecutive lines of `file`, at `lines` in `Diff::lines`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Work {
     File(u32),
+    Head { file: u32, count: u32 },
     Lines { file: u32, lines: std::ops::Range<u32> },
 }
 
@@ -367,7 +368,7 @@ impl Work {
     /// The file it is of.
     pub fn file(&self) -> usize {
         match self {
-            Work::File(f) | Work::Lines { file: f, .. } => *f as usize,
+            Work::File(f) | Work::Head { file: f, .. } | Work::Lines { file: f, .. } => *f as usize,
         }
     }
 
@@ -378,6 +379,7 @@ impl Work {
                 let r = diff.files[*f as usize].line_range();
                 r.end - r.start
             }
+            Work::Head { count, .. } => *count,
             Work::Lines { lines, .. } => lines.end - lines.start,
         }
     }
@@ -392,6 +394,7 @@ pub fn highlight_work_in<'t>(diff: &Diff, work: &[Work], text: &(dyn Fn(&str) ->
             let t = wants_text(diff, w).then(|| diff.files[w.file()].new_path.as_deref().and_then(text)).flatten();
             match w {
                 Work::File(f) => highlight_file_head_in(diff, *f as usize, u32::MAX, t),
+                Work::Head { file, count } => highlight_file_head_in(diff, *file as usize, *count, t),
                 Work::Lines { file, lines } => highlight_lines_in(diff, *file as usize, lines.clone(), t),
             }
         })
@@ -418,7 +421,7 @@ fn wants_text(diff: &Diff, w: &Work) -> bool {
     let f = &diff.files[w.file()];
     f.new_path.is_some()
         && match w {
-            Work::File(_) => f.hunks.iter().any(|h| first_new(h) > 1),
+            Work::File(_) | Work::Head { .. } => f.hunks.iter().any(|h| first_new(h) > 1),
             Work::Lines { lines, .. } => diff.lines.get(lines.start as usize).is_some_and(|l| l.new_no > 1),
         }
 }

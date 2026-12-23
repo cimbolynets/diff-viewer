@@ -25,6 +25,7 @@ use crate::commits_view::{CommitsState, Panel, Selection};
 use dv_core::{DiffDocument, DiffSpec, Match, Repo, RowKind, Target};
 use crate::persist::{Explicit, Folders, TabState, TabTitle};
 use crate::workspace::FeatureKey;
+use futures::FutureExt;
 use gpui::{
     AnyView, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, SharedString, Styled, Subscription, Window, div, point, prelude::FluentBuilder, px,
@@ -268,6 +269,8 @@ pub struct Review {
     hl_job: u64,
     /// Highlight the rest of the document once its first frame is drawn ([`Review::highlight`]).
     pub hl_after_frame: bool,
+    /// The last of its jobs goes on, or is to begin once that frame is drawn.
+    pub hl_running: bool,
     /// New-side text of files, for showing more context.
     pub file_texts: HashMap<usize, crate::context::FileText>,
     /// Files whose text is being read.
@@ -667,6 +670,7 @@ impl Review {
             fading: HashMap::new(),
             hl_job: 0,
             hl_after_frame: false,
+            hl_running: false,
             file_texts: HashMap::new(),
             texts_reading: HashSet::new(),
             pending_reveals: Vec::new(),
@@ -1740,7 +1744,16 @@ impl Review {
         self.run_find(cx);
         // The first screen came highlighted; the rest waits for it to be drawn.
         self.hl_job += 1;
-        self.hl_after_frame = true;
+        (self.hl_running, self.hl_after_frame) = (false, true);
+    }
+
+    /// Highlights what has come to show since the last lines were: a file unfolded, say. Its frame
+    /// waits a moment for that, so that it isn't seen plain first.
+    pub(crate) fn highlight_shown(&mut self, cx: &mut Context<Self>) {
+        const WAIT: std::time::Duration = std::time::Duration::from_millis(60);
+        if !self.hl_running && !self.hl_after_frame && self.doc.as_ref().is_some_and(DiffDocument::highlight_pending) {
+            self.start_highlighting(Some(WAIT), cx);
+        }
     }
 
     /// Highlights what the document still shows plain, in the background: a few hundred
@@ -1749,59 +1762,71 @@ impl Review {
     /// new side is read for it. Restarted when lines are added (a snapshot of the diff is
     /// what the job reads).
     pub(crate) fn highlight(&mut self, cx: &mut Context<Self>) {
+        self.start_highlighting(None, cx);
+    }
+
+    fn start_highlighting(&mut self, wait: Option<std::time::Duration>, cx: &mut Context<Self>) {
         const FIRST: u32 = 400;
         const BATCH: u32 = 8_000;
         self.hl_job += 1;
+        self.hl_running = false;
         let Some(doc) = self.doc.as_ref().filter(|d| d.highlight_pending()) else { return };
         let (job, serial) = (self.hl_job, self.doc_serial);
-        let diff = doc.diff.clone();
-        let lines = diff.lines.len() as u32;
+        let (diff, lines) = (doc.diff.clone(), doc.diff.lines.len() as u32);
         let (repo, side) = (self.repo.clone(), self.new_side_of_shown());
-        cx.spawn(async move |this, cx| {
-            // What the new sides are read through, from the first batch that wants one on.
-            let mut reader: Option<dv_core::snapshot::Texts> = None;
-            let mut max = FIRST;
-            loop {
-                let batch = this
-                    .update(cx, |this, _| {
-                        let doc = this.doc.as_ref().filter(|_| this.hl_job == job && this.doc_serial == serial)?;
-                        let batch = doc.highlight_batch(this.current_file().unwrap_or(0), max);
-                        let fits = batch.iter().all(|w| !matches!(w, Work::Lines { lines: l, .. } if l.end > lines));
-                        (fits && !batch.is_empty()).then_some(batch)
-                    })
-                    .ok()
-                    .flatten();
-                let Some(batch) = batch else { break };
-                max = BATCH;
-                let (d, repo, side, mut texts) = (diff.clone(), repo.clone(), side.clone(), reader.take());
-                let (batch, spans, read) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let wanted = dv_core::highlight::texts_wanted(&d, &batch);
-                        if texts.is_none() && !wanted.is_empty() && let Some(rev) = &side {
-                            texts = dv_core::snapshot::Texts::open(&repo, rev.as_deref()).ok();
-                        }
-                        let read = texts.as_mut().map(|t| t.read(&wanted)).unwrap_or_default();
-                        let spans = dv_core::highlight::highlight_work_in(&d, &batch, &|p| read.get(p).map(String::as_str));
-                        (batch, spans, texts)
-                    })
-                    .await;
-                reader = read;
-                let applied = this.update(cx, |this, cx| {
-                    // A newer job's lines are the same lines: keep what was done.
-                    let Some(doc) = this.doc.as_mut().filter(|_| this.doc_serial == serial) else { return false };
-                    doc.apply_highlights(&batch, spans);
-                    cx.notify();
-                    true
-                });
-                if !applied.unwrap_or(false) {
-                    break;
+        let executor = cx.background_executor().clone();
+        // The new sides are read through what the first batch that wants one opens.
+        let colour = move |batch: Vec<Work>, mut texts: Option<dv_core::snapshot::Texts>| {
+            let (d, repo, side) = (diff.clone(), repo.clone(), side.clone());
+            executor.spawn(async move {
+                let wanted = dv_core::highlight::texts_wanted(&d, &batch);
+                if texts.is_none() && !wanted.is_empty() && let Some(rev) = &side {
+                    texts = dv_core::snapshot::Texts::open(&repo, rev.as_deref()).ok();
                 }
+                let read = texts.as_mut().map(|t| t.read(&wanted)).unwrap_or_default();
+                let spans = dv_core::highlight::highlight_work_in(&d, &batch, &|p| read.get(p).map(String::as_str));
+                (batch, spans, texts)
+            })
+        };
+        let near = self.current_file().unwrap_or(0);
+        let first = colour(if wait.is_some() { doc.highlight_first(near, FIRST_SCREEN_LINES) } else { doc.highlight_batch(near, FIRST) }, None);
+        let first = match wait {
+            Some(wait) => cx.foreground_executor().block_with_timeout(wait, first).map_err(FutureExt::boxed_local),
+            None => Err(first.boxed_local()),
+        };
+        let first = first.map(|(batch, spans, texts)| {
+            self.doc.as_mut().expect("highlighted").apply_highlights(&batch, spans);
+            texts
+        });
+        self.hl_running = true;
+        cx.spawn(async move |this, cx| {
+            // A newer job's lines are the same lines: what was done is kept.
+            let apply = |(batch, spans, texts): (Vec<Work>, _, _), cx: &mut gpui::AsyncApp| {
+                let applied = this.update(cx, |this, cx| {
+                    this.doc.as_mut().filter(|_| this.doc_serial == serial)?.apply_highlights(&batch, spans);
+                    cx.notify();
+                    Some(())
+                });
+                applied.ok().flatten().map(|()| texts)
+            };
+            let mut texts = match first {
+                Ok(texts) => Some(texts),
+                Err(rest) => apply(rest.await, cx),
+            };
+            while let Some(reader) = texts {
+                let batch = this.update(cx, |this, _| {
+                    let doc = this.doc.as_ref().filter(|_| this.hl_job == job && this.doc_serial == serial)?;
+                    let batch = doc.highlight_batch(this.current_file().unwrap_or(0), BATCH);
+                    let fits = batch.iter().all(|w| !matches!(w, Work::Lines { lines: l, .. } if l.end > lines));
+                    (fits && !batch.is_empty()).then_some(batch)
+                });
+                let Some(batch) = batch.ok().flatten() else { break };
+                texts = apply(colour(batch, reader).await, cx);
             }
+            this.update(cx, |this, _| this.hl_running &= this.hl_job != job).ok();
         })
         .detach();
     }
-
 
     // ---- comparison ------------------------------------------------------------------
 

@@ -608,6 +608,7 @@ impl Review {
     /// `shows`: how far a file's lines have faded in, in its card.
     pub fn render_diff_pane(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.hl_after_frame) {
+            self.hl_running = true;
             // The document's first frame: highlight the rest once it is drawn, so that the
             // work doesn't slow it down.
             let (serial, this) = (self.doc_serial, cx.weak_entity());
@@ -620,6 +621,7 @@ impl Review {
                 .ok();
             });
         }
+        self.highlight_shown(cx);
         self.text_system = Some(window.text_system().clone());
         #[cfg(feature = "bench")]
         if self.doc.is_some()
