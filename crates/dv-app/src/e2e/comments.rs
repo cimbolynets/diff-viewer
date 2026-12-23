@@ -548,11 +548,11 @@ fn field_there(review: &Entity<Review>, cx: &mut VisualTestContext) -> bool {
     cx.debug_bounds("draft-field").is_some_and(|f| f.bottom() > area.top() && f.top() < area.bottom())
 }
 
-/// Whether the field being typed in and its buttons are on screen.
+/// Whether the field being typed in and its buttons are on screen, over the diff's own buttons.
 fn field_seen(review: &Entity<Review>, cx: &mut VisualTestContext) -> bool {
     let (field, save) = (cx.debug_bounds("draft-field").expect("a field"), cx.debug_bounds("draft-save").expect("its buttons"));
-    let area = review.read_with(cx, |r, _| r.diff_scroll.bounds());
-    review.read_with(cx, |r, _| field.top() >= area.top() + px(r.head_h()) && save.bottom() <= area.bottom())
+    let tools = cx.debug_bounds("collapse-all").expect("the diff's buttons");
+    review.read_with(cx, |r, _| field.top() >= r.diff_scroll.bounds().top() + px(r.head_h()) && save.bottom() <= tools.top())
 }
 
 /// Types a little, a row and then many, looking for the field after each.
@@ -600,8 +600,8 @@ fn the_end_of_an_answer_taller_than_the_window_stays_in_view(cx: &mut TestAppCon
     for _ in 0..20 {
         cx.simulate_keystrokes("enter");
         let (field, save) = (cx.debug_bounds("draft-field").unwrap(), cx.debug_bounds("draft-save").unwrap());
-        let area = review.read_with(cx, |r, _| r.diff_scroll.bounds());
-        assert!(field.bottom() > area.top() && save.bottom() <= area.bottom());
+        let (area, tools) = (review.read_with(cx, |r, _| r.diff_scroll.bounds()), cx.debug_bounds("collapse-all").unwrap());
+        assert!(field.bottom() > area.top() && save.bottom() <= tools.top());
     }
 }
 
@@ -2020,12 +2020,12 @@ fn enter_goes_through_the_comments_found(cx: &mut TestAppContext) {
 }
 
 /// Where message `m` of comment `thread` is drawn, and the part of the view the file's header
-/// leaves free.
+/// and the buttons over the diff leave free.
 fn message_in_view(review: &Entity<Review>, cx: &mut VisualTestContext, thread: u32, m: u32) -> (gpui::Bounds<gpui::Pixels>, f32, f32) {
     let at = cx.debug_bounds(Box::leak(format!("message-{thread}-{m}").into_boxed_str())).unwrap_or_else(|| panic!("message {m} isn't drawn"));
     let (top, bottom) = review.read_with(cx, |r, _| {
         let area = r.diff_scroll.bounds();
-        (f32::from(area.top()) + r.head_h(), f32::from(area.bottom()))
+        (f32::from(area.top()) + r.head_h(), f32::from(area.bottom()) - crate::diff_pane::TOOLS_CLEAR)
     });
     (at, top, bottom)
 }

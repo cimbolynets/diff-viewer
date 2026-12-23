@@ -79,7 +79,7 @@ fn it_is_in_view_whatever_the_base_is_called(cx: &mut TestAppContext) {
             let [l, r] = [l, r].map(|n| cx.debug_bounds(n).unwrap());
             assert!(l.right() < r.left() && r.right() < px(window), "{font} px, {window}, {side}: {l:?} {r:?}");
         }
-        assert!(!cx.debug_bounds("swap").unwrap().intersects(&cx.debug_bounds("collapse-all").unwrap()), "{font} px, {window}, {side}");
+        assert!(!cx.debug_bounds("swap").unwrap().intersects(&cx.debug_bounds("compare-options").unwrap()), "{font} px, {window}, {side}");
     }
 }
 

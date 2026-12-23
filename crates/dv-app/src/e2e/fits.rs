@@ -146,27 +146,43 @@ fn the_comparison_bar_fits_half_a_screen(cx: &mut TestAppContext) {
         sized(cx, font, window, 300.);
         let button = right_of(cx, "compare-options");
         assert!(button <= window, "{font} px: the options end at {button} of {window}");
-        if window < 960. {
-            continue;
-        }
-        // Those that fold the files are over their cards' other edge.
-        let (folds, card) = (right_of(cx, "expand-all"), window - crate::ruler::RULER_W - crate::ruler::RULER_INSET - crate::diff_pane::CARD_INSET);
-        assert!((folds - card).abs() < 1.5, "{font} px: they end at {folds}, the cards at {card}");
-        assert!(cx.debug_bounds("collapse-all").unwrap().left() > cx.debug_bounds("swap").unwrap().right(), "{font} px");
     }
     // Too narrow beside both panels for a line: the refs and the swap under the presets, all in view.
     sized(cx, 14., 960., 300.);
     let [panel, presets, swap, options] = ["side-panel", "presets", "swap", "compare-options"].map(|n| cx.debug_bounds(n).unwrap());
     assert!(presets.left() > panel.right() && options.top() < presets.bottom() && swap.top() >= presets.bottom(), "{presets:?} {swap:?} {options:?}");
     assert!(swap.right() <= px(960.) && options.right() <= px(960.), "{swap:?} {options:?}");
-    // And the buttons that fold the files, whatever is beside: to their cards' edge at most.
-    for (window, side) in [(960., 300.), (960., 420.), (1100., 420.), (1000., 300.), (1280., 420.)] {
-        sized(cx, 14., window, side);
-        let edge = window - crate::ruler::RULER_W - crate::ruler::RULER_INSET - crate::diff_pane::CARD_INSET;
-        let [fold, unfold, options] = ["collapse-all", "expand-all", "compare-options"].map(|n| cx.debug_bounds(n).unwrap());
-        assert!(fold.left() > px(0.) && f32::from(unfold.right()) < edge + 1.5, "{window} px, {side} wide: {unfold:?}");
-        assert!(!fold.intersects(&options) && !cx.debug_bounds("swap").unwrap().intersects(&fold), "{window} px, {side} wide");
+}
+
+/// Over the code, they leave the comparison's bar its room, and the end of the last file in view.
+#[gpui::test]
+fn the_buttons_that_fold_all_files_are_over_the_diffs_corner(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for (font, window, side) in [(13., 1920., 320.), (13., 1440., 645.), (14., 960., 300.), (14., 960., 420.), (13., 800., 300.)] {
+        sized(cx, font, window, side);
+        let at = format!("{font} px, {window}, {side} wide");
+        let [fold, unfold] = ["collapse-all", "expand-all"].map(|n| cx.debug_bounds(n).unwrap());
+        let (area, end) = review.update(cx, |r, cx| {
+            r.set_scroll_y(r.max_scroll());
+            cx.notify();
+            (r.diff_scroll.bounds(), r.layout.total() - r.max_scroll())
+        });
+        let card = area.right() - px(crate::diff_pane::CARD_INSET);
+        assert!(area.left() < fold.left() && fold.right() <= unfold.left() && unfold.right() < card, "{at}: {fold:?} {unfold:?} {area:?}");
+        assert!(area.center().y < fold.top() && unfold.bottom() < area.bottom() - px(crate::diff_pane::HBAR_H), "{at}: {unfold:?} {area:?}");
+        // Scrolled to the end, all of the last file is over them.
+        assert!(area.top() + px(end) < fold.top(), "{at}: the last file ends at {end} of {area:?}, they are at {fold:?}");
     }
+    click(cx, "collapse-all");
+    review.read_with(cx, |r, _| assert_eq!(r.doc.as_ref().unwrap().folded_count(), r.doc.as_ref().unwrap().diff.files.len()));
+    click(cx, "expand-all");
+    review.read_with(cx, |r, _| assert_eq!(r.doc.as_ref().unwrap().folded_count(), 0));
+    // A file's own tab has nothing to fold.
+    review.update(cx, |r, cx| r.open_file(0, None, cx));
+    cx.run_until_parked();
+    assert!(active(&ws, cx).read_with(cx, |r, _| r.file.is_some()) && cx.debug_bounds("collapse-all").is_none());
 }
 
 #[gpui::test]

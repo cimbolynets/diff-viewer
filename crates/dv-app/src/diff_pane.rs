@@ -7,7 +7,7 @@ use crate::glass;
 use crate::no_file::{no_file, no_lines};
 use crate::ruler::ruler_space;
 use crate::theme::*;
-use crate::ui::{TipExt, icon_button, tag, text_button};
+use crate::ui::{TipExt, icon_button, icon_button_if, tag, text_button};
 use crate::vlist::Layout;
 use dv_core::doc::{FileDisplay, NO_ROW};
 use dv_core::marks::View;
@@ -27,6 +27,11 @@ pub const H_CARD: f32 = 50.;
 pub const H_EXPAND: f32 = 24.;
 /// Empty space after the last file.
 pub const BOTTOM_PAD: f32 = 160.;
+/// The buttons over the diff's corner: from the bottom, and their bar's height.
+pub const TOOLS_BOTTOM: f32 = 16.;
+const TOOLS_H: f32 = 36.;
+/// What isn't to be under them stays this far from the bottom.
+pub const TOOLS_CLEAR: f32 = TOOLS_BOTTOM + TOOLS_H + 8.;
 
 /// Each file is a solid card on the window's glass: inset from the sides, a gap above its
 /// header, rounded corners, and a strip at its bottom that holds its horizontal scrollbar (and
@@ -973,6 +978,7 @@ impl Review {
 
         let marks = self.render_marks(clip);
         let beside = self.render_beside(cx);
+        let tools = (!whole).then(|| self.fold_buttons(cx));
 
         // While a selection is being dragged, the pointer is followed anywhere in the window.
         let follow = self.selecting.then(|| {
@@ -1092,6 +1098,7 @@ impl Review {
             // Pushed up, it goes under the area's edge, not over the bar above.
             .children(sticky.map(|s| div().absolute().top_0().left_0().right_0().h(px(head_h() + 24.)).overflow_hidden().child(s)))
             .children(flash)
+            .children(tools)
             .children(beside)
             .children(self.render_find_bar(cx))
             .children(follow)
@@ -1124,6 +1131,23 @@ impl Review {
                 false => area.into_any_element(),
             })
             .child(ruler)
+    }
+
+    /// Folds all the files, and unfolds them: over the diff's corner. The wheel scrolls the code
+    /// under them.
+    fn fold_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (folded, files) = self.doc.as_ref().map_or((0, 0), |d| (d.folded_count(), d.diff.files.len()));
+        let one = |id: &'static str, icon: &str, fold: bool, does: bool, tip: &'static str, keys: &'static str| {
+            icon_button_if(id, app_icon(icon), does)
+                .debug_selector(move || id.to_owned())
+                .tip_keys(tip, Some(keys))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_all_folded(fold, cx)))
+        };
+        let fold = one("collapse-all", "list-chevrons-down-up", true, folded < files, "Collapse all files", "⌥⌘[");
+        let unfold = one("expand-all", "list-chevrons-up-down", false, folded > 0, "Expand all files", "⌥⌘]");
+        glass::bar(
+            div().block_mouse_except_scroll().absolute().bottom(px(TOOLS_BOTTOM)).right(px(30.)).h(px(TOOLS_H)).p(px(3.)).flex().gap(px(2.)).child(fold).child(unfold),
+        )
     }
 
     fn render_row(

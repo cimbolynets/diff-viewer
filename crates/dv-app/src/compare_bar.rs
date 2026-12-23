@@ -36,9 +36,6 @@ pub fn preset_key(p: Preset) -> &'static str {
     }
 }
 
-/// The buttons that fold all files and unfold them.
-const FOLDS_W: f32 = 2. * CONTROL_H;
-
 impl Review {
     pub fn render_compare_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Over the files, from their cards' edge to the other, beside the panels.
@@ -144,14 +141,14 @@ impl Review {
         };
         let in_line = |bare: bool| {
             let refs = least(&base_label, base_loc, 190., 0., bare) + px(behind_room) + least(&target_label, target_loc, 210., wip_w, bare);
-            f32::from(refs) + presets_full + 5. + ux(34.) + 2. * CONTROL_H + 8. * 10. + FOLDS_W + edges
+            f32::from(refs) + presets_full + 5. + ux(34.) + 2. * CONTROL_H + 6. * 10. + edges
         };
         // Too narrow beside the panels for all of it in a line: the presets and the options over
         // the refs, which don't say which they are (".." does).
         let two_lines = room < in_line(false);
         let (base_least, target_least) = (least(&base_label, base_loc, 190., 0., two_lines), least(&target_label, target_loc, 210., wip_w, two_lines));
         // What the refs take in a line of their own, at least, with what is between and after them.
-        let refs_w = |base: gpui::Pixels| f32::from(base + target_least) + ux(34.) + CONTROL_H + 5. * 10.;
+        let refs_w = |base: gpui::Pixels| f32::from(base + target_least) + ux(34.) + CONTROL_H + 3. * 10.;
         // The base's badge is beside as much of the ref, but where there is no room at all for that.
         let with_badge = base_least + px(behind_room);
         let base_least = if two_lines && refs_w(with_badge) > room - edges { base_least } else { with_badge };
@@ -282,15 +279,11 @@ impl Review {
             .when(self.compare_open, |d| d.bg(ca(HOVER_STRONG)))
             .child(crate::ui::measured(&self.compare_options_at, cx.entity_id()))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_compare(cx))));
-        let folds = self.fold_buttons(cx);
         if two_lines {
-            // Swapping goes with what it swaps; the folds are where there is room for them, over the
-            // refs if nowhere: the presets scroll.
-            let refs = refs_w(base_least) + FOLDS_W;
-            let (above, below) = if presets_full + 10. + FOLDS_W <= own_line || refs > room - edges { (Some(folds), None) } else { (None, Some(folds)) };
-            return bar.child(line().child(presets).child(div().flex_1()).child(options).children(above)).child(
-                line().h(px(CONTROL_H + 10.)).items_start().child(base).child(range).child(target).child(swap).children(below.map(|f| div().flex_1().flex().justify_end().child(f))),
-            );
+            // Swapping goes with what it swaps.
+            return bar
+                .child(line().child(presets).child(div().flex_1()).child(options))
+                .child(line().h(px(CONTROL_H + 10.)).items_start().child(base).child(range).child(target).child(swap));
         }
         bar.child(
             line()
@@ -300,24 +293,8 @@ impl Review {
                 .child(range)
                 .child(target)
                 .child(swap)
-                .child(options)
-                .child(div().flex_1())
-                .child(folds),
+                .child(options),
         )
-    }
-
-    /// Folds all the files under the bar, and unfolds them.
-    fn fold_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (folded, files) = self.doc.as_ref().map_or((0, 0), |d| (d.folded_count(), d.diff.files.len()));
-        let one = |id: &'static str, icon: &str, fold: bool, does: bool, tip: &'static str, keys: &'static str| {
-            icon_button_if(id, app_icon(icon), does)
-                .debug_selector(move || id.to_owned())
-                .tip_keys(tip, Some(keys))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_all_folded(fold, cx)))
-        };
-        let fold = one("collapse-all", "list-chevrons-down-up", true, folded < files, "Collapse all files", "⌥⌘[");
-        let unfold = one("expand-all", "list-chevrons-up-down", false, folded > 0, "Expand all files", "⌥⌘]");
-        glass::capsule(div().flex().flex_none().child(fold).child(unfold))
     }
 
     pub fn render_compare_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {

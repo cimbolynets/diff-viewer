@@ -3,7 +3,7 @@
 //! any more. Heights are measured before anything is laid out, so nothing moves once it is drawn.
 
 use crate::comments::{CardId, Draft, DraftOn, Reveal, Shown, earlier};
-use crate::diff_pane::{CARD_FOOT, CARD_GAP, CARD_INSET, CARD_RADIUS, H_EXPAND, eid};
+use crate::diff_pane::{CARD_FOOT, CARD_GAP, CARD_INSET, CARD_RADIUS, H_EXPAND, TOOLS_BOTTOM, TOOLS_CLEAR, eid};
 use crate::flash::Flash;
 use crate::glass;
 use crate::review::{Review, app_icon};
@@ -489,8 +489,9 @@ impl Review {
         let card_top = top;
         let (y, view) = (self.nav_y(), self.viewport_height());
         let head = self.head_h();
+        // Buttons in it aren't to be under the diff's own.
         let writing = matches!(how, Reveal::Writing(_));
-        let clear = if how == Reveal::Nearest { 0. } else { 10. };
+        let clear = if how == Reveal::Nearest { 0. } else { TOOLS_CLEAR };
         if let Some((under, part)) = self.part_of(card, how, window, cx) {
             let end = top + h + if row.is_some() { ux(FOLDED_MARGIN) } else { 0. };
             (top, h) = (end - under - part, part);
@@ -519,23 +520,27 @@ impl Review {
                 }
             }
         }
-        let fits = |y: f32| top >= y + self.header_cover_at(y) && top + h + clear <= y + view;
-        // With the lines it is about, a third down, or higher if its end needs the room.
+        // With the lines it is about, a third down, or higher if its end needs the room. Short of
+        // room for that over the diff's buttons, the card's foot is beside them: only its number is there.
         let third = (view - head) / 3.;
         let with_lines = if matches!(how, Reveal::Go(_)) {
             let line = self.comments.first_rows.get(&card).map_or(card_top, |&r| self.layout.top(r as usize).max(card_top - view / 3.));
             let at_top = self.scroll_for_top(line - 10.);
-            let to = self.scroll_for_top(line - third).max(top + h + clear - view);
-            (to <= at_top).then_some((at_top, to))
+            [clear, TOOLS_BOTTOM].into_iter().find_map(|clear| {
+                let to = self.scroll_for_top(line - third).max(top + h + clear - view);
+                (to <= at_top).then_some((at_top, to, clear))
+            })
         } else {
             None
         };
-        if fits(y) && with_lines.is_none_or(|(at_top, _)| y <= at_top) {
+        let clear = with_lines.map_or(clear, |(_, _, clear)| clear);
+        let fits = |y: f32| top >= y + self.header_cover_at(y) && top + h + clear <= y + view;
+        if fits(y) && with_lines.is_none_or(|(at_top, ..)| y <= at_top) {
             return true;
         }
         match how {
             Reveal::Nearest | Reveal::Writing(_) => {
-                let foot = 10.;
+                let foot = clear.max(10.);
                 let down = y + (top + h + foot - (y + view)).max(0.);
                 // Of text too tall for the view, its end: that is where it is typed.
                 let too_tall = h + 10. + foot > view - head;
@@ -546,7 +551,7 @@ impl Review {
                 // Without room for both, what is gone to alone, likewise; too tall for the view, from
                 // its start.
                 let alone = || self.scroll_for_top(top - third).max(top + h + clear - view).min(self.scroll_for_top(top - 10.));
-                self.glide_to(with_lines.map_or_else(alone, |(_, to)| to));
+                self.glide_to(with_lines.map_or_else(alone, |(_, to, _)| to));
             }
         }
         true
