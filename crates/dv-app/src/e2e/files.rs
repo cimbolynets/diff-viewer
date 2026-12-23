@@ -293,7 +293,7 @@ fn a_file_that_cant_be_shown_says_why(cx: &mut TestAppContext) {
     let version = review.read_with(cx, |r, _| r.version(false)).unwrap();
     let open = |path: &str, cx: &mut VisualTestContext| {
         let file = FileRef { path: path.into(), version: version.clone() };
-        review.update(cx, |_, cx| cx.emit(ReviewEvent::OpenFile { file, line: Some(1), keep: false }));
+        review.update(cx, |_, cx| cx.emit(ReviewEvent::OpenFile { file, line: Some(1), keep: false, preview: false }));
         cx.run_until_parked();
     };
     open("logo.bin", cx);

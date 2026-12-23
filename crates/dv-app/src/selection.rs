@@ -2,6 +2,7 @@
 //! or new line, or a unified row's line) and across file paths; double-click selects a word,
 //! triple-click a line; ⌘C copies, ⌘A selects the file.
 
+use crate::markdown::document::APART;
 use crate::review::Review;
 use crate::theme::*;
 use dv_core::doc::{Layout as DocLayout, NO_ROW};
@@ -32,6 +33,8 @@ pub struct TextPos {
 enum RowKey {
     Line(u32),
     Header(u32),
+    /// A part of a file shown as it reads, by the line it begins with on a side (`base`: the old one).
+    Passage { file: u32, base: bool, no: u32 },
     Other,
 }
 
@@ -54,11 +57,17 @@ impl TextSelection {
         TextSelection { head, keys: [self.keys[0], row_key(doc, head.row, self.side)], ..self }
     }
 
-    /// It in a later read of the diff, where `line` and `file` say what its ends are on now.
-    pub(crate) fn carried(self, line: impl Fn(u32) -> Option<u32>, file: impl Fn(usize) -> Option<usize>) -> Option<TextSelection> {
+    /// It in a later read of the diff, where `line`, `file` and `passage` say what its ends are on now.
+    pub(crate) fn carried(
+        self,
+        line: impl Fn(u32) -> Option<u32>,
+        file: impl Fn(usize) -> Option<usize>,
+        passage: impl Fn(usize, bool, u32) -> Option<(usize, u32)>,
+    ) -> Option<TextSelection> {
         let now = |key: RowKey| match key {
             RowKey::Line(l) => line(l).map(RowKey::Line),
             RowKey::Header(f) => file(f as usize).map(|f| RowKey::Header(f as u32)),
+            RowKey::Passage { file, base, no } => passage(file as usize, base, no).map(|(f, no)| RowKey::Passage { file: f as u32, base, no }),
             RowKey::Other => None,
         };
         Some(TextSelection { keys: [now(self.keys[0])?, now(self.keys[1])?], ..self })
@@ -99,6 +108,11 @@ impl TextSelection {
 fn row_key(doc: &DiffDocument, row: u32, side: SelSide) -> RowKey {
     match doc.rows.get(row as usize) {
         Some(r) if r.kind == RowKind::FileHeader => RowKey::Header(r.file),
+        Some(r) if r.kind == RowKind::Read => match doc.read_row(row as usize) {
+            Some(p) if p.new.0 > 0 && !(side == SelSide::Old && p.old.0 > 0) => RowKey::Passage { file: r.file, base: false, no: p.new.0 },
+            Some(p) if p.old.0 > 0 => RowKey::Passage { file: r.file, base: true, no: p.old.0 },
+            _ => RowKey::Other,
+        },
         Some(r) => side_line(doc, row as usize, side).or(r.line()).map_or(RowKey::Other, RowKey::Line),
         None => RowKey::Other,
     }
@@ -123,8 +137,26 @@ pub fn row_text(doc: &DiffDocument, row: usize, side: SelSide) -> Option<&str> {
         RowKind::Line => side_line(doc, row, side)
             .filter(|&l| doc.diff.lines[l as usize].kind != dv_core::model::LineKind::NoNewline)
             .map(|l| doc.display_text(l as usize)),
+        RowKind::Read => doc.said(row, side == SelSide::New).map(|s| &*s.text),
         _ => None,
     }
+}
+
+/// What is copied of `at` in what row `row` of a file shown as it reads says: tabs are tabs, and what is
+/// struck out isn't said, unless nothing else is selected.
+fn said(doc: &DiffDocument, row: usize, side: SelSide, at: &Range<usize>) -> Option<String> {
+    let s = doc.said(row, side == SelSide::New)?;
+    let mut parts: Vec<(Range<usize>, &str)> = s.gone.iter().map(|r| (r, "")).chain(s.tabs.iter().map(|r| (r, "\t"))).map(|(r, to)| (r.start as usize..r.end as usize, to)).collect();
+    parts.sort_by_key(|p| p.0.start);
+    let (mut out, mut from) = (String::new(), at.start);
+    for (r, to) in parts.into_iter().filter(|p| p.0.start < at.end && at.start < p.0.end) {
+        out.push_str(&s.text[from..r.start.max(from)]);
+        out.push_str(to);
+        // Between it and what is there now is a thin space.
+        from = r.end + if to.is_empty() && s.text[r.end..].starts_with(APART) { APART.len_utf8() } else { 0 };
+    }
+    out.push_str(s.text.get(from..at.end).unwrap_or_default());
+    Some(if out.trim().is_empty() { s.text[at.clone()].to_owned() } else { out })
 }
 
 /// The text copied for a selection: each row's selected part, one per line. A line selected
@@ -145,7 +177,10 @@ pub fn selected_text(doc: &DiffDocument, sel: &TextSelection) -> String {
             out.push('\n');
         }
         first = false;
-        out.push_str(&full[r.start..end]);
+        match said(doc, row, sel.side, &r) {
+            Some(said) => out.push_str(&said),
+            None => out.push_str(&full[r.start..end]),
+        }
     }
     out
 }
@@ -334,6 +369,11 @@ impl Review {
                 }
                 None => 0,
             },
+            RowKind::Read => {
+                // From where its text begins, beside the numbers.
+                let x = lx - self.code_left(r.file as usize, side);
+                self.read_offset_at(row, side, x, y - self.layout.top(row))
+            }
             _ => 0,
         };
         Some(TextPos { row: row as u32, offset: offset as u32 })
@@ -371,7 +411,7 @@ impl Review {
                 Some(s) if keep_side => s.with_head(doc, pos),
                 _ => {
                     let at = f32::from(ev.position.x - self.diff_scroll.bounds().origin.x);
-                    let on_number = doc.rows[pos.row as usize].kind == RowKind::Line && at < self.code_left(doc.rows[pos.row as usize].file as usize, side);
+                    let on_number = matches!(doc.rows[pos.row as usize].kind, RowKind::Line | RowKind::Read) && at < self.code_left(doc.rows[pos.row as usize].file as usize, side);
                     TextSelection { whole: on_number, ..TextSelection::new(doc, pos, pos, side) }
                 }
             },
@@ -489,10 +529,12 @@ impl Review {
             _ if doc.diff.files[file].status == dv_core::model::FileStatus::Deleted => SelSide::Old,
             _ => SelSide::New,
         };
-        let last = span.end - 1;
+        let has_text = |r: usize| doc.rows[r].kind == RowKind::Line || doc.said(r, side == SelSide::New).is_some();
+        // Up to the last part of a file shown as it reads: what is left out under it says nothing.
+        let last = if doc.rows[span.end - 1].kind == RowKind::Read { span.clone().rfind(|&r| has_text(r)).unwrap_or(span.end - 1) } else { span.end - 1 };
         let len = row_text(doc, last, side).map_or(0, str::len);
         // From the first line: the path isn't part of the file's text.
-        let Some(first) = span.clone().find(|&r| doc.rows[r].kind == RowKind::Line) else {
+        let Some(first) = span.clone().find(|&r| has_text(r)) else {
             self.clear_selection();
             return cx.notify();
         };
@@ -514,6 +556,7 @@ impl Review {
         let find = |key: RowKey| match key {
             RowKey::Line(l) => doc.line_row(l),
             RowKey::Header(f) => doc.file_rows.get(f as usize).copied().filter(|&r| r != dv_core::doc::NO_ROW),
+            RowKey::Passage { file, base, no } => doc.passage_at(file as usize, base, no).map(|r| r as u32),
             RowKey::Other => None,
         };
         let same_kind = (sel.side == SelSide::Unified) == unified;

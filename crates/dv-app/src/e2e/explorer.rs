@@ -30,7 +30,7 @@ pub(super) fn version(rev: Option<&str>) -> Version {
 /// Opens a whole file from the tab shown.
 pub(super) fn open_file(ws: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str, version: Version) -> Entity<Review> {
     let file = FileRef { path: path.into(), version };
-    active(ws, cx).update(cx, |_, cx| cx.emit(ReviewEvent::OpenFile { file, line: None, keep: false }));
+    active(ws, cx).update(cx, |_, cx| cx.emit(ReviewEvent::OpenFile { file, line: None, keep: false, preview: false }));
     cx.run_until_parked();
     active(ws, cx)
 }

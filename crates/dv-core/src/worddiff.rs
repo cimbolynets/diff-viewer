@@ -129,6 +129,33 @@ fn changes_in(diff: &Diff, lines: Range<u32>, pairs: &mut Vec<(u32, u32)>, range
     }
 }
 
+/// Which of the texts `old` became which of `new`: pairs, in order on both sides, by how much they
+/// have in common.
+pub fn paired(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
+    fn words<'a>(of: &[&'a str]) -> Vec<Words<'a>> {
+        of.iter().map(|t| Words::of(t)).collect()
+    }
+    let mut out = Vec::new();
+    pair(&words(old), &words(new), (0, 0), &mut out);
+    out
+}
+
+/// What differs between two lists: which items of `old` have others of `new` in their place, in
+/// order. Either range can be empty.
+pub fn differences<T: std::hash::Hash + Eq + Ord>(old: &[T], new: &[T]) -> Vec<(Range<usize>, Range<usize>)> {
+    // By what is equal: where one side has nothing, the other's place isn't always right.
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    let equal = similar::capture_diff_slices(Algorithm::Patience, old, new).into_iter().filter(|op| matches!(op, DiffOp::Equal { .. }));
+    for (o, n) in equal.map(|op| (op.old_range(), op.new_range())).chain([(old.len()..old.len(), new.len()..new.len())]) {
+        if o.start > i || n.start > j {
+            out.push((i..o.start, j..n.start));
+        }
+        (i, j) = (o.end, n.end);
+    }
+    out
+}
+
 /// A line's words and signs without the space around them, to be compared with others'.
 struct Words<'a> {
     text: &'a str,
@@ -339,7 +366,7 @@ fn between_ends(a: &str, b: &str) -> DiffOp {
 }
 
 /// A line cut into words, runs of space, and single signs.
-fn pieces(text: &str) -> impl Iterator<Item = &str> {
+pub fn pieces(text: &str) -> impl Iterator<Item = &str> {
     let kind = |c: char| if c.is_alphanumeric() || c == '_' { 1 } else if c.is_whitespace() { 2 } else { 0 };
     let mut rest = text;
     std::iter::from_fn(move || {
@@ -392,6 +419,20 @@ mod tests {
     fn lines_with_little_in_common_have_nothing_marked() {
         assert_eq!(marked("abcdefgh", "zyxwvuts"), None);
         assert_eq!(marked("same", "same"), None);
+    }
+
+    #[test]
+    fn differences_are_what_is_between_equal_runs() {
+        let of = |a: &str, b: &str| differences(&a.chars().collect::<Vec<_>>(), &b.chars().collect::<Vec<_>>());
+        assert_eq!(of("abc", "abc"), []);
+        assert_eq!(of("abcd", "axcd"), [(1..2, 1..2)]);
+        assert_eq!(of("", "ab"), [(0..0, 0..2)]);
+        assert_eq!(of("abcxyz", "xyz"), [(0..3, 0..0)]);
+        let mut at = (0, 0);
+        for (o, n) in of("the quick brown fox jumps", "a quick red fox that jumped over") {
+            assert!(o.start >= at.0 && n.start >= at.1, "in order on both sides");
+            at = (o.end, n.end);
+        }
     }
 
     #[test]

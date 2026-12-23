@@ -7,8 +7,7 @@ use crate::review::{LoadState, Review, TabSpec};
 use crate::selection::SelSide;
 use crate::workspace::{KEPT_RING, Workspace};
 use dv_core::compare::{Comparison, Preset};
-use dv_core::{DiffSpec, RowKind, Target};
-use dv_core::doc::NO_ROW;
+use dv_core::{DiffSpec, Target};
 use gpui::{Context, Entity, Focusable, WeakEntity, Window};
 use gpui_component::input::InputState;
 
@@ -125,17 +124,14 @@ impl Review {
         let doc = self.doc.as_ref()?;
         let at = || {
             let top = self.top_row();
-            let (row, line) = doc.rows.get(top..)?.iter().enumerate().filter(|(_, r)| r.kind == RowKind::Line).find_map(|(i, r)| {
-                let l = if r.right != NO_ROW { r.right } else { r.index };
-                // One that is on neither side can't be found again.
-                Some((top + i, doc.diff.lines.get(l as usize).filter(|l| l.old_no.max(l.new_no) > 0)?))
-            })?;
-            let base = line.new_no == 0;
+            // One that is on neither side can't be found again.
+            let (row, (old, new)) = (top..doc.rows.len()).map(|r| (r, crate::comments::numbers(doc, r))).find(|(_, no)| no.0.max(no.1) > 0)?;
+            let base = new == 0;
             let file = &doc.diff.files[doc.rows[row].file as usize];
             Some(LookAt {
                 path: if base { file.old_path.clone() } else { file.new_path.clone() }?,
                 base,
-                line: if base { line.old_no } else { line.new_no },
+                line: if base { old } else { new },
                 y: self.layout.top(row) - self.nav_y(),
             })
         };

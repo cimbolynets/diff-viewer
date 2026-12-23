@@ -95,6 +95,7 @@ pub enum Command {
     FoldFile,
     MarkViewed,
     SinceViewed,
+    Preview,
     NextUnviewed,
     ClearViewed,
     ToggleWrap,
@@ -140,6 +141,7 @@ impl Command {
         Command::FoldFile,
         Command::MarkViewed,
         Command::SinceViewed,
+        Command::Preview,
         Command::NextUnviewed,
         Command::ClearViewed,
         Command::NextUnseen,
@@ -220,6 +222,7 @@ impl Command {
             Command::FoldFile => "Fold file",
             Command::MarkViewed => "Mark file viewed",
             Command::SinceViewed => "Toggle new since viewed",
+            Command::Preview => "Toggle Markdown preview",
             Command::NextUnviewed => "Next file not viewed",
             Command::ClearViewed => "Clear viewed marks",
             Command::NextUnseen => "Next new message",
@@ -281,7 +284,7 @@ impl Command {
         use Command::*;
         matches!(
             self,
-            FoldFile | MarkViewed | SinceViewed | GoToDefinition | FindReferences | FindInFile | GoToLine | CopyPath | CopyRelativePath | Window(WindowCommand::OpenInEditor)
+            FoldFile | MarkViewed | SinceViewed | Preview | GoToDefinition | FindReferences | FindInFile | GoToLine | CopyPath | CopyRelativePath | Window(WindowCommand::OpenInEditor)
         )
     }
 
@@ -306,6 +309,7 @@ impl Command {
             Command::FoldFile => "F",
             Command::MarkViewed => "V",
             Command::SinceViewed => "⌥V",
+            Command::Preview => "P",
             Command::NextUnviewed => "⇧V",
             Command::NextUnseen => "U",
             Command::ToggleWrap => "⌥Z",
@@ -355,6 +359,7 @@ impl Command {
             Command::FoldFile => review.fold_current(cx),
             Command::MarkViewed => review.mark_current_viewed(cx),
             Command::SinceViewed => review.toggle_current_since_viewed(cx),
+            Command::Preview => review.toggle_current_preview(cx),
             Command::NextUnviewed => review.next_unviewed(cx),
             Command::ClearViewed => review.clear_viewed(cx),
             Command::NextUnseen => review.next_unseen(true, cx),

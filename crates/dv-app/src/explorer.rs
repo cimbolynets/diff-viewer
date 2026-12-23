@@ -403,7 +403,7 @@ impl Review {
                         .child(crate::file_mark::glyph(path))
                         .child(name.flex_1().min_w_0().overflow_hidden().text_ellipsis())
                         .children(status.map(crate::file_mark::letter))
-                        .when(!here, |d| d.on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ReviewEvent::OpenFile { file: to.clone(), line: None, keep: false }))));
+                        .when(!here, |d| d.on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ReviewEvent::OpenFile { file: to.clone(), line: None, keep: false, preview: false }))));
                     (row, MenuTarget::Listed { path: path.to_owned() })
                 }
             };

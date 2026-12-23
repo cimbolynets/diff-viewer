@@ -70,14 +70,17 @@ pub fn row_height(kind: RowKind) -> f32 {
         RowKind::HunkHeader => m.hunk_h,
         RowKind::Line => m.line_h,
         RowKind::Card => H_CARD,
+        // Each has its own.
+        RowKind::Read => 0.,
     }
 }
 
 /// Row positions; with `only`, rows of every other file take no space (one file at a time).
 /// Rows in `trailing` (sorted) also hold the strip that shows lines after the last hunk.
 /// With `wrap`, a long line's row is as tall as its wrapped text. `notes`: the comments under
-/// rows (sorted). `whole`: a file in its own tab, which is only its lines.
-pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], notes: &[Slot], wrap: Option<Wrap<'_>>, whole: bool) -> Layout {
+/// rows (sorted). `whole`: a file in its own tab, which is only its lines. `read`: the heights of
+/// the rows of files shown as they read.
+pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], notes: &[Slot], wrap: Option<Wrap<'_>>, whole: bool, read: &std::collections::HashMap<usize, Vec<f32>>) -> Layout {
     let mut next = trailing.iter().peekable();
     let mut note = notes.iter().peekable();
     let line_h = metrics().line_h;
@@ -103,6 +106,7 @@ pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], notes: 
         match only {
             Some(f) if r.file as usize != f => 0.,
             _ => match wrap {
+                _ if r.kind == RowKind::Read => read.get(&(r.file as usize)).and_then(|h| h.get(r.index as usize)).copied().unwrap_or(0.) + extra,
                 Some(w) if r.kind == RowKind::Line => line_h * line_rows(doc, r, w) as f32 + extra,
                 _ => row_height(r.kind) + extra,
             },
@@ -264,7 +268,7 @@ impl Review {
 
     /// Width of the code column of a line row: of a side of a split row, or of a one-column
     /// row.
-    fn code_w(&self, split: bool) -> f32 {
+    pub(crate) fn code_w(&self, split: bool) -> f32 {
         let m = metrics();
         let (side, numbers) = if split { ((self.row_w() - 1.) / 2., m.gutter_w) } else { (self.row_w(), self.numbers_w()) };
         (side - numbers - m.sign_w - CODE_PAD).max(m.char_w)
@@ -507,11 +511,9 @@ impl Review {
         let ly = f32::from(p.y - self.diff_scroll.bounds().origin.y);
         let row = self.layout.row_at(ly + self.scroll_y());
         let on_header = ly < self.sticky_header().1 + self.head_h();
-        let line = doc.rows.get(row).filter(|_| !on_header).filter(|r| r.kind == RowKind::Line && r.file as usize == file).and_then(|r| {
-            let l = if r.right != NO_ROW { r.right } else { r.index };
-            let l = doc.diff.lines.get(l as usize)?;
-            let n = if doc.diff.files[file].new_path.is_none() { l.old_no } else { l.new_no };
-            (n > 0).then_some(n)
+        let line = doc.rows.get(row).filter(|_| !on_header).filter(|r| r.file as usize == file).and_then(|_| {
+            let (old, new) = crate::comments::numbers(doc, row);
+            Some(if doc.diff.files[file].new_path.is_none() { old } else { new }).filter(|&n| n > 0)
         });
         Some(crate::review::MenuTarget::File { path: doc.diff.files[file].path().to_owned(), file, line, serial: self.doc_serial })
     }
@@ -543,7 +545,7 @@ pub fn file_span(doc: &DiffDocument, file: usize) -> std::ops::Range<usize> {
 }
 
 /// Gutter-wide button that shows hidden lines (⌥-click: all of them).
-fn expand_button(id: ElementId, on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn expand_button(id: ElementId, on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .w(px(metrics().gutter_w * 2.))
@@ -694,7 +696,8 @@ impl Review {
         if area_w > 0. {
             self.area_w = area_w;
         }
-        if self.wrap && self.area_w > 0. && (self.area_w - self.wrapped_w).abs() >= 0.5 {
+        self.follow_previews(window, cx);
+        if self.area_w > 0. && (self.wrap && (self.area_w - self.wrapped_w).abs() >= 0.5 || self.previews_outdated()) {
             self.relayout(|_| {});
         }
         self.measure_comments(window, cx);
@@ -887,7 +890,7 @@ impl Review {
             .map(|ix| {
                 let h = self.layout.height(ix);
                 if whole {
-                    let line = doc.rows[ix].kind == RowKind::Line;
+                    let line = matches!(doc.rows[ix].kind, RowKind::Line | RowKind::Read);
                     return div()
                         .absolute()
                         .top(px(self.layout.top(ix) - clip))
@@ -1266,6 +1269,7 @@ impl Review {
                     .into_any_element()
             }
             RowKind::Line => self.line_cell(doc, ix, Some(row.index), Side::Both, mono, current, view, cx),
+            RowKind::Read => self.render_read(doc, ix, cx),
         }
     }
 
@@ -1563,6 +1567,7 @@ impl Review {
                 let other = self.since_viewed_counts(file).map(|new| if f.since_viewed.is_some() { f.counts() } else { new });
                 div().flex().flex_none().flex_col().items_end().child(counted((f.additions, f.deletions))).children(other.map(|n| div().h_0().overflow_hidden().child(counted(n))))
             })
+            .children(self.preview_switch(if sticky { "preview-sticky" } else { "preview" }, file, cx))
             .when(!f.binary, |d| {
                 d.child(header_icon(if sticky { "open-sticky" } else { "open" }, file, "file-text").tip("Open whole file").on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {

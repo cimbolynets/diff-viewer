@@ -992,7 +992,7 @@ impl Review {
                 let show = move |name: &str, own_tab: bool, cx: &mut gpui::App| {
                     review.update(cx, |r, cx| r.go_to_revision(name, own_tab, cx)).ok();
                 };
-                let leads = crate::markdown::Leads { files: Rc::new(files), go: Rc::new(go), revisions: Rc::new(revisions), show: Rc::new(show) };
+                let leads = crate::markdown::Leads { files: Rc::new(files), go: Rc::new(go), revisions: Rc::new(revisions), show: Rc::new(show), follow: None };
                 read.view(key, w, &leads, text)
             })),
         };

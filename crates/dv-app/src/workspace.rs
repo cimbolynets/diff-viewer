@@ -638,7 +638,8 @@ impl Workspace {
     }
 
     /// Shows `file` in a tab, at `line`: in its own if it has one, else in the temporary one.
-    fn open_file(&mut self, from: &Entity<Review>, file: &FileRef, line: Option<u32>, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+    #[allow(clippy::too_many_arguments)]
+    fn open_file(&mut self, from: &Entity<Review>, file: &FileRef, line: Option<u32>, keep: bool, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tabs.contains(from) {
             return;
         }
@@ -650,6 +651,9 @@ impl Workspace {
             let spec = TabSpec { file: Some(file.clone()), temporary: !keep, last: None, folders: Default::default(), ..TabSpec::from_state(&from.read(cx).tab_state(cx)) };
             let tab = self.make_review(spec, false, window, cx);
             tab.update(cx, |r, cx| {
+                if preview {
+                    r.previews.want(file.path.clone());
+                }
                 r.start_from(from, cx);
                 r.start_at(rev.clone(), cx);
             });
@@ -658,6 +662,10 @@ impl Workspace {
         // Two files opened from each other: the first stays the first.
         let circular = from.read(cx).comes_from(&tab, cx);
         tab.update(cx, |r, cx| {
+            if preview {
+                r.previews.want(file.path.clone());
+                cx.notify();
+            }
             if r.file.is_some() && tab != *from && !circular {
                 r.opener = Some(from.downgrade());
                 // One there already may have been read before the diff was, or after; one not
@@ -793,11 +801,11 @@ impl Workspace {
             return;
         }
         match ev {
-            ReviewEvent::OpenFile { file, line, keep } => {
+            ReviewEvent::OpenFile { file, line, keep, preview } => {
                 self.leave(cx);
                 // From a tab that is shown where the active one comes: from that one.
                 let from = self.active_review().filter(|a| a.read(cx).in_place_of.as_ref() == Some(review)).cloned();
-                return self.open_file(from.as_ref().unwrap_or(review), file, *line, *keep, window, cx);
+                return self.open_file(from.as_ref().unwrap_or(review), file, *line, *keep, *preview, window, cx);
             }
             ReviewEvent::Compare(spec) => return self.compare_beside(review, spec, window, cx),
             ReviewEvent::Locations { name, list } => return self.open_locations(review, name, list, window, cx),

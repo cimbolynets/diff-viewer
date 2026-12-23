@@ -189,7 +189,8 @@ impl Review {
         let (path, deleted) = (f.path().to_owned(), f.new_path.is_none());
         let line = line.or_else(|| self.current_line(file)).filter(|&n| n > 0);
         let Some(version) = self.version(deleted) else { return };
-        cx.emit(ReviewEvent::OpenFile { file: FileRef { path, version }, line, keep });
+        let preview = self.is_previewed(file);
+        cx.emit(ReviewEvent::OpenFile { file: FileRef { path, version }, line, keep, preview });
     }
 
     /// ⇧⌘E: the files of what is shown, in a tab that has none of them open. Beside a file, where
@@ -205,7 +206,7 @@ impl Review {
     }
 
     pub fn browse(&mut self, version: Version, cx: &mut Context<Self>) {
-        cx.emit(ReviewEvent::OpenFile { file: FileRef::none_of(version), line: None, keep: false });
+        cx.emit(ReviewEvent::OpenFile { file: FileRef::none_of(version), line: None, keep: false, preview: false });
     }
 
     /// Shows `file`, which is what this tab's one is in another revision: where the reader is, with
@@ -239,6 +240,7 @@ impl Review {
         // The lines that will be in view, for them to be coloured when they are shown.
         let there = self.pending_target.as_ref().and_then(|t| t.1).or_else(|| self.current_line(0)).unwrap_or(0);
         let seen = there + crate::review::FIRST_SCREEN_LINES;
+        let previews = self.preview_reader(cx);
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -253,17 +255,19 @@ impl Review {
                         None => None,
                     };
                     if !file.is_chosen() {
-                        return Ok((None, rev));
+                        return Ok((None, rev, Default::default()));
                     }
                     let Some(bytes) = repo.read_file(rev.as_deref(), &file.path).map_err(|e| e.to_string())? else {
-                        return Ok((None, rev));
+                        return Ok((None, rev, Default::default()));
                     };
                     if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
                         return Err("Binary file".to_owned());
                     }
                     let mut doc = DiffDocument::of_file(&file.path, &String::from_utf8_lossy(&bytes));
                     doc.highlight_head(if seen <= MOST_HIGHLIGHTED { seen } else { crate::review::FIRST_SCREEN_LINES });
-                    Ok((Some(doc), rev))
+                    let sides = crate::previews::Sides { old: None, new: rev.clone(), whole: true };
+                    let previewed = previews.map(|p| p.read(&repo, &doc.diff, &sides)).unwrap_or_default();
+                    Ok((Some(doc), rev, previewed))
                 })
                 .await;
             crate::pause("file").await;
@@ -275,7 +279,7 @@ impl Review {
                 let again = this.shown_file.as_ref() == Some(&read_as);
                 this.shown_file = Some(read_as);
                 match loaded {
-                    Ok((doc, rev)) => {
+                    Ok((doc, rev, previewed)) => {
                         let as_it_was = rev.is_some() && this.shown_file.as_ref().is_some_and(|f| f.version.made_from == rev);
                         if !listed || as_it_was {
                             this.list_version(rev.clone(), cx);
@@ -288,12 +292,13 @@ impl Review {
                                 // Only a tab's first file fades in, not one of another revision.
                                 let shown = matches!(this.state, LoadState::Ready);
                                 let carried = this.doc.as_ref().map(|d| Carried::of(&d.diff, &doc.diff, vec![Some(0)])).unwrap_or_default();
+                                this.previews.coming = previewed;
                                 this.replace_doc(doc, &Default::default(), &carried, cx);
                                 if shown {
                                     this.doc_came = Arrival::default();
                                 }
                             }
-                            Some(_) => {}
+                            Some(_) => this.update_previews(previewed),
                             // None is chosen, or there is no such file.
                             None => {
                                 if matches!(this.state, LoadState::Loading) {
@@ -368,6 +373,7 @@ impl Review {
             )
             .child(div().flex_1())
             .children(revision)
+            .children(self.preview_switch("preview-whole", 0, cx))
             // There when it can't be used too, for what is beside it not to move.
             .child(
                 icon_button_if("file-editor", app_icon("square-arrow-out-up-right"), editable)

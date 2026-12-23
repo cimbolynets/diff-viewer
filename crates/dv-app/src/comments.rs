@@ -620,7 +620,7 @@ impl Comments {
             let span = file_span(doc, file);
             let rows: Vec<(u32, u32, u32)> = span
                 .clone()
-                .filter(|&r| doc.rows[r].kind == RowKind::Line)
+                .filter(|&r| matches!(doc.rows[r].kind, RowKind::Line | RowKind::Read))
                 .map(|r| {
                     let (old, new) = numbers(doc, r);
                     (r as u32, old, new)
@@ -634,7 +634,11 @@ impl Comments {
                 };
                 // Its last line, or the last one the diff shows before it.
                 let at = rows.iter().rev().find(|r| (1..=end).contains(&no(r)));
-                let exact = at.is_some_and(|r| no(r) == end);
+                let exact = at.is_some_and(|r| match doc.read_row(r.0 as usize) {
+                    // A block is all of its lines; of those left out, nothing is shown.
+                    Some(b) => b.says.iter().any(Option::is_some) && (if w.side == Side::Old { b.old } else { b.new }).1 >= end,
+                    None => no(r) == end,
+                });
                 if in_commit && !exact {
                     if let CardId::Thread(id) = w.card && self.thread(id).is_some_and(is_away) {
                         away.insert(id);
@@ -683,9 +687,14 @@ pub(crate) fn in_whole(s: &Shown, whole: Option<&crate::review::Stash>) -> bool 
     at.place.is_some() && file_in(&whole.doc, s.thread.side, &at.path).is_some()
 }
 
-/// The line numbers a row shows on the old and the new side (0: none).
-fn numbers(doc: &DiffDocument, row: usize) -> (u32, u32) {
+/// The line numbers a row shows on the old and the new side (0: none, as for a row that isn't of lines).
+pub(crate) fn numbers(doc: &DiffDocument, row: usize) -> (u32, u32) {
     let r = doc.rows[row];
+    match r.kind {
+        RowKind::Read => return doc.read_row(row).map_or((0, 0), |r| (r.old.0, r.new.0)),
+        RowKind::Line => {}
+        _ => return (0, 0),
+    }
     let line = |l: u32| doc.diff.lines.get(l as usize).filter(|_| l != NO_ROW);
     let left = line(r.index);
     (left.map_or(0, |l| l.old_no), line(r.right).or(left).map_or(0, |l| l.new_no))
@@ -737,7 +746,7 @@ impl AsShown {
 impl Review {
     /// The versions the diff shows; none until they are known, and while another comparison
     /// is loading in its place.
-    fn versions_shown(&self) -> Option<Versions> {
+    pub(crate) fn versions_shown(&self) -> Option<Versions> {
         if !matches!(self.state, LoadState::Ready) {
             return None;
         }
@@ -1221,16 +1230,8 @@ impl Review {
             return self.focus_draft(id, window, cx);
         }
         // What the diff shows in its place: a file of the working tree can be another by now.
-        let shown: Vec<(usize, String)> = file_span(doc, file)
-            .filter(|&r| doc.rows[r].kind == RowKind::Line)
-            .filter_map(|r| {
-                let (old, new) = numbers(doc, r);
-                let no = if side == Side::Old { old } else { new };
-                let row = doc.rows[r];
-                let l = if side == Side::New && row.right != NO_ROW { row.right } else { row.index };
-                (start..=end).contains(&no).then(|| (no as usize, doc.diff.line_text(&doc.diff.lines[l as usize]).to_owned()))
-            })
-            .collect();
+        let line = |no: u32| doc.line_numbered(file, side == Side::Old, no).map(|l| (no as usize, doc.diff.line_text(&doc.diff.lines[l as usize]).to_owned()));
+        let shown: Vec<(usize, String)> = (start..=end).filter_map(line).collect();
         let as_shown = (side == Side::New && at.new.is_none()).then(|| (AsShown::of(doc, file), f.old_path.clone(), at.old.clone()));
         // Of uncommitted changes: the last one before them.
         let commit = at.new.clone().or_else(|| self.last_commit());
@@ -1367,7 +1368,7 @@ impl Review {
     /// The line a row shows on `side`: its file, side and number (as a range).
     fn line_of_row(&self, row: usize, side: SelSide) -> Option<(usize, Side, u32, u32)> {
         let doc = self.doc.as_ref()?;
-        let r = doc.rows.get(row).filter(|r| r.kind == RowKind::Line)?;
+        let r = doc.rows.get(row).filter(|r| matches!(r.kind, RowKind::Line | RowKind::Read))?;
         let (old, new) = numbers(doc, row);
         let (side, no) = match side {
             SelSide::Old if doc.split_file(r.file as usize) => (Side::Old, old),
@@ -1375,7 +1376,8 @@ impl Review {
             _ if new > 0 => (Side::New, new),
             _ => (Side::Old, old),
         };
-        (no > 0).then_some((r.file as usize, side, no, no))
+        let last = doc.read_row(row).map_or(no, |r| if side == Side::Old { r.old.1 } else { r.new.1 });
+        (no > 0).then_some((r.file as usize, side, no, last))
     }
 
     /// The lines a click on the plus of `row` comments on: the selected ones if it is one of
@@ -1397,14 +1399,14 @@ impl Review {
         if e.offset == 0 && e.row > s.row {
             e.row -= 1;
         }
-        let rows = (s.row as usize..=e.row as usize).filter(|&r| doc.rows.get(r).is_some_and(|r| r.kind == RowKind::Line));
+        let rows = (s.row as usize..=e.row as usize).filter(|&r| doc.rows.get(r).is_some_and(|r| r.kind == RowKind::Line) || doc.read_row(r).is_some_and(|r| r.says[0].is_some() || r.says[1].is_some()));
         let file = doc.rows[rows.clone().next()?].file;
         let split = doc.split_file(file as usize);
         let (mut old, mut new) = (Vec::new(), Vec::new());
         for r in rows.filter(|&r| doc.rows[r].file == file) {
-            let (o, n) = numbers(doc, r);
-            old.push(o);
-            new.push(n);
+            let (o, n) = doc.read_row(r).map_or_else(|| { let (o, n) = numbers(doc, r); ((o, o), (n, n)) }, |r| (r.old, r.new));
+            old.extend([o.0, o.1]);
+            new.extend([n.0, n.1]);
         }
         let range = |v: &[u32]| {
             let v = || v.iter().copied().filter(|&n| n > 0);

@@ -126,7 +126,7 @@ impl Review {
         let at: HashMap<u32, usize> = order.iter().enumerate().map(|(i, &l)| (l, i)).collect();
         place.seen = (top..doc.rows.len())
             .take_while(|&r| doc.rows[r].file as usize == file)
-            .filter_map(|r| Some((*at.get(&doc.rows[r].line()?)?, start(r))))
+            .filter_map(|r| Some((*at.get(&doc.first_line(r)?)?, start(r))))
             .take(LINES)
             .collect();
         let Some((first, last)) = place.seen.iter().map(|s| s.0).min().zip(place.seen.iter().map(|s| s.0).max()) else {
@@ -143,7 +143,7 @@ impl Review {
     }
 
     /// The row with a text being written under it, in view.
-    fn row_written_at(&self) -> Option<usize> {
+    pub(crate) fn row_written_at(&self) -> Option<usize> {
         let c = &self.comments;
         let (from, to) = (self.nav_y(), self.nav_y() + self.viewport_height());
         c.drafts.iter().filter_map(|d| c.card_of(d.id)).find_map(|card| {

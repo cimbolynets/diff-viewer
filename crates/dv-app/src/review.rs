@@ -118,7 +118,8 @@ pub enum ReviewEvent {
     /// The tab's Close button (in the error panel).
     CloseRequested,
     /// Show a whole file in the temporary tab, or in one that stays, at a line.
-    OpenFile { file: FileRef, line: Option<u32>, keep: bool },
+    /// `preview`: as it reads.
+    OpenFile { file: FileRef, line: Option<u32>, keep: bool, preview: bool },
     /// Show a comparison in a tab of its own.
     Compare(DiffSpec),
     /// Show a list of places in a tab, beside the first of them.
@@ -444,6 +445,8 @@ pub struct Review {
     pub(crate) commits_reading: bool,
     /// Read the diff again once it is loaded: it was asked for meanwhile.
     read_again: bool,
+    /// The Markdown files shown as they read.
+    pub(crate) previews: crate::previews::Previews,
     /// Tells where characters are, for what is under the pointer.
     pub(crate) text_system: Option<std::rc::Rc<gpui::WindowTextSystem>>,
     /// A whole file's tab is reading it.
@@ -496,6 +499,23 @@ pub(crate) struct Read {
     timings: dv_core::doc::LoadTimings,
 }
 
+impl Read {
+    /// Where its files are read from.
+    pub(crate) fn sides(&self) -> crate::previews::Sides {
+        crate::previews::Sides { old: Some(self.old_side.clone()), new: self.new_side.clone(), whole: false }
+    }
+}
+
+/// What is at the top of the view, to stay there while rows change.
+struct TopAnchor {
+    file: usize,
+    /// Of a file shown as it reads: the side and the line that a part of it begins with. With where it
+    /// is in the view.
+    passage: Option<((usize, bool, u32), f32)>,
+    /// The first line, and where it is.
+    line: Option<(u32, f32)>,
+}
+
 /// The whole comparison while one of its commits is shown, and where the reader was in it.
 pub struct Stash {
     pub doc: DiffDocument,
@@ -515,6 +535,8 @@ pub struct Stash {
     pub views: Vec<dv_core::marks::View>,
     /// [`Review::since_viewed`].
     pub since_viewed: HashSet<Which>,
+    /// Its files that were shown as they read.
+    pub previews: crate::previews::Previewed,
 }
 
 /// Loads a document with `load`, its first screen highlighted: each hunk from where it is in its
@@ -624,6 +646,7 @@ impl Review {
             }),
             // Answers are seen in the active window only.
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            cx.on_release(|this, cx| this.release_previews(cx)),
         ];
         let diff_focus = cx.focus_handle();
         let explicit = spec.explicit.clone();
@@ -791,6 +814,7 @@ impl Review {
             commit_reads: 0,
             commits_reading: false,
             read_again: false,
+            previews: Default::default(),
             text_system: None,
             reading_file: false,
             part: None,
@@ -1321,18 +1345,20 @@ impl Review {
         let then = self.doc.as_ref().map(|d| d.diff.clone());
         let again = spec.clone();
         let marked = self.marked(cx);
+        let previews = self.preview_reader(cx);
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
                     let read = read_diff(&repo, &spec, then.as_deref(), marked.as_ref())?;
+                    let previewed = previews.map(|p| p.read(&repo, &read.doc.diff, &read.sides())).unwrap_or_default();
                     // The patch doesn't have the lines shown around it.
                     let now = |path: &str| {
                         let was = then.as_ref()?.files.iter().position(|f| f.new_path.as_deref() == Some(path))?;
                         read.doc.diff.files[read.carried.as_ref()?.file(was)?].new_path.clone()
                     };
                     let around = crate::context::read_again(&repo, read.new_side.as_deref(), around, now);
-                    Ok::<_, dv_core::doc::LoadError>((read, around))
+                    Ok::<_, dv_core::doc::LoadError>((read, around, previewed))
                 })
                 .await;
             crate::pause("refresh").await;
@@ -1362,7 +1388,7 @@ impl Review {
                     // The comments may have changed even if the diff didn't.
                     this.comments.stale = true;
                     cx.notify();
-                    let (mut read, around) = match loaded {
+                    let (mut read, around, previewed) = match loaded {
                         Ok(r) => r,
                         Err(e) => {
                             this.not_refreshed(&load_reason(e), cx);
@@ -1396,9 +1422,11 @@ impl Review {
                         this.finder.refreshed();
                     }
                     if !same {
+                        this.previews.coming = previewed;
                         this.replace_doc(read.doc, &around, &carried, cx);
                         this.follow_views(cx);
                     } else {
+                        this.update_previews(previewed);
                         let news = std::mem::replace(&mut this.doc.as_mut().expect("the same").news, read.doc.news);
                         if moved {
                             this.drop_texts();
@@ -1454,6 +1482,10 @@ impl Review {
     pub fn replace_doc(&mut self, doc: DiffDocument, texts: &HashMap<String, (Option<String>, bool)>, carried: &Carried, cx: &mut Context<Self>) {
         self.settle_scroll();
         let (places, held, tree) = (self.places(), self.held_file(), self.tree_place());
+        // A part of a file shown as it reads can be none of the diff's lines. Not at the file's start,
+        // which is what stays then.
+        let at_header = self.doc.as_ref().and_then(|d| d.rows.get(self.top_row())).is_some_and(|r| r.kind == RowKind::FileHeader);
+        let read = self.top_anchor().and_then(|a| a.passage).filter(|_| !at_header && self.row_written_at().is_none());
         // Not of one marked viewed meanwhile.
         let asked = self.header_kept.take().filter(|&(f, _)| self.view(f) != dv_core::marks::View::Yes);
         let here = (self.scroll_y(), self.current_file());
@@ -1479,6 +1511,7 @@ impl Review {
         let tree = tree.and_then(|t| Some(TreePlace { file: next(t.file)?, ..t }));
         let scroll_x = std::mem::take(&mut self.scroll_x);
         let (selected, selecting) = (self.text_sel.take(), self.selecting);
+        let previewed = self.previews.put_aside();
         let (found, found_in_file) = (self.current(), self.find.as_ref().and_then(crate::find::Find::current_match));
         self.set_doc(doc, cx);
         self.doc_came = came;
@@ -1503,6 +1536,8 @@ impl Review {
             Some((carried.number(&old.diff, &doc.diff, f, base, no)?, of(&doc.diff.files[f])?))
         });
         doc.set_displays(|f| states[f]);
+        let passages = self.carry_previews(previewed, |f| carried.file(f));
+        let Some(doc) = self.doc.as_mut() else { return };
         // What is asked for of a file is to be seen.
         let header = header.and_then(|(f, y)| Some((carried.file(f).filter(|&f| doc.is_shown(f))?, y)));
         if let Some((f, _)) = header {
@@ -1519,11 +1554,12 @@ impl Review {
         let line = |l: u32| doc.line_then(&old, carried, l);
         let again = |m: Option<Match>| m.and_then(|m| Some(Match { line: line(m.line)?, ..m }));
         let (found, found_in_file) = (again(found), again(found_in_file));
-        self.text_sel = selected.and_then(|s| s.carried(line, |f| carried.file(f)));
+        self.text_sel = selected.and_then(|s| s.carried(line, |f| carried.file(f), |f, base, no| passages.get(&(f, base, no)).copied()));
         self.selecting = selecting && self.text_sel.is_some();
         self.run_find(cx);
         self.once_found(Place::FindBar, cx, move |r, _| r.stay_at_found(found_in_file));
         self.once_found(Place::Panel, cx, move |r, _| r.current_match = found.and_then(|m| r.search.matches.iter().position(|x| *x == m)));
+        self.lay_out_previews();
         self.rows_changed();
         self.keep_marks(self.pending_target.is_some());
         if let Some((f, Some(y))) = header {
@@ -1534,12 +1570,17 @@ impl Review {
         }
         let doc = self.doc.as_ref();
         let there = places.iter().find_map(|p| Some((p, carried.file(p.file).filter(|&f| doc.is_some_and(|d| d.is_shown(f)))?)));
+        let read = read.and_then(|((f, base, no), y)| {
+            let &(f, no) = passages.get(&(f, base, no))?;
+            Some((doc.filter(|d| d.is_shown(f))?.passage_at(f, base, no)?, y))
+        });
         if let Some((path, place, _)) = left
             && self.go_to_left(&path, &place)
         {
             return;
         }
         match (there, next_place) {
+            _ if let Some((row, y)) = read => self.set_scroll_y(self.layout.top(row) - y),
             (Some((place, file)), _) => self.go_back_to(place, file),
             (None, Some(file)) => self.go_to_header(file),
             (None, None) => {}
@@ -1606,7 +1647,9 @@ impl Review {
         self.state = LoadState::Loading;
         self.selection = Selection::All;
         self.shown = Selection::All;
-        self.stash = None;
+        if let Some(stash) = self.stash.take() {
+            self.previews.drop_pictures(stash.previews);
+        }
         (self.comments.going, self.comments.answer_going, self.comments.placed_in) = (None, None, None);
         self.comments.ways.clear();
         self.select_generation += 1;
@@ -1621,10 +1664,15 @@ impl Review {
         let commits_spec = spec.clone();
         let branch = self.branch_compared();
         let repo = self.repo.clone();
+        let previews = self.preview_reader(cx);
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(async move { read_diff(&repo, &spec, None, None) })
+                .spawn(async move {
+                    let read = read_diff(&repo, &spec, None, None)?;
+                    let previewed = previews.map(|p| p.read(&repo, &read.doc.diff, &read.sides())).unwrap_or_default();
+                    Ok::<_, dv_core::doc::LoadError>((read, previewed))
+                })
                 .await;
             crate::pause("diff").await;
             this.update(cx, |this, cx| {
@@ -1632,7 +1680,7 @@ impl Review {
                     return;
                 }
                 match loaded {
-                    Ok(read) => {
+                    Ok((read, previewed)) => {
                         #[cfg(feature = "bench")]
                         crate::bench_hook::loaded(read.timings, read.doc.rows.len());
                         this.sides_read(&read);
@@ -1641,11 +1689,12 @@ impl Review {
                         this.shown_spec = Some(commits_spec.clone());
                         this.branch_shown = branch.or_else(|| this.branch_compared());
                         if this.shown == Selection::All {
+                            this.previews.coming = previewed;
                             this.set_doc(read.doc, cx);
                             this.follow_views(cx);
                         } else {
                             // A commit was picked and loaded first: keep this for "All changes".
-                            this.stash = Some(Stash { doc: read.doc, place: None, held: None, cards: None, view_file: None, texts: HashMap::new(), tree: None, side: (Panel::default(), 0.), views: Vec::new(), since_viewed: HashSet::new() });
+                            this.stash = Some(Stash { doc: read.doc, place: None, held: None, cards: None, view_file: None, texts: HashMap::new(), tree: None, side: (Panel::default(), 0.), views: Vec::new(), since_viewed: HashSet::new(), previews: previewed });
                         }
                         // Listed again meanwhile: by what the refs are now.
                         let ends = (!this.refresh_all).then_some(read.ends);
@@ -1729,6 +1778,7 @@ impl Review {
             self.doc_came = Arrival::now();
         }
         self.mark_preview();
+        self.take_previews();
         self.rows_changed();
         self.state = LoadState::Ready;
         self.glide = None;
@@ -2024,6 +2074,7 @@ impl Review {
         let cols = self.wrap_cols(false).zip(self.wrap_cols(true));
         self.wrapped_w = if cols.is_some() { self.area_w } else { 0. };
         self.file_cols.clear();
+        let read = self.preview_heights();
         if let Some(doc) = &self.doc {
             self.trailing = if self.file.is_some() { Vec::new() } else { crate::context::trailing_rows(doc, &self.trailing_done) };
             if cols.is_some() {
@@ -2031,7 +2082,7 @@ impl Review {
             }
             let wrap = cols.map(|(full, split)| diff_pane::Wrap { split, full, widths: &self.widths });
             self.comments.place(doc, self.shown, self.stash.as_ref());
-            self.layout = diff_pane::layout(doc, self.one_file.then_some(self.view_file), &self.trailing, &self.comments.slots, wrap, self.file.is_some());
+            self.layout = diff_pane::layout(doc, self.one_file.then_some(self.view_file), &self.trailing, &self.comments.slots, wrap, self.file.is_some(), &read);
             self.diff_laid_out_for = Some((self.wrap, crate::theme::metrics()));
         }
         self.remap_selection();
@@ -2075,16 +2126,16 @@ impl Review {
         }
         self.settle_scroll();
         let file = self.current_file();
-        let anchor = self.line_at_top();
+        let anchor = self.top_anchor();
         self.one_file = on;
         if let Some(f) = file {
             self.view_file = f;
         }
         self.rows_changed();
         if let Some(f) = file {
-            match anchor.filter(|&(line, _)| self.doc.as_ref().is_some_and(|d| d.file_of_line(line) == f)) {
+            match anchor.filter(|a| a.file == f) {
                 Some(anchor) => {
-                    self.keep_line(anchor);
+                    self.keep_at_top(anchor);
                     self.went_to(f);
                 }
                 None => {
@@ -2123,14 +2174,15 @@ impl Review {
     /// of the viewport in place.
     pub fn relayout(&mut self, change: impl FnOnce(&mut DiffDocument)) {
         self.settle_scroll();
-        let (anchor, held) = (self.line_at_top(), self.held_file());
+        let (anchor, held) = (self.top_anchor(), self.held_file());
         let scroll = self.scroll_y();
         let Some(doc) = self.doc.as_mut() else { return };
         change(doc);
+        self.lay_out_previews();
         self.rows_changed();
         self.set_scroll_y(scroll);
         if let Some(anchor) = anchor {
-            self.keep_line(anchor);
+            self.keep_at_top(anchor);
         }
         self.still_at(held);
     }
@@ -2148,17 +2200,31 @@ impl Review {
         }
     }
 
-    /// The first line at or below the top of the view, and where it is in the view.
-    fn line_at_top(&self) -> Option<(u32, f32)> {
+    /// The first row at or below the top of the view that can be found again, and where it is in the
+    /// view.
+    fn top_anchor(&self) -> Option<TopAnchor> {
         let (doc, top) = (self.doc.as_ref()?, self.top_row());
-        let row = top + doc.rows.get(top..)?.iter().position(|r| r.kind == RowKind::Line)?;
-        Some((doc.rows[row].line()?, self.layout.top(row) - self.scroll_y()))
+        let y = |row: usize| self.layout.top(row) - self.scroll_y();
+        let mut rows = top..doc.rows.len();
+        let (row, passage) = rows.find_map(|r| {
+            let passage = doc.read_row(r).filter(|p| p.says.iter().any(Option::is_some)).map(|p| {
+                // Of two versions, the old one is over the new one.
+                let base = p.old.0 > 0;
+                (doc.rows[r].file as usize, base, if base { p.old.0 } else { p.new.0 })
+            });
+            (passage.is_some() || doc.first_line(r).is_some()).then_some((r, passage))
+        })?;
+        let line = (row..doc.rows.len()).find_map(|r| Some((doc.first_line(r)?, y(r))));
+        Some(TopAnchor { file: doc.rows[row].file as usize, passage: passage.map(|p| (p, y(row))), line })
     }
 
-    /// Scrolls `line` to where it was in the view ([`Review::line_at_top`]).
-    fn keep_line(&mut self, (line, y): (u32, f32)) {
-        if let Some(row) = self.doc.as_ref().and_then(|d| d.line_row(line)) {
-            self.set_scroll_y(self.layout.top(row as usize) - y);
+    /// Scrolls to have `anchor` where it was in the view.
+    fn keep_at_top(&mut self, anchor: TopAnchor) {
+        let Some(doc) = &self.doc else { return };
+        let passage = anchor.passage.and_then(|((file, base, no), y)| Some((doc.passage_at(file, base, no)?, y)));
+        let row = passage.or_else(|| anchor.line.and_then(|(line, y)| Some((doc.line_row(line)? as usize, y))));
+        if let Some((row, y)) = row {
+            self.set_scroll_y(self.layout.top(row) - y);
         }
     }
 
@@ -2384,6 +2450,9 @@ impl Review {
     /// Whether a line of `row` was added or removed.
     pub(crate) fn is_change(&self, row: usize) -> bool {
         let Some(doc) = &self.doc else { return false };
+        if let Some(r) = doc.read_row(row) {
+            return r.is_change();
+        }
         let r = doc.rows[row];
         let changed = |l: u32| l != NO_ROW && matches!(doc.diff.lines[l as usize].kind, dv_core::model::LineKind::Added | dv_core::model::LineKind::Removed);
         r.kind == RowKind::Line && (changed(r.index) || changed(r.right))
@@ -2392,7 +2461,7 @@ impl Review {
     /// The row after those of the hunk that row `row` is in.
     fn hunk_end(&self, row: usize) -> usize {
         let Some(doc) = &self.doc else { return row };
-        (row + 1..doc.rows.len()).find(|&r| matches!(doc.rows[r].kind, RowKind::HunkHeader | RowKind::FileHeader)).unwrap_or(doc.rows.len())
+        (row + 1..doc.rows.len()).find(|&r| doc.rows[r].kind == RowKind::FileHeader || doc.starts_change(r)).unwrap_or(doc.rows.len())
     }
 
     /// Where the hunk with its header at `row` is gone to: there, or, with so many lines shown over
@@ -2415,7 +2484,7 @@ impl Review {
         } else {
             self.top_row()
         };
-        let is_hunk = |r: usize| doc.rows[r].kind == RowKind::HunkHeader;
+        let is_hunk = |r: usize| doc.starts_change(r);
         let (y, view, line) = (self.nav_y(), self.viewport_height(), metrics().line_h);
         let bottom = |r: usize| self.layout.top(r) + self.layout.height(r);
         // What the view hasn't room for of the hunk at its top comes first: a page of it, or
@@ -2481,14 +2550,11 @@ impl Review {
         let deleted = doc.diff.files[file].new_path.is_none();
         // One not laid out (hidden) is at where its changes start.
         let from = if doc.is_shown(file) { self.top_row().max(doc.file_rows[file] as usize) } else { doc.rows.len() };
-        let in_view = doc.rows[from..]
-            .iter()
-            .take_while(|r| r.file as usize == file)
-            .filter(|r| r.kind == RowKind::Line)
-            // The new side of a split row, else the row's one line (no new side: removed).
-            .map(|r| if r.right != NO_ROW { r.right } else { r.index })
-            .map(|l| &doc.diff.lines[l as usize])
-            .map(|l| if deleted { l.old_no } else { l.new_no })
+        let in_view = (from..doc.rows.len())
+            .take_while(|&r| doc.rows[r].file as usize == file)
+            // On the new side; there is none of a removed one.
+            .map(|r| crate::comments::numbers(doc, r))
+            .map(|(old, new)| if deleted { old } else { new })
             .find(|&n| n > 0);
         in_view.or_else(|| doc.diff.files[file].hunks.first().map(|h| if deleted { h.old_start } else { h.new_start }))
     }
@@ -2731,14 +2797,22 @@ impl Review {
     pub fn reveal_line_match(&mut self, m: Match) {
         let Some(doc) = self.doc.as_mut() else { return };
         let hidden = doc.line_row(m.line).is_none();
-        let Some(row) = doc.reveal_line(m.line) else { return };
+        if doc.reveal_line(m.line).is_none() {
+            return;
+        }
         if hidden {
             self.rows_changed();
         }
-        self.reveal_match_in_row(row as usize, m);
+        self.open_to_line(m.line);
+        if let Some(row) = self.doc.as_ref().and_then(|d| d.line_row(m.line)) {
+            self.reveal_match_in_row(row as usize, m);
+        }
     }
 
     pub fn reveal_match_in_row(&mut self, row: usize, m: Match) {
+        if self.doc.as_ref().is_some_and(|d| d.rows[row].kind == RowKind::Read) {
+            return self.reveal_in_row(row, self.read_match_at(row, m));
+        }
         // Of a wrapped line, the row the match starts on.
         let part = self.doc.as_ref().and_then(|doc| {
             let cols = self.file_wrap_cols(doc.rows[row].file as usize)?;
@@ -2932,7 +3006,7 @@ impl Review {
                 PaletteEvent::NewTab(path, None, line) => match (this.changed_at(path), version.clone()) {
                     // Changed since it was listed.
                     (Some(f), _) => this.open_whole(f, *line, true, cx),
-                    (None, Some(version)) => cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: *line, keep: true }),
+                    (None, Some(version)) => cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: *line, keep: true, preview: false }),
                     (None, None) => {}
                 },
                 // Changed, but hidden.
@@ -2941,7 +3015,7 @@ impl Review {
                 }
                 PaletteEvent::Other(path, line) => {
                     if let Some(version) = version.clone() {
-                        cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: *line, keep: false });
+                        cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: *line, keep: false, preview: false });
                     }
                 }
                 PaletteEvent::Command(c) => c.run(this, window, cx),
@@ -3010,6 +3084,7 @@ impl Review {
             .on_action(cx.listener(|this, _: &CopyPath, _, cx| this.copy_path(true, cx)))
             .on_action(cx.listener(|this, _: &CopyRelativePath, _, cx| this.copy_path(false, cx)))
             .on_action(cx.listener(|this, _: &FindInFile, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &TogglePreview, _, cx| this.toggle_current_preview(cx)))
             .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| this.definition_of_meant(window, cx)))
             .on_action(cx.listener(|this, _: &FindReferences, _, cx| this.references_of_meant(cx)))
             .on_action(cx.listener(|this, _: &SearchRepository, window, cx| {

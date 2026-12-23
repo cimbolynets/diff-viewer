@@ -83,16 +83,18 @@ impl Ruler {
             at(layout.top(ix))..=at(layout.top(ix) + h.max(0.02) - 0.01)
         };
         for (ix, row) in doc.rows.iter().enumerate() {
-            if row.kind != RowKind::Line || layout.height(ix) == 0. {
+            if !matches!(row.kind, RowKind::Line | RowKind::Read) || layout.height(ix) == 0. {
                 continue;
             }
             // Both sides of a split row.
             let kind = |l: u32| if l == NO_ROW { None } else { Some(doc.diff.lines[l as usize].kind) };
-            let bit = [kind(row.index), kind(row.right)].into_iter().fold(0, |b, k| match k {
+            let read = doc.read_row(ix).map(|r| if r.added { ADD } else { 0 } | if r.removed { DEL } else { 0 });
+            let lines = if read.is_some() { [None, None] } else { [kind(row.index), kind(row.right)] };
+            let bit = lines.into_iter().fold(0, |b, k| match k {
                 Some(LineKind::Added) => b | ADD,
                 Some(LineKind::Removed) => b | DEL,
                 _ => b,
-            });
+            }) | read.unwrap_or(0);
             if bit == 0 {
                 continue;
             }

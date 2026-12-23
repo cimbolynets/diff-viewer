@@ -47,6 +47,7 @@ dv comments             # the review comments you left on this branch
 | U, ⇧U | next and previous new message |
 | C, ⇧C | comment on the lines selected, or answer the comment gone to; resolve or reopen it |
 | S, ⌥Z, ⌘+ ⌘− ⌘0 | split or unified, word wrap, text size |
+| P | show a Markdown file as it reads, or its lines |
 | ⌘1–⌘9, ⇧⌘T | go to a tab (⌘9: the last one), open the closed one again |
 | ⌃G | go to a line |
 | ⌘R | fetch, or the references of a name ⌘ is held over |
@@ -124,6 +125,25 @@ for a line; file paths in headers select too. ⌘C copies, ⌘A selects the curr
 Esc clears. ⌥⌘C copies the current file's path, ⌥⇧⌘C its path in the repository.
 Right-click the diff, a file or folder in the tree, or a commit for the same and more
 (Open Whole File, Browse Files, Copy Hash, Copy Subject, Open in Editor).
+
+### Markdown
+
+P, or the book in a file's header, shows a Markdown file as it reads, with what changed in it: words
+taken out are struck through, new ones marked, and a paragraph that was mostly rewritten is there
+twice, the old one over the new one. Side by side, each version is on its side. A paragraph that is
+only wrapped elsewhere, or a list only numbered anew, is the same. Lines that changed though nothing
+that is read did (`*` for `-`) are told of in a line of their own, which opens to them.
+
+Two blocks around each change are shown. The button beside what is left out shows 20 more lines of it,
+⌥-click all. Selecting, search, comments and J K work as on the lines: a comment is on the lines of
+what it was made on. What is copied has no struck-out words, unless nothing else is selected.
+
+Pictures are read from the repository, in each version as it was then; a picture that changed is a
+change of the document. Nothing is loaded from the network: a picture from elsewhere is a box with its
+address, which opens it in the browser. A link to a file of the repository opens it whole in a tab, as
+it reads, and one to a title goes there. HTML is drawn if it is only layout (`<p align>`, `<details>`,
+`<img>`, `<br>`, `<kbd>`); a block with anything else in it, such as a table or a component, is shown as
+it is written.
 
 ## Review comments
 

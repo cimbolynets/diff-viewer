@@ -350,8 +350,16 @@ impl Review {
         let Some(doc) = self.doc.as_mut() else { return false };
         // A deleted file only has the lines it had.
         let gone = doc.diff.files[file].new_path.is_none();
-        let Some(line) = doc.line_numbered(file, gone, no) else { return false };
-        let Some(row) = doc.reveal_line(line) else { return false };
+        let line = doc.line_numbered(file, gone, no);
+        let row = match self.passage_row(file, gone, no) {
+            Some(row) => {
+                self.reveal_row(row);
+                cx.notify();
+                return true;
+            }
+            None => line.and_then(|l| self.doc.as_mut()?.reveal_line(l)),
+        };
+        let Some((line, row)) = line.zip(row) else { return false };
         self.rows_changed();
         self.reveal_landed(line, row as usize);
         cx.notify();

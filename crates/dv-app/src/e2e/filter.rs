@@ -210,7 +210,7 @@ fn a_test_opened_in_its_own_tab_is_shown(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     let file = review.read_with(cx, |r, _| FileRef { path: "src/cart.test.ts".into(), version: r.version(false).unwrap() });
     hide_tests(cx);
-    review.update(cx, |_, cx| cx.emit(ReviewEvent::OpenFile { file, line: None, keep: false }));
+    review.update(cx, |_, cx| cx.emit(ReviewEvent::OpenFile { file, line: None, keep: false, preview: false }));
     cx.run_until_parked();
     let tab = active(&ws, cx);
     assert!(tab.read_with(cx, |r, _| r.file.is_some()));

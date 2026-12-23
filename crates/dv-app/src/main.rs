@@ -54,6 +54,7 @@ mod patterns;
 mod persist;
 mod place;
 mod popup;
+mod previews;
 mod ref_picker;
 mod requests;
 mod review;

@@ -15,6 +15,7 @@ use crate::tree::FileTree;
 use crate::worddiff;
 use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// What a [`Row`] shows.
@@ -30,6 +31,48 @@ pub enum RowKind {
     Line,
     /// Collapsed placeholder for a file shown as a card instead of lines.
     Card,
+    /// A part of a file shown as it reads; `index` is the row's in its [`Reading`].
+    Read,
+}
+
+/// A file shown as it reads (its Markdown rendered) instead of by its lines: the rows it has. What
+/// they look like is the UI's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reading {
+    pub rows: Vec<ReadRow>,
+}
+
+/// A row of a [`Reading`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadRow {
+    /// The lines it is of on each side, first and last (0, 0: none).
+    pub old: (u32, u32),
+    pub new: (u32, u32),
+    /// Whether it shows something that was added or removed.
+    pub added: bool,
+    pub removed: bool,
+    /// What it says: in one column, or on the old side and on the new one.
+    pub says: [Option<Said>; 2],
+    /// The lines of the diff it stands for, that nothing which reads tells of; `open`: they are shown
+    /// under it.
+    pub lines: Vec<u32>,
+    pub open: bool,
+}
+
+/// The text of a part of a file shown as it reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub text: Arc<str>,
+    /// What is struck out in it: said before, among what is said now.
+    pub gone: Arc<[Range<u32>]>,
+    /// The spaces in it that are tabs in the source.
+    pub tabs: Arc<[Range<u32>]>,
+}
+
+impl ReadRow {
+    pub fn is_change(&self) -> bool {
+        self.added || self.removed
+    }
 }
 
 /// One visible row.
@@ -258,6 +301,9 @@ pub struct DiffDocument {
     file_reveals: Vec<Vec<u32>>,
     /// Lines of context the diff was made with; `None` when unknown.
     pub context: Option<u32>,
+    /// Files shown as they read, and the first line of the diff in each of their rows ([`NO_ROW`]:
+    /// none).
+    readings: HashMap<usize, (Reading, Vec<u32>)>,
 }
 
 /// Why a document could not be loaded.
@@ -412,6 +458,7 @@ impl DiffDocument {
             reveals: Vec::new(),
             context: None,
             file_reveals: vec![Vec::new(); n],
+            readings: HashMap::new(),
         };
         doc.rebuild_rows();
         doc
@@ -568,6 +615,90 @@ impl DiffDocument {
         if self.layout != layout {
             self.layout = layout;
             self.rebuild_rows();
+        }
+    }
+
+    /// Shows these files as they read, and all others by their lines.
+    pub fn set_readings(&mut self, readings: HashMap<usize, Reading>) {
+        self.readings = readings.into_iter().map(|(f, r)| (f, (r, Vec::new()))).collect();
+        self.rebuild_rows();
+    }
+
+    /// What row `row` is of a file shown as it reads.
+    pub fn read_row(&self, row: usize) -> Option<&ReadRow> {
+        let r = self.rows.get(row).filter(|r| r.kind == RowKind::Read)?;
+        self.readings.get(&(r.file as usize))?.0.rows.get(r.index as usize)
+    }
+
+    /// The row of `file`, shown as it reads, for what begins in line `no` of a side (`base`: the old one).
+    pub fn passage_at(&self, file: usize, base: bool, no: u32) -> Option<usize> {
+        let first = *self.file_rows.get(file).filter(|&&r| r != NO_ROW)? as usize;
+        let rows = (first..self.rows.len()).take_while(|&r| self.rows[r].file as usize == file);
+        let begins = |r: &ReadRow| (if base { r.old.0 } else { r.new.0 }) == no && r.says.iter().any(Option::is_some);
+        { rows }.find(|&r| self.read_row(r).is_some_and(begins))
+    }
+
+    /// What row `row` of a file shown as it reads says, on the new side with `new` if it is shown side
+    /// by side.
+    pub fn said(&self, row: usize, new: bool) -> Option<&Said> {
+        let split = self.split_file(self.rows.get(row)?.file as usize);
+        self.read_row(row)?.says[usize::from(split && new)].as_ref()
+    }
+
+    /// Whether a change starts at `row`: a hunk's header, or, in a file shown as it reads, the
+    /// first of the changed parts next to each other.
+    pub fn starts_change(&self, row: usize) -> bool {
+        match self.rows[row].kind {
+            RowKind::HunkHeader => true,
+            RowKind::Read => {
+                let changed = |r: usize| self.read_row(r).is_some_and(ReadRow::is_change);
+                changed(row) && !row.checked_sub(1).is_some_and(changed)
+            }
+            _ => false,
+        }
+    }
+
+    /// The first line of the diff in `row`: its line, or the first one a part of a file shown as it
+    /// reads is of.
+    pub fn first_line(&self, row: usize) -> Option<u32> {
+        let r = self.rows.get(row)?;
+        match r.kind {
+            RowKind::Read => self.readings.get(&(r.file as usize))?.1.get(r.index as usize).copied().filter(|&l| l != NO_ROW),
+            _ => r.line(),
+        }
+    }
+
+    /// The row of a file shown as it reads that each of its lines is in, if it has none of its own: the
+    /// one that stands for it, or the last one that begins before it on its side. `rows`: where those of
+    /// its [`Reading`] are.
+    fn place_lines(&mut self, file: usize, rows: &[u32]) {
+        let Some((reading, _)) = self.readings.get(&file) else { return };
+        let starts = |side: fn(&ReadRow) -> (u32, u32)| -> Vec<(u32, u32)> {
+            let mut all: Vec<_> = reading.rows.iter().zip(rows).map(|(r, &at)| (side(r).0, at)).filter(|s| s.0 > 0).collect();
+            all.sort_unstable();
+            all
+        };
+        let (old, new) = (starts(|r| r.old), starts(|r| r.new));
+        let at = |of: &[(u32, u32)], no: u32| of[..of.partition_point(|s| s.0 <= no)].last().or(of.first()).map(|s| s.1);
+        for (r, &row) in reading.rows.iter().zip(rows).filter(|(r, _)| !r.open) {
+            r.lines.iter().for_each(|&l| self.line_rows[l as usize] = row);
+        }
+        let mut firsts = vec![NO_ROW; rows.len()];
+        let lines: Vec<u32> = self.lines_of(file).collect();
+        for l in lines {
+            let line = &self.diff.lines[l as usize];
+            if self.line_rows[l as usize] == NO_ROW {
+                // The note that a file doesn't end with a new line is with its last line.
+                let of = if line.kind == LineKind::NoNewline { &self.diff.lines[l as usize - 1] } else { line };
+                let row = if of.kind == LineKind::Removed { at(&old, of.old_no) } else { at(&new, of.new_no) };
+                self.line_rows[l as usize] = row.or(rows.first().copied()).unwrap_or(NO_ROW);
+            }
+            if let Ok(i) = rows.binary_search(&self.line_rows[l as usize]) {
+                firsts[i] = firsts[i].min(l);
+            }
+        }
+        if let Some(r) = self.readings.get_mut(&file) {
+            r.1 = firsts;
         }
     }
 
@@ -935,6 +1066,7 @@ impl DiffDocument {
         self.rows.clear();
         self.line_rows.fill(NO_ROW);
         self.file_rows.fill(NO_ROW);
+        let mut read = Vec::new();
         for &fi in &self.order {
             let fi = fi as usize;
             let split = self.split_file(fi);
@@ -958,6 +1090,19 @@ impl DiffDocument {
                     if self.cards[fi].is_some() {
                         out.push(RowKind::Card, 0);
                     }
+                    if let Some((reading, _)) = self.readings.get(&fi).filter(|r| !r.0.rows.is_empty()) {
+                        let mut at = Vec::with_capacity(reading.rows.len());
+                        for (i, r) in reading.rows.iter().enumerate() {
+                            at.push(out.rows.len() as u32);
+                            out.push(RowKind::Read, i as u32);
+                            let shown = if r.open { &r.lines[..] } else { &[] };
+                            for run in shown.chunk_by(|a, b| a + 1 == *b) {
+                                out.lines(&self.diff.lines, run[0]..run[run.len() - 1] + 1, split);
+                            }
+                        }
+                        read.push((fi, at));
+                        continue;
+                    }
                     let mut reveals = self.file_reveals[fi].iter().map(|&i| &self.reveals[i as usize]).peekable();
                     for (hi, h) in f.hunks.iter().enumerate() {
                         while let Some(r) = reveals.next_if(|r| r.gap as usize == hi && r.under) {
@@ -980,6 +1125,9 @@ impl DiffDocument {
                     }
                 }
             }
+        }
+        for (file, rows) in read {
+            self.place_lines(file, &rows);
         }
     }
 
@@ -1310,6 +1458,49 @@ mod tests {
         assert!(!d.is_shown(0));
         let re = regex::Regex::new("x").unwrap();
         assert!(crate::search::search_diff(&d.diff, &[0], &re, crate::SearchOptions::default(), || true).matches.is_empty());
+    }
+
+    /// Its lines are in the rows it has instead; those that nothing which reads tells of are stood for by
+    /// a row, or shown under it.
+    #[test]
+    fn a_file_shown_as_it_reads_has_other_rows() {
+        let patch = b"diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n@@ -1,6 +1,6 @@\n # Title\n \n-one\n-two\n+one two\n+\n three\n-[a](x)\n+[a](y)\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-x\n+y\n";
+        let mut d = DiffDocument::new(parse::parse(patch).unwrap());
+        let by_lines = d.rows.clone();
+        let said = |t: &str| Some(Said { text: t.into(), gone: Arc::new([]), tabs: Arc::new([]) });
+        let title = ReadRow { old: (1, 1), new: (1, 1), says: [said("Title"), None], ..ReadRow::default() };
+        let same = ReadRow { old: (3, 4), new: (3, 3), says: [said("one two"), said("one two now")], ..ReadRow::default() };
+        let source = ReadRow { added: true, removed: true, lines: vec![2, 3, 4, 5], ..ReadRow::default() };
+        let link = ReadRow { old: (6, 6), new: (6, 6), added: true, removed: true, ..ReadRow::default() };
+        let show = |d: &mut DiffDocument, open: bool| {
+            let rows = vec![title.clone(), same.clone(), ReadRow { open, ..source.clone() }, link.clone()];
+            d.set_readings(HashMap::from([(0, Reading { rows })]));
+        };
+        let kinds = |d: &DiffDocument| d.rows.iter().take_while(|r| r.file == 0).map(|r| r.kind).collect::<Vec<_>>();
+        use RowKind::{FileHeader, Line, Read};
+        show(&mut d, false);
+        assert_eq!(kinds(&d), [FileHeader, Read, Read, Read, Read]);
+        let rows = |d: &DiffDocument| (0..9).map(|l| d.line_row(l).unwrap()).collect::<Vec<_>>();
+        assert_eq!(rows(&d), [1, 1, 3, 3, 3, 3, 2, 4, 4], "the line after a blank one is in the part before");
+        assert_eq!((1..5).map(|r| d.first_line(r)).collect::<Vec<_>>(), [Some(0), Some(6), Some(2), Some(7)]);
+        assert_eq!((0..5).map(|r| d.starts_change(r)).collect::<Vec<_>>(), [false, false, false, true, false]);
+        assert_eq!(d.said(2, true).unwrap().text.as_ref(), "one two", "in one column there is one");
+        assert_eq!((d.said(3, true), d.said(0, false)), (None, None));
+
+        show(&mut d, true);
+        assert_eq!(kinds(&d), [FileHeader, Read, Read, Read, Line, Line, Line, Line, Read]);
+        assert_eq!(rows(&d), [1, 1, 4, 5, 6, 7, 2, 8, 8]);
+        assert_eq!(d.first_line(3), None, "they have rows of their own");
+        d.set_layout(Layout::Split);
+        assert_eq!(kinds(&d), [FileHeader, Read, Read, Read, Line, Line, Read], "side by side");
+        assert_eq!(d.said(2, true).unwrap().text.as_ref(), "one two now");
+        d.set_layout(Layout::Unified);
+
+        d.set_folded(0, true);
+        assert_eq!((kinds(&d), d.line_row(2)), (vec![FileHeader], None));
+        d.set_folded(0, false);
+        d.set_readings(HashMap::new());
+        assert_eq!(d.rows, by_lines);
     }
 
     #[test]

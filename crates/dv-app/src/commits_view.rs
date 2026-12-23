@@ -509,19 +509,25 @@ impl Review {
         self.select_generation += 1;
         let token = self.select_generation;
         enum Loaded {
-            Commit(Box<DiffDocument>),
-            Part(Box<crate::review::Read>),
+            Commit(Box<DiffDocument>, crate::previews::Previewed),
+            Part(Box<crate::review::Read>, crate::previews::Previewed),
         }
         type Load = Box<dyn FnOnce() -> Result<Loaded, String> + Send>;
         let mut from = None;
+        let previews = self.preview_reader(cx);
         let part = |spec: DiffSpec| -> Load {
-            let repo = self.repo.clone();
-            Box::new(move || crate::review::read_diff(&repo, &spec, None, None).map(|r| Loaded::Part(r.into())).map_err(|e| e.to_string()))
+            let (repo, previews) = (self.repo.clone(), previews.clone());
+            Box::new(move || {
+                let read = crate::review::read_diff(&repo, &spec, None, None).map_err(|e| e.to_string())?;
+                let previewed = previews.map(|p| p.read(&repo, &read.doc.diff, &read.sides())).unwrap_or_default();
+                Ok(Loaded::Part(read.into(), previewed))
+            })
         };
         let load: Load = match sel {
             Selection::All => {
                 if let Some(stash) = self.stash.take() {
                     let left = std::mem::replace(&mut self.shown, Selection::All);
+                    self.previews.coming = stash.previews;
                     self.set_doc(stash.doc, cx);
                     // Folded as they were left, but for those marked or unmarked since.
                     (self.views, self.since_viewed) = (stash.views, stash.since_viewed);
@@ -562,7 +568,10 @@ impl Review {
                 let repo = self.repo.clone();
                 Box::new(move || {
                     let loaded = crate::review::load_with_head(&repo, Some(&sha), || DiffDocument::load_commit(&repo, &sha, CONTEXT));
-                    loaded.map(|(d, _)| Loaded::Commit(d.into())).map_err(|e| e.to_string())
+                    let (doc, _) = loaded.map_err(|e| e.to_string())?;
+                    let sides = crate::previews::Sides { old: Some(format!("{sha}^")), new: Some(sha), whole: false };
+                    let previewed = previews.map(|p| p.read(&repo, &doc.diff, &sides)).unwrap_or_default();
+                    Ok(Loaded::Commit(doc.into(), previewed))
                 })
             }
             Selection::Since => {
@@ -593,7 +602,8 @@ impl Review {
                             let tree = this.tree_place();
                             this.keep_for_palette();
                             let (views, since_viewed) = (std::mem::take(&mut this.views), std::mem::take(&mut this.since_viewed));
-                            this.stash = this.doc.take().map(|doc| Stash { doc, place, held, cards, view_file, texts, side, tree, views, since_viewed });
+                            let previews = this.previews.put_aside();
+                            this.stash = this.doc.take().map(|doc| Stash { doc, place, held, cards, view_file, texts, side, tree, views, since_viewed, previews });
                         }
                         if this.lists_shown() {
                             this.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -601,8 +611,12 @@ impl Review {
                         this.shown = sel;
                         this.since_viewed.clear();
                         let doc = match loaded {
-                            Loaded::Commit(doc) => *doc,
-                            Loaded::Part(read) => {
+                            Loaded::Commit(doc, previewed) => {
+                                this.previews.coming = previewed;
+                                *doc
+                            }
+                            Loaded::Part(read, previewed) => {
+                                this.previews.coming = previewed;
                                 this.part_read(sel, &read, from);
                                 this.catch_up_checkout(read.checkout, cx);
                                 read.doc

@@ -13,6 +13,7 @@ macro_rules! icons {
 
 const ICONS: &[(&str, &[u8])] = icons![
     "app-window",
+    "book-open-text",
     "arrow-down-narrow-wide",
     "arrow-down-wide-narrow",
     "arrow-left-right",

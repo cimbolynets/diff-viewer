@@ -65,6 +65,7 @@ const COLUMNS: [&[Group]; 2] = [
                 ("Mark viewed", &["V"]),
                 ("Next not viewed", &["⇧V"]),
                 ("New since viewed", &["⌥V"]),
+                ("Preview Markdown", &["P"]),
                 ("Split or unified", &["S"]),
                 ("Word wrap", &["⌥Z"]),
                 ("Text size", &["⌘+ ⌘− ⌘0"]),

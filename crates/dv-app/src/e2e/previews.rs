@@ -1,0 +1,576 @@
+//! Markdown shown as it reads: in the diff, and whole in a tab of its own.
+
+use super::comments::{comment_on, leave, threads, write};
+use super::*;
+use crate::commits_view::Selection;
+use crate::selection::{SelSide, row_text};
+use dv_core::RowKind;
+use dv_core::comments::Side;
+use gpui::{Modifiers, MouseButton, Pixels, Point, point};
+
+/// A guide of 40 sections of 4 lines, section 20 worded otherwise.
+fn sections(changed: &str) -> String {
+    let one = |i: usize| format!("## Part {i}\n\nWhat part {i} is about{}.\n\n", if i == 20 { changed } else { "" });
+    (1..=40).map(one).collect()
+}
+
+const OLD: &str = "# Guide\n\nRetries happen three times, with a pause.\n\nSee [the reference](reference.md) or [the end](#the-end).\n\n* one\n* two\n\n```ts\n\tlet a = 1;\n```\n\n## The end\n\nDone.\n";
+const NEW: &str = "# Guide\n\nRetries happen five times, with a pause.\n\nSee [the reference](reference.md) or [the end](#the-end).\n\n- one\n- two\n\n```ts\n\tlet a = 1;\n```\n\n## The end\n\nDone.\n";
+
+fn repo() -> Fixture {
+    let reference = "# Reference\n\nAll of it.\n".to_owned();
+    Fixture::new(&[
+        ("docs/guide.md", OLD.into(), NEW.into()),
+        ("docs/long.md", sections(""), sections(", in short")),
+        ("docs/reference.md", reference.clone(), reference),
+        ("src/a.ts", "one\n".into(), "two\n".into()),
+    ])
+}
+
+fn preview(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str) {
+    review.update(cx, |r, cx| {
+        let f = file_index(r, path);
+        r.toggle_preview(f, cx)
+    });
+    cx.run_until_parked();
+}
+
+/// What each row of `path` says, on the new side where there are two.
+fn says(r: &Review, path: &str) -> Vec<String> {
+    let doc = r.doc.as_ref().unwrap();
+    let rows = crate::diff_pane::file_span(doc, file_index(r, path));
+    let one = |row: usize| match doc.rows[row].kind {
+        RowKind::Read => doc.said(row, true).or(doc.said(row, false)).map_or("~".to_owned(), |s| s.text.to_string()),
+        RowKind::FileHeader => "#".to_owned(),
+        _ => format!("line {}", row_text(doc, row, SelSide::Unified).unwrap_or_default()),
+    };
+    rows.map(one).collect()
+}
+
+/// The row of `path` that says `text`.
+fn passage(r: &Review, path: &str, text: &str) -> usize {
+    let doc = r.doc.as_ref().unwrap();
+    let mut rows = crate::diff_pane::file_span(doc, file_index(r, path));
+    rows.find(|&row| [true, false].iter().any(|&new| doc.said(row, new).is_some_and(|s| s.text.contains(text)))).unwrap_or_else(|| panic!("no {text}: {:?}", says(r, path)))
+}
+
+/// Where the middle of `word` is drawn, in the passage of `path` that has it.
+fn place(r: &Review, path: &str, word: &str, side: SelSide) -> Point<Pixels> {
+    let row = passage(r, path, word);
+    let at = r.doc.as_ref().unwrap().said(row, side == SelSide::New).unwrap().text.find(word).unwrap();
+    let b = r.read_boxes(row, side, &(at..at + word.len()))[0];
+    let left = r.code_left(file_index(r, path), side);
+    r.diff_scroll.bounds().origin + b.center() + point(px(left), px(r.layout.top(row) - r.scroll_y()))
+}
+
+fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn selected(r: &Review) -> String {
+    r.text_sel.as_ref().map(|s| crate::selection::selected_text(r.doc.as_ref().unwrap(), s)).unwrap_or_default()
+}
+
+#[gpui::test]
+fn p_shows_the_file_as_it_reads_and_its_lines_again(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let lines = review.read_with(cx, |r, _| says(r, "docs/guide.md"));
+    review.update(cx, |r, cx| r.go_to_file(file_index(r, "docs/guide.md"), cx));
+    focus_diff(&review, cx);
+    let header = |r: &Review| r.layout.top(r.doc.as_ref().unwrap().file_rows[file_index(r, "docs/guide.md")] as usize) - r.scroll_y();
+    let was = review.read_with(cx, |r, _| header(r));
+    cx.simulate_keystrokes("p");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let read = says(r, "docs/guide.md");
+        assert_eq!(&read[..3], ["#", "Guide", "Retries happen three\u{2009}five times, with a pause."], "{read:?}");
+        assert!(says(r, "docs/long.md").iter().skip(1).all(|s| s.starts_with("line") || s == "~"), "the other file isn't");
+        assert_eq!(header(r), was, "its header stays where it was");
+    });
+    cx.simulate_keystrokes("p");
+    review.read_with(cx, |r, _| assert_eq!(says(r, "docs/guide.md"), lines));
+
+    review.update(cx, |r, cx| r.go_to_file(file_index(r, "src/a.ts"), cx));
+    cx.simulate_keystrokes("p");
+    review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("Only Markdown has a preview")));
+}
+
+#[gpui::test]
+fn text_is_selected_and_copied_as_it_reads(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/guide.md");
+    let at = |cx: &mut VisualTestContext, word: &str| review.read_with(cx, |r, _| place(r, "docs/guide.md", word, SelSide::Unified));
+    let (from, to) = (at(cx, "Retries"), at(cx, "pause"));
+    drag(cx, from, to);
+    let half = review.read_with(cx, |r, _| selected(r));
+    assert!(half.contains(" happen five times, with a ") && !half.contains("three"), "what is struck out isn't copied: {half:?}");
+
+    // A word, and the block.
+    let word = |cx: &mut VisualTestContext, word: &str, n: usize| {
+        let position = at(cx, word);
+        cx.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: n, first_mouse: false });
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    };
+    word(cx, "happen", 2);
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("happen"));
+    word(cx, "three", 2);
+    review.read_with(cx, |r, _| assert_eq!(selected(r), "three", "it alone is"));
+    word(cx, "happen", 3);
+    review.read_with(cx, |r, _| assert_eq!(selected(r), "Retries happen five times, with a pause."));
+
+    // All of it: a tab in its code is one.
+    review.update(cx, |r, cx| r.select_file_at(file_index(r, "docs/guide.md"), cx));
+    review.read_with(cx, |r, _| {
+        let all = selected(r);
+        assert!(all.starts_with("Guide\nRetries happen five times"), "{all:?}");
+        assert!(all.contains("\n\tlet a = 1;"), "{all:?}");
+    });
+}
+
+#[gpui::test]
+fn each_side_is_selected_by_itself(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/guide.md");
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    for (side, word, says) in [(SelSide::Old, "three", "Retries happen three times, with a pause."), (SelSide::New, "five", "Retries happen five times, with a pause.")] {
+        let position = review.read_with(cx, |r, _| place(r, "docs/guide.md", word, side));
+        cx.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 3, first_mouse: false });
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| assert_eq!(selected(r), says));
+    }
+}
+
+#[gpui::test]
+fn the_search_goes_to_what_it_finds_wherever_that_is(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/guide.md");
+    preview(&review, cx, "docs/long.md");
+    let find = |cx: &mut VisualTestContext, text: &str| {
+        cx.simulate_keystrokes("cmd-shift-f");
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-shift-f");
+        cx.simulate_keystrokes("cmd-a");
+    };
+    find(cx, "five times");
+    review.read_with(cx, |r, _| {
+        let row = passage(r, "docs/guide.md", "five");
+        let m = r.highlights().1.expect("a match");
+        assert_eq!(r.doc.as_ref().unwrap().line_row(m.line), Some(row as u32));
+        assert!(r.read_match_at(row, m).is_some(), "it is lit where it is said");
+        assert!(on_screen(r, row));
+    });
+    // Its line is one of those that differ only in the source.
+    find(cx, "* two");
+    review.read_with(cx, |r, _| {
+        let m = r.highlights().1.expect("a match");
+        let doc = r.doc.as_ref().unwrap();
+        let row = doc.line_row(m.line).unwrap() as usize;
+        assert_eq!((doc.rows[row].kind, on_screen(r, row)), (RowKind::Line, true), "{:?}", says(r, "docs/guide.md"));
+    });
+}
+
+#[gpui::test]
+fn a_comment_is_on_the_lines_of_what_it_is_under(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/guide.md");
+    let position = review.read_with(cx, |r, _| place(r, "docs/guide.md", "happen", SelSide::Unified));
+    drag(cx, position, position + point(px(20.), px(0.)));
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("c");
+    cx.run_until_parked();
+    cx.simulate_input("why five?");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let t = threads(&repo).remove(0);
+    assert_eq!((t.path.as_str(), t.side, t.start, t.end), ("docs/guide.md", Side::New, 3, 3));
+    let row = review.read_with(cx, |r, _| passage(r, "docs/guide.md", "happen"));
+    review.read_with(cx, |r, _| assert!(r.comments.slot(row).is_some(), "its card is under that"));
+
+    // One on lines of code in it is under all of the code.
+    comment_on(&review, cx, "docs/guide.md", Side::New, (11, 11));
+    cx.simulate_input("a?");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(r.comments.slot(passage(r, "docs/guide.md", "let a")).is_some()));
+}
+
+#[gpui::test]
+fn lines_that_differ_only_in_the_source_open_to_the_diffs(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/guide.md");
+    let band = |r: &Review| {
+        let doc = r.doc.as_ref().unwrap();
+        crate::diff_pane::file_span(doc, file_index(r, "docs/guide.md")).find(|&row| doc.read_row(row).is_some_and(|r| !r.lines.is_empty())).expect("a band")
+    };
+    let row = review.read_with(cx, |r, _| band(r));
+    let lines = |r: &Review| says(r, "docs/guide.md").into_iter().filter(|s| s.starts_with("line")).collect::<Vec<_>>();
+    review.read_with(cx, |r, _| assert_eq!(lines(r), Vec::<String>::new()));
+    click(cx, &format!("read-source-{row}"));
+    review.read_with(cx, |r, _| assert_eq!(lines(r), ["line * one", "line * two", "line - one", "line - two"], "those of a list at once"));
+    click(cx, &format!("read-source-{row}"));
+    review.read_with(cx, |r, _| assert_eq!(lines(r), Vec::<String>::new()));
+}
+
+/// How many passages of the long guide are shown, and the rows of what is left out.
+fn shown(r: &Review) -> (usize, Vec<usize>) {
+    let doc = r.doc.as_ref().unwrap();
+    let rows = crate::diff_pane::file_span(doc, file_index(r, "docs/long.md")).filter(|&row| doc.rows[row].kind == RowKind::Read);
+    let (said, left): (Vec<_>, Vec<_>) = rows.partition(|&row| doc.said(row, true).is_some());
+    (said.len(), left)
+}
+
+/// Clicks the button at the start of a row that says what is left out.
+fn open_gap(cx: &mut VisualTestContext, row: usize, modifiers: Modifiers) {
+    let row = cx.debug_bounds(Box::leak(format!("read-gap-{row}").into_boxed_str())).expect("on screen");
+    cx.simulate_click(row.origin + point(px(20.), row.size.height / 2.), modifiers);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn what_is_left_out_opens_a_part_at_a_time(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/long.md");
+    let (few, left) = review.read_with(cx, |r, _| shown(r));
+    assert_eq!((few, left.len()), (5, 2), "two around what changed");
+    scroll_to(&review, cx, |r| r.layout.top(left[0]) - 200.);
+    open_gap(cx, left[0], Modifiers::default());
+    let (more, left) = review.read_with(cx, |r, _| shown(r));
+    assert!((few + 5..few + 20).contains(&more) && left.len() == 2, "{more}");
+    review.read_with(cx, |r, _| assert!(says(r, "docs/long.md").contains(&"Part 15".to_owned()), "what is next to the change: {:?}", says(r, "docs/long.md")));
+
+    // It is as it was after the file changed elsewhere.
+    write(&repo, "docs/long.md", &(sections(", in short") + "And an end.\n"));
+    git(&repo.path, &["commit", "-q", "-a", "-m", "more"]);
+    refresh(&review, cx);
+    let (now, _) = review.read_with(cx, |r, _| shown(r));
+    assert_eq!(now, more + 3, "with what is new, and two before it");
+
+    // All of it with ⌥.
+    scroll_to(&review, cx, |r| r.layout.top(left[0]) - 200.);
+    open_gap(cx, left[0], Modifiers::alt());
+    review.read_with(cx, |r, _| assert!(says(r, "docs/long.md").contains(&"Part 1".to_owned())));
+}
+
+#[gpui::test]
+fn a_file_that_changes_is_shown_as_it_reads_all_the_time(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/guide.md");
+    let position = review.read_with(cx, |r, _| place(r, "docs/guide.md", "Done", SelSide::Unified));
+    drag(cx, position - point(px(60.), px(0.)), position + point(px(60.), px(0.)));
+    review.read_with(cx, |r, _| assert_eq!(selected(r), "Done."));
+    write(&repo, "docs/guide.md", &NEW.replace("five", "six").replace("# Guide\n", "# Guide\n\nFirst of all.\n"));
+    git(&repo.path, &["commit", "-q", "-a", "-m", "more"]);
+    // A preview that was read only after the diff would wait here.
+    let held = hold("preview");
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        let read = says(r, "docs/guide.md");
+        assert_eq!(&read[1..4], ["Guide", "First of all.", "Retries happen three\u{2009}six times, with a pause."]);
+        assert_eq!(selected(r), "Done.", "it stays selected");
+    });
+    drop(held);
+}
+
+#[gpui::test]
+fn it_is_shown_as_it_reads_in_a_commit_and_back(cx: &mut TestAppContext) {
+    let repo = repo();
+    write(&repo, "docs/guide.md", &NEW.replace("Done", "All done"));
+    git(&repo.path, &["commit", "-q", "-a", "-m", "more"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/guide.md");
+    let all = review.read_with(cx, |r, _| says(r, "docs/guide.md"));
+    let held = hold("preview");
+    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let read = says(r, "docs/guide.md");
+        assert!(read.contains(&"All done.".to_owned()) && !read.iter().any(|s| s.contains("three")), "only what that one changed: {read:?}");
+    });
+    review.update(cx, |r, cx| r.select(Selection::All, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(says(r, "docs/guide.md"), all));
+    drop(held);
+}
+
+#[gpui::test]
+fn links_go_to_titles_and_to_files(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/guide.md");
+    let press = |cx: &mut VisualTestContext, word: &str| {
+        let at = review.read_with(cx, |r, _| place(r, "docs/guide.md", word, SelSide::Unified));
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+    };
+    press(cx, "the end");
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.notice, None);
+        assert!(on_screen(r, passage(r, "docs/guide.md", "The end")));
+    });
+    scroll_to(&review, cx, |r| r.layout.top(passage(r, "docs/guide.md", "the reference")) - 200.);
+    press(cx, "the reference");
+    let tab = active(&ws, cx);
+    tab.read_with(cx, |r, _| {
+        assert_eq!(r.file.as_ref().map(|f| f.path.as_str()), Some("docs/reference.md"));
+        assert_eq!(says(r, "docs/reference.md"), ["#", "Reference", "All of it."], "it reads there too");
+    });
+}
+
+#[gpui::test]
+fn a_link_to_nothing_says_so(cx: &mut TestAppContext) {
+    let text = |n: &str| format!("Look at [this file](gone.md) or [that title](#gone), {n} of them.\n");
+    let repo = Fixture::new(&[("a.md", text("one"), text("two"))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    for (word, says) in [("this file", "No file gone.md"), ("that title", "No title #gone")] {
+        let at = review.read_with(cx, |r, _| place(r, "a.md", word, SelSide::Unified));
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some(says)));
+    }
+}
+
+/// A picture `w` by `h`, of one colour.
+fn png(w: u32, h: u32, color: u8) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(w, h, image::Rgba([color, 0, 0, 255])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+#[gpui::test]
+fn pictures_are_those_of_each_version(cx: &mut TestAppContext) {
+    let text = |n: &str| format!("# Look\n\n![Plan](img/plan.png)\n\n{n}\n");
+    let repo = Fixture::new(&[("docs/a.md", text("One."), text("Two.")), ("docs/img/x", String::new(), String::new())]);
+    let put = |bytes: Vec<u8>| std::fs::write(repo.path.join("docs/img/plan.png"), bytes).unwrap();
+    git(&repo.path, &["checkout", "-q", "main"]);
+    put(png(300, 100, 1));
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "plan"]);
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    git(&repo.path, &["merge", "-q", "--no-edit", "main"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/a.md");
+    let rows = |r: &Review| {
+        let doc = r.doc.as_ref().unwrap();
+        crate::diff_pane::file_span(doc, file_index(r, "docs/a.md")).filter(|&row| doc.said(row, true).is_some_and(|s| &*s.text == "Plan")).map(|row| r.layout.height(row)).collect::<Vec<_>>()
+    };
+    let one = review.read_with(cx, |r, _| rows(r));
+    assert!(one.len() == 1 && (100. ..130.).contains(&one[0]), "as large as it is: {one:?}");
+
+    // Another picture at the same place is a change of the document.
+    put(png(300, 200, 2));
+    git(&repo.path, &["commit", "-q", "-a", "-m", "another"]);
+    refresh(&review, cx);
+    let two = review.read_with(cx, |r, _| rows(r));
+    assert!(two.len() == 2 && (200. ..230.).contains(&two[1]), "that before, and that after: {two:?}");
+
+    // Read again with the file, they are the ones that are shown already.
+    let shown = |r: &Review| r.previews.pictures_shown();
+    let before = review.read_with(cx, |r, _| shown(r));
+    assert_eq!(before.len(), 2);
+    write(&repo, "docs/a.md", &text("Three."));
+    git(&repo.path, &["commit", "-q", "-a", "-m", "words"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        assert!(says(r, "docs/a.md").iter().any(|s| s.contains("Three.")));
+        assert_eq!(shown(r), before);
+    });
+}
+
+#[gpui::test]
+fn a_file_opened_whole_from_its_preview_is_one_there(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/long.md");
+    let held = hold("preview");
+    review.update(cx, |r, cx| r.open_file(file_index(r, "docs/long.md"), Some(79), cx));
+    cx.run_until_parked();
+    let tab = active(&ws, cx);
+    tab.read_with(cx, |r, _| {
+        assert!(r.file.is_some());
+        let read = says(r, "docs/long.md");
+        assert_eq!((read.len(), read[1].as_str(), read[80].as_str()), (81, "Part 1", "What part 40 is about."), "all of it");
+        assert!(on_screen(r, passage(r, "docs/long.md", "in short")), "at the line it was opened at");
+    });
+    drop(held);
+}
+
+#[gpui::test]
+fn only_what_is_new_since_it_was_viewed_is_told(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/guide.md");
+    let file = review.read_with(cx, |r, _| file_index(r, "docs/guide.md"));
+    review.update(cx, |r, cx| r.toggle_viewed(file, cx));
+    cx.run_until_parked();
+    write(&repo, "docs/guide.md", &NEW.replace("with a pause", "with a long pause"));
+    git(&repo.path, &["commit", "-q", "-a", "-m", "more"]);
+    refresh(&review, cx);
+    let retries = |r: &Review| says(r, "docs/guide.md").into_iter().find(|s| s.starts_with("Retries"));
+    review.read_with(cx, |r, _| assert_eq!(retries(r).as_deref(), Some("Retries happen three\u{2009}five times, with a long pause.")));
+    click(cx, &format!("since-viewed-{file}"));
+    review.read_with(cx, |r, _| assert_eq!(retries(r).as_deref(), Some("Retries happen five times, with a long pause.")));
+}
+
+#[gpui::test]
+fn a_line_asked_for_is_shown_though_it_was_left_out(cx: &mut TestAppContext) {
+    let repo = repo();
+    // On what part 5 is about.
+    let id = leave(&repo, "docs/long.md", Side::New, (19, 19), "sure?");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/long.md");
+    let card = crate::comments::CardId::Thread(id);
+    let under = |r: &Review| r.comments.slots.iter().find(|s| s.cards.contains(&card)).map(|s| s.row as usize);
+    let (file, few) = review.read_with(cx, |r, _| {
+        let (few, left) = shown(r);
+        assert_eq!((under(r), r.comments.off_lines.contains(&card)), (Some(left[0]), true), "what it is on isn't shown");
+        (file_index(r, "docs/long.md"), few)
+    });
+    review.update(cx, |r, cx| r.go_to_line(file, 19, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let row = passage(r, "docs/long.md", "What part 5 is");
+        assert!(on_screen(r, row));
+        assert!(shown(r).0 < few + 10, "not all that was left out");
+        assert_eq!((under(r), r.comments.off_lines.contains(&card)), (Some(row), false), "its card is under it now");
+    });
+}
+
+#[gpui::test]
+fn the_view_stays_where_it_is_side_by_side_and_back(cx: &mut TestAppContext) {
+    // The first text is over the lines that the diff has, and takes more rows side by side.
+    let long = "What this is all about, said at some length so that it takes more than a row. ".repeat(5);
+    let text = |n: &str| format!("{long}\n\nShort.\n\n\n\n\nThat makes {n} of them.\n");
+    let repo = Fixture::new(&[
+        ("a.ts", lines(80, |i| format!("a{i}")), lines(80, |i| format!("b{i}"))),
+        ("b.md", text("one"), text("two")),
+        ("c.ts", lines(80, |i| format!("a{i}")), lines(80, |i| format!("b{i}"))),
+    ]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "b.md");
+    review.update(cx, |r, cx| r.go_to_file(file_index(r, "b.md"), cx));
+    focus_diff(&review, cx);
+    let top = |r: &Review| r.layout.top(passage(r, "b.md", "at some length")) - r.scroll_y();
+    let high = |r: &Review| r.layout.height(passage(r, "b.md", "at some length"));
+    let (was, one) = review.read_with(cx, |r, _| (top(r), high(r)));
+    for side_by_side in [true, false] {
+        cx.simulate_keystrokes("s");
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| {
+            assert_eq!(high(r) > one, side_by_side);
+            assert_eq!(top(r), was, "side by side: {side_by_side}");
+        });
+    }
+}
+
+#[gpui::test]
+fn what_is_read_stays_where_it_is_when_the_file_changes_around_it(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "docs/long.md");
+    let left = review.read_with(cx, |r, _| shown(r).1);
+    scroll_to(&review, cx, |r| r.layout.top(left[0]) - 200.);
+    open_gap(cx, left[0], Modifiers::alt());
+    // Nothing in view is of the diff's lines.
+    scroll_to(&review, cx, |r| r.layout.top(passage(r, "docs/long.md", "What part 6 is")) - 100.);
+    let top = |r: &Review| r.layout.top(passage(r, "docs/long.md", "What part 6 is")) - r.scroll_y();
+    let was = review.read_with(cx, |r, _| top(r));
+    let mut text = sections(", in short");
+    // Over it, and further down.
+    for part in ["## Part 2\n", "## Part 17\n"] {
+        text = text.replacen(part, &format!("{part}\nNew in {part}\nAnd more.\n"), 1);
+        write(&repo, "docs/long.md", &text);
+        git(&repo.path, &["commit", "-q", "-a", "-m", "more"]);
+        refresh(&review, cx);
+        review.read_with(cx, |r, _| {
+            assert_eq!(says(r, "docs/long.md").iter().filter(|s| *s == "And more.").count(), text.matches("And more.").count());
+            assert_eq!(top(r), was, "with more in {part}");
+        });
+    }
+}
+
+#[gpui::test]
+fn a_picture_drawn_anew_is_shown_though_the_diff_is_the_same(cx: &mut TestAppContext) {
+    let text = "![Plan](plan.png)\n\nWords.\n".to_owned();
+    let repo = Fixture::new(&[("a.md", text.clone(), text.clone()), ("b.ts", "one\n".into(), "two\n".into())]);
+    let put = |bytes: Vec<u8>| std::fs::write(repo.path.join("plan.png"), bytes).unwrap();
+    put(png(300, 100, 1));
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "plan"]);
+    write(&repo, "a.md", &text.replace("Words", "Other words"));
+    put(png(300, 150, 2));
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    let high = |r: &Review| {
+        let doc = r.doc.as_ref().unwrap();
+        let rows = crate::diff_pane::file_span(doc, file_index(r, "a.md"));
+        rows.filter(|&row| doc.said(row, true).is_some_and(|s| &*s.text == "Plan")).map(|row| r.layout.height(row)).fold(0., f32::max)
+    };
+    let was = review.read_with(cx, |r, _| high(r));
+    put(png(300, 250, 3));
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!(high(r), was + 100.));
+}
+
+#[gpui::test]
+fn a_match_is_told_of_on_the_side_that_has_it(cx: &mut TestAppContext) {
+    let text = |n: &str| format!("It happens {n} times, see [the plan](plan-{n}.md) for why.\n");
+    let repo = Fixture::new(&[("a.md", text("three"), text("five"))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("s");
+    let hides = |cx: &mut VisualTestContext, query: &str| {
+        cx.simulate_keystrokes("cmd-shift-f cmd-a");
+        cx.simulate_input(query);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| {
+            assert!(r.highlights().1.is_some(), "{query} is found");
+            let row = passage(r, "a.md", "It happens");
+            [SelSide::Old, SelSide::New].map(|side| r.hides_match(row, side))
+        })
+    };
+    assert_eq!(hides(cx, "three times"), [false, false], "it is lit on the old side");
+    assert_eq!(hides(cx, "five times"), [false, false]);
+    assert_eq!(hides(cx, "plan-three"), [true, false], "where a link leads isn't shown");
+    assert_eq!(hides(cx, "plan-five"), [false, true]);
+}
