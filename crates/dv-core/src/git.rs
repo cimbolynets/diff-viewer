@@ -1,7 +1,7 @@
 //! Read-only access to a repository through the `git` CLI.
 
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{BufReader, Read, Write};
 use std::ops::ControlFlow;
@@ -79,6 +79,24 @@ const REPO_ENV: [&str; 16] = [
     "GIT_NOGLOB_PATHSPECS",
     "GIT_ICASE_PATHSPECS",
 ];
+
+/// The git that is run: the one on the path. The one that macOS has there only looks for Xcode's,
+/// each time anew, which takes longer than most commands do: that is asked for once.
+fn program() -> &'static OsStr {
+    static XCODES: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let found = XCODES.get_or_init(|| {
+        let shim = Path::new("/usr/bin/git");
+        let first = std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("git")).find(|p| p.is_file())?;
+        if !cfg!(target_os = "macos") || first != shim {
+            return None;
+        }
+        let out = Command::new("/usr/bin/xcrun").args(["--find", "git"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        let path = PathBuf::from(OsStr::from_bytes(out.stdout.strip_suffix(b"\n")?));
+        (out.status.success() && path != shim).then_some(path)
+    });
+    // Xcode can be moved or replaced while the app runs.
+    found.as_ref().filter(|p| p.is_file()).map_or(OsStr::new("git"), |p| p.as_os_str())
+}
 
 /// Object directories to read besides a repository's own.
 const ALSO_READ: &str = "GIT_ALTERNATE_OBJECT_DIRECTORIES";
@@ -256,7 +274,7 @@ impl Repo {
 
     fn command(&self, args: &[&str]) -> Result<Command, GitError> {
         let converts = matches!(args.first(), Some(&("diff" | "log" | "show"))) || args.contains(&"--textconv");
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(program());
         cmd.arg("-C")
             .arg(&self.path)
             .args([
@@ -446,7 +464,7 @@ impl Repo {
     }
 
     /// Those of `paths` whose diffs show something else than git has of them: a text conversion.
-    pub(crate) fn converted(&self, paths: &[&str]) -> Result<std::collections::HashSet<String>, GitError> {
+    pub(crate) fn converted(&self, paths: &[&str]) -> Result<HashSet<String>, GitError> {
         let top = Repo::new(self.toplevel()?);
         let (attributes, _) = top.attributes(&paths.iter().map(|p| p.as_bytes()).collect::<Vec<_>>())?;
         Ok(paths.iter().zip(attributes).filter(|(_, a)| a.converted).map(|(p, _)| (*p).to_owned()).collect())
@@ -470,8 +488,7 @@ impl Repo {
     /// path; a file a sparse checkout leaves out as it is in the index. A file that git converts
     /// for its diffs (a text conversion, another encoding, a filter) reads as they show it.
     pub fn read_file(&self, rev: Option<&str>, path: &str) -> Result<Option<Vec<u8>>, GitError> {
-        // Only plain relative paths: nothing outside the worktree, no `.`/`..` tricks.
-        if path.is_empty() || !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) {
+        if !is_plain(path) {
             return Ok(None);
         }
         let Some(rev) = rev else {
@@ -491,18 +508,93 @@ impl Repo {
             }
             return Ok(Some(added_text(&top.converted_patch(path.as_bytes())?).unwrap_or(content)));
         };
+        let blob = self.blobs_at(rev, &[path])?.remove(path);
+        blob.map(|(object, link)| self.read_blob(&object, if link { None } else { Some(path) })).transpose()
+    }
+
+    /// [`Repo::read_file`] of each of `paths`, by path, those that are there: with a few git
+    /// processes, however many files they are.
+    pub fn read_files(&self, rev: Option<&str>, paths: &[String]) -> Result<HashMap<String, Vec<u8>>, GitError> {
+        let mut found = HashMap::new();
+        // Read one by one: what git converts.
+        let mut alone: Vec<&str> = Vec::new();
+        let plain: Vec<&str> = paths.iter().map(String::as_str).filter(|p| is_plain(p)).collect();
+        match rev {
+            _ if plain.len() < 2 => alone = plain,
+            Some(rev) => {
+                let blobs = self.blobs_at(rev, &plain)?;
+                let none = blobs.is_empty() || self.config_matching(r"^diff\..*\.textconv$")?.is_empty();
+                let converted = if none { Some(HashSet::new()) } else { self.converted(&plain).ok() };
+                let mut reader = (!blobs.is_empty()).then(|| crate::snapshot::Blobs::open(self)).transpose()?;
+                for (path, (object, _)) in &blobs {
+                    let mut content = Vec::new();
+                    let as_it_is = converted.as_ref().is_some_and(|c| !c.contains(path));
+                    // Nor what is too large for that.
+                    let read = as_it_is && reader.as_mut().is_some_and(|r| r.read(object, &mut content).unwrap_or(false));
+                    if read {
+                        found.insert(path.clone(), content);
+                    } else {
+                        alone.extend(plain.iter().find(|p| *p == path));
+                    }
+                }
+            }
+            None => {
+                let top = Repo { path: self.toplevel()?, ..self.clone() };
+                let (mut read, mut missing) = (Vec::new(), HashSet::new());
+                for path in plain.into_iter().filter(|p| !through_symlink(&top.path, p)) {
+                    let full = top.path.join(path);
+                    match read_worktree_file(&full)? {
+                        Some(content) if full.is_symlink() => {
+                            found.insert(path.to_owned(), content);
+                        }
+                        Some(content) => read.push((path, content)),
+                        None => {
+                            missing.insert(path);
+                        }
+                    }
+                }
+                let (attrs, _) = match read.is_empty() {
+                    true => Default::default(),
+                    false => top.attributes(&read.iter().map(|(p, _)| p.as_bytes()).collect::<Vec<_>>())?,
+                };
+                for ((path, content), a) in read.into_iter().zip(attrs) {
+                    if a.converted || a.filtered {
+                        alone.push(path);
+                    } else {
+                        found.insert(path.to_owned(), content);
+                    }
+                }
+                if !missing.is_empty() {
+                    // Those that a sparse checkout leaves out: `S SP <path>`.
+                    let args = [&["--literal-pathspecs", "ls-files", "-z", "-t", "--"][..], &missing.iter().copied().collect::<Vec<_>>()].concat();
+                    let out = top.run(&args)?;
+                    let left_out = out.split(|&b| b == 0).filter_map(|r| std::str::from_utf8(r.strip_prefix(b"S ")?).ok());
+                    alone.extend(left_out.filter_map(|p| missing.get(p)));
+                }
+            }
+        }
+        let read = |p: &&str| self.read_file(rev, p).transpose().map(|r| r.map(|content| ((*p).to_owned(), content)));
+        found.extend(alone.par_iter().filter_map(read).collect::<Result<Vec<_>, _>>()?);
+        Ok(found)
+    }
+
+    /// The files `paths` have at revision `rev`, by path: the object of each, and whether it is a
+    /// symlink.
+    fn blobs_at(&self, rev: &str, paths: &[&str]) -> Result<HashMap<String, (String, bool)>, GitError> {
         // ls-tree tells "missing" (no output) from a bad revision (an error) without parsing
-        // messages; literal pathspecs from the top level match exactly this path.
-        let args = ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", "--end-of-options", rev, "--", path];
+        // messages; literal pathspecs from the top level match exactly these paths.
+        let args = [&["--literal-pathspecs", "ls-tree", "-z", "--full-tree", "--end-of-options", rev, "--"], paths].concat();
         let out = self.run(&args)?;
+        let asked: HashSet<&str> = paths.iter().copied().collect();
         // `<mode> SP <type> SP <object> TAB <path>` NUL-terminated.
-        let blob = out.split(|&b| b == 0).find_map(|rec| {
-            let tab = rec.iter().position(|&b| b == b'\t')?;
-            let mut meta = rec[..tab].split(|&b| b == b' ');
-            let (_, kind, object) = (meta.next()?, meta.next()?, meta.next()?);
-            (&rec[tab + 1..] == path.as_bytes() && kind == b"blob").then_some((object, rec.starts_with(b"120000")))
-        });
-        blob.map(|(object, link)| self.read_blob(&String::from_utf8_lossy(object), if link { None } else { Some(path) })).transpose()
+        let blob = |rec: &[u8]| {
+            let (meta, path) = std::str::from_utf8(rec).ok()?.split_once('\t')?;
+            let mut meta = meta.split(' ');
+            let (mode, kind, object) = (meta.next()?, meta.next()?, meta.next()?);
+            // Of a folder named with a slash, what is in it is listed.
+            (kind == "blob" && asked.contains(path)).then(|| (path.to_owned(), (object.to_owned(), mode == "120000")))
+        };
+        Ok(out.split(|&b| b == 0).filter_map(blob).collect())
     }
 
     /// The content of `blob`, as diffs show a file of it at `path`.
@@ -570,7 +662,7 @@ impl Repo {
         }
         let set = self.config_matching(r"^(diff\..*\.(textconv|binary)|filter\..*\.(clean|process)|core\.bigfilethreshold)$")?;
         // `diff.<driver>.binary` → `diff.<driver>`: the ones that do something.
-        let configured: std::collections::HashSet<&str> = set.iter().filter_map(|(k, _)| Some(k.rsplit_once('.')?.0)).collect();
+        let configured: HashSet<&str> = set.iter().filter_map(|(k, _)| Some(k.rsplit_once('.')?.0)).collect();
         let does = |section: &str, value: &[u8]| configured.contains(&*format!("{section}.{}", String::from_utf8_lossy(value)));
         let big = set.iter().rev().find(|(k, _)| k == "core.bigfilethreshold").and_then(|(_, v)| size(v)).unwrap_or(BIG_FILE_THRESHOLD);
         let args = ["check-attr", "-z", "--stdin", "diff", "filter", "working-tree-encoding", "ident"];
@@ -695,6 +787,11 @@ fn failed(args: &[&str], out: &Output) -> GitError {
         status: out.status.to_string(),
         stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
     }
+}
+
+/// Whether `path` is a plain relative one: nothing outside the worktree, no `.`/`..` tricks.
+fn is_plain(path: &str) -> bool {
+    !path.is_empty() && Path::new(path).components().all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// Whether one of the folders of `path` (relative to `top`) is a symlink: what is there isn't

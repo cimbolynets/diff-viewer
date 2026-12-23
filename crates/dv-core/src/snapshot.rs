@@ -383,7 +383,7 @@ impl Blobs {
     }
 
     /// Reads `oid` into `bytes`; false if it is missing or too large.
-    fn read(&mut self, oid: &str, bytes: &mut Vec<u8>) -> Result<bool, GitError> {
+    pub(crate) fn read(&mut self, oid: &str, bytes: &mut Vec<u8>) -> Result<bool, GitError> {
         writeln!(self.stdin, "info {oid}")?;
         if blob_size(&mut self.stdout, oid)?.is_none_or(|size| size > MAX_FILE_BYTES) {
             return Ok(false);

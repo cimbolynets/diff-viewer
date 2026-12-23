@@ -245,12 +245,8 @@ pub fn locate(repo: &Repo, comments: &[Code], at: &Versions) -> Result<Vec<Locat
     // A file is read once, however many comments it has.
     let distinct = |keys: Vec<String>| keys.into_iter().collect::<HashSet<_>>().into_iter().collect::<Vec<_>>();
     let files = |side: Side, rev: Option<&str>, paths: Vec<String>| -> Result<HashMap<(Side, String), String>, GitError> {
-        let read = |p: &String| match repo.read_file(rev, p) {
-            Ok(Some(b)) => Some(Ok(((side, p.clone()), String::from_utf8_lossy(&b).into_owned()))),
-            Ok(None) => None,
-            Err(e) => Some(Err(e)),
-        };
-        let mut found: HashMap<(Side, String), String> = paths.par_iter().filter_map(read).collect::<Result<_, _>>()?;
+        let read = repo.read_files(rev, &paths)?;
+        let mut found: HashMap<(Side, String), String> = read.into_iter().map(|(p, b)| ((side, p), String::from_utf8_lossy(&b).into_owned())).collect();
         let others: HashSet<String> = paths.into_iter().filter(|p| !found.contains_key(&(side, p.clone()))).collect();
         found.extend(submodules(repo, rev, &others)?.into_iter().map(|(path, line)| ((side, path), line)));
         Ok(found)
