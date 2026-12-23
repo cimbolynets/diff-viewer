@@ -15,13 +15,14 @@ use dv_core::behind::{self, Behind};
 use dv_core::comments::Store;
 use dv_core::commits::{self, Commit};
 use dv_core::since::{self, Since};
-use dv_core::{DiffDocument, DiffSpec, Target, repo};
+use dv_core::{DiffDocument, DiffSpec, Repo, Target, repo};
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, IconName};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 const H_COMMIT: f32 = 48.;
 /// In the header of the commit shown: a row of its subject (there are two), and what is under it.
@@ -81,7 +82,9 @@ pub struct Commits {
     /// `base..target` as named in the comparison (for the summary line).
     pub range_label: String,
     /// Oldest first.
-    pub list: std::sync::Arc<Vec<Commit>>,
+    pub list: Arc<Vec<Commit>>,
+    /// The files of each are read: they come after the list.
+    pub files_read: bool,
     /// Commits on no remote; `None` without remotes.
     pub unpushed: Option<HashSet<String>>,
     /// What changed since the user's comments, if anything did.
@@ -100,11 +103,17 @@ impl Commits {
     pub fn is_unpushed(&self, i: usize) -> bool {
         self.unpushed.as_ref().zip(self.list.get(i)).is_some_and(|(u, c)| u.contains(&c.sha))
     }
+
+    /// The lines commit `i` adds and removes, once they are counted.
+    pub(crate) fn stats(&self, i: usize) -> Option<(u64, u64)> {
+        let files = &self.list.get(i).filter(|_| self.files_read)?.files;
+        Some(files.iter().fold((0, 0), |(a, d), f| (a + f.additions as u64, d + f.deletions as u64)))
+    }
 }
 
-/// What was read for [`Commits`]: the list, those unpushed, what changed since the comments, what the
-/// base is behind, and the range's ends.
-type Listed = (std::sync::Arc<Vec<Commit>>, Option<HashSet<String>>, Option<Box<Since>>, Option<Box<Behind>>, String, String);
+/// What was read for [`Commits`]: the list and whether it has the files, those unpushed, what changed
+/// since the comments, what the base is behind, and the range's ends.
+type Listed = ((Arc<Vec<Commit>>, bool), Option<HashSet<String>>, Option<Box<Since>>, Option<Box<Behind>>, String, String);
 
 pub enum CommitsState {
     Loading,
@@ -114,10 +123,6 @@ pub enum CommitsState {
 
 pub fn short(sha: &str) -> &str {
     &sha[..sha.len().min(7)]
-}
-
-fn stats(c: &Commit) -> (u64, u64) {
-    c.files.iter().fold((0, 0), |(a, d), f| (a + f.additions as u64, d + f.deletions as u64))
 }
 
 use dv_core::when::short as age;
@@ -130,12 +135,31 @@ fn unpushed_badge() -> gpui::Div {
     tag("unpushed", OUTDATED_FG, OUTDATED_BG)
 }
 
+/// `list` with the files of its commits, and whether they could be read: only of those that aren't
+/// among the `known` ones.
+fn with_files(repo: &Repo, list: Arc<Vec<Commit>>, known: Option<&[Commit]>) -> (Arc<Vec<Commit>>, bool) {
+    let known: HashMap<&str, &Commit> = known.unwrap_or_default().iter().map(|c| (c.sha.as_str(), c)).collect();
+    let mut whole = (*list).clone();
+    let mut missing = Vec::new();
+    for c in &mut whole {
+        match known.get(c.sha.as_str()) {
+            Some(k) => c.files.clone_from(&k.files),
+            None => missing.push(c),
+        }
+    }
+    match commits::read_files(repo, missing) {
+        Ok(()) => (Arc::new(whole), true),
+        // Listed all the same, without counts.
+        Err(_) => (list, false),
+    }
+}
+
 impl Review {
     // ---- loading ---------------------------------------------------------------------
 
     /// Lists the comparison's commits on a background thread: between the commits `ends`, if
     /// its refs were read already; and finds what changed since the user's comments. The ones
-    /// listed stay until then; the first ones are there before that is found.
+    /// listed stay until then; the first ones are there before that is found and their files are read.
     pub fn load_commits(&mut self, spec: &DiffSpec, ends: Option<(String, String)>, cx: &mut Context<Self>) {
         self.commit_reads += 1;
         self.commits_reading = true;
@@ -150,18 +174,18 @@ impl Review {
         let (of, rounds, upstream) = (self.branch_compared(), self.rounds_of(spec), self.base_upstream());
         let (asked, compared) = (upstream.clone(), spec.clone());
         let (store, state_dir) = (self.comments.store.clone(), crate::persist::dir());
-        // Between the same two commits there are the same ones.
+        // Between the same two commits there are the same ones, and each has the same files.
         let known = match &self.commits {
-            CommitsState::Ready(c) => Some((c.base_sha.clone(), c.target_sha.clone(), c.list.clone())),
+            CommitsState::Ready(c) if c.files_read => Some((c.base_sha.clone(), c.target_sha.clone(), c.list.clone())),
             _ => None,
         };
         let (tell, listed) = futures::channel::oneshot::channel();
         let tell = matches!(self.commits, CommitsState::Loading).then_some(tell);
         let last = if tell.is_some() { "commits-found" } else { "commits" };
         cx.spawn(async move |this, cx| {
-            let commits = |(list, unpushed, since, behind, base_sha, target_sha): Listed| {
+            let commits = |((list, files_read), unpushed, since, behind, base_sha, target_sha): Listed| {
                 let (range_label, of, upstream) = (range_label.clone(), of.clone(), upstream.clone());
-                Commits { base_sha, target_sha, range_label, list, unpushed, since, of, upstream, behind, rows: Vec::new(), layout: Layout::default() }
+                Commits { base_sha, target_sha, range_label, list, files_read, unpushed, since, of, upstream, behind, rows: Vec::new(), layout: Layout::default() }
             };
             let loaded = cx
                 .background_executor()
@@ -192,19 +216,20 @@ impl Review {
                     let behind = || behind::find(&repo, &DiffSpec { base: b.clone(), ..compared }, &t, &asked?).ok().flatten().map(Box::new);
                     let (list, unpushed, since, behind) = std::thread::scope(|s| {
                         let (since, behind) = (s.spawn(since), s.spawn(behind));
-                        let known = known.filter(|(base, target, _)| (base, target) == (&b, &t)).map(|k| k.2);
-                        let list = known.map_or_else(
+                        let same = known.as_ref().filter(|(base, target, _)| (base, target) == (&b, &t));
+                        let list = same.map_or_else(
                             || {
-                                let mut list = commits::list(&repo, &b, &t).map_err(|e| e.to_string())?;
+                                let mut list = commits::heads(&repo, &b, &t).map_err(|e| e.to_string())?;
                                 list.reverse();
-                                Ok(std::sync::Arc::new(list))
+                                Ok((Arc::new(list), false))
                             },
-                            Ok::<_, String>,
+                            |k| Ok::<_, String>((k.2.clone(), true)),
                         );
                         let unpushed = commits::unpushed(&repo, &b, &t).ok().flatten();
                         if let (Some(tell), Ok(list)) = (tell, &list) {
                             tell.send((list.clone(), unpushed.clone(), None, None, b.clone(), t.clone())).ok();
                         }
+                        let list = list.map(|(list, whole)| if whole { (list, true) } else { with_files(&repo, list, known.as_ref().map(|k| &**k.2)) });
                         let join = "git thread panicked";
                         (list, unpushed, since.join().expect(join), behind.join().expect(join))
                     });
@@ -245,8 +270,11 @@ impl Review {
     fn commits_read(&mut self, mut new: CommitsState, cx: &mut Context<Self>) {
         let round = self.round();
         if let (CommitsState::Ready(a), CommitsState::Ready(b)) = (&mut self.commits, &mut new)
-            && (&a.list, &a.unpushed, &a.base_sha, &a.target_sha) == (&b.list, &b.unpushed, &b.base_sha, &b.target_sha)
+            && (&a.unpushed, &a.base_sha, &a.target_sha) == (&b.unpushed, &b.base_sha, &b.target_sha)
         {
+            if b.files_read {
+                (a.list, a.files_read) = (b.list.clone(), true);
+            }
             (a.since, a.of) = (b.since.take(), b.of.take());
             (a.upstream, a.behind) = (b.upstream.take(), b.behind.take());
             if matches!(self.shown, Selection::Commit(_)) {
@@ -934,7 +962,7 @@ impl Review {
         };
         match row {
             Selection::All => {
-                let (a, d) = self.all_changes_counts().unwrap_or_else(|| cs.list.iter().map(stats).fold((0, 0), |(a, d), (x, y)| (a + x, d + y)));
+                let sum = || (0..cs.list.len()).map(|i| cs.stats(i)).try_fold((0, 0), |(a, d), s| s.map(|(x, y)| (a + x, d + y)));
                 entry(
                     ix,
                     Selection::All,
@@ -945,7 +973,7 @@ impl Review {
                     false,
                     String::new(),
                     plural(cs.list.len(), "commit", "commits"),
-                    Some((a, d)),
+                    self.all_changes_counts().or_else(sum),
                 )
             }
             Selection::Since => {
@@ -976,7 +1004,7 @@ impl Review {
                     unpushed,
                     short(&cm.sha).to_owned(),
                     age(cm.time),
-                    Some(stats(cm)),
+                    cs.stats(i),
                 )
             }
             Selection::Wip => entry(
@@ -1110,15 +1138,11 @@ impl Review {
             Selection::All => return None,
             Selection::Commit(i) => {
                 let cm = cs.list.get(i)?;
-                let (a, d) = stats(cm);
-                let mut meta = format!(
-                    "{} · {} · {} · +{} −{}",
-                    cm.author,
-                    age(cm.time),
-                    plural(cm.files.len(), "file", "files"),
-                    dv_core::doc::fmt_thousands(a),
-                    dv_core::doc::fmt_thousands(d)
-                );
+                let mut meta = format!("{} · {}", cm.author, age(cm.time));
+                if let Some((a, d)) = cs.stats(i) {
+                    let (a, d) = (dv_core::doc::fmt_thousands(a), dv_core::doc::fmt_thousands(d));
+                    meta.push_str(&format!(" · {} · +{a} −{d}", plural(cm.files.len(), "file", "files")));
+                }
                 if cs.is_unpushed(i) {
                     meta.push_str(" · unpushed");
                 }

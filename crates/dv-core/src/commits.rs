@@ -57,21 +57,56 @@ pub fn list(repo: &Repo, base: &str, target: &str) -> Result<Vec<Commit>, GitErr
     log(repo, &[], &format!("{base}..{target}"))
 }
 
+/// [`list`] without the files of each, which are not read: git compares nothing for it, and is done
+/// many times sooner. [`read_files`] has them.
+pub fn heads(repo: &Repo, base: &str, target: &str) -> Result<Vec<Commit>, GitError> {
+    let mut args = LOG_ARGS.to_vec();
+    let range = format!("{base}..{target}");
+    // Asked how to compare merges, git shows their patches else.
+    args.extend(["--no-patch", "-z", FORMAT, "--end-of-options", &range, "--"]);
+    let out = repo.run(&args)?;
+    parsed(&args, &out)
+}
+
+/// Reads the files of `commits`, which are of [`heads`].
+pub fn read_files<'a>(repo: &Repo, commits: impl IntoIterator<Item = &'a mut Commit>) -> Result<(), GitError> {
+    let mut commits: Vec<_> = commits.into_iter().collect();
+    if commits.is_empty() {
+        return Ok(());
+    }
+    let input: String = commits.iter().flat_map(|c| [&c.sha, "\n"]).collect();
+    let mut args = LOG_ARGS.to_vec();
+    args.extend(PATCH_ARGS);
+    args.extend(["-z", "--raw", "--numstat", FORMAT, "--no-walk=unsorted", "--stdin"]);
+    let out = repo.run_with(&args, input.as_bytes())?;
+    let mut files: HashMap<String, Vec<CommitFile>> = parsed(&args, &out)?.into_iter().map(|c| (c.sha, c.files)).collect();
+    for c in &mut commits {
+        c.files = files.remove(&c.sha).unwrap_or_default();
+    }
+    Ok(())
+}
+
 /// The last `n` commits of `rev`, newest first.
 pub fn latest(repo: &Repo, rev: &str, n: usize) -> Result<Vec<Commit>, GitError> {
     log(repo, &[&format!("--max-count={n}")], rev)
 }
 
+/// A commit is NUL + NUL-separated fields + NUL (`-z` ends each header with NUL), then, when it
+/// changes anything and that is asked for, "\n" and its NUL-terminated raw and numstat records.
+const FORMAT: &str = "--format=%x00%H%x00%P%x00%aN%x00%at%x00%s";
+
 fn log(repo: &Repo, extra: &[&str], range: &str) -> Result<Vec<Commit>, GitError> {
     let mut args = LOG_ARGS.to_vec();
     args.extend(PATCH_ARGS);
-    // A commit is NUL + NUL-separated fields + NUL (`-z` ends each header with NUL), then,
-    // when it changes anything, "\n" and its NUL-terminated raw and numstat records.
-    args.extend(["-z", "--raw", "--numstat", "--format=%x00%H%x00%P%x00%aN%x00%at%x00%s"]);
+    args.extend(["-z", "--raw", "--numstat", FORMAT]);
     args.extend(extra);
     args.extend(["--end-of-options", range, "--"]);
     let out = repo.run(&args)?;
-    parse_log(&out).ok_or_else(|| GitError::Failed {
+    parsed(&args, &out)
+}
+
+fn parsed(args: &[&str], out: &[u8]) -> Result<Vec<Commit>, GitError> {
+    parse_log(out).ok_or_else(|| GitError::Failed {
         args: args.join(" "),
         status: "exit status: 0".into(),
         stderr: "unexpected output".into(),
@@ -207,7 +242,7 @@ impl<'a> Fields<'a> {
     }
 }
 
-/// Parses `list`'s `git log` output; `None` if it isn't shaped as expected.
+/// Parses `git log` output in [`FORMAT`]; `None` if it isn't shaped as expected.
 fn parse_log(out: &[u8]) -> Option<Vec<Commit>> {
     let mut f = Fields { s: out, i: 0 };
     let mut commits = Vec::new();

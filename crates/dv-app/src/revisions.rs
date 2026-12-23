@@ -361,7 +361,7 @@ impl Review {
         let of = Of { root: self.root(), spec: self.spec(), branch: subject.revs.branch.clone(), disk: subject.checked_out };
         // As the diff lists them.
         let listed = match (&self.commits, &of.spec) {
-            (CommitsState::Ready(c), Some(spec)) if !c.list.is_empty() && self.loaded_spec.as_ref() == Some(spec) => self.old_side.clone().map(|from| {
+            (CommitsState::Ready(c), Some(spec)) if c.files_read && !c.list.is_empty() && self.loaded_spec.as_ref() == Some(spec) => self.old_side.clone().map(|from| {
                 Timeline::new(c.list.clone(), Some(Version::of(from, &spec.base, true)), target_of(spec), c.target_sha.clone(), of.disk)
             }),
             _ => None,

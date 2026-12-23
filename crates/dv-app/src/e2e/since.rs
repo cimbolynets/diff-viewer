@@ -577,7 +577,8 @@ fn a_round_knows_the_base_shown_and_what_is_pushed(cx: &mut TestAppContext) {
     assert_eq!(listed(cx, Preset::LocalBase), ("main".into(), false), "not pulled yet");
 }
 
-/// Finding what changed since the comments takes a while: the commits don't wait for it.
+/// Finding what changed since the comments takes a while, and so does counting what each commit
+/// changed: the commits don't wait for that.
 #[gpui::test]
 fn commits_are_listed_before_what_changed_is_found(cx: &mut TestAppContext) {
     let repo = repo();
@@ -591,7 +592,12 @@ fn commits_are_listed_before_what_changed_is_found(cx: &mut TestAppContext) {
     let found = hold("commits-found");
     review.update(cx, |r, cx| r.load_doc(DiffSpec::merge_base("main", "feature"), cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!(rows(r), [Selection::All, Selection::Commit(1), Selection::Commit(0)]));
+    let last = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (rows(r), commit_list(r).stats(commit_list(r).list.len() - 1)));
+    assert_eq!(last(cx), (vec![Selection::All, Selection::Commit(1), Selection::Commit(0)], None));
     release(found, cx);
-    review.read_with(cx, |r, _| assert_eq!(rows(r), [Selection::All, Selection::Since, Selection::Commit(1), Selection::Commit(0)]));
+    assert_eq!(last(cx), (vec![Selection::All, Selection::Since, Selection::Commit(1), Selection::Commit(0)], Some((1, 1))));
+    // Another commit: it is counted too.
+    change(&repo, "src/b.ts", 6, "more", Some("more"));
+    refresh(&review, cx);
+    assert_eq!(last(cx), (vec![Selection::All, Selection::Since, Selection::Commit(2), Selection::Commit(1), Selection::Commit(0)], Some((1, 1))));
 }

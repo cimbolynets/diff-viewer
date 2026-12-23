@@ -89,6 +89,30 @@ fn branch_names_and_shas_give_the_same_commits() {
     assert_eq!(commits::list(&repo, "base", "HEAD").unwrap(), by_name);
 }
 
+/// Also of a merge, against its first parent, of a root commit and of an empty one.
+#[test]
+fn commits_and_their_files_can_be_read_apart() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    linear(&r);
+    git(&r, &["checkout", "-q", "-b", "side", "main~1"]);
+    write(&r, "side.txt", b"s\n");
+    commit_all(&r, "side", 4_000);
+    git(&r, &["commit", "-q", "--allow-empty", "-m", "nothing"]);
+    git(&r, &["checkout", "-q", "main"]);
+    git(&r, &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    git(&r, &["checkout", "-q", "--orphan", "alone"]);
+    commit_all(&r, "root", 5_000);
+    let repo = Repo::new(&r);
+    for (base, target) in [("main~2", "main"), ("main", "alone"), ("main", "main")] {
+        let all = commits::list(&repo, base, target).unwrap();
+        let mut apart = commits::heads(&repo, base, target).unwrap();
+        assert!(apart.iter().all(|c| c.files.is_empty()));
+        commits::read_files(&repo, &mut apart).unwrap();
+        assert_eq!(apart, all, "{base}..{target}");
+    }
+}
+
 #[test]
 fn empty_range() {
     let sb = Sandbox::new();
