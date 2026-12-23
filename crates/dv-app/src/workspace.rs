@@ -557,7 +557,7 @@ impl Workspace {
             });
             let owner = old.read(cx).list_beside(cx).unwrap_or(old);
             owner.update(cx, |r, _| {
-                r.finder.cancel_step();
+                r.cancel_step();
                 r.comments.confirm_listed = None;
             });
         }

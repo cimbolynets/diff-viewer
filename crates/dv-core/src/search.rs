@@ -75,7 +75,7 @@ impl SearchResult {
 /// Finds `query` (literal or regex) in the patch's lines of every file.
 pub fn search(doc: &DiffDocument, query: &str, opts: SearchOptions) -> Result<SearchResult, regex::Error> {
     Ok(match matcher(query, opts)? {
-        Some(re) => search_diff(&doc.diff, &doc.order, &re, opts),
+        Some(re) => search_diff(&doc.diff, &doc.order, &re, opts, || true),
         None => SearchResult::default(),
     })
 }
@@ -96,22 +96,25 @@ pub fn literal(text: &str, opts: SearchOptions) -> String {
 
 /// [`search`] on a parsed diff without building a document: `order` is the files' display
 /// order (`FileTree::file_order`), as in [`DiffDocument::order`].
-pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOptions) -> SearchResult {
+///
+/// Only what is found while the search is `wanted` is in the result: a regex can look through the
+/// rest of a long line from each place in it, which takes seconds.
+pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOptions, wanted: impl Fn() -> bool + Sync) -> SearchResult {
     let lines = |fi: u32| diff.files.get(fi as usize).map_or(0..0, |f| f.line_range());
     let mut per_file: Vec<(u32, Vec<Match>)> = Vec::new();
     let mut found = 0;
     // Some files first, then twice as many each time: what is everywhere ends soon, and what is
     // nowhere isn't held up.
     let (mut rest, mut some) = (order, FIRST_FILES);
-    while !rest.is_empty() && found <= opts.limit {
+    while !rest.is_empty() && found <= opts.limit && wanted() {
         let (files, after) = rest.split_at(some.min(rest.len()));
         (rest, some) = (after, some * 2);
         // With nothing left of the limit, files are still searched at once, for whether there is more.
         let (max, held) = (opts.limit - found, Held::new(opts.limit.saturating_mul(BATCH_HOLDS).max(HELD_STEP)));
         // A literal is looked for in a file's text at once, then in the lines that have it.
         let search = |&fi: &u32| match opts.regex {
-            true => (fi, matches_in(diff, lines(fi), None, re, opts, max, Some(&held))),
-            false => (fi, matches_in(diff, lines_with(diff, lines(fi), re).into_iter(), None, re, opts, max, Some(&held))),
+            true => (fi, matches_in(diff, lines(fi), None, re, opts, max, Some(&held), &wanted)),
+            false => (fi, matches_in(diff, lines_with(diff, lines(fi), re).into_iter(), None, re, opts, max, Some(&held), &wanted)),
         };
         // A few small files are searched here: handing them out costs more (a commit, say). A
         // regex can look along the rest of a line from each place in it: less of its text is.
@@ -128,7 +131,7 @@ pub fn search_diff(diff: &Diff, order: &[u32], re: &regex::Regex, opts: SearchOp
             if cut && matches.len() <= opts.limit - found {
                 let last = matches.last().copied();
                 let from = last.map_or(lines(fi), |l| l.line..lines(fi).end);
-                matches.extend(matches_in(diff, from, last, re, opts, opts.limit - found - matches.len(), None).matches);
+                matches.extend(matches_in(diff, from, last, re, opts, opts.limit - found - matches.len(), None, &wanted).matches);
             }
             found += matches.len();
             if !matches.is_empty() {
@@ -218,31 +221,39 @@ struct Found {
     cut: bool,
 }
 
-/// [`search_diff`] in one file of `doc`, also in the context revealed around its hunks.
-pub fn search_file(doc: &DiffDocument, file: usize, re: &regex::Regex, opts: SearchOptions) -> SearchResult {
-    result_of(vec![(file as u32, matches_in(&doc.diff, doc.lines_of(file), None, re, opts, opts.limit, None).matches)], opts.limit)
+/// [`search_diff`] in one file, in `lines` of it: all it has are [`DiffDocument::lines_of`], with
+/// the context revealed around its hunks.
+pub fn search_file(diff: &Diff, file: usize, lines: impl IntoIterator<Item = u32>, re: &regex::Regex, opts: SearchOptions, wanted: impl Fn() -> bool) -> SearchResult {
+    result_of(vec![(file as u32, matches_in(diff, lines.into_iter(), None, re, opts, opts.limit, None, &wanted).matches)], opts.limit)
 }
 
 /// The matches in `lines` (after match `after`, which is in its first line), up to one more
-/// than `max`; with `held`, its batch's, cut short once the batch holds all it may.
-fn matches_in(diff: &Diff, lines: impl Iterator<Item = u32>, after: Option<Match>, re: &regex::Regex, opts: SearchOptions, max: usize, held: Option<&Held>) -> Found {
+/// than `max`, while `wanted`; with `held`, its batch's, cut short once the batch holds all it may.
+#[allow(clippy::too_many_arguments)]
+fn matches_in(diff: &Diff, lines: impl Iterator<Item = u32>, after: Option<Match>, re: &regex::Regex, opts: SearchOptions, max: usize, held: Option<&Held>, wanted: &impl Fn() -> bool) -> Found {
     if held.is_some_and(Held::full) {
         return Found { matches: Vec::new(), cut: true };
     }
     let (mut out, mut charged) = (Vec::new(), 0);
     'lines: for li in lines {
         let line = &diff.lines[li as usize];
-        let wanted = match line.kind {
+        let searched = match line.kind {
             LineKind::Added => opts.added,
             LineKind::Removed => opts.removed,
             LineKind::Context => opts.context,
             LineKind::NoNewline => false,
         };
-        if !wanted {
+        if !searched {
             continue;
         }
         let from = after.filter(|a| a.line == li).map_or(0, |a| a.end as usize);
+        if !wanted() {
+            break 'lines;
+        }
         for m in re.find_iter(diff.line_text(line)) {
+            if !wanted() {
+                break 'lines;
+            }
             if m.start() != m.end() && m.start() >= from {
                 out.push(Match { line: li, start: m.start() as u32, end: m.end() as u32 });
                 if out.len() > max {
@@ -320,12 +331,26 @@ mod tests {
         }
     }
 
+    /// From each place in the line, this regex looks through the rest of it.
+    #[test]
+    fn a_search_ends_within_a_line_once_it_is_not_wanted() {
+        let line = "e".repeat(1 << 20);
+        let d = DiffDocument::new(parse(format!("diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -1 +1 @@\n-x\n+{line}\n").as_bytes()).unwrap());
+        let opts = SearchOptions { regex: true, ..SearchOptions::default() };
+        let re = matcher("e|.*zz", opts).unwrap().unwrap();
+        let asked = AtomicUsize::new(0);
+        let wanted = || asked.fetch_add(1, Relaxed) < 20;
+        assert!(search_diff(&d.diff, &d.order, &re, opts, wanted).matches.len() < 20);
+        asked.store(0, Relaxed);
+        assert!(search_file(&d.diff, 0, d.lines_of(0), &re, opts, wanted).matches.len() < 20);
+    }
+
     #[test]
     fn a_parsed_diff_searches_like_its_document() {
         let d = doc();
         let opts = SearchOptions::default();
         let re = matcher("format", opts).unwrap().unwrap();
-        assert_eq!(search_diff(&d.diff, &d.order, &re, opts), search(&d, "format", opts).unwrap());
+        assert_eq!(search_diff(&d.diff, &d.order, &re, opts, || true), search(&d, "format", opts).unwrap());
         assert!(matcher("", opts).unwrap().is_none());
         assert!(matcher("(", SearchOptions { regex: true, ..opts }).is_err());
     }

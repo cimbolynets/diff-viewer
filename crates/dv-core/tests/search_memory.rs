@@ -57,9 +57,9 @@ fn a_search_holds_about_its_limit_however_much_it_finds() {
     let opts = SearchOptions { limit: 100_000, ..Default::default() };
     let re = matcher("a", opts).unwrap().unwrap();
     // Its threads started.
-    search_diff(&diff, &order, &re, SearchOptions { limit: 10, ..opts });
+    search_diff(&diff, &order, &re, SearchOptions { limit: 10, ..opts }, || true);
 
-    let (r, held) = held_by(|| search_diff(&diff, &order, &re, opts));
+    let (r, held) = held_by(|| search_diff(&diff, &order, &re, opts, || true));
     assert!(r.more && r.matches.len() == 100_000 && r.files.len() == 1);
     // The result is 2.4 MB (its matches in order and by line, 12 bytes each); a batch of files
     // holds up to eight times the limit.
@@ -84,9 +84,9 @@ fn a_batch_of_files_each_a_match_past_what_is_left_holds_about_the_limit() {
     let order: Vec<u32> = (0..32_640).collect();
     let opts = SearchOptions { limit: 100_000, ..Default::default() };
     let re = matcher("a", opts).unwrap().unwrap();
-    search_diff(&diff, &order, &re, SearchOptions { limit: 10, ..opts });
+    search_diff(&diff, &order, &re, SearchOptions { limit: 10, ..opts }, || true);
 
-    let (r, held) = held_by(|| search_diff(&diff, &order, &re, opts));
+    let (r, held) = held_by(|| search_diff(&diff, &order, &re, opts, || true));
     assert!(r.more && r.matches.len() == 100_000);
     assert!(held < 16 << 20, "held {} MB", held >> 20);
 }

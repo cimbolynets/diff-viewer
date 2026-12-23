@@ -494,7 +494,7 @@ impl Review {
             Selection::All => {
                 if let Some(stash) = self.stash.take() {
                     let left = std::mem::replace(&mut self.shown, Selection::All);
-                    self.set_doc(stash.doc);
+                    self.set_doc(stash.doc, cx);
                     // Folded as they were left, but for those marked or unmarked since.
                     (self.views, self.since_viewed) = (stash.views, stash.since_viewed);
                     self.close_viewed_dirs();
@@ -580,7 +580,7 @@ impl Review {
                                 read.doc
                             }
                         };
-                        this.set_doc(doc);
+                        this.set_doc(doc, cx);
                         this.follow_views(cx);
                         this.commit_rows_changed();
                         if let Some((_, m)) = this.pending_match.take().filter(|&(t, _)| t == token) {

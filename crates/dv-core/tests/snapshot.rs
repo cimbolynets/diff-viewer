@@ -194,12 +194,12 @@ fn a_repository_is_searched_with_a_regex_until_it_isnt_wanted_any_more() {
     let found: Vec<_> = all(&re(r"ID_\d$|\d$")).iter().map(|h| (h.path.clone(), h.line, h.start, h.end)).collect();
     assert_eq!(found, (0..5).map(|n| (format!("{n}.txt"), 1, 7, 8)).collect::<Vec<_>>());
     assert_eq!(all(&re("=|x*")).len(), 5, "nothing is no match");
-    let files = std::cell::Cell::new(0);
+    let asked = std::cell::Cell::new(0);
     let wanted = || {
-        files.set(files.get() + 1);
-        files.get() < 2
+        asked.set(asked.get() + 1);
+        asked.get() < 5
     };
-    assert_eq!(occurrences(&repo, None, &re("id"), false, usize::MAX, wanted).unwrap().hits.len(), 4, "two files of two");
+    assert_eq!(occurrences(&repo, None, &re("id"), false, usize::MAX, wanted).unwrap().hits.len(), 3, "a file, and one in the next");
 }
 
 #[test]

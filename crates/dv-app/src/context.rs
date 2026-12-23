@@ -402,7 +402,7 @@ impl Review {
         if doc.reveal_context(file, gap, text, count) > 0 {
             self.rows_changed();
             if self.finding() {
-                self.find_more();
+                self.find_more(cx);
             }
             self.highlight(cx);
         }

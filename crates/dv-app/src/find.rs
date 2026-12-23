@@ -4,10 +4,11 @@
 //! file.
 
 use crate::review::Review;
+use crate::searching::{Place, Searching, What};
 use crate::glass;
 use crate::theme::*;
 use crate::ui::{TipExt, icon_button, sign_toggle};
-use dv_core::search::{Match, SearchOptions, SearchResult, literal, matcher, search_file};
+use dv_core::search::{Match, SearchOptions, SearchResult, literal, matcher};
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
@@ -23,6 +24,8 @@ pub struct Find {
     pub opts: SearchOptions,
     pub result: SearchResult,
     pub current: Option<usize>,
+    /// The search goes on: nothing is found yet.
+    pub searching: Option<Searching>,
     pub error: bool,
     _sub: Subscription,
 }
@@ -58,6 +61,7 @@ impl Review {
                 opts: SearchOptions { limit: crate::review::MAX_MATCHES, ..SearchOptions::default() },
                 result: SearchResult::default(),
                 current: None,
+                searching: None,
                 error: false,
                 _sub: sub,
             });
@@ -70,10 +74,12 @@ impl Review {
         {
             f.query = literal(&selected.text, f.opts);
             f.input.update(cx, |s, cx| s.set_value(f.query.clone(), window, cx));
-            self.run_find();
-            if let Some(f) = self.find.as_mut() {
-                f.current = selected.among(&f.result);
-            }
+            self.run_find(cx);
+            self.once_found(Place::FindBar, cx, move |r, _| {
+                if let Some(f) = r.find.as_mut() {
+                    f.current = selected.among(&f.result);
+                }
+            });
         }
         if let Some(f) = &self.find {
             f.input.update(cx, |s, cx| {
@@ -115,8 +121,8 @@ impl Review {
         let changed = f.file != file;
         f.file = file;
         f.input.update(cx, |s, cx| s.set_placeholder(format!("Find in {name}"), window, cx));
-        if changed || f.result.matches.is_empty() {
-            self.run_find();
+        if changed || f.result.matches.is_empty() && f.searching.is_none() {
+            self.run_find(cx);
         }
     }
 
@@ -130,7 +136,7 @@ impl Review {
                         self.retarget_find(file, window, cx);
                     }
                     self.find.as_mut().unwrap().query = q;
-                    self.run_find();
+                    self.run_find(cx);
                     cx.notify();
                 }
             }
@@ -141,30 +147,31 @@ impl Review {
 
     /// Searches the file again: every match is highlighted, none is current (Enter goes to
     /// the first) and the diff stays where it is.
-    pub fn run_find(&mut self) {
-        self.results_serial += 1;
+    pub fn run_find(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = &self.doc else { return };
         let Some(f) = self.find.as_mut() else { return };
         f.current = None;
-        f.error = false;
-        f.result = match matcher(&f.query, f.opts) {
-            // Nothing in a file that is filtered out: it can't be gone to.
-            Ok(Some(re)) if doc.is_shown(f.file) => search_file(doc, f.file, &re, f.opts),
-            Ok(_) => SearchResult::default(),
-            Err(_) => {
-                f.error = true;
-                SearchResult::default()
-            }
-        };
+        let re = matcher(&f.query, f.opts);
+        f.error = re.is_err();
+        // Nothing in a file that is filtered out: it can't be gone to.
+        let re = re.ok().flatten().filter(|_| doc.is_shown(f.file));
+        let lines = What::Lines(f.file, if re.is_some() { doc.lines_of(f.file).collect() } else { Vec::new() });
+        let opts = f.opts;
+        self.search_for(Place::FindBar, re, opts, lines, cx);
+    }
+
+    /// Has match `m` be the current one, if it is found.
+    pub(crate) fn stay_at_found(&mut self, m: Option<Match>) {
+        if let Some(f) = self.find.as_mut() {
+            f.current = m.and_then(|m| f.result.matches.iter().position(|x| *x == m));
+        }
     }
 
     /// Searches again after more of the file is shown; the current match stays.
-    pub fn find_more(&mut self) {
+    pub fn find_more(&mut self, cx: &mut Context<Self>) {
         let current = self.find.as_ref().and_then(Find::current_match);
-        self.run_find();
-        if let Some(f) = self.find.as_mut() {
-            f.current = current.and_then(|m| f.result.matches.iter().position(|x| *x == m));
-        }
+        self.run_find(cx);
+        self.once_found(Place::FindBar, cx, move |r, _| r.stay_at_found(current));
     }
 
     /// The next (or previous) match, from the first (or last). Scrolled away from the
@@ -175,15 +182,15 @@ impl Review {
         if !on_screen && let Some(file) = self.find_file().filter(|&file| file != f.file) {
             self.retarget_find(file, window, cx);
         }
-        let Some(f) = self.find.as_mut() else { return };
-        let n = f.result.matches.len();
-        if n == 0 {
+        self.once_found(Place::FindBar, cx, move |r, cx| {
             cx.notify();
-            return;
-        }
-        f.current = Some(crate::review::step(f.current, forward, n));
-        self.reveal_find();
-        cx.notify();
+            let Some(f) = r.find.as_mut() else { return };
+            let n = f.result.matches.len();
+            if n > 0 {
+                f.current = Some(crate::review::step(f.current, forward, n));
+                r.reveal_find();
+            }
+        });
     }
 
     fn reveal_find(&mut self) {
@@ -195,7 +202,7 @@ impl Review {
     fn toggle_find_opt(&mut self, f: impl FnOnce(&mut SearchOptions), cx: &mut Context<Self>) {
         if let Some(find) = self.find.as_mut() {
             f(&mut find.opts);
-            self.run_find();
+            self.run_find(cx);
             cx.notify();
         }
     }
@@ -216,6 +223,8 @@ impl Review {
             "Invalid regex".to_owned()
         } else if f.query.is_empty() {
             String::new()
+        } else if f.searching.is_some() {
+            "…".to_owned()
         } else if n == 0 {
             "No results".to_owned()
         } else {
@@ -251,7 +260,7 @@ impl Review {
                         .pr(px(4.))
                         .whitespace_nowrap()
                         .text_size(tx(SECONDARY))
-                        .text_color(c(if f.error || (n == 0 && !f.query.is_empty()) { FG_DEL } else { FG_DIM }))
+                        .text_color(c(if f.error || (n == 0 && !f.query.is_empty() && f.searching.is_none()) { FG_DEL } else { FG_DIM }))
                         .child(count),
                 )
                 .child(

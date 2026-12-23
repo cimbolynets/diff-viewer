@@ -288,7 +288,7 @@ impl Review {
                                 // Only a tab's first file fades in, not one of another revision.
                                 let shown = matches!(this.state, LoadState::Ready);
                                 let carried = this.doc.as_ref().map(|d| Carried::of(&d.diff, &doc.diff, vec![Some(0)])).unwrap_or_default();
-                                this.replace_doc(doc, &Default::default(), &carried);
+                                this.replace_doc(doc, &Default::default(), &carried, cx);
                                 if shown {
                                     this.doc_came = Arrival::default();
                                 }

@@ -60,6 +60,7 @@ mod review;
 mod revision_picker;
 mod revisions;
 mod ruler;
+mod searching;
 mod selection;
 mod settings;
 mod side_panel;

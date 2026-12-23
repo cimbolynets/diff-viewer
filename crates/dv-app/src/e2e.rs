@@ -31,6 +31,7 @@ mod named;
 mod navigation;
 mod refresh;
 mod revisions;
+mod searching;
 mod settings;
 mod since;
 mod since_viewed;

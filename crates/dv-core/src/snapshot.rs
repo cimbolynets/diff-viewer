@@ -467,6 +467,9 @@ pub fn occurrences(
         for (index, line) in text.lines().enumerate() {
             let mut from = 0;
             while let Some(m) = matcher.find_at(line, from) {
+                if !wanted() {
+                    return false;
+                }
                 let (start, end) = (m.start(), m.end());
                 if start == end || whole_word && !whole(line, start, end) {
                     // A rejected span can overlap with a later, valid occurrence.

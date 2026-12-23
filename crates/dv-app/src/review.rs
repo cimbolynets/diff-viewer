@@ -7,6 +7,7 @@ use crate::diff_pane;
 use crate::entrance::Arrival;
 use crate::file_tab::FileRef;
 use crate::palette::{Mode, Palette, PaletteEvent, Source};
+use crate::searching::{Place, Searching, What};
 use crate::side_panel::TreePlace;
 use crate::glass::Glass;
 use crate::theme::*;
@@ -16,7 +17,7 @@ use dv_core::compare::{Comparison, Loc, Preset, Subject};
 use dv_core::model::Diff;
 use dv_core::since_viewed::Marked;
 use dv_core::repo::{self, RepoInfo};
-use dv_core::search::{SearchOptions, SearchResult, literal, search};
+use dv_core::search::{SearchOptions, SearchResult, literal, matcher};
 use dv_core::tree::{FileTree, TreeRow};
 use dv_core::doc::{Layout as DocLayout, NO_ROW};
 use dv_core::highlight::Work;
@@ -307,6 +308,8 @@ pub struct Review {
     pub search: SearchResult,
     pub search_error: bool,
     pub current_match: Option<usize>,
+    /// The search goes on: nothing is found yet.
+    pub searching: Option<Searching>,
     /// Side panel rows while searching: a header per file, then its matches.
     pub results_layout: Layout,
     /// Row of each file header in the results list.
@@ -712,6 +715,7 @@ impl Review {
             search: SearchResult::default(),
             search_error: false,
             current_match: None,
+            searching: None,
             results_layout: Layout::default(),
             result_headers: Vec::new(),
             diff_scroll: ScrollHandle::new(),
@@ -1388,7 +1392,7 @@ impl Review {
                         this.finder.refreshed();
                     }
                     if !same {
-                        this.replace_doc(read.doc, &around, &carried);
+                        this.replace_doc(read.doc, &around, &carried, cx);
                         this.follow_views(cx);
                     } else {
                         let news = std::mem::replace(&mut this.doc.as_mut().expect("the same").news, read.doc.news);
@@ -1443,7 +1447,7 @@ impl Review {
     /// cards open, the same file alone (one-file mode), current and in the find bar, also where it
     /// has another name now; the same text selected, and the same match of a search. Lines revealed
     /// around the hunks are from the files' `texts` now.
-    pub fn replace_doc(&mut self, doc: DiffDocument, texts: &HashMap<String, (Option<String>, bool)>, carried: &Carried) {
+    pub fn replace_doc(&mut self, doc: DiffDocument, texts: &HashMap<String, (Option<String>, bool)>, carried: &Carried, cx: &mut Context<Self>) {
         self.settle_scroll();
         let (places, held, tree) = (self.places(), self.held_file(), self.tree_place());
         // Not of one marked viewed meanwhile.
@@ -1456,7 +1460,7 @@ impl Review {
         // Unless they went on from there.
         let left = self.left_at.take().filter(|l| l.2 == self.scroll_y());
         self.keep_for_palette();
-        let Some(mut old) = self.doc.take() else { return self.set_doc(doc) };
+        let Some(mut old) = self.doc.take() else { return self.set_doc(doc, cx) };
         let states: Vec<Option<(bool, bool)>> = (0..doc.diff.files.len()).map(|f| carried.was(f).map(|w| (old.is_folded(w), old.is_card_open(w)))).collect();
         let (placed, came) = (self.comments.placed, std::mem::take(&mut self.doc_came));
         // Instead of one that isn't there any more, the next one that is.
@@ -1472,7 +1476,7 @@ impl Review {
         let scroll_x = std::mem::take(&mut self.scroll_x);
         let (selected, selecting) = (self.text_sel.take(), self.selecting);
         let (found, found_in_file) = (self.current(), self.find.as_ref().and_then(crate::find::Find::current_match));
-        self.set_doc(doc);
+        self.set_doc(doc, cx);
         self.doc_came = came;
         // The panel lists nearly the same.
         self.side_scroll.set_offset(side);
@@ -1513,11 +1517,9 @@ impl Review {
         let (found, found_in_file) = (again(found), again(found_in_file));
         self.text_sel = selected.and_then(|s| s.carried(line, |f| carried.file(f)));
         self.selecting = selecting && self.text_sel.is_some();
-        self.run_find();
-        if let Some(f) = self.find.as_mut() {
-            f.current = found_in_file.and_then(|m| f.result.matches.iter().position(|x| *x == m));
-        }
-        self.current_match = found.and_then(|m| self.search.matches.iter().position(|x| *x == m));
+        self.run_find(cx);
+        self.once_found(Place::FindBar, cx, move |r, _| r.stay_at_found(found_in_file));
+        self.once_found(Place::Panel, cx, move |r, _| r.current_match = found.and_then(|m| r.search.matches.iter().position(|x| *x == m)));
         self.rows_changed();
         self.keep_marks(self.pending_target.is_some());
         if let Some((f, Some(y))) = header {
@@ -1577,7 +1579,7 @@ impl Review {
         self.select_generation += 1;
         (self.selection, self.shown) = (Selection::All, Selection::All);
         (self.loaded_spec, self.shown_spec, self.doc, self.stash) = (None, None, None, None);
-        self.rerun_search();
+        self.rerun_search(cx);
         self.commits = CommitsState::Failed("".into());
         cx.emit(ReviewEvent::DiffLoaded);
         cx.notify();
@@ -1635,7 +1637,7 @@ impl Review {
                         this.shown_spec = Some(commits_spec.clone());
                         this.branch_shown = branch.or_else(|| this.branch_compared());
                         if this.shown == Selection::All {
-                            this.set_doc(read.doc);
+                            this.set_doc(read.doc, cx);
                             this.follow_views(cx);
                         } else {
                             // A commit was picked and loaded first: keep this for "All changes".
@@ -1659,7 +1661,7 @@ impl Review {
                     Err(e) => {
                         this.state = LoadState::Failed(load_reason(e).into());
                         (this.doc, this.shown_spec) = (None, None);
-                        this.rerun_search();
+                        this.rerun_search(cx);
                         this.commits = CommitsState::Failed("".into());
                     }
                 }
@@ -1694,7 +1696,7 @@ impl Review {
         }
     }
 
-    pub(crate) fn set_doc(&mut self, mut doc: DiffDocument) {
+    pub(crate) fn set_doc(&mut self, mut doc: DiffDocument, cx: &mut Context<Self>) {
         self.keep_for_palette();
         doc.set_layout(if self.split { DocLayout::Split } else { DocLayout::Unified });
         let keep = crate::file_filter::apply(&self.filter, &mut doc);
@@ -1730,12 +1732,12 @@ impl Review {
         self.text_sel = None;
         self.selecting = false;
         self.diff_scroll.set_offset(point(px(0.), px(0.)));
-        self.rerun_search();
+        self.rerun_search(cx);
         // A new diff: find in its first file.
         if let Some(f) = self.find.as_mut() {
             f.file = self.view_file;
         }
-        self.run_find();
+        self.run_find(cx);
         // The first screen came highlighted; the rest waits for it to be drawn.
         self.hl_job += 1;
         self.hl_after_frame = true;
@@ -2567,11 +2569,13 @@ impl Review {
         let Some(selected) = self.selected_in_line() else { return };
         self.set_query_text(&literal(&selected.text, self.search_opts), window, cx);
         // A search of all commits has matches of its own.
-        if !self.searching_all_commits()
-            && let Some(ix) = selected.among(&self.search)
-        {
-            self.current_match = Some(ix);
-            self.reveal_result(ix);
+        if !self.searching_all_commits() {
+            self.once_found(Place::Panel, cx, move |r, _| {
+                if let Some(ix) = selected.among(&r.search) {
+                    r.current_match = Some(ix);
+                    r.reveal_result(ix);
+                }
+            });
         }
     }
 
@@ -2587,25 +2591,21 @@ impl Review {
 
     /// Searches again: every match is highlighted, none is current (Enter goes to the
     /// first) and the diff stays where it is.
-    pub fn rerun_search(&mut self) {
-        self.results_serial += 1;
+    pub fn rerun_search(&mut self, cx: &mut Context<Self>) {
         self.current_match = None;
         // The files beside a file stay where they are.
         if self.file.is_none() || self.showing_results() {
             self.side_scroll.set_offset(point(px(0.), px(0.)));
         }
-        // With no document, nothing is found.
-        let found = self.doc.as_ref().map_or_else(|| Ok(SearchResult::default()), |doc| search(doc, &self.query, self.search_opts));
-        match found {
-            Ok(r) => {
-                self.search = r;
-                self.search_error = false;
-            }
-            Err(_) => {
-                self.search = SearchResult::default();
-                self.search_error = true;
-            }
-        }
+        let re = matcher(&self.query, self.search_opts);
+        self.search_error = re.is_err();
+        let files = What::Files(self.doc.as_ref().map(|d| d.order.clone()).unwrap_or_default());
+        self.search_for(Place::Panel, re.ok().flatten(), self.search_opts, files, cx);
+    }
+
+    /// Takes what a search found, to list it.
+    pub(crate) fn put_results(&mut self, found: SearchResult) {
+        self.search = found;
         self.result_headers = self.search.files.iter().enumerate().map(|(s, f)| f.start + s as u32).collect();
         self.results_layout = crate::side_panel::results_layout(&self.search);
     }
@@ -2623,6 +2623,9 @@ impl Review {
         let r = &self.search;
         if self.search_error {
             return "Invalid regex".into();
+        }
+        if self.searching.is_some() {
+            return "…".into();
         }
         if r.matches.is_empty() {
             return "0 matches".into();
@@ -2649,13 +2652,15 @@ impl Review {
         if self.lists_found() {
             return self.step_found(forward, cx);
         }
-        let n = self.search.matches.len();
-        if n == 0 {
-            return;
-        }
-        // Beside a file, its diff comes to the front.
-        cx.emit(ReviewEvent::Jump(self.look()));
-        self.select_match(step(self.current_match, forward, n), cx);
+        self.once_found(Place::Panel, cx, move |r, cx| {
+            let n = r.search.matches.len();
+            if n == 0 {
+                return;
+            }
+            // Beside a file, its diff comes to the front.
+            cx.emit(ReviewEvent::Jump(r.look()));
+            r.select_match(step(r.current_match, forward, n), cx);
+        });
     }
 
     /// n/N, ⌘G: the find bar's matches while it has a query, else the side panel's.

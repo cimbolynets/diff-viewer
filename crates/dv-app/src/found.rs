@@ -296,7 +296,7 @@ impl Review {
     }
 
     fn set_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
-        self.finder.cancel_step();
+        self.cancel_step();
         self.finder.scope = scope;
         self.results_serial += 1;
         self.side_scroll.set_offset(point(px(0.), px(0.)));
@@ -309,7 +309,7 @@ impl Review {
     /// the scope.
     pub fn query_changed(&mut self, cx: &mut Context<Self>) {
         self.finder.cancel_step();
-        self.rerun_search();
+        self.rerun_search(cx);
         self.rerun_commit_search(cx);
         if matches!(self.finder.scope, Scope::References | Scope::Definitions) {
             let of = self.finder.of.as_ref().map(|n| literal(n.symbol(), self.search_opts));

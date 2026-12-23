@@ -1308,7 +1308,7 @@ mod tests {
         let d = DiffDocument::new(parse::parse(b"").unwrap());
         assert!(!d.is_shown(0));
         let re = regex::Regex::new("x").unwrap();
-        assert!(crate::search::search_diff(&d.diff, &[0], &re, crate::SearchOptions::default()).matches.is_empty());
+        assert!(crate::search::search_diff(&d.diff, &[0], &re, crate::SearchOptions::default(), || true).matches.is_empty());
     }
 
     #[test]

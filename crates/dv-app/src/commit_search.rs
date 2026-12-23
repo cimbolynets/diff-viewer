@@ -121,8 +121,8 @@ impl AllHits {
 }
 
 /// Each commit's matches, newest first, as far as the limit goes; `None` once `current` (asked
-/// before each commit) says another search has begun.
-fn search_commits(patches: &Patches, re: &dv_core::search::Regex, opts: SearchOptions, filter: &FileFilter, current: impl Fn() -> bool) -> Option<Vec<CommitHits>> {
+/// all along) says another search has begun.
+fn search_commits(patches: &Patches, re: &dv_core::search::Regex, opts: SearchOptions, filter: &FileFilter, current: impl Fn() -> bool + Sync) -> Option<Vec<CommitHits>> {
     let mut hits: Vec<CommitHits> = Vec::new();
     let mut left = opts.limit;
     // As listed, newest first: what there is room for is the latest.
@@ -135,7 +135,7 @@ fn search_commits(patches: &Patches, re: &dv_core::search::Regex, opts: SearchOp
             .into_iter()
             .map(|i| i as u32)
             .collect();
-        let result = search_diff(diff, &order, re, SearchOptions { limit: left, ..opts });
+        let result = search_diff(diff, &order, re, SearchOptions { limit: left, ..opts }, &current);
         left -= result.matches.len();
         let more = result.more;
         if !result.matches.is_empty() {
@@ -572,7 +572,7 @@ impl Review {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn a_search_of_all_commits_stops_once_another_begins() {
@@ -587,12 +587,7 @@ mod tests {
         let hits = search_commits(&patches, &re, opts, &filter, || true).unwrap();
         assert_eq!(hits.iter().map(|h| h.commit).collect::<Vec<_>>(), [3, 2, 1, 0]);
         // Another began while the second was searched.
-        let asked = Cell::new(0);
-        let current = || {
-            asked.set(asked.get() + 1);
-            asked.get() <= 2
-        };
-        assert!(search_commits(&patches, &re, opts, &filter, current).is_none());
-        assert_eq!(asked.get(), 3, "no commit searched after");
+        let asked = AtomicUsize::new(0);
+        assert!(search_commits(&patches, &re, opts, &filter, || asked.fetch_add(1, Relaxed) < 6).is_none());
     }
 }

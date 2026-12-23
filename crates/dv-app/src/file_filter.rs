@@ -215,14 +215,14 @@ impl Review {
     }
 
     fn filter_changed(&mut self, cx: &mut Context<Self>) {
-        self.apply_filter();
+        self.apply_filter(cx);
         self.rerun_commit_search(cx);
         cx.notify();
     }
 
     /// Re-applies the filter to the shown document: rows, tree and search. What is being
     /// read stays where it is; if its file is now hidden, the next one is shown.
-    fn apply_filter(&mut self) {
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
         self.settle_scroll();
         let current = self.current_file();
         let y = self.scroll_y();
@@ -252,8 +252,8 @@ impl Review {
         self.commit_rows_changed();
         self.side_scroll.set_offset(point(px(0.), px(0.)));
         self.set_scroll_y(place.map_or(0., |(row, into)| self.layout.top(row) + into));
-        self.rerun_search();
-        self.find_more();
+        self.rerun_search(cx);
+        self.find_more(cx);
     }
 
     // ---- the fields ---------------------------------------------------------------------
