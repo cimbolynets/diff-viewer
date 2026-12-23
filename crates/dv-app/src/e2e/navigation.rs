@@ -593,7 +593,7 @@ fn files_opened_from_each_other_are_of_one_diff(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let open_from_shown = |cx: &mut VisualTestContext, path: &str| {
         let file = crate::file_tab::FileRef { path: path.into(), version: active(&ws, cx).read_with(cx, |r, _| r.version(false)).unwrap() };
-        active(&ws, cx).update(cx, |_, cx| cx.emit(crate::review::ReviewEvent::OpenFile { file, line: None, keep: false, preview: false }));
+        active(&ws, cx).update(cx, |_, cx| cx.emit(crate::review::ReviewEvent::OpenFile { file, line: None, keep: false, preview: None }));
         cx.run_until_parked();
         active(&ws, cx)
     };

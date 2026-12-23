@@ -31,7 +31,7 @@ fn to_the_end(ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
 }
 
 /// Scrolls the open settings so that `selector` is at their top.
-fn scroll_to(ws: &Entity<Workspace>, cx: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn scroll_to(ws: &Entity<Workspace>, cx: &mut VisualTestContext, selector: &'static str) {
     let view = ws.read_with(cx, |w, _| w.settings().cloned()).expect("open");
     let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}"));
     view.update(cx, |v, cx| {

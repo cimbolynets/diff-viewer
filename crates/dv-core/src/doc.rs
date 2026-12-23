@@ -540,6 +540,18 @@ impl DiffDocument {
         self.rebuild_rows();
     }
 
+    /// The lines shown around the hunks of `file`.
+    pub fn revealed(&self, file: usize) -> Vec<Range<u32>> {
+        self.file_reveals[file].iter().map(|&i| self.reveals[i as usize].lines.clone()).collect()
+    }
+
+    /// Where the lines of `file` are ([`DiffDocument::lines_of`]), in no order.
+    pub fn line_ranges(&self, file: usize) -> impl Iterator<Item = Range<u32>> + '_ {
+        let hunks = &self.diff.files[file].hunks;
+        let all = hunks.first().zip(hunks.last()).map(|(a, b)| a.lines.start..b.lines.end);
+        all.into_iter().chain(self.file_reveals[file].iter().map(|&i| self.reveals[i as usize].lines.clone()))
+    }
+
     /// Lines of `file` in the order they are read in: its hunks', and the context revealed
     /// around them. None for a file the diff doesn't have.
     pub fn lines_of(&self, file: usize) -> impl Iterator<Item = u32> + '_ {
@@ -618,10 +630,19 @@ impl DiffDocument {
         }
     }
 
-    /// Shows these files as they read, and all others by their lines.
-    pub fn set_readings(&mut self, readings: HashMap<usize, Reading>) {
-        self.readings = readings.into_iter().map(|(f, r)| (f, (r, Vec::new()))).collect();
+    /// Shows these files as they read, and all others by their lines; `None`: as it is shown now.
+    pub fn set_readings(&mut self, readings: HashMap<usize, Option<Reading>>) {
+        if readings.len() == self.readings.len() && readings.iter().all(|(f, r)| r.is_none() && self.is_read(*f)) {
+            return;
+        }
+        let mut was = std::mem::take(&mut self.readings);
+        self.readings = readings.into_iter().filter_map(|(f, r)| Some((f, r.map(|r| (r, Vec::new())).or_else(|| was.remove(&f))?))).collect();
         self.rebuild_rows();
+    }
+
+    /// Whether `file` is shown as it reads.
+    pub fn is_read(&self, file: usize) -> bool {
+        self.readings.contains_key(&file)
     }
 
     /// What row `row` is of a file shown as it reads.
@@ -1474,7 +1495,7 @@ mod tests {
         let link = ReadRow { old: (6, 6), new: (6, 6), added: true, removed: true, ..ReadRow::default() };
         let show = |d: &mut DiffDocument, open: bool| {
             let rows = vec![title.clone(), same.clone(), ReadRow { open, ..source.clone() }, link.clone()];
-            d.set_readings(HashMap::from([(0, Reading { rows })]));
+            d.set_readings(HashMap::from([(0, Some(Reading { rows }))]));
         };
         let kinds = |d: &DiffDocument| d.rows.iter().take_while(|r| r.file == 0).map(|r| r.kind).collect::<Vec<_>>();
         use RowKind::{FileHeader, Line, Read};

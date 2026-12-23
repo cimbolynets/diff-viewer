@@ -132,18 +132,19 @@ P, or the book in a file's header, shows a Markdown file as it reads, with what 
 taken out are struck through, new ones marked, and a paragraph that was mostly rewritten is there
 twice, the old one over the new one. Side by side, each version is on its side. A paragraph that is
 only wrapped elsewhere, or a list only numbered anew, is the same. Lines that changed though nothing
-that is read did (`*` for `-`) are told of in a line of their own, which opens to them.
+that is read did (`*` for `-`) are told of in a line of their own, which opens to them. With "Preview by
+default" in the settings, every Markdown file opens like this, and P shows one by its lines.
 
 Two blocks around each change are shown. The button beside what is left out shows 20 more lines of it,
 ⌥-click all. Selecting, search, comments and J K work as on the lines: a comment is on the lines of
 what it was made on. What is copied has no struck-out words, unless nothing else is selected.
 
-Pictures are read from the repository, in each version as it was then; a picture that changed is a
-change of the document. Nothing is loaded from the network: a picture from elsewhere is a box with its
-address, which opens it in the browser. A link to a file of the repository opens it whole in a tab, as
-it reads, and one to a title goes there. HTML is drawn if it is only layout (`<p align>`, `<details>`,
-`<img>`, `<br>`, `<kbd>`); a block with anything else in it, such as a table or a component, is shown as
-it is written.
+Pictures are read from the repository, in each version as it was then, once they are near the view;
+a picture that changed is a change of the document. Nothing is loaded from the network: a picture
+from elsewhere is a box with its address, which opens it in the browser. A link to a file of the
+repository opens it whole in a tab, as it reads, and one to a title goes there. HTML is drawn if it
+is only layout (`<p align>`, `<details>`, `<img>`, `<br>`, `<kbd>`); a block with anything else in
+it, such as a table or a component, is shown as it is written.
 
 ## Review comments
 
@@ -294,10 +295,11 @@ from commit to commit.
 Dusk or Classic), appearance (the system's light or dark, or set), the background, the code's
 font (Menlo, Monaco or PT Mono of macOS's, or Cascadia Code, Fira Code or JetBrains Mono, which
 come with the app and have ligatures, on unless turned off), the code's and the interface's
-font sizes, word wrap, scroll speed, smooth scrolling, and the editor ⌘E opens files with: one
-of the installed ones, any other app, or a command. VS Code and its forks, Zed,
-Sublime Text, Xcode and JetBrains IDEs open at the line; another app opens the file at its
-start. They are kept in `~/Library/Application Support/Diff Viewer/settings.json`:
+font sizes, word wrap, whether Markdown opens as a preview, scroll speed, smooth scrolling, and
+the editor ⌘E opens files with: one of the installed ones, any other app, or a command. VS Code
+and its forks, Zed, Sublime Text, Xcode and JetBrains IDEs open at the line; another app opens
+the file at its start. They are kept in
+`~/Library/Application Support/Diff Viewer/settings.json`:
 
 ```json
 { "theme": "github", "appearance": "system", "editor": "zed {file}:{line}", "code_font": "Fira Code", "code_font_size": 12 }

@@ -383,7 +383,7 @@ impl Review {
                 cx.emit(ReviewEvent::Jump(self.look()));
                 self.show_file(path.to_owned(), Some(line), cx);
             }
-            (None, Some(version)) => cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.to_owned(), version }, line: Some(line), keep: whole, preview: false }),
+            (None, Some(version)) => cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.to_owned(), version }, line: Some(line), keep: whole, preview: None }),
             (None, None) => {}
         }
         cx.notify();

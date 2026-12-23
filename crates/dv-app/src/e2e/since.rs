@@ -251,7 +251,7 @@ fn a_rebased_round_leaves_out_what_the_base_changed(cx: &mut TestAppContext) {
     assert_eq!((&t[1].commit, t[1].side), (&tip(&repo), Side::Old));
     review.update(cx, |r, cx| {
         let old = r.version(true).unwrap();
-        cx.emit(crate::review::ReviewEvent::OpenFile { file: crate::file_tab::FileRef { path: "src/b.ts".into(), version: old }, line: Some(5), keep: false, preview: false });
+        cx.emit(crate::review::ReviewEvent::OpenFile { file: crate::file_tab::FileRef { path: "src/b.ts".into(), version: old }, line: Some(5), keep: false, preview: None });
     });
     cx.run_until_parked();
     let file = active(&ws, cx);

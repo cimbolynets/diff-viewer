@@ -61,8 +61,12 @@ impl SearchResult {
     }
 
     pub fn for_line(&self, line: u32) -> &[Match] {
-        let s = self.by_line.partition_point(|m| m.line < line);
-        let e = s + self.by_line[s..].partition_point(|m| m.line == line);
+        self.in_lines(line..line + 1)
+    }
+
+    pub fn in_lines(&self, lines: std::ops::Range<u32>) -> &[Match] {
+        let s = self.by_line.partition_point(|m| m.line < lines.start);
+        let e = s + self.by_line[s..].partition_point(|m| m.line < lines.end);
         &self.by_line[s..e]
     }
 

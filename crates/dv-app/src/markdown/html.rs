@@ -82,6 +82,11 @@ pub(super) fn tag(text: &str) -> Option<Tag> {
     tag_at(text).filter(|t| t.1 == text.len()).map(|t| t.0)
 }
 
+/// The attributes of the tag that `text` starts with.
+pub(super) fn attributes_of(text: &str) -> Option<Vec<(String, String)>> {
+    if let Tag::Open(_, attributes) = tag_at(text)?.0 { Some(attributes) } else { None }
+}
+
 fn attribute<'a>(of: &'a [(String, String)], name: &str) -> Option<&'a str> {
     of.iter().find(|a| a.0 == name).map(|a| a.1.as_str())
 }

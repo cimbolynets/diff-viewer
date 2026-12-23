@@ -566,7 +566,7 @@ fn a_file_found_opens_in_a_tab_that_stays_with_cmd(cx: &mut TestAppContext) {
     let diff = active(&ws, cx);
     let tabs = |cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| w.tabs.iter().skip(1).map(|t| (t.read(cx).file.as_ref().unwrap().path.clone(), t.read(cx).temporary)).collect::<Vec<_>>());
     let version = diff.read_with(cx, |r, _| r.version(false).unwrap());
-    diff.update(cx, |_, cx| cx.emit(crate::review::ReviewEvent::OpenFile { file: crate::file_tab::FileRef { path: "src/b.ts".into(), version }, line: None, keep: false, preview: false }));
+    diff.update(cx, |_, cx| cx.emit(crate::review::ReviewEvent::OpenFile { file: crate::file_tab::FileRef { path: "src/b.ts".into(), version }, line: None, keep: false, preview: None }));
     cx.run_until_parked();
     assert_eq!(tabs(cx), [("src/b.ts".to_owned(), true)]);
     // A changed file, which ↵ would show in the diff; the temporary tab is left alone.

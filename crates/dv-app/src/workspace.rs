@@ -639,7 +639,7 @@ impl Workspace {
 
     /// Shows `file` in a tab, at `line`: in its own if it has one, else in the temporary one.
     #[allow(clippy::too_many_arguments)]
-    fn open_file(&mut self, from: &Entity<Review>, file: &FileRef, line: Option<u32>, keep: bool, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_file(&mut self, from: &Entity<Review>, file: &FileRef, line: Option<u32>, keep: bool, preview: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tabs.contains(from) {
             return;
         }
@@ -651,8 +651,8 @@ impl Workspace {
             let spec = TabSpec { file: Some(file.clone()), temporary: !keep, last: None, folders: Default::default(), ..TabSpec::from_state(&from.read(cx).tab_state(cx)) };
             let tab = self.make_review(spec, false, window, cx);
             tab.update(cx, |r, cx| {
-                if preview {
-                    r.previews.want(file.path.clone());
+                if let Some(on) = preview {
+                    r.previews.choose(file.path.clone(), on);
                 }
                 r.start_from(from, cx);
                 r.start_at(rev.clone(), cx);
@@ -662,8 +662,8 @@ impl Workspace {
         // Two files opened from each other: the first stays the first.
         let circular = from.read(cx).comes_from(&tab, cx);
         tab.update(cx, |r, cx| {
-            if preview {
-                r.previews.want(file.path.clone());
+            if let Some(on) = preview {
+                r.choose_preview(file.path.clone(), on, None);
                 cx.notify();
             }
             if r.file.is_some() && tab != *from && !circular {

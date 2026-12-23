@@ -78,9 +78,9 @@ pub fn row_height(kind: RowKind) -> f32 {
 /// Row positions; with `only`, rows of every other file take no space (one file at a time).
 /// Rows in `trailing` (sorted) also hold the strip that shows lines after the last hunk.
 /// With `wrap`, a long line's row is as tall as its wrapped text. `notes`: the comments under
-/// rows (sorted). `whole`: a file in its own tab, which is only its lines. `read`: the heights of
-/// the rows of files shown as they read.
-pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], notes: &[Slot], wrap: Option<Wrap<'_>>, whole: bool, read: &std::collections::HashMap<usize, Vec<f32>>) -> Layout {
+/// rows (sorted). `whole`: a file in its own tab, which is only its lines. `read`: the height of
+/// a row of a file shown as it reads.
+pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], notes: &[Slot], wrap: Option<Wrap<'_>>, whole: bool, read: impl Fn(usize, usize) -> f32) -> Layout {
     let mut next = trailing.iter().peekable();
     let mut note = notes.iter().peekable();
     let line_h = metrics().line_h;
@@ -106,7 +106,7 @@ pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], notes: 
         match only {
             Some(f) if r.file as usize != f => 0.,
             _ => match wrap {
-                _ if r.kind == RowKind::Read => read.get(&(r.file as usize)).and_then(|h| h.get(r.index as usize)).copied().unwrap_or(0.) + extra,
+                _ if r.kind == RowKind::Read => read(r.file as usize, r.index as usize) + extra,
                 Some(w) if r.kind == RowKind::Line => line_h * line_rows(doc, r, w) as f32 + extra,
                 _ => row_height(r.kind) + extra,
             },
@@ -698,8 +698,10 @@ impl Review {
         }
         self.follow_previews(window, cx);
         if self.area_w > 0. && (self.wrap && (self.area_w - self.wrapped_w).abs() >= 0.5 || self.previews_outdated()) {
-            self.relayout(|_| {});
+            self.width_changed();
         }
+        self.lay_previews(window, cx);
+        self.draw_pictures(window, cx);
         self.measure_comments(window, cx);
         // With the cards measured and the diff where this frame shows it: a frame drawn last
         // is watched too.
@@ -1675,7 +1677,7 @@ mod tests {
         let mut doc = DiffDocument::new(dv_core::parse::parse(patch.as_bytes()).unwrap());
         let tops = |doc: &DiffDocument, widths: &mut Widths, split, full| {
             widths.measure(doc);
-            let l = layout(doc, None, &[], &[], Some(Wrap { split, full, widths }), false);
+            let l = layout(doc, None, &[], &[], Some(Wrap { split, full, widths }), false, |_, _| 0.);
             (0..=l.len()).map(|r| l.top(r)).collect::<Vec<_>>()
         };
         let mut known = Widths::default();

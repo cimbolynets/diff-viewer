@@ -6,7 +6,7 @@
 
 use crate::diff_pane::{eid, expand_button};
 use crate::markdown::document::{self, Passage, Shown};
-use crate::markdown::pictures::{self, Picture, files_at};
+use crate::markdown::pictures::{self, Document, Picture, files_at};
 use crate::markdown::spots::{Hit, Lit};
 use crate::markdown::{Block, Laid, Leads, Mark};
 use crate::review::{Review, ReviewEvent, app_icon};
@@ -14,7 +14,7 @@ use crate::selection::SelSide;
 use crate::theme::*;
 use crate::ui::{TipExt, icon_button};
 use dv_core::git::Repo;
-use dv_core::model::{Diff, FileStatus, LineKind};
+use dv_core::model::{Diff, FileDiff, FileStatus, LineKind};
 use dv_core::{DiffDocument, Match, ReadRow, Reading, RowKind, Said};
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -24,8 +24,11 @@ use gpui::{
 use gpui_component::{Icon, IconName};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Blocks shown around a changed one.
 const AROUND: usize = 2;
@@ -39,6 +42,13 @@ const WIDEST: f32 = 860.;
 const BELOW: f32 = 4.;
 const BAND_H: f32 = 26.;
 
+/// The memory that pictures take which aren't in view.
+const PICTURES_KEPT: usize = 96 << 20;
+/// For how long what is read is also laid out before it is shown.
+const MEASURED_FOR: Duration = Duration::from_millis(30);
+
+const NOTHING: &str = "Nothing to preview";
+
 /// Whether a file can be shown as it reads.
 pub fn reads(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, e)| ["md", "markdown", "mdx"].iter().any(|x| e.eq_ignore_ascii_case(x)))
@@ -47,10 +57,38 @@ pub fn reads(path: &str) -> bool {
 /// The files of a document that are shown as they read, by their place in it.
 pub type Previewed = HashMap<usize, Preview>;
 
+/// The files that are to be shown as they read.
+#[derive(Clone, Default)]
+struct Wanted {
+    /// All that can be, as the settings say.
+    all: bool,
+    /// Those for which the reader chose otherwise, by path.
+    chosen: HashMap<String, bool>,
+}
+
+impl Wanted {
+    fn has(&self, path: &str) -> bool {
+        reads(path) && self.chosen.get(path).copied().unwrap_or(self.all)
+    }
+
+    fn choose(&mut self, path: String, on: bool) {
+        self.chosen.insert(path, on);
+        self.chosen.retain(|_, on| *on != self.all);
+    }
+
+    fn set_all(&mut self, on: bool) {
+        self.all = on;
+        self.chosen.retain(|_, chosen| *chosen != on);
+    }
+}
+
 #[derive(Default)]
 pub struct Previews {
-    /// The files asked for, by path.
-    wanted: HashSet<String>,
+    wanted: Wanted,
+    /// Some may be wanted that weren't read with the document.
+    behind: bool,
+    /// Those of the document in which there is nothing that reads.
+    empty: HashSet<usize>,
     read: Previewed,
     /// Read with the document that is to be shown next.
     pub coming: Previewed,
@@ -59,13 +97,25 @@ pub struct Previews {
     serial: u64,
     /// The width they were laid out for.
     w: f32,
+    /// Those not in view are laid out away from the window: until told to stop.
+    laying: Option<Arc<AtomicBool>>,
+    /// The pictures that are drawn, those in view last at the end, and how many are being drawn.
+    drawn: Vec<Picture>,
+    drawing: usize,
     /// Pictures that aren't shown any more: the window still has them.
     gone: Vec<Arc<RenderImage>>,
 }
 
 impl Previews {
-    pub fn want(&mut self, path: String) {
-        self.wanted.insert(path);
+    /// `by_default`: a file that can be is shown as it reads unless the reader chooses otherwise.
+    pub fn new(by_default: bool) -> Previews {
+        Previews { wanted: Wanted { all: by_default, ..Wanted::default() }, ..Previews::default() }
+    }
+
+    /// Shows the file at `path` as it reads, or by its lines.
+    pub fn choose(&mut self, path: String, on: bool) {
+        self.wanted.choose(path, on);
+        self.behind = true;
     }
 
     /// Takes what is shown away, with the document it is of.
@@ -73,32 +123,110 @@ impl Previews {
         std::mem::take(&mut self.read)
     }
 
+    /// Tells one reading of file `file` from another.
+    #[cfg(test)]
+    pub fn reading_of(&self, file: usize) -> Option<usize> {
+        Some(Arc::as_ptr(&self.read.get(&file)?.passages) as usize)
+    }
+
+    /// How many rows have a height that is a guess.
+    #[cfg(test)]
+    pub fn guesses(&self) -> usize {
+        self.read.values().map(|p| p.guessed.len()).sum()
+    }
+
+    /// Whether row `ix` of file `file` is as high as what it shows, laid out.
+    #[cfg(test)]
+    pub fn is_as_high_as_shown(&self, file: usize, ix: usize) -> bool {
+        self.read.get(&file).is_none_or(|p| p.is_as_high(ix))
+    }
+
     #[cfg(test)]
     pub fn pictures_shown(&self) -> std::collections::BTreeSet<gpui::ImageId> {
-        self.read.values().flat_map(Preview::pictures).map(|p| p.data().id).collect()
+        self.read.values().flat_map(Preview::pictures).filter_map(|p| Some(p.data()?.id)).collect()
+    }
+
+    /// How high row `ix` of file `file` is, which is shown as it reads.
+    pub fn height(&self, file: usize, ix: usize) -> f32 {
+        self.read.get(&file).and_then(|p| p.heights.get(ix)).copied().unwrap_or(0.)
     }
 
     pub fn drop_pictures(&mut self, of: Previewed) {
-        let mut still: HashSet<_> = self.read.values().flat_map(Preview::pictures).map(|p| p.data().id).collect();
+        let still: HashSet<_> = self.read.values().flat_map(Preview::pictures).filter_map(|p| Some(p.data()?.id)).collect();
         // One that is there many times goes once.
-        self.gone.extend(of.values().flat_map(Preview::pictures).map(Picture::data).filter(|p| still.insert(p.id)).cloned());
+        let gone: HashMap<_, _> = of.values().flat_map(Preview::pictures).filter_map(Picture::data).filter(|d| !still.contains(&d.id)).map(|d| (d.id, d)).collect();
+        self.gone.extend(gone.into_values());
+        self.drawn.retain(|p| p.data().is_some_and(|d| still.contains(&d.id)));
     }
 }
 
 /// A file read as a document, or what changed in it.
 pub struct Preview {
-    passages: Vec<Passage>,
+    /// Of both versions of the file, what is read.
+    texts: Texts,
+    passages: Arc<Vec<Passage>>,
     items: Vec<Item>,
+    /// What the items were made for; none: they are to be made anew.
+    made_for: Option<MadeFor>,
+    /// How high they are, and which of those are guesses.
+    heights: Vec<f32>,
+    guessed: HashSet<usize>,
+    /// For what width and sizes they are, once none is a guess.
+    measured: Option<(f32, Metrics)>,
     /// What is shown of what was left out, and the lines that differ only in the source, by the
     /// passage they are under.
     opened: HashSet<usize>,
     sources: HashSet<usize>,
     laid: RefCell<LaidOut>,
-    said: RefCell<HashMap<(usize, Which), Said>>,
+    said: RefCell<Each<Said>>,
 }
 
+/// The old version of a file and the new one, by what their text hashes to.
+type Texts = [Option<u64>; 2];
+
+/// Where passages are in the document that came after the one they were in.
+pub struct Moved {
+    /// The files that stayed as they were, and which they are there.
+    kept: HashMap<usize, usize>,
+    /// By the file, side and first line of each: its file and line there.
+    moved: HashMap<(usize, bool, u32), (usize, u32)>,
+}
+
+impl Moved {
+    pub fn get(&self, file: usize, base: bool, no: u32) -> Option<(usize, u32)> {
+        self.kept.get(&file).map(|&f| (f, no)).or_else(|| self.moved.get(&(file, base, no)).copied())
+    }
+}
+
+/// Whether it is in a tab of its own, and side by side, and the lines shown around its hunks.
+type MadeFor = (bool, bool, Vec<std::ops::Range<u32>>);
+
 /// Blocks laid out, and for what width and sizes.
-type LaidOut = (Option<(f32, Metrics)>, HashMap<(usize, Which), Arc<Laid>>);
+type LaidOut = (Option<(f32, Metrics)>, Each<Arc<Laid>>);
+
+/// A file, how wide it is to be, and what of its passages isn't laid out.
+type Unlaid = (usize, f32, Arc<Vec<Passage>>, Vec<(usize, Which)>);
+
+/// What there is of each version of the passages.
+struct Each<T>(Vec<[Option<T>; 3]>);
+
+impl<T: Clone> Each<T> {
+    fn of(passages: usize) -> Each<T> {
+        Each(vec![const { [const { None }; 3] }; passages])
+    }
+
+    fn get(&self, i: usize, which: Which) -> Option<&T> {
+        self.0[i][which as usize].as_ref()
+    }
+
+    fn put(&mut self, i: usize, which: Which, it: T) {
+        self.0[i][which as usize] = Some(it);
+    }
+
+    fn retain(&mut self, keep: impl Fn(&T) -> bool) {
+        self.0.iter_mut().flatten().for_each(|it| *it = it.take().filter(&keep));
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Which {
@@ -132,10 +260,12 @@ pub struct Sides {
 /// Reads files as documents, away from the window.
 #[derive(Clone)]
 pub struct Reader {
-    wanted: HashSet<String>,
+    wanted: Wanted,
     svg: SvgRenderer,
-    /// The pictures that are shown.
+    /// The pictures that are shown, and the documents without any, which are the same as long as their
+    /// text is.
     known: Vec<Picture>,
+    documents: HashMap<Texts, Arc<Vec<Passage>>>,
     /// What they will be laid out by: for one column, and for each of two.
     text: Arc<TextSystem>,
     metrics: Metrics,
@@ -144,47 +274,88 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// Reads those files of `diff` that are asked for.
+    /// Reads those files of `diff` that are wanted.
     pub fn read(&self, repo: &Repo, diff: &Diff, sides: &Sides) -> Previewed {
-        let files = diff.files.iter().enumerate().filter(|(_, f)| !f.binary && self.wanted.contains(f.path()));
-        files.filter_map(|(i, _)| Some((i, self.read_file(repo, diff, i, sides)?))).collect()
+        let files = diff.files.iter().enumerate().filter(|(_, f)| !f.binary && self.wanted.has(f.path()));
+        self.read_files(repo, diff, &files.map(|(i, _)| i).collect::<Vec<_>>(), sides)
     }
 
-    /// `None`: there is nothing in it that reads.
-    fn read_file(&self, repo: &Repo, diff: &Diff, file: usize, sides: &Sides) -> Option<Preview> {
-        let f = &diff.files[file];
-        let (old_path, new_path) = (f.old_path.as_deref().filter(|_| f.status != FileStatus::Added), f.new_path.as_deref().filter(|_| f.status != FileStatus::Deleted));
-        let (old_rev, new_rev) = (sides.old.as_deref(), sides.new.as_deref());
-        let text = |rev: Option<&str>, path: &str| repo.read_file(rev, path).ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
-        let sides_read = || {
-            let mut read = pictures::each(&[true, false], |&base| if base { text(Some(old_rev?), old_path?) } else { text(new_rev, new_path?) });
-            let new = read.pop().flatten();
-            (read.pop().flatten(), new)
+    fn read_files(&self, repo: &Repo, diff: &Diff, files: &[usize], sides: &Sides) -> Previewed {
+        // Each side's together: starting git takes longer than reading a file.
+        let in_git = |base: bool| {
+            let read = files.iter().map(|&i| &diff.files[i]).filter(|f| !sides.whole && f.since_viewed.is_none());
+            read.filter_map(|f| path_on(f, base)).map(str::to_owned).collect::<Vec<_>>()
         };
-        let (old, new) = match &f.since_viewed {
-            _ if sides.whole => (None, Some(diff.lines.iter().filter(|l| l.kind != LineKind::NoNewline).flat_map(|l| [diff.line_text(l), "\n"]).collect())),
-            Some(s) => (Some(s.was.to_string()), Some(s.now.to_string())),
-            None => sides_read(),
-        };
-        // Those of the old version first.
-        let mut read = [document::read(old.as_deref().unwrap_or_default()), document::read(new.as_deref().unwrap_or_default())];
-        let paths = [old_path, new_path].map(|p| p.unwrap_or(f.path()));
-        pictures::load(&mut read, &paths, &self.known, &self.svg, |side, paths| repo.read_files(if side == 0 { old_rev } else { new_rev }, paths).unwrap_or_default());
-        let [was, now] = read;
-        let passages = match (old, new) {
-            (_, Some(_)) if sides.whole => document::alone(now, Shown::Same, false),
-            (Some(_), Some(_)) => document::compare(&was, &now),
-            (None, Some(_)) => document::alone(now, Shown::Added, false),
-            (Some(_), None) => document::alone(was, Shown::Removed, true),
-            (None, None) => return None,
-        };
-        let preview = Preview::of(passages)?;
-        self.measure(&preview, self.split && f.additions > 0 && f.deletions > 0, sides.whole);
-        Some(preview)
+        let revs = [sides.old.as_deref(), sides.new.as_deref()];
+        let read = pictures::each(&[0, 1], 2, |&side| {
+            let wanted = side == 1 || revs[side].is_some();
+            Some(if wanted { texts(repo, revs[side], &in_git(side == 0)) } else { HashMap::new() })
+        });
+        let texts: Vec<HashMap<String, Vec<u8>>> = read.into_iter().map(Option::unwrap_or_default).collect();
+        let text = |f: &FileDiff, side: usize| Some(String::from_utf8_lossy(texts[side].get(path_on(f, side == 0)?)?).into_owned());
+        let at_once = std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(2));
+        let versions = files.iter().filter_map(|&i| {
+            let f = &diff.files[i];
+            let versions = match &f.since_viewed {
+                _ if sides.whole => [None, Some(diff.lines.iter().filter(|l| l.kind != LineKind::NoNewline).flat_map(|l| [diff.line_text(l), "\n"]).collect())],
+                Some(s) => [Some(s.was.to_string()), Some(s.now.to_string())],
+                None => {
+                    let versions = [text(f, 0), text(f, 1)];
+                    // Without one that should be there, all of the other would look changed.
+                    let is_there = |side: usize| (side == 1 || revs[side].is_some()) && path_on(f, side == 0).is_some();
+                    if [0, 1].into_iter().any(|side| is_there(side) && versions[side].is_none()) {
+                        return None;
+                    }
+                    versions
+                }
+            };
+            let hash = |text: &Option<String>| text.as_ref().map(|t| {
+                let mut hasher = DefaultHasher::new();
+                t.hash(&mut hasher);
+                hasher.finish()
+            });
+            Some((i, [hash(&versions[0]), hash(&versions[1])], versions))
+        });
+        let (known, new): (Vec<_>, Vec<_>) = versions.partition(|(_, texts, _)| self.documents.contains_key(texts));
+        let known = known.into_iter().filter_map(|(i, texts, _)| Some((i, Preview::of(texts, self.documents.get(&texts)?.clone()))));
+        let texts: HashMap<usize, Texts> = new.iter().map(|(i, texts, _)| (*i, *texts)).collect();
+        let versions: Vec<(usize, usize, String)> = new.into_iter().flat_map(|(i, _, [old, new])| [(i, 0, old), (i, 1, new)]).filter_map(|(i, side, text)| Some((i, side, text?))).collect();
+        let documents = pictures::each(&versions, at_once, |(i, side, text)| {
+            let f = &diff.files[*i];
+            Some(Document { blocks: document::read(text), side: *side, path: path_on(f, *side == 0).unwrap_or(f.path()) })
+        });
+        let read = versions.iter().zip(documents).filter_map(|((i, ..), d)| Some((*i, d?)));
+        let (of, mut documents): (Vec<usize>, Vec<Document>) = read.unzip();
+        pictures::load(&mut documents, &self.known, &self.svg, |side, paths| repo.read_files(revs[side], paths).unwrap_or_default());
+        let mut versions: BTreeMap<usize, [Option<Vec<Block>>; 2]> = BTreeMap::new();
+        for (i, d) in of.into_iter().zip(documents) {
+            versions.entry(i).or_default()[d.side] = Some(d.blocks);
+        }
+        let versions: Vec<_> = versions.into_iter().map(|(i, v)| (i, Mutex::new(v))).collect();
+        let until = Instant::now() + MEASURED_FOR;
+        let read = pictures::each(&versions, at_once, |(i, versions)| {
+            let passages = match std::mem::take(&mut *versions.lock().ok()?) {
+                [_, Some(now)] if sides.whole => document::alone(now, Shown::Same, false),
+                [Some(was), Some(now)] => document::compare(&was, &now),
+                [None, Some(now)] => document::alone(now, Shown::Added, false),
+                [Some(was), None] => document::alone(was, Shown::Removed, true),
+                [None, None] => return None,
+            };
+            let preview = (!passages.is_empty()).then(|| Preview::of(texts[i], Arc::new(passages)))?;
+            let f = &diff.files[*i];
+            let split = self.split && f.additions > 0 && f.deletions > 0;
+            // Put together here already, for the window not to.
+            for (i, _) in preview.around(|i| sides.whole || preview.passages[i].is_change()).into_iter().enumerate().filter(|s| s.1) {
+                preview.versions(i, split).iter().for_each(|&which| drop(preview.said(i, which)));
+            }
+            self.measure(&preview, split, sides.whole, until);
+            Some(preview)
+        });
+        versions.iter().zip(read).filter_map(|((i, _), p)| Some((*i, p?))).chain(known).collect()
     }
 
-    /// Lays out what will be shown of it: a long document takes a while.
-    fn measure(&self, p: &Preview, split: bool, whole: bool) {
+    /// Lays out what will be shown of it, `until` then: for the rest, a guess will do at first.
+    fn measure(&self, p: &Preview, split: bool, whole: bool, until: Instant) {
         // Sizes are each thread's own.
         set_metrics(self.metrics);
         let (w, text) = (self.w[usize::from(split)], WindowTextSystem::new(self.text.clone()));
@@ -192,13 +363,31 @@ impl Reader {
             return;
         }
         p.laid.borrow_mut().0 = Some((w, self.metrics));
-        for (i, passage) in p.passages.iter().enumerate().filter(|(_, p)| whole || p.is_change()) {
-            let all = if split || passage.block(Which::One).is_none() { &[Which::Old, Which::New][..] } else { &[Which::One] };
-            for &which in all {
+        for (i, _) in p.passages.iter().enumerate().filter(|(_, p)| whole || p.is_change()) {
+            if Instant::now() > until {
+                return;
+            }
+            for &which in p.versions(i, split) {
                 p.laid(i, which, w, &text);
             }
         }
     }
+}
+
+/// The path `f` has on a side, if it is there.
+fn path_on(f: &FileDiff, base: bool) -> Option<&str> {
+    let (path, none) = if base { (&f.old_path, FileStatus::Added) } else { (&f.new_path, FileStatus::Deleted) };
+    path.as_deref().filter(|_| f.status != none)
+}
+
+/// What the files at `paths` hold in `rev`: those that can be read.
+fn texts(repo: &Repo, rev: Option<&str>, paths: &[String]) -> HashMap<String, Vec<u8>> {
+    // No more at once than a command's arguments can name.
+    let read = paths.chunks(1000).map(|paths| {
+        let one = |path: &String| Some((path.clone(), repo.read_file(rev, path).ok()??));
+        repo.read_files(rev, paths).unwrap_or_else(|_| paths.iter().filter_map(one).collect())
+    });
+    read.flatten().collect()
 }
 
 impl Passage {
@@ -238,8 +427,43 @@ fn same(old: &Preview, new: &Preview) -> HashMap<usize, usize> {
 }
 
 impl Preview {
-    fn of(passages: Vec<Passage>) -> Option<Preview> {
-        (!passages.is_empty()).then(|| Preview { passages, items: Vec::new(), opened: HashSet::new(), sources: HashSet::new(), laid: RefCell::default(), said: RefCell::default() })
+    fn of(texts: Texts, passages: Arc<Vec<Passage>>) -> Preview {
+        let n = passages.len();
+        Preview {
+            texts,
+            passages,
+            items: Vec::new(),
+            made_for: None,
+            heights: Vec::new(),
+            guessed: HashSet::new(),
+            measured: None,
+            opened: HashSet::new(),
+            sources: HashSet::new(),
+            laid: RefCell::new((None, Each::of(n))),
+            said: RefCell::new(Each::of(n)),
+        }
+    }
+
+    /// Opens these parts of it, and no others.
+    fn open_as(&mut self, (opened, sources): (HashSet<usize>, HashSet<usize>)) {
+        if (&self.opened, &self.sources) != (&opened, &sources) {
+            (self.opened, self.sources, self.made_for) = (opened, sources, None);
+        }
+    }
+
+    /// What is laid out of `old` is of the passages that are the same here (`now`: which those are).
+    fn take_laid(&mut self, old: &Preview, now: &HashMap<usize, usize>) {
+        let (of, was) = &*old.laid.borrow();
+        let laid = self.laid.get_mut();
+        if laid.0.is_none() || laid.0 == *of {
+            laid.0 = *of;
+            now.iter().for_each(|(&i, &j)| laid.1.0[j] = was.0[i].clone());
+        }
+    }
+
+    /// Whether it has pictures of the repository, there or not: they change without its text.
+    fn has_near(&self) -> bool {
+        self.passages.iter().flat_map(Passage::blocks).any(Block::is_near)
     }
 
     fn pictures(&self) -> impl Iterator<Item = &Picture> {
@@ -249,25 +473,39 @@ impl Preview {
     /// Whether `other` shows the same at the same lines.
     fn is_as(&self, other: &Preview) -> bool {
         let all = |p: &Passage| (p.old, p.new, p.is_change(), p.blocks().map(Block::key).collect::<Vec<_>>());
-        self.passages.len() == other.passages.len() && self.passages.iter().zip(&other.passages).all(|(a, b)| all(a) == all(b))
+        Arc::ptr_eq(&self.passages, &other.passages) || self.passages.len() == other.passages.len() && self.passages.iter().zip(other.passages.iter()).all(|(a, b)| all(a) == all(b))
     }
 
-    /// Its rows. `whole`: a file in its own tab, all of it.
-    fn lay_rows(&mut self, doc: &DiffDocument, file: usize, whole: bool) -> Reading {
+    /// Which passages are those that are `changed`, or near one.
+    fn around(&self, changed: impl Fn(usize) -> bool) -> Vec<bool> {
+        let n = self.passages.len();
+        let mut around = vec![false; n];
+        for i in (0..n).filter(|&i| changed(i)) {
+            around[i.saturating_sub(AROUND)..(i + AROUND + 1).min(n)].fill(true);
+        }
+        around
+    }
+
+    /// Its rows, unless they are as they were. `whole`: a file in its own tab, all of it.
+    fn lay_rows(&mut self, doc: &DiffDocument, file: usize, whole: bool) -> Option<Reading> {
+        let made_for = Some((whole, doc.split_file(file), doc.revealed(file)));
+        if self.made_for == made_for && doc.is_read(file) {
+            return None;
+        }
+        self.made_for = made_for;
         let source = self.only_in_source(doc, file);
         let n = self.passages.len();
-        let mut shown: Vec<bool> = (0..n).map(|i| whole || self.opened.contains(&i)).collect();
-        for i in (0..n).filter(|i| self.passages[*i].is_change() || source.contains_key(i)) {
-            shown[i.saturating_sub(AROUND)..(i + AROUND + 1).min(n)].fill(true);
-        }
+        let mut shown = self.around(|i| self.passages[i].is_change() || source.contains_key(&i));
+        shown.iter_mut().enumerate().for_each(|(i, shown)| *shown |= whole || self.opened.contains(&i));
         // Whatever the diff's lines show is: no comment on them, and nothing found, is left out.
-        let mut in_diff = [HashSet::new(), HashSet::new()];
+        let mut in_diff = [Vec::new(), Vec::new()];
         for line in doc.lines_of(file).map(|l| &doc.diff.lines[l as usize]).filter(|l| !doc.diff.line_text(l).trim().is_empty()) {
-            in_diff[0].insert(line.old_no);
-            in_diff[1].insert(line.new_no);
+            in_diff[0].push(line.old_no);
+            in_diff[1].push(line.new_no);
         }
-        for (shown, p) in shown.iter_mut().zip(&self.passages) {
-            let any = |(from, to): (u32, u32), of: &HashSet<u32>| from > 0 && (from..=to).any(|no| of.contains(&no));
+        in_diff.iter_mut().for_each(|of| of.sort_unstable());
+        for (shown, p) in shown.iter_mut().zip(self.passages.iter()) {
+            let any = |(from, to): (u32, u32), of: &[u32]| from > 0 && of.get(of.partition_point(|&no| no < from)).is_some_and(|&no| no <= to);
             *shown = *shown || any(p.old, &in_diff[0]) || any(p.new, &in_diff[1]);
         }
         let split = doc.split_file(file);
@@ -317,18 +555,25 @@ impl Preview {
             }
             i += 1;
         }
-        self.items = items;
-        Reading { rows }
+        (self.items, self.measured) = (items, None);
+        Some(Reading { rows })
     }
 
     /// The changed lines that no changed passage is of, by the passage they are in or after: those of
     /// passages in a row are told of once, after the last.
     fn only_in_source(&self, doc: &DiffDocument, file: usize) -> BTreeMap<usize, Vec<u32>> {
-        let mut told = [HashSet::new(), HashSet::new()];
+        let mut told = [Vec::new(), Vec::new()];
         for p in self.passages.iter().filter(|p| p.is_change() || p.renumbered) {
-            told[0].extend(p.old.0..=p.old.1);
-            told[1].extend(p.new.0..=p.new.1);
+            told[0].push(p.old);
+            told[1].push(p.new);
         }
+        // Parts of a list can be within one another's lines.
+        for of in &mut told {
+            of.sort_unstable();
+            let mut end = 0;
+            of.iter_mut().for_each(|p| (p.1, end) = (p.1.max(end), p.1.max(end)));
+        }
+        let is_told = |side: usize, no: u32| told[side][..told[side].partition_point(|p| p.0 <= no)].last().is_some_and(|p| no <= p.1);
         let mut out: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
         let mut last = None;
         for l in doc.lines_of(file) {
@@ -343,7 +588,7 @@ impl Preview {
                 }
                 _ => continue,
             };
-            if told[side].contains(&no) || doc.diff.line_text(line).trim().is_empty() {
+            if is_told(side, no) || doc.diff.line_text(line).trim().is_empty() {
                 continue;
             }
             let start = |p: &Passage| if side == 0 { p.old.0 } else { p.new.0 };
@@ -363,20 +608,29 @@ impl Preview {
         merged
     }
 
+    /// The versions of passage `i` that are shown.
+    fn versions(&self, i: usize, split: bool) -> &'static [Which] {
+        if split || self.passages[i].block(Which::One).is_none() { &[Which::Old, Which::New] } else { &[Which::One] }
+    }
+
     /// What passage `i` says.
     fn said(&self, i: usize, which: Which) -> Option<Said> {
         let block = self.passages[i].block(which)?;
-        Some(self.said.borrow_mut().entry((i, which)).or_insert_with(|| block.said()).clone())
+        let mut said = self.said.borrow_mut();
+        if said.get(i, which).is_none() {
+            said.put(i, which, block.said());
+        }
+        said.get(i, which).cloned()
     }
 
     /// Passage `i` laid out, `w` wide.
     fn laid(&self, i: usize, which: Which, w: f32, text: &WindowTextSystem) -> Option<Arc<Laid>> {
         let block = self.passages[i].block(which)?;
-        if let Some(laid) = self.laid.borrow().1.get(&(i, which)) {
+        if let Some(laid) = self.laid.borrow().1.get(i, which) {
             return Some(laid.clone());
         }
         let laid = Arc::new(block.lay(w, text));
-        self.laid.borrow_mut().1.insert((i, which), laid.clone());
+        self.laid.borrow_mut().1.put(i, which, laid.clone());
         Some(laid)
     }
 
@@ -388,20 +642,51 @@ impl Preview {
             return;
         }
         match laid.0 {
-            Some((_, m)) if m == metrics() => laid.1.retain(|_, l| l.is_same_in(w)),
-            _ => laid.1.clear(),
+            Some((_, m)) if m == metrics() => laid.1.retain(|l| l.is_same_in(w)),
+            _ => laid.1.retain(|_| false),
         }
         laid.0 = key;
     }
 
-    fn height(&self, item: &Item, w: f32, text: &WindowTextSystem) -> f32 {
-        let of = |i: usize, which: Which| self.passages[i].block(which).zip(self.laid(i, which, w, text)).map_or(0., |(b, l)| b.over() + l.height() + ux(BELOW));
+    /// The blocks `item` shows.
+    fn parts(item: &Item) -> &[Which] {
         match item {
-            Item::Part(i, which, _) => of(*i, *which),
-            Item::Sides(i) => of(*i, Which::Old).max(of(*i, Which::New)),
-            Item::Gap(..) => metrics().hunk_h,
-            Item::Source(..) => ux(BAND_H),
+            Item::Part(_, Which::One, _) => &[Which::One],
+            Item::Part(_, Which::Old, _) => &[Which::Old],
+            Item::Part(_, Which::New, _) => &[Which::New],
+            Item::Sides(_) => &[Which::Old, Which::New],
+            Item::Gap(..) | Item::Source(..) => &[],
         }
+    }
+
+    /// How high `item` is, and whether that is a guess: something in it isn't laid out.
+    fn height(&self, item: &Item, w: f32) -> (f32, bool) {
+        let i = match item {
+            Item::Part(i, ..) | Item::Sides(i) => *i,
+            Item::Gap(..) => return (metrics().hunk_h, false),
+            Item::Source(..) => return (ux(BAND_H), false),
+        };
+        let laid = &self.laid.borrow().1;
+        Self::parts(item).iter().filter_map(|&which| Some((which, self.passages[i].block(which)?))).fold((0., false), |(most, guess), (which, block)| {
+            let known = laid.get(i, which).map(|l| l.height());
+            let h = block.over() + known.unwrap_or_else(|| block.about(w)) + ux(BELOW);
+            (h.max(most), guess || known.is_none())
+        })
+    }
+
+    #[cfg(test)]
+    fn is_as_high(&self, ix: usize) -> bool {
+        let (h, guess) = self.height(&self.items[ix], self.laid.borrow().0.map_or(0., |l| l.0));
+        !guess && (h - self.heights[ix]).abs() < 0.5
+    }
+
+    /// Lays out what row `ix` shows, whose height was guessed: whether it has another.
+    fn lay_row(&self, ix: usize, w: f32, text: &WindowTextSystem) -> bool {
+        let Some(item) = self.items.get(ix).filter(|_| self.guessed.contains(&ix)) else { return false };
+        let (Item::Part(i, ..) | Item::Sides(i)) = item else { return false };
+        let was = self.height(item, w).0;
+        Self::parts(item).iter().for_each(|&which| drop(self.laid(*i, which, w, text)));
+        (self.height(item, w).0 - was).abs() >= 0.5
     }
 
     /// The titles that passage `i` is under.
@@ -468,23 +753,47 @@ impl Review {
         self.doc.as_ref()?.diff.files.get(file).map(|f| f.path()).filter(|p| reads(p))
     }
 
-    /// Whether file `file` is asked to be shown as it reads.
+    /// Whether file `file` is to be shown as it reads, and can be.
     pub fn is_previewed(&self, file: usize) -> bool {
-        self.preview_path(file).is_some_and(|p| self.previews.wanted.contains(p))
+        self.preview_path(file).is_some_and(|p| self.previews.wanted.has(p)) && !self.previews.empty.contains(&file)
     }
 
     /// Shows file `file` as it reads, or by its lines again.
     pub fn toggle_preview(&mut self, file: usize, cx: &mut Context<Self>) {
         let Some(path) = self.preview_path(file).map(str::to_owned) else { return };
-        if !self.previews.wanted.remove(&path) {
-            self.previews.wanted.insert(path);
-        } else if let Some(was) = self.previews.read.remove(&file) {
-            self.clear_selection();
-            self.previews.drop_pictures(HashMap::from([(file, was)]));
-            self.show_previews(file);
+        if self.previews.empty.contains(&file) {
+            return self.say_done(NOTHING.into(), cx);
         }
+        self.choose_preview(path, !self.is_previewed(file), Some(file));
         self.went_to(file);
         cx.notify();
+    }
+
+    /// Shows the file at `path` as it reads, or by its lines; `at` stays where it is.
+    pub fn choose_preview(&mut self, path: String, on: bool, at: Option<usize>) {
+        self.previews.choose(path, on);
+        self.drop_unwanted(at);
+    }
+
+    /// The settings say whether files are shown as they read that the reader didn't choose for.
+    pub(crate) fn preview_by_default(&mut self, on: bool) {
+        if self.previews.wanted.all != on {
+            self.previews.wanted.set_all(on);
+            self.previews.behind = true;
+            self.drop_unwanted(self.current_file());
+        }
+    }
+
+    /// Shows the files by their lines that aren't to be shown as they read any more: `at`, one of
+    /// them or the current one, stays where it is.
+    fn drop_unwanted(&mut self, at: Option<usize>) {
+        let gone: Vec<usize> = self.previews.read.keys().copied().filter(|&f| !self.is_previewed(f)).collect();
+        if !gone.is_empty() {
+            let gone: Previewed = gone.into_iter().filter_map(|f| Some((f, self.previews.read.remove(&f)?))).collect();
+            self.clear_selection();
+            self.previews.drop_pictures(gone);
+            self.show_previews(at);
+        }
     }
 
     /// P: the same of the current file.
@@ -499,10 +808,12 @@ impl Review {
     /// Reads the files asked for as they will be laid out; none: nothing is asked for.
     pub(crate) fn preview_reader(&self, cx: &gpui::App) -> Option<Reader> {
         let w = |split: bool| if self.area_w > 0. { self.preview_w(split) } else { 0. };
-        (!self.previews.wanted.is_empty()).then(|| Reader {
+        let any = self.previews.wanted.all || !self.previews.wanted.chosen.is_empty();
+        any.then(|| Reader {
             wanted: self.previews.wanted.clone(),
             svg: cx.svg_renderer(),
             known: self.previews.read.values().flat_map(Preview::pictures).cloned().collect(),
+            documents: self.previews.read.values().filter(|p| !p.has_near()).map(|p| (p.texts, p.passages.clone())).collect(),
             text: cx.text_system().clone(),
             metrics: metrics(),
             w: [w(false), w(true)],
@@ -515,28 +826,50 @@ impl Review {
         let was = self.previews.put_aside();
         (self.previews.serial, self.previews.w) = (self.doc_serial, 0.);
         self.previews.reading.clear();
+        self.previews.empty.clear();
+        self.previews.behind = true;
         let coming = std::mem::take(&mut self.previews.coming);
         self.previews.read = coming.into_iter().filter(|(f, _)| self.is_previewed(*f)).collect();
         self.previews.drop_pictures(was);
         self.lay_out_previews();
     }
 
+    /// Those shown `before` of files whose text is the same stay, for the document to come: says which
+    /// file each is of there.
+    pub(crate) fn keep_previews(&mut self, before: &mut Previewed, file: impl Fn(usize) -> Option<usize>) -> HashMap<usize, usize> {
+        let coming = &mut self.previews.coming;
+        let is_same = |(was, old): (&usize, &Preview)| {
+            let f = file(*was)?;
+            coming.get(&f).is_some_and(|new| Arc::ptr_eq(&new.passages, &old.passages)).then_some((*was, f))
+        };
+        let same: HashMap<usize, usize> = before.iter().filter_map(is_same).collect();
+        for (was, &f) in &same {
+            if let Some(mut old) = before.remove(was) {
+                // Its lines are others in that document.
+                old.made_for = None;
+                coming.insert(f, old);
+            }
+        }
+        same
+    }
+
     /// What was shown `before` of files that are there still is as it was: what was left out and is
-    /// shown. Says where a line's passage is by now, for what is selected.
-    pub(crate) fn carry_previews(&mut self, before: Previewed, file: impl Fn(usize) -> Option<usize>) -> HashMap<(usize, bool, u32), (usize, u32)> {
+    /// shown. Says where a line's passage is by now, for what is selected; `kept`: those that stayed.
+    pub(crate) fn carry_previews(&mut self, before: Previewed, kept: HashMap<usize, usize>, file: impl Fn(usize) -> Option<usize>) -> Moved {
         let mut moved = HashMap::new();
         for (was, old) in &before {
             let Some((f, new)) = file(*was).and_then(|f| Some((f, self.previews.read.get_mut(&f)?))) else { continue };
             let now = same(old, new);
             let of = |all: &HashSet<usize>| all.iter().filter_map(|i| now.get(i).copied()).collect();
-            (new.opened, new.sources) = (of(&old.opened), of(&old.sources));
+            new.open_as((of(&old.opened), of(&old.sources)));
+            new.take_laid(old, &now);
             for (&i, &j) in &now {
                 let (a, b) = (&old.passages[i], &new.passages[j]);
                 moved.extend([(true, a.old.0, b.old.0), (false, a.new.0, b.new.0)].into_iter().filter(|m| m.1 > 0 && m.2 > 0).map(|(base, a, b)| ((*was, base, a), (f, b))));
             }
         }
         self.previews.drop_pictures(before);
-        moved
+        Moved { kept, moved }
     }
 
     /// The diff is the same, but its files were read again: their pictures may be others.
@@ -544,7 +877,7 @@ impl Review {
         let mut changed = false;
         for (f, new) in coming {
             if self.previews.read.get(&f).is_some_and(|old| !old.is_as(&new)) && let Some(old) = self.previews.read.insert(f, new) {
-                self.carry_previews(HashMap::from([(f, old)]), Some);
+                self.carry_previews(HashMap::from([(f, old)]), HashMap::new(), Some);
                 changed = true;
             }
         }
@@ -563,60 +896,69 @@ impl Review {
         self.previews.gone.drain(..).for_each(|p| cx.drop_image(p, None));
     }
 
-    /// Reads the files asked for that weren't read with the document shown.
+    /// Reads the files wanted that weren't read with the document shown.
     pub(crate) fn follow_previews(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         for picture in std::mem::take(&mut self.previews.gone) {
             cx.drop_image(picture, Some(window));
         }
-        let Some(reader) = self.preview_reader(cx) else { return };
+        if !self.previews.behind {
+            return;
+        }
         let Some(doc) = self.doc.as_ref().filter(|_| self.previews.serial == self.doc_serial) else { return };
         let is_missing = |f: &usize| self.is_previewed(*f) && !self.previews.read.contains_key(f) && !self.previews.reading.contains(f) && !doc.diff.files[*f].binary;
         let missing: Vec<usize> = (0..doc.diff.files.len()).filter(is_missing).collect();
         if missing.is_empty() {
+            self.previews.behind = false;
             return;
         }
         let sides = match &self.file {
             Some(_) => Some(Sides { old: None, new: self.new_side.clone().flatten(), whole: true }),
             None => self.versions_shown().map(|v| Sides { old: v.old, new: v.new, whole: false }),
         };
-        let Some(sides) = sides else { return };
-        let diff = doc.diff.clone();
-        for file in missing {
-            self.previews.reading.insert(file);
-            let (repo, serial) = (self.repo.clone(), self.doc_serial);
-            let (reader, sides, diff) = (reader.clone(), sides.clone(), diff.clone());
-            cx.spawn(async move |this, cx| {
-                let read = cx.background_executor().spawn(async move { reader.read_file(&repo, &diff, file, &sides) }).await;
-                crate::pause("preview").await;
-                this.update(cx, |this, cx| {
-                    if this.doc_serial != serial || !this.previews.reading.remove(&file) || !this.is_previewed(file) {
-                        return;
+        let Some((sides, reader)) = sides.zip(self.preview_reader(cx)) else { return };
+        let (repo, diff, serial) = (self.repo.clone(), doc.diff.clone(), self.doc_serial);
+        self.previews.behind = false;
+        self.previews.reading.extend(&missing);
+        cx.spawn(async move |this, cx| {
+            let (mut read, missing) = cx.background_executor().spawn(async move { (reader.read_files(&repo, &diff, &missing, &sides), missing) }).await;
+            crate::pause("preview").await;
+            this.update(cx, |this, cx| {
+                if this.doc_serial != serial {
+                    return;
+                }
+                let one = missing.first().copied().filter(|_| missing.len() == 1);
+                let mut came = false;
+                for file in missing {
+                    if !this.previews.reading.remove(&file) || !this.is_previewed(file) {
+                        continue;
                     }
-                    match read {
-                        Some(read) => {
-                            this.previews.read.insert(file, read);
-                            this.clear_selection();
-                            this.show_previews(file);
-                        }
-                        None => {
-                            if let Some(path) = this.preview_path(file).map(str::to_owned) {
-                                this.previews.wanted.remove(&path);
-                            }
-                            this.say_done("Nothing to preview".into(), cx);
-                        }
+                    if let Some(read) = read.remove(&file) {
+                        this.previews.read.insert(file, read);
+                        came = true;
+                        continue;
                     }
-                    cx.notify();
-                })
-                .ok();
+                    this.previews.empty.insert(file);
+                    // Said of what was asked for only.
+                    let path = this.preview_path(file).map(str::to_owned);
+                    if path.is_some_and(|p| this.previews.wanted.chosen.remove(&p).is_some()) {
+                        this.say_done(NOTHING.into(), cx);
+                    }
+                }
+                if came {
+                    this.clear_selection();
+                    this.show_previews(one.or(this.current_file()));
+                }
+                cx.notify();
             })
-            .detach();
-        }
+            .ok();
+        })
+        .detach();
     }
 
-    /// Lays the diff out for what `file` is shown as now: its header stays where it is, or else what is
-    /// read of it.
-    fn show_previews(&mut self, file: usize) {
-        let top = |r: &Review| r.doc.as_ref().map_or(0., |d| r.layout.top(d.file_rows[file] as usize)) - r.scroll_y();
+    /// Lays the diff out for what files are shown as now: the header of `file` stays where it is, or
+    /// else what is read of it.
+    fn show_previews(&mut self, file: Option<usize>) {
+        let top = |r: &Review| r.doc.as_ref().zip(file).map_or(-1., |(d, file)| r.layout.top(d.file_rows[file] as usize) - r.scroll_y());
         let was = top(self);
         self.relayout(|_| {});
         if was >= 0. {
@@ -629,8 +971,7 @@ impl Review {
     pub(crate) fn lay_out_previews(&mut self) {
         let whole = self.file.is_some();
         let Some(doc) = self.doc.as_mut().filter(|_| self.previews.serial == self.doc_serial) else { return };
-        let readings = self.previews.read.iter_mut().map(|(&f, p)| (f, p.lay_rows(doc, f, whole))).collect();
-        doc.set_readings(readings);
+        doc.set_readings(self.previews.read.iter_mut().map(|(&f, p)| (f, p.lay_rows(doc, f, whole))).collect());
     }
 
     /// How wide the text of a file shown as it reads is.
@@ -643,16 +984,167 @@ impl Review {
         !self.previews.read.is_empty() && (self.previews.w - self.area_w).abs() >= 0.5
     }
 
-    /// The heights of the rows of files shown as they read.
-    pub(crate) fn preview_heights(&mut self) -> HashMap<usize, Vec<f32>> {
+    /// Finds how high the rows of files shown as they read are: guesses, for what isn't laid out.
+    pub(crate) fn measure_previews(&mut self) {
         self.previews.w = self.area_w;
-        let (Some(text), Some(doc)) = (&self.text_system, &self.doc) else { return HashMap::new() };
-        let of = |(&f, p): (&usize, &Preview)| {
-            let w = self.preview_w(doc.split_file(f));
+        let w = [false, true].map(|split| self.preview_w(split));
+        let Some(doc) = &self.doc else { return };
+        for (&f, p) in &mut self.previews.read {
+            let w = w[usize::from(doc.split_file(f))];
             p.lay_for(w);
-            (f, p.items.iter().map(|i| p.height(i, w, text)).collect())
+            if p.measured == Some((w, metrics())) {
+                continue;
+            }
+            let all: Vec<_> = p.items.iter().map(|i| p.height(i, w)).collect();
+            p.guessed = all.iter().enumerate().filter(|(_, h)| h.1).map(|(ix, _)| ix).collect();
+            p.heights = all.into_iter().map(|h| h.0).collect();
+            p.measured = p.guessed.is_empty().then(|| (w, metrics()));
+        }
+    }
+
+    /// Lays out what is in view of files shown as they read, for the width it has now, and has the rest
+    /// laid out away from the window. Another height than guessed moves nothing at the top of the view.
+    pub(crate) fn lay_previews(&mut self, window: &gpui::Window, cx: &mut Context<Self>) {
+        // More can come to be in view, the less high what was is.
+        for _ in 0..4 {
+            if !self.lay_in_view(f32::from(window.viewport_size().height)) {
+                break;
+            }
+            self.heights_changed();
+        }
+        let is_guess = |p: &Preview| !p.guessed.is_empty();
+        if self.previews.laying.is_some() || !self.previews.read.values().any(is_guess) {
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let (text, sizes, serial) = (cx.text_system().clone(), metrics(), self.doc_serial);
+        let left = |(&f, p): (&usize, &Preview)| -> Unlaid {
+            let w = self.preview_w(doc.split_file(f));
+            let mut parts: Vec<(usize, Which)> = p.guessed.iter().filter_map(|&ix| p.items.get(ix)).flat_map(|item| {
+                let i = if let Item::Part(i, ..) | Item::Sides(i) = item { *i } else { 0 };
+                Preview::parts(item).iter().map(move |&which| (i, which))
+            }).collect();
+            parts.sort_unstable_by_key(|p| p.0);
+            (f, w, p.passages.clone(), parts)
         };
-        self.previews.read.iter().map(of).collect()
+        let mut left: Vec<_> = self.previews.read.iter().filter(|(_, p)| is_guess(p)).map(left).collect();
+        left.sort_unstable_by_key(|l| l.0);
+        let stop = Arc::new(AtomicBool::new(false));
+        self.previews.laying = Some(stop.clone());
+        cx.spawn(async move |this, cx| {
+            let laid = cx.background_executor().spawn(async move {
+                set_metrics(sizes);
+                let text = WindowTextSystem::new(text);
+                let lay = |(f, w, passages, parts): Unlaid| {
+                    let wanted = parts.into_iter().take_while(|_| !stop.load(Ordering::Relaxed));
+                    let all: Vec<_> = wanted.filter_map(|(i, which)| Some(((i, which), Arc::new(passages[i].block(which)?.lay(w, &text))))).collect();
+                    (f, w, passages, all)
+                };
+                left.into_iter().map(lay).collect::<Vec<_>>()
+            });
+            let laid = laid.await;
+            crate::pause("laying").await;
+            this.update(cx, |this, cx| {
+                this.previews.laying = None;
+                cx.notify();
+                if this.doc_serial != serial {
+                    return;
+                }
+                let mut any = false;
+                for (f, w, passages, all) in laid {
+                    if let Some(p) = this.previews.read.get(&f).filter(|p| Arc::ptr_eq(&p.passages, &passages)) {
+                        let mut laid = p.laid.borrow_mut();
+                        if laid.0 == Some((w, sizes)) {
+                            any = true;
+                            all.into_iter().for_each(|((i, which), l)| laid.1.put(i, which, l));
+                        }
+                    }
+                }
+                if any {
+                    this.heights_changed();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Draws the pictures in view, and those near it, and lets go of what was in view longest ago once
+    /// they take too much memory.
+    pub(crate) fn draw_pictures(&mut self, window: &gpui::Window, cx: &mut Context<Self>) {
+        if self.previews.read.is_empty() {
+            return;
+        }
+        let (y, h) = (self.scroll_y(), f32::from(window.viewport_size().height));
+        let rows = self.layout.visible(y, h, 0).chain(self.layout.visible((y - h).max(0.), 3. * h, 0));
+        let mut near: Vec<Picture> = Vec::new();
+        for (p, item) in rows.filter_map(|row| self.preview_row(row)) {
+            let (Item::Part(i, ..) | Item::Sides(i)) = item else { continue };
+            for picture in Preview::parts(item).iter().filter_map(|&which| p.passages[*i].block(which)?.picture()) {
+                if !near.contains(picture) {
+                    near.push(picture.clone());
+                }
+            }
+        }
+        for picture in &near {
+            if self.previews.drawing >= pictures::AT_ONCE {
+                break;
+            }
+            if !picture.ask() {
+                continue;
+            }
+            self.previews.drawing += 1;
+            let (picture, svg) = (picture.clone(), cx.svg_renderer());
+            cx.spawn(async move |this, cx| {
+                let drawn = cx.background_executor().spawn(async move {
+                    picture.draw(&svg);
+                    picture
+                });
+                let picture = drawn.await;
+                this.update(cx, |this, cx| {
+                    this.previews.drawing -= 1;
+                    if this.previews.read.values().flat_map(Preview::pictures).any(|p| *p == picture) {
+                        this.previews.drawn.push(picture);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        let drawn = &mut self.previews.drawn;
+        let (seen, far): (Vec<Picture>, Vec<Picture>) = drawn.drain(..).partition(|p| near.contains(p));
+        let mut held: usize = far.iter().map(Picture::bytes).sum();
+        for picture in far {
+            if held > PICTURES_KEPT {
+                held -= picture.bytes();
+                self.previews.gone.extend(picture.forget());
+            } else {
+                drawn.push(picture);
+            }
+        }
+        drawn.extend(seen);
+    }
+
+    /// Lays out what is in a view `h` high: whether any of it has another height than guessed.
+    fn lay_in_view(&self, h: f32) -> bool {
+        let Some((doc, text)) = self.doc.as_ref().zip(self.text_system.as_ref()) else { return false };
+        let lay = |row: usize| {
+            let r = doc.rows.get(row).filter(|r| r.kind == RowKind::Read)?;
+            let p = self.previews.read.get(&(r.file as usize))?;
+            let w = self.preview_w(doc.split_file(r.file as usize));
+            p.lay_for(w);
+            Some(p.lay_row(r.index as usize, w, text))
+        };
+        self.layout.visible(self.scroll_y(), h, 2).filter(|&row| lay(row) == Some(true)).count() > 0
+    }
+
+    /// The view has another width: what is laid out for the one before isn't any use.
+    pub(crate) fn width_changed(&mut self) {
+        if let Some(stop) = &self.previews.laying {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self.relayout(|_| {});
     }
 
     // ---- what is where -----------------------------------------------------------------
@@ -774,7 +1266,7 @@ impl Review {
             let found = found.await;
             this.update(cx, |this, cx| match found {
                 Some((path, line)) => {
-                    let preview = reads(&path);
+                    let preview = Some(true);
                     cx.emit(ReviewEvent::OpenFile { file: crate::file_tab::FileRef { path, version }, line, keep, preview });
                 }
                 None => this.say(format!("No file {to}").into(), cx),
@@ -888,6 +1380,7 @@ impl Review {
     fn open_part(&mut self, file: usize, change: impl FnOnce(&mut Preview)) {
         let Some(p) = self.previews.read.get_mut(&file) else { return };
         change(p);
+        p.made_for = None;
         self.relayout(|_| {});
     }
 
@@ -896,8 +1389,7 @@ impl Review {
     fn lit(&self, row: usize, p: &Preview, (i, which): (usize, Which), side: SelSide) -> (Vec<Lit>, bool) {
         let Some(doc) = &self.doc else { return Default::default() };
         let (found, current) = self.highlights();
-        let lines = doc.lines_of(doc.rows[row].file as usize);
-        let own = lines.filter(|&l| doc.line_row(l) == Some(row as u32)).flat_map(|l| found.for_line(l));
+        let own = doc.line_ranges(doc.rows[row].file as usize).flat_map(|lines| found.in_lines(lines)).filter(|m| doc.line_row(m.line) == Some(row as u32));
         let mut lit = Vec::new();
         let mut hidden = false;
         let mut there = None;

@@ -118,8 +118,8 @@ pub enum ReviewEvent {
     /// The tab's Close button (in the error panel).
     CloseRequested,
     /// Show a whole file in the temporary tab, or in one that stays, at a line.
-    /// `preview`: as it reads.
-    OpenFile { file: FileRef, line: Option<u32>, keep: bool, preview: bool },
+    /// `preview`: as it reads or by its lines, if not as files are shown anyway.
+    OpenFile { file: FileRef, line: Option<u32>, keep: bool, preview: Option<bool> },
     /// Show a comparison in a tab of its own.
     Compare(DiffSpec),
     /// Show a list of places in a tab, beside the first of them.
@@ -814,7 +814,7 @@ impl Review {
             commit_reads: 0,
             commits_reading: false,
             read_again: false,
-            previews: Default::default(),
+            previews: crate::previews::Previews::new(crate::settings::settings(cx).markdown_preview),
             text_system: None,
             reading_file: false,
             part: None,
@@ -1511,7 +1511,8 @@ impl Review {
         let tree = tree.and_then(|t| Some(TreePlace { file: next(t.file)?, ..t }));
         let scroll_x = std::mem::take(&mut self.scroll_x);
         let (selected, selecting) = (self.text_sel.take(), self.selecting);
-        let previewed = self.previews.put_aside();
+        let mut previewed = self.previews.put_aside();
+        let kept = self.keep_previews(&mut previewed, |f| carried.file(f));
         let (found, found_in_file) = (self.current(), self.find.as_ref().and_then(crate::find::Find::current_match));
         self.set_doc(doc, cx);
         self.doc_came = came;
@@ -1536,7 +1537,7 @@ impl Review {
             Some((carried.number(&old.diff, &doc.diff, f, base, no)?, of(&doc.diff.files[f])?))
         });
         doc.set_displays(|f| states[f]);
-        let passages = self.carry_previews(previewed, |f| carried.file(f));
+        let passages = self.carry_previews(previewed, kept, |f| carried.file(f));
         let Some(doc) = self.doc.as_mut() else { return };
         // What is asked for of a file is to be seen.
         let header = header.and_then(|(f, y)| Some((carried.file(f).filter(|&f| doc.is_shown(f))?, y)));
@@ -1554,7 +1555,7 @@ impl Review {
         let line = |l: u32| doc.line_then(&old, carried, l);
         let again = |m: Option<Match>| m.and_then(|m| Some(Match { line: line(m.line)?, ..m }));
         let (found, found_in_file) = (again(found), again(found_in_file));
-        self.text_sel = selected.and_then(|s| s.carried(line, |f| carried.file(f), |f, base, no| passages.get(&(f, base, no)).copied()));
+        self.text_sel = selected.and_then(|s| s.carried(line, |f| carried.file(f), |f, base, no| passages.get(f, base, no)));
         self.selecting = selecting && self.text_sel.is_some();
         self.run_find(cx);
         self.once_found(Place::FindBar, cx, move |r, _| r.stay_at_found(found_in_file));
@@ -1571,7 +1572,7 @@ impl Review {
         let doc = self.doc.as_ref();
         let there = places.iter().find_map(|p| Some((p, carried.file(p.file).filter(|&f| doc.is_some_and(|d| d.is_shown(f)))?)));
         let read = read.and_then(|((f, base, no), y)| {
-            let &(f, no) = passages.get(&(f, base, no))?;
+            let (f, no) = passages.get(f, base, no)?;
             Some((doc.filter(|d| d.is_shown(f))?.passage_at(f, base, no)?, y))
         });
         if let Some((path, place, _)) = left
@@ -2074,7 +2075,7 @@ impl Review {
         let cols = self.wrap_cols(false).zip(self.wrap_cols(true));
         self.wrapped_w = if cols.is_some() { self.area_w } else { 0. };
         self.file_cols.clear();
-        let read = self.preview_heights();
+        self.measure_previews();
         if let Some(doc) = &self.doc {
             self.trailing = if self.file.is_some() { Vec::new() } else { crate::context::trailing_rows(doc, &self.trailing_done) };
             if cols.is_some() {
@@ -2082,7 +2083,7 @@ impl Review {
             }
             let wrap = cols.map(|(full, split)| diff_pane::Wrap { split, full, widths: &self.widths });
             self.comments.place(doc, self.shown, self.stash.as_ref());
-            self.layout = diff_pane::layout(doc, self.one_file.then_some(self.view_file), &self.trailing, &self.comments.slots, wrap, self.file.is_some(), &read);
+            self.layout = diff_pane::layout(doc, self.one_file.then_some(self.view_file), &self.trailing, &self.comments.slots, wrap, self.file.is_some(), |file, ix| self.previews.height(file, ix));
             self.diff_laid_out_for = Some((self.wrap, crate::theme::metrics()));
         }
         self.remap_selection();
@@ -2252,6 +2253,9 @@ impl Review {
             }
         }
         self.hide_kinds(&hidden, cx);
+        if !self.hidden {
+            self.preview_by_default(s.markdown_preview);
+        }
         cx.notify();
     }
 
@@ -3006,7 +3010,7 @@ impl Review {
                 PaletteEvent::NewTab(path, None, line) => match (this.changed_at(path), version.clone()) {
                     // Changed since it was listed.
                     (Some(f), _) => this.open_whole(f, *line, true, cx),
-                    (None, Some(version)) => cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: *line, keep: true, preview: false }),
+                    (None, Some(version)) => cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: *line, keep: true, preview: None }),
                     (None, None) => {}
                 },
                 // Changed, but hidden.
@@ -3015,7 +3019,7 @@ impl Review {
                 }
                 PaletteEvent::Other(path, line) => {
                     if let Some(version) = version.clone() {
-                        cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: *line, keep: false, preview: false });
+                        cx.emit(ReviewEvent::OpenFile { file: FileRef { path: path.clone(), version }, line: *line, keep: false, preview: None });
                     }
                 }
                 PaletteEvent::Command(c) => c.run(this, window, cx),

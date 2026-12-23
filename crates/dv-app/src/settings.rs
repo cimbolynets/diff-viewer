@@ -548,6 +548,8 @@ impl SettingsView {
                 ),
             ))
             .child(row("Word wrap", toggle("word-wrap", s.word_wrap, |cx| update(cx, |s| s.word_wrap = !s.word_wrap))))
+            .child(section("Markdown"))
+            .child(row("Preview by default", toggle("markdown-preview", s.markdown_preview, |cx| update(cx, |s| s.markdown_preview = !s.markdown_preview))))
             .child(section("Interface"))
             .child(row(
                 "Font size",

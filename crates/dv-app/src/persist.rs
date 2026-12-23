@@ -252,6 +252,8 @@ pub struct Settings {
     pub ui_font_size: f32,
     /// Long lines wrap instead of scrolling sideways.
     pub word_wrap: bool,
+    /// Markdown files are shown as they read, not by their lines, until the reader turns that off.
+    pub markdown_preview: bool,
     /// Multiplies mouse-wheel scrolling.
     pub scroll_speed: f32,
     /// Keyboard jumps and wheel steps glide instead of jumping.
@@ -356,6 +358,7 @@ impl Default for Settings {
             code_font_size: 12.,
             ui_font_size: 13.,
             word_wrap: false,
+            markdown_preview: false,
             scroll_speed: 1.5,
             smooth_scroll: false,
             hidden_files: Vec::new(),

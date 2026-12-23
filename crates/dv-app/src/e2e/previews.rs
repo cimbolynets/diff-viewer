@@ -574,3 +574,231 @@ fn a_match_is_told_of_on_the_side_that_has_it(cx: &mut TestAppContext) {
     assert_eq!(hides(cx, "plan-three"), [true, false], "where a link leads isn't shown");
     assert_eq!(hides(cx, "plan-five"), [false, true]);
 }
+
+fn by_default(cx: &mut VisualTestContext, on: bool) {
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.markdown_preview = on));
+    cx.run_until_parked();
+}
+
+/// The Markdown files of the diff that are shown as they read.
+fn previewed(r: &Review) -> Vec<String> {
+    let doc = r.doc.as_ref().unwrap();
+    let is = |f: &usize| crate::diff_pane::file_span(doc, *f).any(|row| doc.rows[row].kind == RowKind::Read);
+    (0..doc.diff.files.len()).filter(is).map(|f| doc.diff.files[f].path().to_owned()).collect()
+}
+
+#[gpui::test]
+fn the_setting_says_how_files_are_shown_that_nothing_was_chosen_for(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| previewed(r));
+    assert_eq!(shown(cx), Vec::<String>::new());
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    super::settings::scroll_to(&ws, cx, "markdown-preview");
+    click(cx, "markdown-preview");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), ["docs/guide.md", "docs/long.md"], "at once, and nothing else");
+    cx.simulate_keystrokes("escape");
+
+    // What is chosen for one stays, whatever the others are.
+    preview(&review, cx, "docs/guide.md");
+    assert_eq!(shown(cx), ["docs/long.md"]);
+    refresh(&review, cx);
+    assert_eq!(shown(cx), ["docs/long.md"]);
+    by_default(cx, false);
+    assert_eq!(shown(cx), Vec::<String>::new());
+    preview(&review, cx, "docs/long.md");
+    assert_eq!(shown(cx), ["docs/long.md"]);
+    by_default(cx, true);
+    assert_eq!(shown(cx), ["docs/guide.md", "docs/long.md"]);
+    // What was turned on and off again is as the others are.
+    by_default(cx, false);
+    preview(&review, cx, "docs/guide.md");
+    preview(&review, cx, "docs/guide.md");
+    by_default(cx, true);
+    assert_eq!(shown(cx), ["docs/guide.md", "docs/long.md"]);
+}
+
+#[gpui::test]
+fn by_default_a_diff_opens_with_its_previews(cx: &mut TestAppContext) {
+    let repo = repo();
+    saved_by_default(&repo);
+    // Read with the diff, not after it.
+    let held = hold("preview");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.read_with(cx, |r, _| assert_eq!(previewed(r), ["docs/guide.md", "docs/long.md"]));
+    drop(held);
+
+    // Whole, and at the line asked for.
+    let open_whole = |cx: &mut VisualTestContext, path: &str, line: Option<u32>| {
+        let from = active(&ws, cx);
+        from.update(cx, |r, cx| {
+            let file = crate::file_tab::FileRef { path: path.into(), version: r.version(false).unwrap() };
+            cx.emit(crate::review::ReviewEvent::OpenFile { file, line, keep: true, preview: None });
+        });
+        cx.run_until_parked();
+        active(&ws, cx)
+    };
+    let tab = open_whole(cx, "docs/long.md", Some(4 * 29 + 1));
+    tab.read_with(cx, |r, _| {
+        assert_eq!(previewed(r), ["docs/long.md"]);
+        assert!(on_screen(r, passage(r, "docs/long.md", "Part 30")), "at {}", r.scroll_y());
+    });
+    let tab = open_whole(cx, "src/a.ts", None);
+    tab.read_with(cx, |r, _| assert_eq!(previewed(r), Vec::<String>::new()));
+
+    // By its lines from where it is.
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    cx.run_until_parked();
+    preview(&review, cx, "docs/guide.md");
+    review.update(cx, |r, cx| r.open_whole(file_index(r, "docs/guide.md"), None, true, cx));
+    cx.run_until_parked();
+    let tab = active(&ws, cx);
+    assert_ne!(tab, review);
+    tab.read_with(cx, |r, _| assert_eq!(previewed(r), Vec::<String>::new()));
+}
+
+#[gpui::test]
+fn a_tab_out_of_sight_follows_the_setting_when_shown(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.open_whole(file_index(r, "src/a.ts"), None, true, cx));
+    cx.run_until_parked();
+    by_default(cx, true);
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(previewed(r), ["docs/guide.md", "docs/long.md"]));
+}
+
+#[gpui::test]
+fn nothing_is_said_of_an_empty_file_that_wasnt_asked_for(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("empty.md", "[a]: b\n".into(), "[a]: c\n".into()), ("full.md", "One.\n".into(), "Two.\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    by_default(cx, true);
+    review.read_with(cx, |r, _| {
+        assert_eq!((previewed(r), r.notice.as_deref()), (vec!["full.md".to_owned()], None));
+        assert!(!r.is_previewed(file_index(r, "empty.md")), "its button isn't lit");
+    });
+    preview(&review, cx, "empty.md");
+    review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("Nothing to preview")));
+}
+
+/// The settings as saved before the app starts: previews by default.
+fn saved_by_default(repo: &Fixture) {
+    std::fs::create_dir_all(repo.path.join(".git/dv-state")).unwrap();
+    std::fs::write(repo.path.join(".git/dv-state/settings.json"), r#"{"markdown_preview":true}"#).unwrap();
+}
+
+/// What is at the top of the view and where, and whether all that is in view is as high as what it says.
+fn in_view(r: &Review) -> (String, f32, bool) {
+    let doc = r.doc.as_ref().unwrap();
+    let text = |row: usize| doc.said(row, true).or(doc.said(row, false)).map(|s| s.text.to_string());
+    let top = r.top_row();
+    let rows = r.layout.visible(r.scroll_y(), r.viewport_height(), 0);
+    (text(top).unwrap_or_default(), r.layout.top(top) - r.scroll_y(), rows.into_iter().filter(|&row| doc.rows[row].kind == RowKind::Read).all(|row| r.previews.is_as_high_as_shown(doc.rows[row].file as usize, doc.rows[row].index as usize)))
+}
+
+#[gpui::test]
+fn what_is_out_of_view_is_measured_later_and_moves_nothing(cx: &mut TestAppContext) {
+    // Paragraphs of all lengths, and tables, which no guess is right about.
+    let part = |i: usize, w: &str| format!("## Part {i}\n\n{}\n\n|a|b|\n|-|-|\n|{}|{w}|\n\n", "Wide MMMM words, and ill ones. ".repeat(i % 23 + 1), "cell of it ".repeat(i % 40));
+    let all = |w: &str| (1..=300).map(|i| part(i, w)).collect::<String>();
+    let repo = Fixture::new(&[("long.md", all("old"), all("new"))]);
+    saved_by_default(&repo);
+    let laying = hold("laying");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let held_at = |cx: &mut VisualTestContext| {
+        let (guesses, seen) = review.read_with(cx, |r, _| (r.previews.guesses(), in_view(r)));
+        assert!(guesses > 100, "{guesses}");
+        assert!(seen.2, "what is in view is as high as it is: {seen:?}");
+        (seen.0, seen.1)
+    };
+    held_at(cx);
+    scroll_to(&review, cx, |r| r.max_scroll() / 2.);
+    let was = held_at(cx);
+    let before = review.read_with(cx, |r, _| r.layout.total());
+    release(laying, cx);
+    let after = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.previews.guesses(), in_view(r)));
+    let (guesses, seen) = after(cx);
+    assert_eq!((guesses, (seen.0, seen.1)), (0, was));
+    assert_ne!(review.read_with(cx, |r, _| r.layout.total()), before, "the guesses weren't right");
+
+    // The same at another width.
+    let laying = hold("laying");
+    cx.simulate_resize(size(px(900.), px(900.)));
+    cx.run_until_parked();
+    let was = held_at(cx);
+    release(laying, cx);
+    let (guesses, seen) = after(cx);
+    assert_eq!((guesses, (seen.0, seen.1)), (0, was));
+}
+
+#[gpui::test]
+fn a_picture_is_drawn_once_it_is_near_the_view(cx: &mut TestAppContext) {
+    let text = |w: &str| format!("![First](1.png)\n\n{}\n\n![Last](2.png)\n\n{w}\n", (0..200).map(|i| format!("Line {i}, {w}.\n\n")).collect::<String>());
+    let repo = Fixture::new(&[("a.md", text("old"), text("new"))]);
+    for (name, w) in [("1.png", 300), ("2.png", 310)] {
+        std::fs::write(repo.path.join(name), png(w, 100, 1)).unwrap();
+    }
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "pictures"]);
+    saved_by_default(&repo);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let drawn = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.previews.pictures_shown().len(), r.layout.total()));
+    let (n, total) = drawn(cx);
+    assert_eq!(n, 1);
+    scroll_to(&review, cx, |r| r.max_scroll());
+    assert_eq!(drawn(cx), (2, total), "its room was there already");
+}
+
+#[gpui::test]
+fn a_file_that_stays_the_same_is_not_read_anew(cx: &mut TestAppContext) {
+    let repo = repo();
+    saved_by_default(&repo);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let reading = |r: &Review, path: &str| r.previews.reading_of(file_index(r, path)).unwrap();
+    let gap = review.read_with(cx, |r, _| {
+        let doc = r.doc.as_ref().unwrap();
+        crate::diff_pane::file_span(doc, file_index(r, "docs/long.md")).find(|&row| doc.read_row(row).is_some_and(|r| r.says.iter().all(Option::is_none))).unwrap()
+    });
+    open_gap(cx, gap, Modifiers::default());
+    review.update(cx, |r, cx| r.select_file_at(file_index(r, "docs/long.md"), cx));
+    let state = |r: &Review| (reading(r, "docs/long.md"), says(r, "docs/long.md"), selected(r));
+    let (long, guide) = review.read_with(cx, |r, _| (state(r), reading(r, "docs/guide.md")));
+    assert!(long.2.contains("Part 20"));
+    // One file more over it, and another one changed.
+    write(&repo, "a.ts", "new\n");
+    write(&repo, "docs/guide.md", &NEW.replace("Done", "All done"));
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "more"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!(file_index(r, "a.ts"), 0);
+        assert_eq!(state(r), long);
+        assert_ne!(reading(r, "docs/guide.md"), guide);
+        assert!(says(r, "docs/guide.md").iter().any(|s| s.contains("All done")));
+    });
+}
+
+#[gpui::test]
+fn a_version_that_cant_be_read_is_not_a_change(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.md", OLD.into(), OLD.into()), ("b.ts", "one\n".into(), "two\n".into())]);
+    write(&repo, "a.md", NEW);
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    let lines = review.read_with(cx, |r, _| says(r, "a.md"));
+    std::fs::remove_file(repo.path.join("a.md")).unwrap();
+    preview(&review, cx, "a.md");
+    review.read_with(cx, |r, _| {
+        assert_eq!(says(r, "a.md"), lines, "not all of it as removed");
+        assert_eq!(r.notice.as_deref(), Some("Nothing to preview"));
+    });
+}

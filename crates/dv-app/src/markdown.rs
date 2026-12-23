@@ -108,6 +108,9 @@ impl Level {
     }
 }
 
+/// How wide a letter is, of its size: what most texts come to.
+const LETTER: f32 = 0.5;
+
 /// The text of a document, at the smallest.
 const DOCUMENT_TEXT: f32 = 14.;
 
@@ -941,6 +944,19 @@ impl Block {
                 Laid { h: 1. + columns.heights.iter().map(|h| h + 1.).sum::<f32>(), from: columns.whole.then(|| x + columns.across() + 1.), columns: Some(columns) }
             }
             What::Rule => laid(ux(RULE_H), Some(0.)),
+        }
+    }
+
+    /// About how high it is, `w` wide, from how much it says: far less work than [`Block::lay`].
+    pub fn about(&self, w: f32) -> f32 {
+        let w = (w - ux(self.x)).max(1.);
+        let rows = |text: &str, size: Pixels| text.split('\n').map(|l| (l.len() as f32 * f32::from(size) * LETTER / w).ceil().max(1.)).sum::<f32>();
+        match &self.what {
+            What::Text(flow) => rows(&flow.text, flow.level.size()) * flow.level.row() + flow.level.underline(),
+            What::Picture { w: to, image, .. } => image.as_ref().map_or(ux(document::PICTURE_H), |i| i.fit(*to, w).1),
+            What::Code { text, drawn, .. } => rows(text, px(0.)) * code_size(drawn.document).1 + 2. * ux(CODE_PAD.1),
+            What::Table { rows, .. } => rows.len() as f32 * (Level::Body.row() + 2. * ux(CELL_PAD.1) + 1.) + 1.,
+            What::Rule => ux(RULE_H),
         }
     }
 

@@ -189,7 +189,7 @@ impl Review {
         let (path, deleted) = (f.path().to_owned(), f.new_path.is_none());
         let line = line.or_else(|| self.current_line(file)).filter(|&n| n > 0);
         let Some(version) = self.version(deleted) else { return };
-        let preview = self.is_previewed(file);
+        let preview = crate::previews::reads(&path).then(|| self.is_previewed(file));
         cx.emit(ReviewEvent::OpenFile { file: FileRef { path, version }, line, keep, preview });
     }
 
@@ -206,7 +206,7 @@ impl Review {
     }
 
     pub fn browse(&mut self, version: Version, cx: &mut Context<Self>) {
-        cx.emit(ReviewEvent::OpenFile { file: FileRef::none_of(version), line: None, keep: false, preview: false });
+        cx.emit(ReviewEvent::OpenFile { file: FileRef::none_of(version), line: None, keep: false, preview: None });
     }
 
     /// Shows `file`, which is what this tab's one is in another revision: where the reader is, with
