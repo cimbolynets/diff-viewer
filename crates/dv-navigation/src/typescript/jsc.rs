@@ -5,6 +5,7 @@ use std::{
     cell::Cell,
     ffi::{CString, c_char, c_int, c_void},
     ptr::{NonNull, null, null_mut},
+    time::Duration,
 };
 
 enum JsContext {}
@@ -62,6 +63,43 @@ unsafe extern "C" {
         arguments: *const Value,
         exception: *mut Value,
     ) -> Value;
+    fn JSGarbageCollect(ctx: *const JsContext);
+}
+
+enum Loop {}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    static kCFRunLoopDefaultMode: *const c_void;
+    fn CFRunLoopGetCurrent() -> *mut Loop;
+    fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, after_one: u8) -> i32;
+    fn CFRunLoopStop(run_loop: *mut Loop);
+}
+
+/// This thread's run loop: the engine cleans up on its timers.
+#[derive(Clone, Copy)]
+pub(crate) struct RunLoop(*mut Loop);
+
+// SAFETY: a thread's run loop can be stopped from any other; that of the worker's first thread
+// lives as long as its process.
+unsafe impl Send for RunLoop {}
+
+impl RunLoop {
+    pub(crate) fn current() -> RunLoop {
+        // SAFETY: Takes nothing; the loop is the thread's.
+        RunLoop(unsafe { CFRunLoopGetCurrent() })
+    }
+
+    /// Runs the timers of this thread for `time`, or until [`RunLoop::stop`].
+    pub(crate) fn run(time: Duration) {
+        // SAFETY: The mode is a constant of the framework's.
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, time.as_secs_f64(), 0) };
+    }
+
+    pub(crate) fn stop(self) {
+        // SAFETY: See `Send`.
+        unsafe { CFRunLoopStop(self.0) };
+    }
 }
 
 // NonNull keeps the owning context !Send and !Sync; all values are used within
@@ -89,6 +127,12 @@ unsafe extern "C" fn call_host(
 }
 
 impl Context {
+    /// Much of what was made isn't used any more: it goes when timers run next ([`RunLoop::run`]).
+    pub(super) fn tidy(&self) {
+        // SAFETY: The context is live.
+        unsafe { JSGarbageCollect(self.0.as_ptr()) };
+    }
+
     /// A context whose scripts can call `host`, on this thread.
     pub(super) fn new(host: Host) -> Result<Self> {
         HOST.set(Some(host));

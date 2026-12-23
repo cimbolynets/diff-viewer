@@ -1,13 +1,14 @@
 //! Each provider has a thread of its own and stays warm for a while. The compiler runs in another
 //! process, a copy of `dv`: whatever a project's types do to it, the app goes on.
 
-use crate::{Backend, Preparation, Provider, Request, Results, lsp::Lsp, typescript::TypeScript};
+use crate::{Backend, Preparation, Provider, Request, Results, lsp::Lsp, typescript::TypeScript, typescript::jsc::RunLoop};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Mutex, mpsc};
@@ -178,10 +179,10 @@ impl Drop for Process {
 }
 
 /// A provider for `backend`: the warm one, unless it is of something else.
-fn provider(warm: &mut Option<(Backend, Box<dyn Provider>)>, backend: &Backend, generation: Generation) -> Result<Box<dyn Provider>> {
+fn provider(warm: &mut Option<(Backend, Box<dyn Provider>)>, backend: &Backend, root: &Path, generation: Generation) -> Result<Box<dyn Provider>> {
     Ok(match (warm.take(), backend) {
         (Some((kept, provider)), _) if kept == *backend => provider,
-        (_, Backend::TypeScript) => Box::new(Compiler::start(generation)?),
+        (_, Backend::TypeScript) => Box::new(Compiler::start(root, generation)?),
         (_, Backend::Local(server)) => Box::new(Lsp::new(server.clone(), Some(generation))),
     })
 }
@@ -214,7 +215,7 @@ fn supervise(jobs: mpsc::Receiver<Job>, generation: Generation) {
             let Query { backend, req, reply } = *query;
             let run = || -> Result<Results> {
                 generation.check()?;
-                let mut provider = provider(&mut warm, &backend, generation)?;
+                let mut provider = provider(&mut warm, &backend, &req.root, generation)?;
                 // One that fails isn't kept.
                 let results = provider.query(&req)?;
                 generation.check()?;
@@ -225,7 +226,7 @@ fn supervise(jobs: mpsc::Receiver<Job>, generation: Generation) {
         } else if let Some((what, part)) = rest.take() {
             let mut run = || -> Result<bool> {
                 generation.check()?;
-                let mut provider = provider(&mut warm, &Backend::TypeScript, generation)?;
+                let mut provider = provider(&mut warm, &Backend::TypeScript, &what.root, generation)?;
                 let more = provider.prepare(&what, part)?;
                 generation.check()?;
                 warm = Some((Backend::TypeScript, provider));
@@ -241,6 +242,10 @@ fn supervise(jobs: mpsc::Receiver<Job>, generation: Generation) {
 }
 
 struct Compiler {
+    generation: Generation,
+    /// The worktree it has read. For another one there is another process: what this one holds is of
+    /// no use there, and would stay in its memory.
+    root: PathBuf,
     _process: Process,
     input: ChildStdin,
     /// A line for each message.
@@ -248,7 +253,7 @@ struct Compiler {
 }
 
 impl Compiler {
-    fn start(generation: Generation) -> Result<Self> {
+    fn start(root: &Path, generation: Generation) -> Result<Self> {
         let mut command = Command::new(std::env::current_exe()?);
         command.arg(WORKER_ARG).stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut process = Process::start(&mut command, Some(generation)).context("Can't start the compiler")?;
@@ -263,12 +268,17 @@ impl Compiler {
                 }
             }
         });
-        Ok(Self { _process: process, input, output })
+        Ok(Self { generation, root: root.to_owned(), _process: process, input, output })
     }
-}
 
-impl Compiler {
     fn ask<T: DeserializeOwned>(&mut self, message: Message) -> Result<T> {
+        let root = match &message {
+            Message::Query(q) => &q.root,
+            Message::Prepare(p, _) => &p.root,
+        };
+        if *root != self.root {
+            *self = Compiler::start(root, self.generation)?;
+        }
         let mut message = serde_json::to_vec(&message)?;
         message.push(b'\n');
         self.input.write_all(&message)?;
@@ -290,11 +300,43 @@ impl Provider for Compiler {
     }
 }
 
+/// Once nothing is asked, the compiler's process tidies up for this many steps, from the start and
+/// from the middle: what it no longer needs grows into gigabytes else.
+const TIDYING: u32 = 8;
+const STEP: Duration = Duration::from_millis(250);
+
 /// What the compiler's process does: answers messages, one a line, until there are no more.
 pub fn run_worker() -> Result<()> {
     let mut compiler = TypeScript::default();
     let mut out = io::stdout().lock();
-    for line in io::stdin().lock().lines() {
+    let (send, lines) = mpsc::channel();
+    let here = RunLoop::current();
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            if send.send(line).is_err() {
+                return;
+            }
+            here.stop();
+        }
+        drop(send);
+        here.stop();
+    });
+    let mut tidied = 0;
+    loop {
+        let line = match lines.try_recv() {
+            Err(mpsc::TryRecvError::Empty) if tidied < TIDYING => {
+                if tidied % (TIDYING / 2) == 0 {
+                    compiler.tidy();
+                }
+                RunLoop::run(STEP);
+                tidied += 1;
+                continue;
+            }
+            Err(mpsc::TryRecvError::Empty) => lines.recv().ok(),
+            line => line.ok(),
+        };
+        let Some(line) = line else { return Ok(()) };
+        tidied = 0;
         let reply = match serde_json::from_str(&line?)? {
             Message::Query(req) => {
                 Backend::TypeScript.validate(&req)?;
@@ -306,7 +348,6 @@ pub fn run_worker() -> Result<()> {
         out.write_all(b"\n")?;
         out.flush()?;
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! TypeScript and JavaScript: the language service, in JavaScriptCore, over a version's files as
 //! git has them. It asks for the ones it needs.
 
-mod jsc;
+pub(crate) mod jsc;
 #[cfg(test)]
 mod tests;
 
@@ -191,6 +191,13 @@ impl Provider for TypeScript {
 }
 
 impl TypeScript {
+    /// Nothing is asked for now: has the engine let go of what it no longer needs.
+    pub(crate) fn tidy(&self) {
+        if let Some(e) = &self.engine {
+            e.tidy();
+        }
+    }
+
     /// How many programs were put together so far.
     #[cfg(test)]
     fn built(&self) -> u32 {
