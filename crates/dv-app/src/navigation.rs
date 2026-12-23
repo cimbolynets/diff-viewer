@@ -150,11 +150,7 @@ pub struct PeekView {
     selecting: bool,
     /// The pointer is on it.
     on_card: bool,
-    /// How far its lines are scrolled sideways, and how far they can be, as drawn.
-    pub x: f32,
-    pub x_max: std::rc::Rc<std::cell::Cell<f32>>,
-    /// Where in its bar's thumb a drag took it.
-    pub grab: f32,
+    pub code: crate::sideways::Sideways,
     /// A press on it is held: it stays, wherever the pointer goes, till let go.
     held: bool,
 }
@@ -740,7 +736,7 @@ impl Review {
         let last = peek.lines.len().saturating_sub(1) as f32;
         let line = ((f32::from(p.y - code.top()) - scrolled) / m.line_h).floor().clamp(0., last) as u32;
         let text = peek.doc.display_text((peek.lines.start + line) as usize);
-        let col = (f32::from(p.x - code.left()) - m.gutter_w - crate::beside::PEEK_GAP + view.x) / m.char_w;
+        let col = (f32::from(p.x - code.left()) - m.gutter_w - crate::beside::PEEK_GAP + view.code.x) / m.char_w;
         Some(PeekPos { line, offset: crate::selection::offset_at_col(text, col) as u32 })
     }
 
@@ -785,24 +781,6 @@ impl Review {
         (b.view.selecting, b.view.held) = (false, false);
         if !b.view.on_card {
             self.on_card(false, p, window, cx);
-        }
-    }
-
-    /// A swipe sideways over the card, or a wheel with shift, scrolls its long lines; up and
-    /// down are its list's.
-    pub fn card_wheel(&mut self, ev: &gpui::ScrollEvent, cx: &mut Context<Self>) {
-        if let Some(dx) = crate::smooth::sideways(ev) {
-            self.set_card_x(self.nav.beside.as_ref().map_or(0., |b| b.view.x) - dx, cx);
-        }
-    }
-
-    /// Scrolls the card's lines sideways to `x` (clamped).
-    pub fn set_card_x(&mut self, x: f32, cx: &mut Context<Self>) {
-        let Some(b) = self.nav.beside.as_mut() else { return };
-        let x = x.clamp(0., b.view.x_max.get());
-        if x != b.view.x {
-            b.view.x = x;
-            cx.notify();
         }
     }
 

@@ -1033,6 +1033,68 @@ fn a_comment_is_on_the_code_that_was_shown(cx: &mut TestAppContext) {
     });
 }
 
+/// The line a comment is on, which its card shows, is wider than the card: it wraps where the diff
+/// does, else it scrolls sideways.
+#[gpui::test]
+fn a_long_line_in_a_card_can_be_read_whole(cx: &mut TestAppContext) {
+    let long = format!("start {}end", "word ".repeat(60));
+    let repo = Fixture::new(&[("a.md", "old\n".into(), format!("one\n{long}\nthree\n{}", lines(60, |i| format!("line {i}"))))]);
+    leave(&repo, "a.md", Side::New, (2, 2), "Too long");
+    write(&repo, "a.md", &read(&repo, "a.md").replace(&long, "short"));
+    git(&repo.path, &["commit", "-q", "-am", "shorter"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let bounds = |cx: &mut VisualTestContext, name: &'static str| cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}"));
+    let line_h = px(crate::theme::metrics().line_h);
+    let (card, code, text) = (bounds(cx, "comment-1"), bounds(cx, "comment-code-1"), bounds(cx, "comment-text-1-1"));
+    assert!(text.right() > card.right() && code.size.height < line_h * 4.);
+
+    // Sideways to its end, and no further; its number and the diff stay.
+    let at = code.center();
+    let wheel = |cx: &mut VisualTestContext, delta: gpui::ScrollDelta, modifiers: gpui::Modifiers| {
+        cx.simulate_event(gpui::ScrollEvent { position: at, delta, modifiers, ..Default::default() });
+        cx.run_until_parked();
+    };
+    let number = bounds(cx, "comment-number-1-1");
+    wheel(cx, gpui::ScrollDelta::Pixels(gpui::point(px(-90.), px(0.))), gpui::Modifiers::default());
+    assert_eq!(bounds(cx, "comment-text-1-1").left(), text.left() - px(90.));
+    wheel(cx, gpui::ScrollDelta::Pixels(gpui::point(px(-100_000.), px(0.))), gpui::Modifiers::default());
+    let end = bounds(cx, "comment-text-1-1").right();
+    assert!(end <= card.right() && end > card.right() - px(40.));
+    assert_eq!((bounds(cx, "comment-number-1-1"), bounds(cx, "comment-1")), (number, card));
+    wheel(cx, gpui::ScrollDelta::Lines(gpui::point(0., 1.)), gpui::Modifiers::shift());
+    assert!(bounds(cx, "comment-text-1-1").right() > end, "a wheel with shift");
+    // By its bar too.
+    let bar = bounds(cx, "comment-hbar-1");
+    cx.simulate_mouse_down(gpui::point(bar.left() + px(1.), bar.center().y), gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_up(gpui::point(bar.left() + px(1.), bar.center().y), gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_click(gpui::point(bar.right() - px(1.), bar.center().y), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "comment-text-1-1").right(), end);
+    // Down is the diff's, which moves as frames are drawn.
+    wheel(cx, gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-20.))), gpui::Modifiers::default());
+    let moved = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        review.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        bounds(cx, "comment-1").top() < card.top()
+    });
+    assert!(moved);
+
+    // Wrapped, all of it is in the card, which is as high as that takes.
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.word_wrap = true));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("comment-hbar-1").is_none());
+    let (wrapped, text) = (bounds(cx, "comment-code-1"), bounds(cx, "comment-text-1-1"));
+    let rows = (text.size.height / line_h).round();
+    assert!(rows >= 3., "{rows}");
+    assert!(text.right() <= card.right() && text.left() > card.left());
+    assert_eq!(wrapped.size.height, line_h * (rows + 2.) + px(12.));
+    let (whole, high) = (bounds(cx, "comment-1"), review.read_with(cx, |r, _| r.comments.heights[&CardId::Thread(1)]));
+    assert!(px(high) > whole.size.height, "the diff made room for it");
+    assert!(bounds(cx, "comment-reply-1").bottom() < whole.bottom(), "nothing is cut off");
+}
+
 #[gpui::test]
 fn text_written_while_its_file_went_away_is_kept(cx: &mut TestAppContext) {
     let repo = repo();

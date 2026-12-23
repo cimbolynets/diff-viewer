@@ -3,10 +3,11 @@
 //! any more. Heights are measured before anything is laid out, so nothing moves once it is drawn.
 
 use crate::comments::{CardId, Draft, DraftOn, Reveal, Shown, earlier};
-use crate::diff_pane::{CARD_FOOT, CARD_GAP, CARD_INSET, CARD_RADIUS, H_EXPAND, TOOLS_BOTTOM, TOOLS_CLEAR, eid};
+use crate::diff_pane::{CARD_FOOT, CARD_GAP, CARD_INSET, CARD_RADIUS, H_EXPAND, HBAR_H, TOOLS_BOTTOM, TOOLS_CLEAR, eid};
 use crate::flash::Flash;
 use crate::glass;
 use crate::review::{Review, app_icon};
+use crate::sideways::{CodeBar, CodeOf, sideways_first};
 use crate::theme::*;
 use crate::ui::{TipExt, inner_button, main_button, quiet_button, tag, text_button};
 use dv_core::comments::{Message, Side};
@@ -27,7 +28,8 @@ pub const GUESS_H: f32 = 140.;
 const CARD_W: f32 = 760.;
 /// A card narrower than this takes the gutter's space too.
 const NARROW: f32 = 320.;
-/// A folded card narrower than this leaves out who resolved it.
+/// A card narrower than this leaves out who resolved it when folded, and the commit it was written on
+/// when open.
 const FOLDED_NARROW: f32 = 440.;
 
 // Heights, at an interface font of 13 px.
@@ -42,6 +44,8 @@ const EARLIER_H: f32 = 32.;
 /// The button that folds a card without a line over its messages.
 const FOLD: f32 = 22.;
 const SNIPPET_PAD: f32 = 6.;
+/// Between a line's number and its text, and after that.
+const SNIPPET_GAP: f32 = 12.;
 const MESSAGE_PAD: f32 = 10.;
 const TEXT_H: f32 = 19.;
 const AVATAR: f32 = 22.;
@@ -175,29 +179,101 @@ fn card_box(id: gpui::ElementId, at: Span, margin: f32, h: f32) -> gpui::Statefu
         .block_mouse_except_scroll()
 }
 
-/// Lines of code in a card, the commented ones marked: numbers in `number_w`, then `gap`.
-fn snippet(lines: &[CodeLine], number_w: f32, gap: f32) -> gpui::Div {
-    let m = metrics();
-    div().flex_none().py(px(SNIPPET_PAD)).bg(c(WINDOW_BG)).in_code_font().text_size(px(m.code)).whitespace_nowrap().children(lines.iter().map(|l| {
-        let (text, _) = crate::diff_pane::expand_tabs(&l.text[..l.text.floor_char_boundary(dv_core::doc::MAX_DISPLAY_BYTES)]);
+/// The lines of code in a card as they fit in it: wrapped as the diff's are, or as wide as they are.
+struct Snippet {
+    number_w: f32,
+    /// From after the numbers to the card's edge.
+    view_w: f32,
+    /// The columns its lines wrap at.
+    cols: Option<usize>,
+    /// Its widest line, with the room after it.
+    content_w: f32,
+    /// Each line's text, and where its rows after the first start.
+    lines: Vec<(SharedString, Vec<usize>)>,
+}
+
+impl Snippet {
+    /// `lines` in a card `w` wide, with `room` left at the end of the rows.
+    fn new(lines: &[CodeLine], w: f32, room: f32, wrap: bool) -> Snippet {
+        let m = metrics();
+        let digits = lines.iter().map(|l| l.no.max(1).ilog10() + 1).max().unwrap_or(1) as f32;
+        let number_w = (14. + digits * m.char_w).max(32.);
+        let view_w = w - 2. - number_w - SNIPPET_GAP;
+        let after = SNIPPET_GAP + room;
+        let cols = wrap.then(|| ((view_w - after) / m.char_w).floor().max(2.) as usize);
+        let text = |l: &CodeLine| {
+            let text = crate::diff_pane::expand_tabs(&l.text[..l.text.floor_char_boundary(dv_core::doc::MAX_DISPLAY_BYTES)]).0.into_owned();
+            let cuts = cols.map(|cols| crate::wrap::breaks(&text, cols)).unwrap_or_default();
+            (text.into(), cuts)
+        };
+        let lines: Vec<(SharedString, _)> = lines.iter().map(text).collect();
+        let widest = if wrap { 0 } else { lines.iter().map(|l| crate::wrap::columns(&l.0)).max().unwrap_or(0) };
+        Snippet { number_w, view_w, cols, content_w: (widest as f32 * m.char_w + after).max(view_w), lines }
+    }
+
+    fn is_wider(&self) -> bool {
+        self.content_w > self.view_w
+    }
+
+    fn h(&self) -> f32 {
+        let rows: usize = self.lines.iter().map(|l| l.1.len() + 1).sum();
+        // The bar goes under the lines.
+        rows as f32 * metrics().line_h + SNIPPET_PAD + if self.is_wider() { HBAR_H } else { SNIPPET_PAD }
+    }
+
+    fn bar(&self, id: u32) -> CodeBar {
+        CodeBar::new(CodeOf::Comment(id), self.number_w + SNIPPET_GAP, self.view_w, self.content_w)
+    }
+
+    /// The code of comment `id`, `lines`, scrolled sideways by `x`; the commented lines are marked.
+    fn render(&self, id: u32, lines: &[CodeLine], x: f32) -> gpui::Div {
+        let m = metrics();
+        let rows = self.lines.iter().zip(lines).enumerate().map(|(i, ((text, cuts), l))| {
+            let hang = self.cols.map_or(0, |cols| crate::wrap::hang(text, cols)) as f32 * m.char_w;
+            let ends = cuts.iter().copied().chain([text.len()]);
+            let parts = [0].into_iter().chain(cuts.iter().copied()).zip(ends).enumerate();
+            let parts = parts.map(|(k, (from, to))| {
+                div().h(px(m.line_h)).flex().items_center().when(k > 0, |d| d.pl(px(hang))).child(SharedString::from(text[from..to].to_owned()))
+            });
+            div()
+                .flex()
+                .when(l.commented, |d| d.bg(ca(COMMENTED_BG)))
+                .child(
+                    div()
+                        .debug_selector(move || format!("comment-number-{id}-{i}"))
+                        .w(px(self.number_w))
+                        .h(px(m.line_h))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .text_color(c(FG_LINE_NO))
+                        .child(l.no.to_string()),
+                )
+                .child(
+                    div().w(px(self.view_w)).flex_none().ml(px(SNIPPET_GAP)).overflow_hidden().flex().child(
+                        div()
+                            .debug_selector(move || format!("comment-text-{id}-{i}"))
+                            .flex_none()
+                            .relative()
+                            .left(px(-x))
+                            .text_color(c(if l.commented { FG_CODE } else { FG_MUTED }))
+                            .children(parts),
+                    ),
+                )
+        });
         div()
-            .h(px(m.line_h))
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .when(l.commented, |d| d.bg(ca(COMMENTED_BG)))
-            .child(div().w(px(number_w)).flex_none().flex().justify_end().text_color(c(FG_LINE_NO)).child(l.no.to_string()))
-            .child(div().min_w_0().ml(px(gap)).overflow_hidden().text_color(c(if l.commented { FG_CODE } else { FG_MUTED })).child(text.into_owned()))
-    }))
-}
-
-/// How many digits the numbers of `lines` have at most.
-fn digits(lines: &[CodeLine]) -> f32 {
-    lines.iter().map(|l| l.no.max(1).ilog10() + 1).max().unwrap_or(1) as f32
-}
-
-fn snippet_h(lines: &[CodeLine]) -> f32 {
-    lines.len() as f32 * metrics().line_h + 2. * SNIPPET_PAD
+            .debug_selector(move || format!("comment-code-{id}"))
+            .relative()
+            .flex_none()
+            .h(px(self.h()))
+            .pt(px(SNIPPET_PAD))
+            .bg(c(WINDOW_BG))
+            .in_code_font()
+            .text_size(px(m.code))
+            .whitespace_nowrap()
+            .children(rows)
+    }
 }
 
 /// The lines a card shows: what was commented on when that changed, or the lines themselves
@@ -210,6 +286,11 @@ fn snippet_lines(s: &Shown, off: bool) -> &[CodeLine] {
     } else {
         &[]
     }
+}
+
+/// The room for the button that folds a card without a line over its messages.
+fn fold_room(s: &Shown) -> f32 {
+    if has_head(s) { 0. } else { ux(FOLD) }
 }
 
 impl Review {
@@ -240,7 +321,7 @@ impl Review {
             window.request_animation_frame();
         }
         self.follow_mentions(cx);
-        let key = |r: &Review| (r.comments.serial, r.area_w.to_bits(), metrics(), r.split);
+        let key = |r: &Review| (r.comments.serial, r.area_w.to_bits(), metrics(), (r.split, r.wrap));
         if self.area_w > 0. && self.comments.measured != Some(key(self)) {
             let mut heights = HashMap::new();
             for s in &self.comments.slots {
@@ -292,7 +373,7 @@ impl Review {
             h += ux(HEAD_H);
         }
         if !lines.is_empty() {
-            h += snippet_h(lines);
+            h += Snippet::new(lines, w, fold_room(s), self.wrap).h();
         }
         if earlier(&s.thread.messages) > 0 {
             h += ux(EARLIER_H);
@@ -741,7 +822,7 @@ impl Review {
                             .when_some(resolved, |d, r| d.child(check()).child(div().min_w_0().overflow_hidden().text_ellipsis().child(r)))
                             .children(tag.map(tag_pill))
                             .child(div().flex_1())
-                            .when(tag.is_some(), |d| d.child(div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(on_commit(&t.commit))))
+                            .when(tag.is_some() && at.w >= ux(FOLDED_NARROW), |d| d.child(div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(on_commit(&t.commit))))
                             .cursor_pointer()
                             .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
                             .child(Icon::new(IconName::ChevronDown).size(px(14.)).flex_none().text_color(c(FG_DIM)))
@@ -750,7 +831,10 @@ impl Review {
             );
         }
         if !lines.is_empty() {
-            card = card.child(snippet(lines, (14. + digits(lines) * metrics().char_w).max(32.), 12.));
+            let code = Snippet::new(lines, at.w, fold_room(s), self.wrap);
+            let bar = code.bar(id);
+            let el = code.render(id, lines, if code.is_wider() { self.code_x_in(bar) } else { 0. });
+            card = card.child(el.when(code.is_wider(), |d| d.child(sideways_first(cx.entity().downgrade(), bar)).child(self.code_bar(bar, cx))));
         }
         let (earlier, first) = (earlier(&t.messages), self.comments.first_shown(t));
         let headless = !has_head(s);

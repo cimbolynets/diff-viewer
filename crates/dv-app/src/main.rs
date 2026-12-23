@@ -64,6 +64,7 @@ mod searching;
 mod selection;
 mod settings;
 mod side_panel;
+mod sideways;
 mod sidebar;
 mod smooth;
 mod switcher;

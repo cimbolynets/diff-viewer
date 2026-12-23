@@ -1,6 +1,7 @@
 //! What shows beside a name in the code: where it is defined, or why that can't be told.
 
 use crate::diff_pane::{HBAR_H, eid, expand_tabs};
+use crate::sideways::{CodeBar, CodeOf, sideways_first};
 use crate::glass;
 use crate::language_servers::State;
 use crate::navigation::{Beside, Need, Peek, PeekPos, Shows, selected_in, spot_of};
@@ -11,24 +12,10 @@ use dv_core::model::LineKind;
 use dv_navigation::Hit;
 use dv_navigation::servers::Known;
 use gpui::{
-    AnimationExt, AnyElement, AppContext, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    AnimationExt, AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, StyledText, TextRun, div, prelude::FluentBuilder, px,
 };
 use std::time::Duration;
-
-/// Over the card, a wheel that goes sideways is the card's ([`Review::card_wheel`]), before what is
-/// in it has it: its list takes one with shift (no sideways in it) for down.
-fn sideways_first(review: gpui::WeakEntity<Review>) -> impl IntoElement {
-    let listen = move |bounds: gpui::Bounds<gpui::Pixels>, _: (), window: &mut gpui::Window, _: &mut gpui::App| {
-        window.on_mouse_event(move |ev: &gpui::ScrollEvent, phase, _, cx| {
-            if phase == gpui::DispatchPhase::Capture && bounds.contains(&ev.position) && crate::smooth::sideways(ev).is_some() {
-                cx.stop_propagation();
-                review.update(cx, |this, cx| this.card_wheel(ev, cx)).ok();
-            }
-        });
-    };
-    gpui::canvas(|_, _, _| (), listen).absolute().inset_0()
-}
 
 /// From the edges of the diff, at least.
 const MARGIN: f32 = 10.;
@@ -44,82 +31,13 @@ pub const PEEK_GAP: f32 = 16.;
 /// After its widest line's end.
 const PEEK_PAD: f32 = 24.;
 
-/// Where the bar under a card's lines is (from the card's left edge), how long, and what of
-/// how much it shows; the thumb's length.
-#[derive(Clone, Copy)]
-pub struct PeekBar {
-    left: f32,
-    track: f32,
-    view: f32,
-    content: f32,
-    thumb: f32,
-}
-
-impl PeekBar {
-    fn new(left: f32, track: f32, view: f32, content: f32) -> PeekBar {
-        PeekBar { left, track, view, content, thumb: crate::ui::thumb(track, view, content, 0.).1 }
-    }
-}
-
 /// Something to show, and how large it is.
 struct Card {
     el: AnyElement,
     w: f32,
     h: f32,
-}
-
-impl Review {
-    /// Under a card's lines wider than it: how far they are scrolled sideways, and a thumb to
-    /// drag (a press beside it takes it there).
-    fn peek_bar(&self, bar: PeekBar, x: f32, cx: &mut Context<Self>) -> AnyElement {
-        let (start, thumb) = crate::ui::thumb(bar.track, bar.view, bar.content, x);
-        div()
-            .id("peek-hbar")
-            .debug_selector(|| "peek-hbar".into())
-            .group("peek-hbar")
-            .absolute()
-            .bottom_0()
-            .left(px(bar.left))
-            .w(px(bar.track))
-            .h(px(HBAR_H))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.peek_bar_to(bar, f32::from(ev.position.x), true, cx);
-                }),
-            )
-            .on_drag(bar, |_, _, _, cx| cx.new(|_| crate::ui::Nothing))
-            .on_drag_move(cx.listener(|this, ev: &gpui::DragMoveEvent<PeekBar>, _, cx| {
-                let bar = *ev.drag(cx);
-                this.peek_bar_to(bar, f32::from(ev.event.position.x), false, cx);
-            }))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(start))
-                    .w(px(thumb))
-                    .bottom(px(2.))
-                    .h(px(6.))
-                    .rounded(px(5.))
-                    .bg(ca(THUMB))
-                    .group_hover("peek-hbar", |s| s.h(px(9.)).bg(ca(THUMB_HOVER))),
-            )
-            .into_any_element()
-    }
-
-    /// The pointer, at window x `at`, pressed (`press`) or dragged the card's bar.
-    fn peek_bar_to(&mut self, bar: PeekBar, at: f32, press: bool, cx: &mut Context<Self>) {
-        let Some(b) = self.nav.beside.as_mut() else { return };
-        let Some(code) = b.view.code_at.get() else { return };
-        let at = at - f32::from(code.left()) - bar.left;
-        if press {
-            let start = crate::ui::thumb(bar.track, bar.view, bar.content, b.view.x).0;
-            b.view.grab = if (start..=start + bar.thumb).contains(&at) { at - start } else { bar.thumb / 2. };
-        }
-        let x = crate::ui::thumb_scroll(bar.track, bar.view, bar.content, bar.thumb, at - b.view.grab);
-        self.set_card_x(x, cx);
-    }
+    /// Its lines of code, if it has some.
+    code: CodeBar,
 }
 
 /// Something is going on.
@@ -162,8 +80,8 @@ impl Review {
         // Lines wider than it has room for (inside its edge) scroll sideways.
         let view_w = w - 2. - m.gutter_w - PEEK_GAP;
         let x_max = (widest + PEEK_PAD - view_w).max(0.);
-        beside.view.x_max.set(x_max);
-        let x = beside.view.x.min(x_max);
+        let sideways = CodeBar::new(CodeOf::Definition, m.gutter_w + PEEK_GAP, view_w, view_w + x_max);
+        let x = self.code_x_in(sideways);
         let bar = x_max > 0.;
         let hint = |keys: &'static str, label: &'static str| div().flex().flex_none().items_center().gap(px(6.)).child(kbd(keys)).child(div().text_color(c(FG_DIM)).child(label));
         let fits = ((high - H_HEADER - 12.) / m.line_h).floor().max(1.) as usize;
@@ -179,7 +97,7 @@ impl Review {
                 // Text to select, as the diff's is; its numbers keep the arrow.
                 .cursor_text()
                 .debug_selector(|| "peek-code".into());
-            // Sideways is the card's own (`card_wheel`): the list would take it for down.
+            // Sideways is the card's own (`sideways_first`): the list would take it for down.
             lines.style().restrict_scroll_to_axis = Some(true);
             let handle = beside.view.scroll.0.borrow().base_handle.clone();
             div()
@@ -195,7 +113,7 @@ impl Review {
                 .text_size(px(m.code))
                 .overflow_hidden()
                 .child(div().relative().child(lines).child(crate::ui::scrollbar("peek-vbar", &handle)).child(crate::ui::measured(&beside.view.code_at, cx.entity_id())))
-                .when(bar, |d| d.child(self.peek_bar(PeekBar::new(m.gutter_w + PEEK_GAP, view_w - 6., view_w, view_w + x_max), x, cx)))
+                .when(bar, |d| d.child(self.code_bar(sideways, cx)))
         });
         let el = glass::popover(
             div()
@@ -219,7 +137,7 @@ impl Review {
                 )
                 .children(code),
         );
-        Card { el: el.into_any_element(), w, h: H_HEADER + code_h }
+        Card { el: el.into_any_element(), w, h: H_HEADER + code_h, code: sideways }
     }
 
     /// Several definitions to choose from.
@@ -249,7 +167,7 @@ impl Review {
         let w = (longest + 70.).clamp(320., 620.).min(room);
         let h = (hits.len() as f32 * ux(H_PLACE) + 10.).min(high);
         let el = glass::popover(div().id("definitions").w(px(w)).h(px(h)).p(px(5.)).flex().flex_col().overflow_y_scroll().children(rows));
-        Card { el: el.into_any_element(), w, h }
+        Card { el: el.into_any_element(), w, h, code: CodeBar::NONE }
     }
 
     /// A few words.
@@ -282,7 +200,7 @@ impl Review {
                     )
                 }),
         );
-        Card { el: el.into_any_element(), w, h: ux(H_TIP) }
+        Card { el: el.into_any_element(), w, h: ux(H_TIP), code: CodeBar::NONE }
     }
 
     /// What a language server needs before it can be asked: to be there, and to be allowed here.
@@ -353,7 +271,7 @@ impl Review {
                         }),
                 ),
         );
-        Card { el: el.into_any_element(), w, h: 126. + if failed.is_some() { 20. } else { 0. } }
+        Card { el: el.into_any_element(), w, h: 126. + if failed.is_some() { 20. } else { 0. }, code: CodeBar::NONE }
     }
 
     /// What shows beside the name that is pointed at or was asked about, over the diff.
@@ -415,7 +333,7 @@ impl Review {
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| this.card_release(ev.position, window, cx)))
                 .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| this.card_release(ev.position, window, cx)))
                 .child(card.el)
-                .child(sideways_first(cx.entity().downgrade()))
+                .child(sideways_first(cx.entity().downgrade(), card.code))
                 .child(crate::ui::measured(&beside.view.card_at, cx.entity_id()))
                 .into_any_element(),
         )

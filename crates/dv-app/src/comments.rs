@@ -163,6 +163,8 @@ pub struct Comments {
     folded: HashSet<u32>,
     /// Comments that show their earlier messages too.
     whole: HashSet<u32>,
+    /// How far the code in their cards is scrolled.
+    pub code: HashMap<u32, crate::sideways::Sideways>,
     /// The message whose delete button was pressed once.
     pub confirm_delete: Option<(u32, u32)>,
     /// The comment whose menu in the list was asked to delete it.
@@ -250,7 +252,7 @@ pub struct Comments {
 }
 
 /// What card heights depend on: the cards, the area's width, sizes, and the layout.
-pub type MeasuredFor = (u64, u32, crate::theme::Metrics, bool);
+pub type MeasuredFor = (u64, u32, crate::theme::Metrics, (bool, bool));
 
 /// A change to the comments, and the message it wrote (its comment and number), if any.
 type Change = Box<dyn FnOnce(&Store) -> Result<Option<(u32, u32)>, CommentError> + Send>;
