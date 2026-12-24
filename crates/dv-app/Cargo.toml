@@ -23,7 +23,7 @@ unicode-width = "0.2"
 anyhow = "1"
 libc = "0.2"
 log = "0.4"
-# Pinned: the app is built against these exact releases (see docs/ui-framework-evaluation.md).
+# Pinned: the app is built against these exact releases.
 gpui = "=0.3.0"
 # `font-kit` is the macOS text system; without it GPUI silently renders no text.
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
