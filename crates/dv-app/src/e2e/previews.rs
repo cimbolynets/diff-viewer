@@ -138,6 +138,36 @@ fn text_is_selected_and_copied_as_it_reads(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn unmatched_blocks_share_rows_only_between_matches_in_split_view(cx: &mut TestAppContext) {
+    let old = "# Guide\n\n## Mountains\n\nGranite\n\nSlate\n\n## Shared\n\nWheat\n";
+    let new = "# Guide\n\nOcean\n\nCoral\n\n## Shared\n\nPluto\n\nVenus\n";
+    let repo = Fixture::new(&[("a.md", old.into(), new.into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    focus_diff(&review, cx);
+    let unified = review.read_with(cx, |r, _| says(r, "a.md"));
+    assert_eq!(unified, ["#", "Guide", "Mountains", "Granite", "Slate", "Ocean", "Coral", "Shared", "Wheat", "Pluto", "Venus"]);
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let doc = r.doc.as_ref().unwrap();
+        let rows = crate::diff_pane::file_span(doc, file_index(r, "a.md")).filter_map(|row| doc.read_row(row));
+        let starts: Vec<_> = rows.map(|r| (r.old.0, r.new.0)).collect();
+        assert_eq!(starts, [(1, 1), (3, 3), (5, 5), (7, 0), (9, 7), (11, 9), (0, 11)]);
+        let row = passage(r, "a.md", "Ocean");
+        assert_eq!(doc.said(row, false).unwrap().text.as_ref(), "Mountains");
+        assert_eq!(doc.said(row, true).unwrap().text.as_ref(), "Ocean");
+        for side in [SelSide::Old, SelSide::New] {
+            assert!(!r.read_boxes(row, side, &(0..5)).is_empty());
+        }
+    });
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(says(r, "a.md"), unified));
+}
+
+#[gpui::test]
 fn each_side_is_selected_by_itself(cx: &mut TestAppContext) {
     let repo = repo();
     let (ws, cx) = open(cx, &repo.path);

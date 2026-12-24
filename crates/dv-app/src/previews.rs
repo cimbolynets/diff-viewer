@@ -240,12 +240,24 @@ enum Which {
 enum Item {
     /// A passage in one column.
     Part(usize, Which, Mark),
-    /// Its two versions side by side.
-    Sides(usize),
+    /// The passages shown side by side. A single passage uses its own index on
+    /// both sides, even if one of its blocks is absent.
+    Sides { old: usize, new: usize },
     /// Passages left out, from one up to another.
     Gap(usize, usize),
     /// So many lines that changed, though nothing that is read did: after a passage.
     Source(usize, usize),
+}
+
+impl Item {
+    /// Each block to measure and draw, with the passage it belongs to.
+    fn parts(&self) -> impl Iterator<Item = (usize, Which)> {
+        match *self {
+            Item::Part(i, which, _) => [Some((i, which)), None],
+            Item::Sides { old, new } => [Some((old, Which::Old)), Some((new, Which::New))],
+            Item::Gap(..) | Item::Source(..) => [None, None],
+        }.into_iter().flatten()
+    }
 }
 
 /// Where the sides of a diff are read from: the old one, if there is one, and the new one (`None`:
@@ -486,6 +498,34 @@ impl Preview {
         around
     }
 
+    /// Keep matched passages together. Between them, put removals beside additions
+    /// in order, as in the source diff. Sharing a row doesn't make them edits of
+    /// one another. A band of source lines also ends the run.
+    fn split_run(&self, start: usize, source: &BTreeMap<usize, Vec<u32>>, mut put: impl FnMut(Item, ReadRow)) -> usize {
+        let single = |i: usize| matches!(self.passages[i].shown, Shown::Removed(_) | Shown::Added(_));
+        let mut last = start;
+        if single(start) {
+            while last + 1 < self.passages.len() && !source.contains_key(&last) && single(last + 1) {
+                last += 1;
+            }
+        }
+        let mut left = (start..=last).filter(|&i| !matches!(self.passages[i].shown, Shown::Added(_)));
+        let mut right = (start..=last).filter(|&i| !matches!(self.passages[i].shown, Shown::Removed(_)));
+        loop {
+            let (old, new) = match (left.next(), right.next()) {
+                (Some(i), Some(j)) => (i, j),
+                (Some(i), None) | (None, Some(i)) => (i, i),
+                (None, None) => break,
+            };
+            let (a, b) = (&self.passages[old], &self.passages[new]);
+            let says = [self.said(old, Which::Old), self.said(new, Which::New)];
+            let removed = a.is_change() && says[0].is_some();
+            let added = b.is_change() && says[1].is_some();
+            put(Item::Sides { old, new }, ReadRow { old: a.old, new: b.new, removed, added, says, ..ReadRow::default() });
+        }
+        last
+    }
+
     /// Its rows, unless they are as they were. `whole`: a file in its own tab, all of it.
     fn lay_rows(&mut self, doc: &DiffDocument, file: usize, whole: bool) -> Option<Reading> {
         let made_for = Some((whole, doc.split_file(file), doc.revealed(file)));
@@ -527,24 +567,23 @@ impl Preview {
                 }
                 shown[i..end].fill(true);
             }
-            let p = &self.passages[i];
-            let (old, new, none) = (p.old, p.new, (0, 0));
-            let mut part = |which: Which, mark: Mark, old, new, removed, added| {
-                put(Item::Part(i, which, mark), ReadRow { old, new, removed, added, says: [self.said(i, which), None], ..ReadRow::default() });
-            };
-            match &p.shown {
-                shown if split => {
-                    let change = p.is_change();
-                    let (removed, added) = (change && !matches!(shown, Shown::Added(_)), change && !matches!(shown, Shown::Removed(_)));
-                    put(Item::Sides(i), ReadRow { old, new, removed, added, says: [self.said(i, Which::Old), self.said(i, Which::New)], ..ReadRow::default() });
-                }
-                Shown::Same(_) => part(Which::One, Mark::None, old, new, false, false),
-                Shown::Added(_) => part(Which::One, Mark::Added, none, new, false, true),
-                Shown::Removed(_) => part(Which::One, Mark::Removed, old, none, true, false),
-                Shown::Changed { one: Some(_), .. } => part(Which::One, Mark::None, old, new, true, true),
-                Shown::Changed { .. } => {
-                    part(Which::Old, Mark::Removed, old, none, true, false);
-                    part(Which::New, Mark::Added, none, new, false, true);
+            if split {
+                i = self.split_run(i, &source, &mut put);
+            } else {
+                let p = &self.passages[i];
+                let (old, new, none) = (p.old, p.new, (0, 0));
+                let mut part = |which: Which, mark: Mark, old, new, removed, added| {
+                    put(Item::Part(i, which, mark), ReadRow { old, new, removed, added, says: [self.said(i, which), None], ..ReadRow::default() });
+                };
+                match &p.shown {
+                    Shown::Same(_) => part(Which::One, Mark::None, old, new, false, false),
+                    Shown::Added(_) => part(Which::One, Mark::Added, none, new, false, true),
+                    Shown::Removed(_) => part(Which::One, Mark::Removed, old, none, true, false),
+                    Shown::Changed { one: Some(_), .. } => part(Which::One, Mark::None, old, new, true, true),
+                    Shown::Changed { .. } => {
+                        part(Which::Old, Mark::Removed, old, none, true, false);
+                        part(Which::New, Mark::Added, none, new, false, true);
+                    }
                 }
             }
             if let Some(lines) = source.get(&i) {
@@ -648,26 +687,16 @@ impl Preview {
         laid.0 = key;
     }
 
-    /// The blocks `item` shows.
-    fn parts(item: &Item) -> &[Which] {
-        match item {
-            Item::Part(_, Which::One, _) => &[Which::One],
-            Item::Part(_, Which::Old, _) => &[Which::Old],
-            Item::Part(_, Which::New, _) => &[Which::New],
-            Item::Sides(_) => &[Which::Old, Which::New],
-            Item::Gap(..) | Item::Source(..) => &[],
-        }
-    }
-
     /// How high `item` is, and whether that is a guess: something in it isn't laid out.
     fn height(&self, item: &Item, w: f32) -> (f32, bool) {
-        let i = match item {
-            Item::Part(i, ..) | Item::Sides(i) => *i,
+        match item {
+            Item::Part(..) | Item::Sides { .. } => {}
             Item::Gap(..) => return (metrics().hunk_h, false),
             Item::Source(..) => return (ux(BAND_H), false),
         };
         let laid = &self.laid.borrow().1;
-        Self::parts(item).iter().filter_map(|&which| Some((which, self.passages[i].block(which)?))).fold((0., false), |(most, guess), (which, block)| {
+        item.parts().fold((0., false), |(most, guess), (i, which)| {
+            let Some(block) = self.passages[i].block(which) else { return (most, guess) };
             let known = laid.get(i, which).map(|l| l.height());
             let h = block.over() + known.unwrap_or_else(|| block.about(w)) + ux(BELOW);
             (h.max(most), guess || known.is_none())
@@ -683,9 +712,8 @@ impl Preview {
     /// Lays out what row `ix` shows, whose height was guessed: whether it has another.
     fn lay_row(&self, ix: usize, w: f32, text: &WindowTextSystem) -> bool {
         let Some(item) = self.items.get(ix).filter(|_| self.guessed.contains(&ix)) else { return false };
-        let (Item::Part(i, ..) | Item::Sides(i)) = item else { return false };
         let was = self.height(item, w).0;
-        Self::parts(item).iter().for_each(|&which| drop(self.laid(*i, which, w, text)));
+        item.parts().for_each(|(i, which)| drop(self.laid(i, which, w, text)));
         (self.height(item, w).0 - was).abs() >= 0.5
     }
 
@@ -729,8 +757,8 @@ impl Preview {
     fn shown(&self, item: &Item, side: SelSide) -> Option<(usize, Which)> {
         match (item, side) {
             (Item::Part(i, which, _), _) => Some((*i, *which)),
-            (Item::Sides(i), SelSide::Old) => Some((*i, Which::Old)),
-            (Item::Sides(i), _) => Some((*i, Which::New)),
+            (Item::Sides { old, .. }, SelSide::Old) => Some((*old, Which::Old)),
+            (Item::Sides { new, .. }, _) => Some((*new, Which::New)),
             _ => None,
         }
     }
@@ -1020,10 +1048,7 @@ impl Review {
         let (text, sizes, serial) = (cx.text_system().clone(), metrics(), self.doc_serial);
         let left = |(&f, p): (&usize, &Preview)| -> Unlaid {
             let w = self.preview_w(doc.split_file(f));
-            let mut parts: Vec<(usize, Which)> = p.guessed.iter().filter_map(|&ix| p.items.get(ix)).flat_map(|item| {
-                let i = if let Item::Part(i, ..) | Item::Sides(i) = item { *i } else { 0 };
-                Preview::parts(item).iter().map(move |&which| (i, which))
-            }).collect();
+            let mut parts: Vec<(usize, Which)> = p.guessed.iter().filter_map(|&ix| p.items.get(ix)).flat_map(Item::parts).collect();
             parts.sort_unstable_by_key(|p| p.0);
             (f, w, p.passages.clone(), parts)
         };
@@ -1079,8 +1104,7 @@ impl Review {
         let rows = self.layout.visible(y, h, 0).chain(self.layout.visible((y - h).max(0.), 3. * h, 0));
         let mut near: Vec<Picture> = Vec::new();
         for (p, item) in rows.filter_map(|row| self.preview_row(row)) {
-            let (Item::Part(i, ..) | Item::Sides(i)) = item else { continue };
-            for picture in Preview::parts(item).iter().filter_map(|&which| p.passages[*i].block(which)?.picture()) {
+            for picture in item.parts().filter_map(|(i, which)| p.passages[i].block(which)?.picture()) {
                 if !near.contains(picture) {
                     near.push(picture.clone());
                 }
@@ -1161,7 +1185,7 @@ impl Review {
         let place = || {
             let ((p, item), text) = (self.preview_row(row)?, self.text_system.as_ref()?);
             let (i, which) = p.shown(item, side)?;
-            let w = self.preview_w(matches!(item, Item::Sides(_)));
+            let w = self.preview_w(matches!(item, Item::Sides { .. }));
             Some(p.passages[i].block(which)?.offset_at((x, y), w, &*p.laid(i, which, w, text)?, text))
         };
         place().unwrap_or(0)
@@ -1184,7 +1208,7 @@ impl Review {
         let boxes = || {
             let ((p, item), text) = (self.preview_row(row)?, self.text_system.as_ref()?);
             let (i, which) = p.shown(item, side)?;
-            let w = self.preview_w(matches!(item, Item::Sides(_)));
+            let w = self.preview_w(matches!(item, Item::Sides { .. }));
             Some(p.passages[i].block(which)?.boxes(range, w, &*p.laid(i, which, w, text)?, text))
         };
         boxes().unwrap_or_default()
@@ -1295,8 +1319,8 @@ impl Review {
         let Some((p, item)) = self.preview_row(ix) else { return div().into_any_element() };
         match item {
             Item::Part(i, which, mark) => self.read_cell(ix, p, (*i, *which), *mark, SelSide::Unified, cx),
-            Item::Sides(i) => {
-                let marks = match p.passages[*i].shown {
+            Item::Sides { old, new } => {
+                let marks = match p.passages[*old].shown {
                     Shown::Same(_) => [Mark::None; 2],
                     _ => [Mark::Removed, Mark::Added],
                 };
@@ -1304,8 +1328,8 @@ impl Review {
                 div()
                     .size_full()
                     .flex()
-                    .child(half(div()).border_r_1().border_color(ca(HAIRLINE)).child(self.read_cell(ix, p, (*i, Which::Old), marks[0], SelSide::Old, cx)))
-                    .child(half(div()).child(self.read_cell(ix, p, (*i, Which::New), marks[1], SelSide::New, cx)))
+                    .child(half(div()).border_r_1().border_color(ca(HAIRLINE)).child(self.read_cell(ix, p, (*old, Which::Old), marks[0], SelSide::Old, cx)))
+                    .child(half(div()).child(self.read_cell(ix, p, (*new, Which::New), marks[1], SelSide::New, cx)))
                     .into_any_element()
             }
             Item::Gap(from, to) => {
