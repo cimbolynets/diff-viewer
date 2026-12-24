@@ -18,7 +18,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 mod alignment;
-mod comparison;
+pub mod comparison;
 pub mod document;
 mod html;
 pub mod pictures;
@@ -1014,8 +1014,9 @@ impl Block {
                 let pad = *pad;
                 let line = || c(NOTE_BORDER);
                 let last = rows.len() - 1;
-                div().flex().child(div().rounded(px(6.)).border_1().border_color(line()).overflow_hidden().children(rows.iter().enumerate().map(|(r, row)| {
-                    div().flex().mt(px(laid.before(r))).h(px(heights[r] + if r < last { 1. } else { 0. })).when(r < last, |d| d.border_b_1().border_color(line())).when(r == 0, |d| d.bg(ca(CODE_SPAN_BG))).when_some(marks.get(r).filter(|m| **m != Mark::None), |d, m| d.bg(m.ground())).children(
+                div().flex().child(div().rounded(px(6.)).border_1().border_color(line()).overflow_hidden().children(rows.iter().enumerate().flat_map(|(r, row)| {
+                    let without = alignment::without(laid.before(r)).map(|d| d.border_b_1().border_color(line()));
+                    let row = div().flex().h(px(heights[r] + if r < last { 1. } else { 0. })).when(r < last, |d| d.border_b_1().border_color(line())).when(r == 0, |d| d.bg(ca(CODE_SPAN_BG))).when_some(marks.get(r).filter(|m| **m != Mark::None), |d, m| d.bg(m.ground())).children(
                         row.iter().enumerate().map(|(i, cell)| {
                             let w = widths[i] - 2. * pad;
                             div()
@@ -1032,7 +1033,8 @@ impl Block {
                                 })
                                 .child(cell.view((id, 1 + r * row.len() + i), cells[r][i].min(w), tone, leads, &spots::within(lit, starts[r * row.len() + i].0, cell.text.len()), text))
                         }),
-                    )
+                    );
+                    without.into_iter().chain([row])
                 })))
             }
             What::Rule => div().w(px(inner)).h(px(ux(RULE_H))).flex().items_center().child(div().w_full().h(px(1.)).bg(c(NOTE_BORDER))),

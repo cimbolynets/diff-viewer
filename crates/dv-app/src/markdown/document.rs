@@ -213,7 +213,9 @@ pub struct Passage {
     pub shown: Shown,
     /// The same, though its number in a list is another.
     pub renumbered: bool,
-    pub boundary: Option<comparison::Boundary>,
+    /// Which of the groups it is in that Git's unchanged lines keep level. Only within one are
+    /// blocks beside each other that aren't versions of one.
+    pub group: u32,
 }
 
 type Matches = Vec<(usize, usize)>;
@@ -536,20 +538,11 @@ pub(super) fn between(pairs: Vec<(usize, usize)>, old: Range<usize>, new: Range<
     out.extend((j..new.end).map(|j| (None, Some(j))));
 }
 
-#[cfg(test)]
-pub fn compare(a: &[Block], b: &[Block]) -> Vec<Passage> {
-    comparison::compare(a, b, &HashMap::new())
-}
-
-pub fn compare_in(a: &[Block], b: &[Block], context: &HashMap<u32, u32>) -> Vec<Passage> {
-    comparison::compare(a, b, context)
-}
-
 /// A document there is nothing to compare with: all of it the same, added or removed.
 pub fn alone(blocks: Vec<Block>, shown: fn(Block) -> Shown, base: bool) -> Vec<Passage> {
     let passage = |b: Block| {
         let (old, new) = if base { (b.lines, (0, 0)) } else { ((0, 0), b.lines) };
-        Passage { old, new, shown: shown(b), renumbered: false, boundary: None }
+        Passage { old, new, shown: shown(b), renumbered: false, group: 0 }
     };
     blocks.into_iter().map(passage).collect()
 }
@@ -573,7 +566,7 @@ pub(super) fn code_lines<'a>(code: &'a str, spans: &[(Range<usize>, Style)]) -> 
 pub(super) fn code_view(code: &str, spans: &[(Range<usize>, Style)], drawn: &Lines, lit: &[Lit], w: f32, laid: &Laid) -> gpui::Div {
     let (size, row) = code_size(true);
     let mut at = 0;
-    let lines = code_lines(code, spans).into_iter().enumerate().map(|(i, (line, mut runs))| {
+    let lines = code_lines(code, spans).into_iter().enumerate().flat_map(|(i, (line, mut runs))| {
         let mark = drawn.marks.get(i).copied().unwrap_or_default();
         for (r, m) in drawn.words.iter().filter(|(r, _)| r.start < at + line.len() && at < r.end) {
             runs = spots::restyled(runs, &(r.start.max(at) - at..r.end.min(at + line.len()) - at), |r| r.background_color = Some(m.color()));
@@ -581,12 +574,12 @@ pub(super) fn code_view(code: &str, spans: &[(Range<usize>, Style)], drawn: &Lin
         let lit = spots::within(lit, at, line.len());
         runs = lit.iter().fold(spots::recolored(runs, &lit), |runs, l| spots::restyled(runs, &l.at, |r| r.background_color = Some(l.bg)));
         at += line.len() + 1;
-        div()
-            .mt(px(laid.before(i)))
+        let line = div()
             .px(px(ux(CODE_PAD.0)))
             .min_h(px(row))
             .when(mark != Mark::None, |d| d.bg(mark.ground()))
-            .child(StyledText::new(line.to_owned()).with_runs(runs))
+            .child(StyledText::new(line.to_owned()).with_runs(runs));
+        alignment::without(laid.before(i)).into_iter().chain([line])
     });
     div().w(px(w)).py(px(ux(CODE_PAD.1))).rounded(px(6.)).overflow_hidden().bg(ca(CODE_SPAN_BG)).text_size(size).line_height(px(row)).children(lines.collect::<Vec<_>>())
 }
@@ -604,6 +597,11 @@ impl Block {
     /// What tells it from others.
     pub fn key(&self) -> String {
         format!("{:?} {:?} {} {:?} {:?}", form(self), inks(self), texts(self), self.markers, self.flows().iter().map(|f| &f.links).collect::<Vec<_>>())
+    }
+
+    /// Whether it is something of its own among the text, often higher than what is beside it.
+    pub fn is_box(&self) -> bool {
+        matches!(self.what, What::Code { .. } | What::Table { .. } | What::Picture { .. })
     }
 
     /// Whether it says itself which of its rows changed.
@@ -675,7 +673,7 @@ mod tests {
             }).collect::<Vec<_>>().join(" / "),
             _ => texts(b),
         };
-        compare(&read(old), &read(new)).iter().map(|p| match &p.shown {
+        comparison::compare(&read(old), &read(new), &comparison::kept_in(old, new)).iter().map(|p| match &p.shown {
             Shown::Same { new: b, .. } => text(b),
             Shown::Added(b) => format!("+ {}", text(b)),
             Shown::Removed(b) => format!("- {}", text(b)),
@@ -750,7 +748,16 @@ mod tests {
         };
         let check = |&(sha, path): &(&str, &str)| {
             let (old, new) = (git(&["show", &format!("{sha}^:{path}")]), git(&["show", &format!("{sha}:{path}")]));
-            let passages = compare(&read(&old), &read(&new));
+            let diff = dv_core::parse::parse(git(&["diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", &format!("{sha}^"), sha, "--", path]).as_bytes()).unwrap();
+            let kept = dv_core::doc::kept_lines(&diff, 0);
+            let passages = comparison::compare(&read(&old), &read(&new), &kept);
+            // What begins with the same unchanged line on both sides is level.
+            let group = |base: bool, no: u32| passages.iter().find(|p| (if base { p.old } else { p.new }).0 == no).map(|p| p.group);
+            for (o, n) in kept.iter().flat_map(|k| (0..k.len.min(10_000)).map(|i| (k.old + i, k.new + i))) {
+                if let (Some(a), Some(b)) = (group(true, o), group(false, n)) {
+                    assert_eq!(a, b, "{sha} {path}: {o} and {n}");
+                }
+            }
             for (text, base) in [(&old, true), (&new, false)] {
                 let lines: Vec<_> = read(text).iter().map(|b| b.lines).collect();
                 let shown: Vec<_> = passages.iter().map(|p| if base { p.old } else { p.new }).filter(|l| l.0 > 0).collect();

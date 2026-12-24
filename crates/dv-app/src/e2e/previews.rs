@@ -137,30 +137,37 @@ fn text_is_selected_and_copied_as_it_reads(cx: &mut TestAppContext) {
     });
 }
 
+/// The lines that the rows of `path` begin with, on the old side and on the new one.
+fn starts(r: &Review, path: &str) -> Vec<(u32, u32)> {
+    let doc = r.doc.as_ref().unwrap();
+    crate::diff_pane::file_span(doc, file_index(r, path)).filter_map(|row| doc.read_row(row)).map(|r| (r.old.0, r.new.0)).collect()
+}
+
 #[gpui::test]
-fn unmatched_blocks_share_rows_only_between_matches_in_split_view(cx: &mut TestAppContext) {
-    let old = "# Guide\n\n## Mountains\n\nGranite\n\nSlate\n\n## Shared\n\nWheat\n";
-    let new = "# Guide\n\nOcean\n\nCoral\n\n## Shared\n\nPluto\n\nVenus\n";
+fn what_stands_side_by_side_is_what_does_in_the_source(cx: &mut TestAppContext) {
+    // The third paragraph became the last one: Git has it beside another.
+    let old = "# Guide\n\n## Mountains\n\nGranite\n\nSlate is split along its planes\n\n## Shared\n\nWheat\n";
+    let new = "# Guide\n\nOcean\n\nCoral\n\nPluto\n\n## Shared\n\nSlate is split along all its planes\n\nVenus\n";
     let repo = Fixture::new(&[("a.md", old.into(), new.into())]);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     preview(&review, cx, "a.md");
     focus_diff(&review, cx);
     let unified = review.read_with(cx, |r, _| says(r, "a.md"));
-    assert_eq!(unified, ["#", "Guide", "Mountains", "Granite", "Slate", "Ocean", "Coral", "Shared", "Wheat", "Pluto", "Venus"]);
+    let (slate, now) = ("Slate is split along its planes", "Slate is split along all its planes");
+    assert_eq!(unified, ["#", "Guide", "Mountains", "Ocean", "Granite", "Coral", slate, "Pluto", "Shared", "Wheat", now, "Venus"]);
     cx.simulate_keystrokes("s");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        let doc = r.doc.as_ref().unwrap();
-        let rows = crate::diff_pane::file_span(doc, file_index(r, "a.md")).filter_map(|row| doc.read_row(row));
-        let starts: Vec<_> = rows.map(|r| (r.old.0, r.new.0)).collect();
-        assert_eq!(starts, [(1, 1), (3, 3), (5, 5), (7, 0), (9, 7), (11, 9), (0, 11)]);
+        assert_eq!(starts(r, "a.md"), [(1, 1), (3, 3), (5, 5), (7, 7), (9, 9), (11, 11), (0, 13)]);
+        // A title is as far down as the paragraph beside it.
         let row = passage(r, "a.md", "Ocean");
-        assert_eq!(doc.said(row, false).unwrap().text.as_ref(), "Mountains");
-        assert_eq!(doc.said(row, true).unwrap().text.as_ref(), "Ocean");
-        for side in [SelSide::Old, SelSide::New] {
-            assert!(!r.read_boxes(row, side, &(0..5)).is_empty());
-        }
+        let [old, new] = [SelSide::Old, SelSide::New].map(|side| r.read_boxes(row, side, &(0..5))[0]);
+        assert!(f32::from(old.center().y - new.center().y).abs() < 5., "{old:?} {new:?}");
+        // The unchanged line over a change isn't coloured, one that was added with it is.
+        let clear = |text: &str| r.previews.clear(0, r.doc.as_ref().unwrap().rows[passage(r, "a.md", text)].index as usize);
+        assert!(clear("Ocean") > 0. && clear("Coral") > 0. && clear("Wheat") > 0.);
+        assert_eq!(clear("Venus"), 0.);
     });
     cx.simulate_keystrokes("s");
     cx.run_until_parked();
@@ -898,9 +905,9 @@ fn inserted_code_and_table_rows_leave_the_next_match_level(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn uneven_columns_select_and_comment_on_the_block_under_the_pointer(cx: &mut TestAppContext) {
-    let old = "# Guide\n\n```\na\nb\nc\nd\ne\nf\ng\nh\n```\n\nGranite\n\n## Shared\n";
-    let new = "# Guide\n\nOcean\n\nCoral\n\nBeach\n\n## Shared\n";
+fn a_list_goes_on_beside_a_tall_block(cx: &mut TestAppContext) {
+    let old = "# Guide\n\n```\na\nb\nc\nd\ne\nf\ng\nh\n```\nGranite\n\n## Shared\n";
+    let new = "# Guide\n\n- Ocean\n- Coral\n- Beach\n\n## Shared\n";
     let repo = Fixture::new(&[("a.md", old.into(), new.into())]);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
@@ -930,25 +937,7 @@ fn uneven_columns_select_and_comment_on_the_block_under_the_pointer(cx: &mut Tes
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     let t = threads(&repo).remove(0);
-    assert_eq!((t.side, t.start, t.end), (Side::Old, 14, 14));
-}
-
-#[gpui::test]
-fn a_long_blank_column_offers_a_jump_to_the_next_pair(cx: &mut TestAppContext) {
-    let old = "# Guide\n\nGranite\n\nSlate\n\n## Shared\n";
-    let new = format!("# Guide\n\n{}## Shared\n", "Coral\n\n".repeat(90));
-    let repo = Fixture::new(&[("a.md", old.into(), new)]);
-    let (ws, cx) = open(cx, &repo.path);
-    let review = active(&ws, cx);
-    preview(&review, cx, "a.md");
-    focus_diff(&review, cx);
-    cx.simulate_keystrokes("s");
-    cx.run_until_parked();
-    let row = review.read_with(cx, |r, _| passage(r, "a.md", "Shared"));
-    let button = cx.debug_bounds(Box::leak(format!("next-passage-{row}").into_boxed_str())).expect("jump");
-    cx.simulate_click(button.center(), Modifiers::default());
-    cx.run_until_parked();
-    review.read_with(cx, |r, _| assert!(r.layout.top(row) - r.scroll_y() < r.viewport_height()));
+    assert_eq!((t.side, t.start, t.end), (Side::Old, 13, 13));
 }
 
 #[gpui::test]

@@ -7,6 +7,7 @@
 mod columns;
 
 use crate::diff_pane::{eid, expand_button};
+use crate::markdown::comparison;
 use crate::markdown::document::{self, Passage, Shown};
 use crate::markdown::pictures::{self, Document, Picture, files_at};
 use crate::markdown::spots::{Hit, Lit};
@@ -50,6 +51,16 @@ const PICTURES_KEPT: usize = 96 << 20;
 const MEASURED_FOR: Duration = Duration::from_millis(30);
 
 const NOTHING: &str = "Nothing to preview";
+
+/// What is behind a cell, but for its first `clear` pixels.
+fn below(clear: f32) -> gpui::Div {
+    div().absolute().left_0().right_0().bottom_0().top(px(clear))
+}
+
+/// The side of a row that has nothing.
+fn nothing(clear: f32) -> gpui::Div {
+    below(clear).bg(ca(SPLIT_EMPTY_BG))
+}
 
 /// Whether a file can be shown as it reads.
 pub fn reads(path: &str) -> bool {
@@ -141,6 +152,12 @@ impl Previews {
     #[cfg(test)]
     pub fn is_as_high_as_shown(&self, file: usize, ix: usize) -> bool {
         self.read.get(&file).is_none_or(|p| p.is_as_high(ix))
+    }
+
+    /// How much of the top of row `ix` of file `file` isn't coloured.
+    #[cfg(test)]
+    pub fn clear(&self, file: usize, ix: usize) -> f32 {
+        self.read[&file].clear(ix)
     }
 
     #[cfg(test)]
@@ -354,17 +371,7 @@ impl Reader {
         let read = pictures::each(&versions, at_once, |(i, versions)| {
             let passages = match std::mem::take(&mut *versions.lock().ok()?) {
                 [_, Some(now)] if sides.whole => document::alone(now, |new| Shown::Same { old: None, new }, false),
-                [Some(was), Some(now)] => {
-                    let context = diff.files[*i]
-                        .hunks
-                        .iter()
-                        .flat_map(|h| h.lines.clone())
-                        .map(|l| &diff.lines[l as usize])
-                        .filter(|l| l.kind == LineKind::Context)
-                        .map(|l| (l.old_no, l.new_no))
-                        .collect();
-                    document::compare_in(&was, &now, &context)
-                }
+                [Some(was), Some(now)] => comparison::compare(&was, &now, &dv_core::doc::kept_lines(diff, *i)),
                 [None, Some(now)] => document::alone(now, Shown::Added, false),
                 [Some(was), None] => document::alone(was, Shown::Removed, true),
                 [None, None] => return None,
@@ -517,9 +524,9 @@ impl Preview {
         around
     }
 
-    /// Keep matched passages together. Between them, put removals beside additions
-    /// in order, as in the source diff. Sharing a row doesn't make them edits of
-    /// one another. A band of source lines also ends the run.
+    /// Puts the rows of passage `start` side by side: one in both versions is a row, and of those
+    /// removed and added next to it in its group each is beside the one as far down, as the lines of
+    /// a hunk are. Says which passage was the last. A band of source lines ends the run too.
     fn split_run(&self, start: usize, source: &BTreeMap<usize, Vec<u32>>, mut put: impl FnMut(Item, ReadRow)) -> usize {
         let single = |i: usize| matches!(self.passages[i].shown, Shown::Removed(_) | Shown::Added(_));
         let mut last = start;
@@ -527,7 +534,7 @@ impl Preview {
             while last + 1 < self.passages.len()
                 && !source.contains_key(&last)
                 && single(last + 1)
-                && self.passages[last + 1].boundary == self.passages[start].boundary
+                && self.passages[last + 1].group == self.passages[start].group
             {
                 last += 1;
             }
@@ -754,6 +761,22 @@ impl Preview {
         let was = self.sizes(item, w).0;
         item.parts().for_each(|(i, which)| drop(self.laid(i, which, w, text)));
         self.sizes(item, w).0 != was
+    }
+
+    /// How much of the top of row `ix` is above the change that begins there: the unchanged line
+    /// over it in the source, which isn't coloured.
+    fn clear(&self, ix: usize) -> f32 {
+        let first = match self.items[ix] {
+            // The new version, under the old one.
+            Item::Part(i, Which::New, _) if matches!(self.passages[i].shown, Shown::Changed { .. }) => return 0.,
+            Item::Part(i, ..) => i,
+            Item::Sides { old, new } => old.min(new),
+            Item::Gap(..) | Item::Source(..) => return 0.,
+        };
+        if first > 0 && self.passages[first - 1].group == self.passages[first].group {
+            return 0.;
+        }
+        self.items[ix].parts().filter_map(|(i, which)| self.passages[i].block(which)).map(Block::over).fold(0., f32::max)
     }
 
     /// The titles that passage `i` is under.
@@ -1413,11 +1436,12 @@ impl Review {
         match item {
             Item::Part(i, which, mark) => self.read_cell(ix, p, (*i, *which), *mark, SelSide::Unified, cx),
             Item::Sides { old, new } => {
-                if p.run(doc.rows[ix].index as usize).is_some() {
+                let index = doc.rows[ix].index as usize;
+                if p.run(index).is_some() {
                     return div()
                         .relative()
                         .size_full()
-                        .bg(ca(SPLIT_EMPTY_BG))
+                        .child(nothing(p.clear(index)))
                         .child(div().absolute().top_0().bottom_0().left(px((self.row_w() - 1.) / 2.)).w(px(1.)).bg(ca(HAIRLINE)))
                         .into_any_element();
                 }
@@ -1542,8 +1566,9 @@ impl Review {
         let split = side != SelSide::Unified;
         let w = self.preview_w(split);
         let Some(text) = &self.text_system else { return div().into_any_element() };
+        let clear = self.doc.as_ref().map_or(0., |d| p.clear(d.rows[row].index as usize));
         let Some((block, laid)) = passage.block(which).zip(p.laid(i, which, w, text)) else {
-            return div().size_full().bg(ca(SPLIT_EMPTY_BG)).into_any_element();
+            return div().relative().size_full().child(nothing(clear)).into_any_element();
         };
         let m = metrics();
         // Both versions in one.
@@ -1553,13 +1578,7 @@ impl Review {
             Mark::Removed | Mark::Cut => LineKind::Removed,
             Mark::None => LineKind::Context,
         });
-        let (sign, sign_color) = if passage.boundary.is_some() {
-            ("↵", c(OUTDATED_FG))
-        } else if woven {
-            ("±", c(OUTDATED_FG))
-        } else {
-            (colors.sign, c(colors.sign_color))
-        };
+        let (sign, sign_color) = if woven { ("±", c(OUTDATED_FG)) } else { (colors.sign, c(colors.sign_color)) };
         let gutter = if woven { Some(ca(OUTDATED_BG)) } else { colors.gutter_bg.map(ca) };
         let number_color = if woven { c(OUTDATED_FG) } else { c(colors.number) };
         // In line with its first row.
@@ -1571,13 +1590,14 @@ impl Review {
                 .flex_none()
                 .flex()
                 .justify_end()
+                .relative()
+                .when_some(gutter, |d, bg| d.child(below(clear).bg(bg)))
                 .pt(px(down))
                 .pr(px(8.))
                 .in_code_font()
                 .text_size(px(m.code))
                 .line_height(px(m.line_h))
                 .text_color(number_color)
-                .when_some(gutter, |d, bg| d.bg(bg))
                 .when(n > 0, |d| d.child(n.to_string()))
         };
         let removed = matches!(passage.shown, Shown::Removed(_));
@@ -1623,7 +1643,7 @@ impl Review {
             .items_start()
             .overflow_hidden()
             // A table or code says itself which of its rows changed.
-            .when(passage.boundary.is_none() && !(block.tells_rows() && matches!(passage.shown, Shown::Changed { .. })), |d| d.bg(mark.ground()))
+            .when(!(block.tells_rows() && matches!(passage.shown, Shown::Changed { .. })), |d| d.child(below(clear).bg(mark.ground())))
             .when(side != SelSide::New && !whole, |d| d.child(number(old)))
             .when(side != SelSide::Old, |d| d.child(number(new)))
             .child(
@@ -1637,9 +1657,7 @@ impl Review {
                     .text_size(px(m.code))
                     .line_height(px(m.line_h))
                     .text_color(sign_color)
-                    .child(sign)
-                    .id(("passage-sign", row * 2 + usize::from(side == SelSide::Old)))
-                    .when_some(passage.boundary, |d, edit| d.tip(edit.label())),
+                    .child(sign),
             )
             .child(div().font_family(UI_FONT).text_color(c(FG)).child(block.view(row * 2 + usize::from(side == SelSide::Old), w, &laid, &leads, &lit, text)))
             .children(plus)

@@ -1,8 +1,11 @@
-//! An unmatched run keeps one logical row per positional pair. The two sides
-//! have separate vertical positions between successive matches. Each row owns
-//! the strip from its earliest block start to the next earliest start. The
-//! strips tile the run and provide stable indices for the existing scroll list.
-//! Paint, hit testing and navigation use the actual block positions.
+//! A tall block (code, a table, a picture) beside several others that aren't versions of it: the
+//! two sides go on one under another, each on its own, until both are level again after them. In
+//! rows, a list beside a diagram would be torn apart.
+//!
+//! There is a row for each two that are as far down. It has the strip from where the first of the
+//! two begins to where the first of the next two does: the strips are one under another, as the list
+//! that is scrolled needs its rows. What is drawn, and is under the pointer, goes by where the blocks
+//! are.
 
 use super::*;
 use crate::vlist::Layout;
@@ -38,32 +41,32 @@ impl Preview {
         self.runs.get(n).filter(|r| r.items.contains(&index))
     }
 
-    /// A comment takes the full width under its row. Synchronize before and
-    /// after that row so its controls and the text they refer to stay together.
+    /// Finds the runs whose sides go on by themselves. A comment takes the full width under its row
+    /// (`stops`): both sides are level there, for it to be under what it is on.
     pub(super) fn arrange(&mut self, all: &[([f32; 2], bool)], stops: &[usize]) {
         self.runs.clear();
-        let loose = |i: usize| {
-            let Item::Sides { old, new } = self.items[i] else { return false };
-            matches!(self.passages[old].shown, Shown::Removed(_) | Shown::Added(_))
-                && self.passages[old].boundary == self.passages[new].boundary
-                && stops.binary_search(&i).is_err()
+        // The group of a row whose two sides aren't versions of one.
+        let loose = |i: usize| match self.items[i] {
+            Item::Sides { old, .. } if stops.binary_search(&i).is_err() => {
+                let p = &self.passages[old];
+                matches!(p.shown, Shown::Removed(_) | Shown::Added(_)).then_some(p.group)
+            }
+            _ => None,
         };
+        let is_tall = |i: &usize| self.items[*i].parts().any(|(i, which)| self.passages[i].block(which).is_some_and(Block::is_box));
         let mut i = 0;
         while i < self.items.len() {
-            if !loose(i) {
-                i += 1;
+            let start = i;
+            let group = loose(i);
+            i += 1;
+            if group.is_none() {
                 continue;
             }
-            let start = i;
-            let Item::Sides { old, .. } = self.items[i] else { unreachable!() };
-            let boundary = self.passages[old].boundary;
-            i += 1;
-            while i < self.items.len() && loose(i) {
-                let Item::Sides { old, .. } = self.items[i] else { break };
-                if self.passages[old].boundary != boundary {
-                    break;
-                }
+            while i < self.items.len() && loose(i) == group {
                 i += 1;
+            }
+            if i - start == 1 || !(start..i).any(|k| is_tall(&k)) {
+                continue;
             }
             let sizes: Vec<_> = all[start..i].iter().map(|s| s.0).collect();
             if sizes[0].contains(&0.) {
@@ -158,7 +161,7 @@ impl Review {
 
     /// Find each visible cell once, even if its logical row is far above the
     /// viewport or the opposite column contains many short paragraphs.
-    fn cells_in_view(&self, y: f32, h: f32, mut jump: impl FnMut(usize, SelSide, f32)) -> Vec<Cell> {
+    fn cells_in_view(&self, y: f32, h: f32) -> Vec<Cell> {
         let mut out = Vec::new();
         let Some(doc) = &self.doc else { return out };
         let visible = self.preview_range(y, h, 0);
@@ -174,12 +177,7 @@ impl Review {
             let first = index - (i - run.items.start);
             let top = self.layout.top(first);
             for (side, column) in [SelSide::Old, SelSide::New].into_iter().zip(&run.sides) {
-                let end = top + column.total();
-                let button = end.max(y) + 12.;
-                if button < y + h && button + 40. < top + run.strips.total() && run.strips.total() - column.total() > self.viewport_height().max(80.) {
-                    jump(first + run.items.len(), side, button - y);
-                }
-                if end <= y {
+                if top + column.total() <= y {
                     continue;
                 }
                 for k in column.visible(y - top, h, 1) {
@@ -193,7 +191,7 @@ impl Review {
 
     pub(super) fn visible_preview_rows(&self, y: f32, h: f32) -> impl Iterator<Item = usize> {
         let normal = self.preview_range(y, h, 2);
-        normal.chain(self.cells_in_view(y, h, |_, _, _| {}).into_iter().map(|c| c.row))
+        normal.chain(self.cells_in_view(y, h).into_iter().map(|c| c.row))
     }
 
     /// Draw on top of the virtual list's blank strips. The list supplies the
@@ -203,33 +201,7 @@ impl Review {
             return Vec::new();
         }
         let width = (self.row_w() - 1.) / 2.;
-        let mut buttons = Vec::new();
-        let jump = |next, side, y| {
-            // Only advertise an actual match, never a gap, source band or note.
-            let Some((p, Item::Sides { old, new })) = self.preview_row(next) else { return };
-            if old != new || !matches!(p.passages[*old].shown, Shown::Same { .. } | Shown::Changed { .. }) {
-                return;
-            }
-            let x = if side == SelSide::Old { 0. } else { width + 1. };
-            buttons.push(
-                div()
-                    .absolute()
-                    .left(px(self.row_x0() + x))
-                    .top(px(y))
-                    .w(px(width))
-                    .flex()
-                    .justify_center()
-                    .child(
-                        crate::ui::text_button(("next-passage", next), "Next match ↓")
-                            .debug_selector(move || format!("next-passage-{next}"))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go_to_passage(next, false, cx))),
-                    )
-                    .into_any_element(),
-            );
-        };
-        let mut cells: Vec<_> = self
-            .cells_in_view(clip, (bottom - clip).max(0.), jump)
+        self.cells_in_view(clip, (bottom - clip).max(0.))
             .into_iter()
             .filter_map(|cell| {
                 let (p, item) = self.preview_row(cell.row)?;
@@ -246,9 +218,7 @@ impl Review {
                         .into_any_element(),
                 )
             })
-            .collect();
-        cells.extend(buttons);
-        cells
+            .collect()
     }
 }
 

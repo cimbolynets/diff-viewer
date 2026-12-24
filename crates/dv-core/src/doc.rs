@@ -1366,6 +1366,41 @@ pub fn now_at(diff: &Diff, file: usize, old: u32) -> u32 {
     (old + moved).max(1) as u32
 }
 
+/// Lines that both sides of a file have: where they begin on the old side and on the new one, and
+/// how many.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub old: u32,
+    pub new: u32,
+    pub len: u32,
+}
+
+/// The unchanged lines of `file`, in its hunks and between them, in order. The last ones go on to
+/// the end of the file, wherever that is.
+pub fn kept_lines(diff: &Diff, file: usize) -> Vec<Kept> {
+    let mut out = Vec::new();
+    // Where the lines begin that both have by now.
+    let (mut old, mut new) = (1, 1);
+    let mut keep = |old: u32, new: u32, len: u32| out.extend((len > 0).then_some(Kept { old, new, len }));
+    for h in &diff.files[file].hunks {
+        let mut len = (old_first(h) as u32).saturating_sub(old);
+        for line in &diff.lines[h.lines.start as usize..h.lines.end as usize] {
+            match line.kind {
+                LineKind::Context => len += 1,
+                LineKind::NoNewline => {}
+                kind => {
+                    keep(old, new, len);
+                    let gone = kind == LineKind::Removed;
+                    (old, new) = (old + len + u32::from(gone), new + len + u32::from(!gone));
+                    len = 0;
+                }
+            }
+        }
+    }
+    keep(old, new, u32::MAX - old.max(new));
+    out
+}
+
 pub(crate) fn new_first(h: &Hunk) -> i64 {
     first_line(h.new_start, h.new_count)
 }
@@ -1443,6 +1478,18 @@ mod tests {
         assert_eq!(old.map(|no| now_at(&diff, 0, no)), [1, 3, 4, 7, 8, 21, 21, 21, 22, 30, 30, 30]);
         let gone = parse::parse(b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +0,0 @@\n-a\n-b\n").unwrap();
         assert_eq!(now_at(&gone, 0, 2), 1);
+    }
+
+    #[test]
+    fn the_lines_both_sides_have_are_known_outside_the_hunks_too() {
+        let kept = |patch: &[u8]| {
+            let diff = parse::parse(patch).unwrap();
+            kept_lines(&diff, 0).iter().map(|k| (k.old, k.new, if k.len > 100 { 0 } else { k.len })).collect::<Vec<_>>()
+        };
+        let patch = b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -3,3 +3,5 @@\n c\n-d\n+D\n+D\n+D\n e\n@@ -20,2 +21,0 @@\n-t\n-u\n@@ -30,3 +30,1 @@\n x\n-y\n-z\n";
+        assert_eq!(kept(patch), [(1, 1, 3), (5, 7, 15), (22, 22, 9), (33, 31, 0)]);
+        assert_eq!(kept(b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1 @@\n+a\n"), [(1, 2, 0)]);
+        assert_eq!(kept(b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+a\n"), [(2, 2, 0)]);
     }
 
     #[test]

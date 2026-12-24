@@ -93,7 +93,8 @@ marked. To open all Markdown files this way, turn on **Preview by default** in t
 
 - In unified view, removed words are struck through and added words are highlighted. A paragraph that
   was mostly rewritten is shown twice, with the old version above the new one.
-- In split view, the old version is on the left and the new one on the right.
+- In split view, the old version is on the left and the new one on the right. The two sides are aligned
+  by the lines that Git reports as unchanged, just like the source.
 - Changes that don't affect the rendered text, such as `*` replaced by `-` in a list, are collapsed
   into a single line. Click it to see them.
 - Unchanged parts of the document are hidden. Click the button in a gap to show 20 more lines, or

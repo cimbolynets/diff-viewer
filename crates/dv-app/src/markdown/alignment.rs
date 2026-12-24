@@ -4,6 +4,11 @@
 use super::*;
 use document::{Passage, Shown};
 
+/// What stands beside rows that only the other version has, `h` high.
+pub(super) fn without(h: f32) -> Option<gpui::Div> {
+    (h > 0.).then(|| div().flex_none().h(px(h)).bg(ca(SPLIT_EMPTY_BG)))
+}
+
 impl Laid {
     pub(super) fn before(&self, row: usize) -> f32 {
         self.before.get(row).copied().unwrap_or_default()
