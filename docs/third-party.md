@@ -1,14 +1,17 @@
-# Third-party parts
+# Third-party licenses
 
-What others made keeps its own license, which is beside it:
+This repository includes the following third-party code and assets, which are distributed under their
+own licenses:
 
-| | License |
+| Component | License |
 |---|---|
 | Icons from [Lucide](https://lucide.dev) | [ISC, some MIT](../crates/dv-app/assets/LICENSE-LUCIDE) |
 | File icons from [Seti UI](https://github.com/jesseweed/seti-ui) | [MIT](../crates/dv-app/assets/icons/files/LICENSE-SETI) |
 | [Cascadia Code](https://github.com/microsoft/cascadia-code) | [OFL 1.1](../crates/dv-app/assets/fonts/LICENSE-CASCADIA-CODE) |
 | [Fira Code](https://github.com/tonsky/FiraCode) | [OFL 1.1](../crates/dv-app/assets/fonts/LICENSE-FIRA-CODE) |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | [OFL 1.1](../crates/dv-app/assets/fonts/LICENSE-JETBRAINS-MONO) |
-| Code colours from [Primer](https://github.com/primer/primitives) | [MIT](../crates/dv-app/assets/LICENSE-PRIMER) |
-| [TypeScript](https://github.com/microsoft/TypeScript)'s compiler | [Apache 2.0](../crates/dv-navigation/vendor/typescript-LICENSE.txt), with [notices](../crates/dv-navigation/vendor/typescript-ThirdPartyNoticeText.txt) |
-| [syntect](https://github.com/trishume/syntect), with changes | [MIT](../vendor/syntect/LICENSE.txt) |
+| Syntax highlighting colors from [Primer](https://github.com/primer/primitives) | [MIT](../crates/dv-app/assets/LICENSE-PRIMER) |
+| [TypeScript](https://github.com/microsoft/TypeScript) compiler | [Apache 2.0](../crates/dv-navigation/vendor/typescript-LICENSE.txt), with [notices](../crates/dv-navigation/vendor/typescript-ThirdPartyNoticeText.txt) |
+| [syntect](https://github.com/trishume/syntect) (patched) | [MIT](../vendor/syntect/LICENSE.txt) |
+
+Rust dependencies are listed in `Cargo.lock` and are not part of this repository.

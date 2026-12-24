@@ -1,8 +1,11 @@
 # Diff Viewer
 
-A native, read-only git diff viewer for macOS. It scrolls smoothly through diffs of 200,000 lines,
-shows Markdown as it reads, and takes review comments that coding agents read and answer from the
-command line.
+A fast, native, read-only git diff viewer for macOS.
+
+- Smooth scrolling, even in diffs with 200,000 changed lines
+- Rendered Markdown diffs
+- Go to definition and find references
+- Review comments that coding agents can read and answer from the command line
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
@@ -11,7 +14,7 @@ command line.
 
 ## Install
 
-Needs macOS 13+, [Rust](https://rustup.rs) 1.100+, and Xcode with its Metal toolchain
+Requires macOS 13 or later, [Rust](https://rustup.rs) 1.100 or later, and Xcode with the Metal toolchain
 (`xcodebuild -downloadComponent MetalToolchain`).
 
 ```sh
@@ -20,10 +23,15 @@ cd diff-viewer
 scripts/bundle.sh --install
 ```
 
-Then run `dv` in a repository, or open Diff Viewer from `/Applications`.
+This installs Diff Viewer in `/Applications` and adds the `dv` command. Run `dv` in a repository to open
+it.
 
-## More
+## Documentation
 
-[Guide](docs/guide.md) · [Development](docs/development.md) · [Third-party parts](docs/third-party.md)
+- [User guide](docs/guide.md)
+- [Development](docs/development.md)
 
-Licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you prefer.
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE). See also
+[third-party licenses](docs/third-party.md).

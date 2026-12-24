@@ -1,42 +1,44 @@
 # Development
 
-## Build and run
+## Building and running
 
-`scripts/bundle.sh` builds `Diff Viewer.app` into `target/bundle`; with `--install` it also copies it
-to `/Applications` and links `dv`. While working on it, run it in the terminal, with a state of its
-own so that the installed app's settings, tabs and comments are left alone:
+`scripts/bundle.sh` builds `target/bundle/Diff Viewer.app`. With `--install`, it also copies the app to
+`/Applications` and links the `dv` command.
+
+To run a development build:
 
 ```sh
 DV_STATE_DIR=/tmp/dv cargo run -p dv-app -- open PATH --foreground
 ```
 
-With `--features dev-tools`, `DV_SCRIPT` drives the app and saves screenshots, for checking the
-interface without touching it. Its steps are listed in `crates/dv-app/src/dev.rs`.
+`DV_STATE_DIR` keeps its settings, tabs and comments separate from those of the installed app.
+
+Builds with `--features dev-tools` can be controlled by a script in `DV_SCRIPT`, for example to take
+screenshots. The available steps are documented in `crates/dv-app/src/dev.rs`.
 
 ## Tests
 
 ```sh
-cargo test -p dv-core                      # git, parsing, the document model, search, comments
-cargo test -p dv-cli                       # the command line and the socket
+cargo test -p dv-core                      # git, parsing, document model, search, comments
+cargo test -p dv-cli                       # command line and socket
 cargo test -p dv-navigation                # definitions and references
-cargo test -p dv-app --features dev-tools  # the app, end to end included
+cargo test -p dv-app --features dev-tools  # the app, including end-to-end tests
 ```
 
-The end-to-end tests (`crates/dv-app/src/e2e.rs` and `e2e/`) run the real workspace headless, on
-GPUI's test platform, over throwaway repositories: keystrokes go through the app's key
-bindings, and no window opens.
+The end-to-end tests in `crates/dv-app/src/e2e` run the whole app without opening a window, using
+GPUI's test platform and temporary repositories.
 
 ## Performance
 
-What a frame costs with a lot to show (hundreds of branches, a thousand comments), to compare
-before and after a change to what is drawn:
+To measure how long frames take with hundreds of branches and a thousand comments:
 
 ```sh
 cargo test --release -p dv-app --features dev-tools e2e::frames::frames -- --ignored --nocapture
 ```
 
-`bench-run` opens the app on a large diff, scrolls, jumps and searches in it, and reports the first
-frame, the frame rate and the memory used. Given several builds, it takes turns between them:
+`bench-run` opens the app with a large diff, scrolls and searches through it, and reports the time to
+the first frame, the frame rate and the memory use. It accepts several `NAME=BINARY` pairs to compare
+builds:
 
 ```sh
 git clone https://github.com/vitejs/vite bench/repos/vite
@@ -44,19 +46,23 @@ cargo build --release -p dv-app --features bench
 cargo run --release -p dv-bench --bin bench-run -- --out bench/results/latest app=target/release/dv
 ```
 
-`DV_REPO`, `DV_BASE` and `DV_TARGET` choose another diff.
+To use a different diff, set `DV_REPO`, `DV_BASE` and `DV_TARGET`.
 
-## Layout
+## Project structure
 
-- `crates/dv-core`: git access, diff parsing, the document model, search, review comments.
-- `crates/dv-app`: the GPUI app (`dv`).
-- `crates/dv-navigation`: definitions and references: the TypeScript compiler (in JavaScriptCore, in
-  a process of its own) and language servers.
-- `crates/dv-cli`: `dv`'s command line and the socket the app listens on.
-- `crates/dv-bench`: the performance harness (`bench-run`, over the vite clone in
-  `bench/repos/`).
-- `scripts/bundle.sh`: builds `Diff Viewer.app`.
-- `vendor/syntect`: the highlighter, with changes that its `Cargo.toml` tells of.
-- `crates/dv-navigation/vendor`: the TypeScript compiler, and how to get another version of it.
+| Path | Contents |
+|---|---|
+| `crates/dv-core` | Git access, diff parsing, document model, search and comments |
+| `crates/dv-app` | The GPUI app |
+| `crates/dv-navigation` | Code navigation: the TypeScript compiler and language servers |
+| `crates/dv-cli` | The `dv` command line and the socket it uses to talk to the app |
+| `crates/dv-bench` | Benchmarks |
+| `vendor/syntect` | A patched copy of syntect; the changes are described in its `Cargo.toml` |
 
-GPUI and GPUI Kit are pinned to exact releases: a newer one can change what the app draws.
+GPUI and GPUI Kit are pinned to exact versions, because updates can change how the app renders.
+
+## Contributing
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this
+project by you, as defined in the Apache-2.0 license, shall be dual licensed under the MIT and
+Apache-2.0 licenses, without any additional terms or conditions.

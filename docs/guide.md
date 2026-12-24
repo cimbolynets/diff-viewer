@@ -1,200 +1,164 @@
-# Guide
+# User guide
 
-## Keys
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Command line](#command-line)
+- [Comparing branches and commits](#comparing-branches-and-commits)
+- [Reading a diff](#reading-a-diff)
+- [Markdown preview](#markdown-preview)
+- [Search and filters](#search-and-filters)
+- [Viewed files](#viewed-files)
+- [Review comments](#review-comments)
+- [Code navigation](#code-navigation)
+- [Files and tabs](#files-and-tabs)
+- [Settings](#settings)
+- [Files on disk](#files-on-disk)
 
-? lists them all. The ones to start with:
+## Keyboard shortcuts
 
-| | |
+Press `?` in the app for the full list. The most common ones:
+
+| Shortcut | Action |
 |---|---|
-| ⌘P, ⇧⌘P | go to a file, run a command |
-| ⇧⌘E | all the files, in a tab of their own |
-| J K, ⇧J ⇧K, M ⇧M | next and previous hunk, file, comment |
-| F, ⇧F | fold the file, all files |
-| V, ⇧V, ⌥V | mark the file viewed, go to the next one not viewed, show only what is new since then |
-| U, ⇧U | next and previous new message |
-| C, ⇧C | comment on the lines selected, or answer the comment gone to; resolve or reopen it |
-| S, ⌥Z, ⌘+ ⌘− ⌘0 | split or unified, word wrap, text size |
-| P | show a Markdown file as it reads, or its lines |
-| ⌘1–⌘9, ⇧⌘T | go to a tab (⌘9: the last one), open the closed one again |
-| ⌃G | go to a line |
-| ⌘R | fetch, or the references of a name ⌘ is held over |
+| ⌘P | Go to a file |
+| ⇧⌘P | Open the command palette |
+| ⇧⌘E | Browse all files |
+| J / K | Next / previous hunk |
+| ⇧J / ⇧K | Next / previous file |
+| M / ⇧M | Next / previous comment |
+| U / ⇧U | Next / previous unread message |
+| F / ⇧F | Fold the current file / all files |
+| V / ⇧V | Mark the file as viewed / go to the next unviewed file |
+| ⌥V | Show only what changed since the file was marked as viewed |
+| C / ⇧C | Comment on the selection or reply / resolve or reopen a comment |
+| S | Switch between split and unified view |
+| P | Switch between a Markdown file's preview and its source |
+| ⌥Z | Toggle word wrap |
+| ⌘+ / ⌘− / ⌘0 | Increase / decrease / reset the text size |
+| ⌘1–⌘9 | Switch to a tab (⌘9 is the last one) |
+| ⇧⌘T | Reopen the last closed tab |
+| ⌃G | Go to a line |
+| ⌘R | Fetch |
 
-They work on the Slovak and Ukrainian layouts too, the digits without shift.
+The shortcuts also work with Slovak and Ukrainian keyboard layouts.
 
 ## Command line
 
 ```sh
-dv                      # open this worktree in the app (or a tab in the running one)
+dv                      # open the current repository in the app
 dv open --preset remote-pr --file src/a.rs --line 40
-dv files --json         # changed files of the default comparison
-dv diff --file src/     # the patch
+dv files --json         # list the changed files
+dv diff --file src/     # print the patch
 dv search 'TODO' --regex
-dv log                  # the comparison's commits
-dv info                 # branches, worktrees, presets
-dv comments             # the review comments you left on this branch
+dv log                  # list the commits in the comparison
+dv info                 # list branches, worktrees and presets
+dv comments             # list the review comments on the current branch
 ```
 
-`dv help` lists the commands, `dv files --help` the flags of one, with examples.
+Run `dv help` for all commands, or `dv <command> --help` for the options of one.
 
-## Comparing
+## Comparing branches and commits
 
-Presets (⌥1–⌥5) cover the usual comparisons. Click Base or Target (or Custom) to pick any
-branch, tag or commit; a picked ref makes the comparison Custom. ⌘L has the mode
-(merge-base or direct) and the working-tree option.
+The bar above the diff has presets for common comparisons (⌥1–⌥5): uncommitted changes, the local
+base branch, the remote base branch, the upstream branch and the remote pull request.
 
-↓4 beside a local base says that it is behind its upstream, and that the branch has 4 of the commits it
-lacks: their changes are in the diff as if they were the branch's. LOCAL switches to the remote one.
+To compare something else, click **Base** or **Target** and pick a branch, tag or commit. ⌘L opens
+more options: comparing from the merge base or directly, and including uncommitted changes.
 
-The comparison follows the files, ignored ones aside: it is read again a second after they stop
-changing, or every five seconds while they go on, and when you come back to the app (other tabs
-when shown). A diff that changed keeps your place: the same line on screen, the same files folded,
-the same text selected.
+A number next to a local base branch, such as ↓4, means that it is behind its upstream and that 4 of
+the missing commits are already in the compared branch. Their changes show up in the diff as if they
+belonged to that branch. Click **LOCAL** to compare with the remote base branch instead.
+
+The diff refreshes automatically when files change. The scroll position, folded files and selected
+text are kept.
+
+## Reading a diff
+
+- **Folding:** click a file's header or press F. Deleted files are folded by default.
+- **Long lines:** scroll sideways with a trackpad, with shift + mouse wheel or with the scrollbar, or
+  turn on word wrap with ⌥Z.
+- **Selecting:** drag to select text, double-click for a word and triple-click for a line. ⌘A selects
+  the current file.
+- **Copying:** ⌘C copies the selection, ⌥⌘C the file's full path and ⌥⇧⌘C its path in the repository.
+- **More actions:** right-click the diff, a file, a folder or a commit.
+
+The **Files**, **Commits** and **Comments** tabs are in the side panel (⌘B, or ⌃1–⌃3 to open one of
+them). Click a commit to see only its changes, and use ⌥↑ and ⌥↓ to move between commits. ⌥⌘B shows or
+hides the sidebar with repositories, branches and worktrees. Drag the edge of a panel to resize it, or
+double-click the edge to reset its width.
+
+## Markdown preview
+
+Press P, or click the book icon in the header of a Markdown file, to see it rendered with its changes
+marked. To open all Markdown files this way, turn on **Preview by default** in the settings.
+
+- In unified view, removed words are struck through and added words are highlighted. A paragraph that
+  was mostly rewritten is shown twice, with the old version above the new one.
+- In split view, the old version is on the left and the new one on the right.
+- Changes that don't affect the rendered text, such as `*` replaced by `-` in a list, are collapsed
+  into a single line. Click it to see them.
+- Unchanged parts of the document are hidden. Click the button in a gap to show 20 more lines, or
+  ⌥-click it to show them all.
+
+Selecting, searching, commenting and moving between changes work as they do in the source.
+
+Images are read from the repository, in the version being compared. Nothing is loaded from the
+network: a remote image is replaced by a link. Basic HTML such as `<details>`, `<img>` and `<kbd>` is
+rendered, and more complex HTML is shown as source.
+
+## Search and filters
+
+⌘F searches the current file. ⇧⌘F searches the whole diff or the whole repository.
+
+The filter menu next to the search field hides files from the diff, the file tree and the search
+results. Clear the checkbox of a kind of file, such as tests or lock files, to hide it in every tab.
+A filter typed in the menu applies to the current tab only:
+
+| Filter | Shows |
+|---|---|
+| `api` | Paths that contain "api" |
+| `*.ts *.tsx` | File names that match either pattern |
+| `src/*/x.ts` | Paths that match the whole pattern (when it contains a `/`) |
+| `!legacy` | Everything except paths that contain "legacy" |
 
 ## Viewed files
 
-Tick Viewed in a file's header, or press V, and the file folds; ⇧V goes to the next one not
-viewed, and the tree ticks it instead of its icon. A mark is of the file's change in the comparison
-shown: new commits or a rebase that leave the change as it was keep it. A commit shown alone,
-uncommitted changes, and each round of what changed since your comments, have marks of their own.
-Right-click a folder in the tree to mark all it lists; it fades and closes once all of them are
-viewed. ⇧⌘P has Clear viewed marks.
+Press V, or tick **Viewed** in a file's header, to mark the file as viewed and fold it. To mark a whole
+folder, right-click it in the file tree. A file stays marked after new commits and rebases, as long as
+its own changes stay the same.
 
-A file viewed that changed has New since viewed in its header (or press ⌥V): it then shows only what
-is new, in an amber frame, until you press it again or mark the file viewed. New is all that came after
-you last marked it, with updates added as they come; what only the base changed isn't. Where that can't
-be told (an image, a file's mode), the header only says that it changed.
+If the changes in a viewed file do change, its header shows **New since viewed**. Click it or press ⌥V
+to see only the new changes. Changes that come only from the base branch are left out.
 
-## Search and filter
-
-⌘F finds in the current file: the one in the middle of the view, marked in the tree. ⇧⌘F searches
-every file from the side panel, or the whole repository (see Code navigation). Both start with the
-selected text, if it is within a line.
-
-The funnel beside the search field leaves files out of the diff, the tree and search, in a commit
-too. Untick a kind (tests, lock files, …) to hide it in every tab from now on. Tests are told by
-name (`.test.`, `.spec.`, `_test.go`, `test_*`, …) or folder (`tests/`, `__tests__/`, `e2e/`, …),
-fixtures and snapshots included. Going to a hidden file, by its comment or with ⌘P, shows that file
-only.
-
-What is typed in the menu applies to its tab:
-
-```
-api          paths containing "api"
-*.ts *.tsx   file names matching either glob
-src/*/x.ts   a glob with "/" matches the whole path
-!legacy      drop what matches
-```
-
-Panels: ⌥⌘B the workspace sidebar, ⌘B the Files/Commits/Comments panel (⌃1, ⌃2 and ⌃3 show its tabs,
-also when it is hidden); drag their edges to resize (double-click resets). The folders closed in a
-tab's tree are closed when the app is started again. Commits lists all changes, what changed since
-your comments, the uncommitted changes, then the commits newest first. A commit clicked there opens
-with its own files; ⌃2 again goes back to the list, ⌥↑ and ⌥↓ to the commits above and below it.
-Comments lists the latest written or answered first, or the oldest if chosen beside its search. In
-the tree, the folders of the rows at the top stay pinned; click one to scroll back to it.
-
-## Reading the diff
-
-Click a file's header to fold it, or press F. Deleted files start folded, and Expand all (⌥⌘]) leaves
-them so. In split view, a file that only adds or only removes lines takes one column. Long
-lines scroll sideways per file: shift + wheel or a sideways swipe over the file, or its
-scrollbar.
-
-Syntax highlighting uses GitHub's light and dark colours in every theme, and knows the
-languages bat does (its Sublime syntaxes), by file name or shebang. It fills in from the file
-in view while the diff is already shown.
-
-Drag to select text (in split view, on one side), double-click for a word, triple-click
-for a line; file paths in headers select too. ⌘C copies, ⌘A selects the current file,
-Esc clears. ⌥⌘C copies the current file's path, ⌥⇧⌘C its path in the repository.
-Right-click the diff, a file or folder in the tree, or a commit for the same and more
-(Open Whole File, Browse Files, Copy Hash, Copy Subject, Open in Editor).
-
-### Markdown
-
-P, or the book in a file's header, shows a Markdown file as it reads, with what changed in it: words
-taken out are struck through, new ones marked, and a paragraph that was mostly rewritten is there
-twice, the old one over the new one. Side by side, each version is on its side. A paragraph that is
-only wrapped elsewhere, or a list only numbered anew, is the same. Lines that changed though nothing
-that is read did (`*` for `-`) are told of in a line of their own, which opens to them. With "Preview by
-default" in the settings, every Markdown file opens like this, and P shows one by its lines.
-
-Two blocks around each change are shown. The button beside what is left out shows 20 more lines of it,
-⌥-click all. Selecting, search, comments and J K work as on the lines: a comment is on the lines of
-what it was made on. What is copied has no struck-out words, unless nothing else is selected.
-
-Pictures are read from the repository, in each version as it was then, once they are near the view;
-a picture that changed is a change of the document. Nothing is loaded from the network: a picture
-from elsewhere is a box with its address, which opens it in the browser. A link to a file of the
-repository opens it whole in a tab, as it reads, and one to a title goes there. HTML is drawn if it
-is only layout (`<p align>`, `<details>`, `<img>`, `<br>`, `<kbd>`); a block with anything else in
-it, such as a table or a component, is shown as it is written.
+To remove all marks, run **Clear viewed marks** from the command palette (⇧⌘P).
 
 ## Review comments
 
-Point at a line and press its plus, or select lines and press C. ⌘↩ saves; esc closes and
-keeps the text for the same lines. Text not saved yet outlives its tab and the app: it is back
-when its branch is shown again, saying why if it couldn't be saved. A comment is readable by your
-agent as soon as it is saved:
+To add a comment, click the plus next to a line, or select some lines and press C. ⌘↩ saves it. Esc
+closes the editor and keeps the draft.
+
+Comments belong to a branch and stay attached to their code when it moves, also after renames, rebases
+and amended commits. If the code itself changes, the comment shows the original lines.
+
+The **Comments** tab lists all comments on the branch, including those on files outside the current
+diff, which are dimmed. Links in comments work for lines (`src/queue.ts:104`), commits (`6960e94`) and
+ranges of commits (`6960e94..a1b2c3d`).
+
+**Since your comments**, in the **Commits** tab, shows everything that changed after your last comment
+as a single diff. It also works after a rebase.
+
+### Working with coding agents
+
+Agents read and answer comments from the command line:
 
 ```sh
-dv comments                        # the open ones on this branch, with their code (--json)
-dv comments 7                      # one in full, open or resolved
-dv comments --all                  # the resolved ones too, each in a line
-dv reply 7 'Why not a set here?'   # answers, without resolving it
-dv resolve 7 'Uses a set now.'     # resolves, saying why
+dv comments                        # open comments on this branch, with their code (--json)
+dv comments 7                      # a single comment, with all its replies
+dv comments --all                  # include resolved comments
+dv reply 7 'Why not a set here?'   # reply without resolving
+dv resolve 7 'Uses a set now.'     # resolve with an explanation
 ```
 
-An agent can begin comments too, when you ask it for a review:
-
-```sh
-dv comment src/a.ts:12-15 'Same as `sum` in src/b.ts:4.'   # lines as they are on disk
-dv comment --old src/a.ts:9 'Was this needed?'             # removed ones, as the old side numbers them
-dv comments --agents                                       # those it or others began, with yours
-```
-
-They have the agent's picture in the list, and count as open like yours; delete those you don't want.
-They are what an agent thinks, not what you asked for: `dv comments` only counts them, until you
-answer one ("Fix it").
-
-What an agent said that you haven't seen is tagged New on its card and in the list. The Comments tab,
-the file's row in the tree and the header of a folded file count the comments with new messages, and
-the scroll ruler pins them; a tab that isn't shown counts its own. A message is seen once it has been
-on screen for a moment, in the active window; a reply of yours sees what came before it. U and ⇧U go
-through them in the order of the list, and Mark all messages seen (⇧⌘P) clears them.
-
-The open window shows messages as they come. A comment shows what you and the agent said last; the
-line over it opens the earlier messages, and the arrow in its corner folds it to a line. Resolved
-comments are folded; a reply of yours opens one again. The Comments tab of the side
-panel lists all of the branch's: a click goes to what was said last, and the arrow on a card lists
-its messages, to go to any of them. Search them there (⌃3 again): by what they and their answers
-say, by file or by number; ↩ and ⇧↩ go through what is found. Right-click a comment there to resolve,
-reopen or delete it, mark it seen, or copy the message pointed at, all without leaving
-where you are in the diff; or to answer it, or open its line in the editor. A path with a line
-in a comment (`src/queue.ts:104`) is a link to it. So is a commit (`6960e94`), to its diff, and what is
-between two (`6960e94..a1b2c3d`); ⌘-click opens a tab of its own, ⌘[ comes back.
-
-Since your comments, in Commits and one ⌥↓ from all changes, is what was changed after you last
-commented, in one diff: committed, amended, or rebased. What you write while reading it leaves it as
-it is; the next commit begins another round. After a rebase, or with the base merged in, what the base
-changed is left out. How a conflict was settled is a change.
-
-A comment belongs to its branch (under its new name too, if you rename it) and to the commit it
-was written on, and is found again by its text: it moves with its lines, through renames, rebases
-and amended commits. Where they changed it says so and shows them as they were. Comments on files
-that aren't in the diff shown are faded in the list: a click opens one there, to read and answer, and
-the arrow at its end goes to the diff that has it, or to the commit it was written on (⌘[ comes back).
-
-Agents answer under their name: Claude Code as Claude, others with `--as NAME`. Register them to
-give them a picture (PNG, JPEG, SVG, HEIC…; run it again to change it):
-
-```sh
-dv agents add Claude --avatar ~/Pictures/claude.svg
-dv agents                          # who is registered
-dv agents remove Claude            # its messages stay
-```
-
-For "address my comments" to be enough, add this to your `CLAUDE.md` or `AGENTS.md`:
+To have an agent use them when asked to "address my comments", add this to `CLAUDE.md` or `AGENTS.md`:
 
 ```md
 ## Review comments
@@ -204,111 +168,89 @@ the open ones on this branch. Do what each one asks, then run `dv resolve N 'wha
 If you disagree or need an answer, run `dv reply N '…'` instead and leave it open.
 ```
 
-They are kept in `~/Library/Application Support/Diff Viewer/comments`, with the files viewed and
-the answers seen (the agents in `agents` next to it), never in the repository. What git makes for
-these rounds after a rebase goes to `objects`, for a month.
+Agents can also review code and add comments of their own:
+
+```sh
+dv comment src/a.ts:12-15 'Same as `sum` in src/b.ts:4.'   # on current lines
+dv comment --old src/a.ts:9 'Was this needed?'             # on removed lines
+dv comments --agents                                       # include comments written by agents
+```
+
+By default, `dv comments` doesn't list comments written by agents, only how many there are. Once you
+reply to one, it is listed like your own.
+
+Unread messages from agents are marked **New**. Press U to go through them.
+
+Claude Code signs its messages as Claude, and other agents set their name with `--as NAME`. Register an
+agent to give it an avatar:
+
+```sh
+dv agents add Claude --avatar ~/Pictures/claude.svg
+dv agents                          # list the registered agents
+dv agents remove Claude            # remove the agent and keep its messages
+```
 
 ## Code navigation
 
-Rest the pointer on a name to preview its definition; with ⌘ held it is a link, and a click goes
-there. The preview holds the whole definition: move onto it to scroll it, or to select and copy
-from it. The keys are about the name under the pointer, else the selected one, else the one gone to
-last:
+Hover over a name to see its definition.
 
-| | |
+| Shortcut | Action |
 |---|---|
-| D, F12, ⌘ click | its definition (on the definition itself: its references) |
-| R, ⇧F12 | its references, listed beside the code |
-| ⇧R | its text in the whole repository |
-| ⌘[ and ⌘], ⌃- and ⌃⇧-, or a mouse's side buttons | back and forward |
+| D, F12 or ⌘-click | Go to the definition |
+| R or ⇧F12 | List the references |
+| ⇧R | Search for the name in the whole repository |
+| ⌘[ / ⌘] | Go back / forward |
 
-Names are looked up in the version they are read in: one on a removed line in the base, under the
-file's old name, also in deleted files. Files gone to open whole, in the temporary tab (see
-[Tabs](#tabs)), and leave the diff where it was. References, or several definitions, are a list
-beside the code: it stays while its tab goes through the files.
+TypeScript and JavaScript are supported out of the box, in any commit. Other languages use a language
+server and work in the working tree, and in a commit that is checked out without local changes.
+rust-analyzer (Rust), ty (Python) and gopls (Go) are used if they are installed, and downloaded on
+first use if not. Other language servers can be added in **Settings › Code Navigation**.
 
-Answers are exact or missing, never guessed from text. TypeScript and JavaScript (TSX and JSX too)
-are built in and work in any commit. The projects of the diff's files are read in the background as
-soon as it opens. Other languages are asked of a language server, which reads the files on disk: it
-answers for the working tree, and for a commit that is checked out without changes. The app uses the
-rust-analyzer, ty (Python) and gopls it finds, or installs them when you first ask, into
-`~/Library/Application Support/Diff Viewer/servers`. What they build goes to `~/Library/Caches/Diff
-Viewer`, not into the repository.
+> [!NOTE]
+> Language servers can run a project's build scripts and macros, so the app asks for permission once
+> for each repository.
 
-A language server can run a project's build scripts and macros, so each repository (with its
-worktrees) has to be allowed once: resting on a name, or ⌘-clicking it, asks. Settings › Code
-Navigation lists those, turns languages off and adds other servers: a language, its file extensions,
-and the program with its arguments. They are under `navigation` in `settings.json`, where a server
-can also have `settings` (what it is told when it asks for its own) and `project_files` (the files
-that mark a project's folder).
+## Files and tabs
 
-## Tabs
+⌘P opens any file in the repository. ↩ shows a changed file in the diff and any other file in a tab,
+⌘↩ opens the whole file in a permanent tab, and ⌥↩ opens it in the external editor. Add a line number
+to jump to it: `queue.ts:104`, or `:104` for the current file.
 
-A file opens in one temporary tab, *slanted* and with a dashed edge: the next file takes its place.
-Double-click the tab (or drag it) to keep it. A file that has a tab already is shown there. ⌘[
-brings back what the tab showed before, with the list it was in. ⇧⌘T opens a closed tab again, where
-it was and on the same line.
+Files open in a temporary tab with a slanted title, which the next file replaces. Double-click the tab
+to keep it.
 
-## Whole files
-
-⌘P goes to a file: the changed ones first, then the rest of the repository. A changed file is
-shown in the diff; any other opens whole, as the compared version has it. ⌘↵ opens either whole in a
-tab that stays, ⌥↵ in the editor; a `:` before a number goes to that line of the current file, and
-after a path to that line of it (`queue.ts:104`).
-The page icon in a changed file's header opens that file the same way, where you were reading
-it (a deleted one as it was). Closing the tab returns to the one it was opened from.
-
-Beside a file are the files of the project as that version has them, the changed ones marked. The
-field over them searches that version. ⌃1 shows them, ⌃2 and ⌃3 go to the diff's commits and
-comments.
-
-Over them is the version: the comparison's target or base, or one of its commits. ⌥↑ and ⌥↓, or
-the arrows beside it, go to the file's newer and older version in the comparison, through the
-commits that changed it (renames followed) to the base and back. ⌘L lists the target, the commits
-newest first (● where the file changed) and the base, and finds any branch, tag or commit by its
-name or hash. The file stays where you were reading it, the tree as it was. With the side panel
-closed the version is in the head of the file's card, beside its path.
-
-⇧⌘E shows all the files of what is shown in a tab of their own, none of them open yet. The
-tree button on a row in Commits, or in the head of an open commit, does it for that one, as does a
-right-click on a commit or on a branch in the sidebar. There ⌥↑ and ⌥↓ go
-from commit to commit.
+When a whole file is open, ⌥↑ and ⌥↓ switch between its versions in the comparison. ⌘L opens it at any
+other branch, tag or commit.
 
 ## Settings
 
-⌘, opens them over the window, and ⌘W or esc closes them: the theme (GitHub, Graphite, Sand,
-Dusk or Classic), appearance (the system's light or dark, or set), the background, the code's
-font (Menlo, Monaco or PT Mono of macOS's, or Cascadia Code, Fira Code or JetBrains Mono, which
-come with the app and have ligatures, on unless turned off), the code's and the interface's
-font sizes, word wrap, whether Markdown opens as a preview, scroll speed, smooth scrolling, and
-the editor ⌘E opens files with: one of the installed ones, any other app, or a command. VS Code
-and its forks, Zed, Sublime Text, Xcode and JetBrains IDEs open at the line; another app opens
-the file at its start. They are kept in
-`~/Library/Application Support/Diff Viewer/settings.json`:
+Press ⌘, to open the settings. They cover the theme, light and dark appearance, background, fonts, word
+wrap, Markdown preview, scrolling, language servers and the external editor (⌘E).
+
+They are stored in `~/Library/Application Support/Diff Viewer/settings.json`:
 
 ```json
-{ "theme": "github", "appearance": "system", "editor": "zed {file}:{line}", "code_font": "Fira Code", "code_font_size": 12 }
+{
+  "theme": "github",
+  "appearance": "system",
+  "editor": "zed {file}:{line}",
+  "code_font": "Fira Code",
+  "code_font_size": 12
+}
 ```
 
-In `editor`, `{file}` and `{line}` are filled in. An app picked instead is in `editor_app`, by
-its bundle identifier (`dev.zed.Zed`), and goes first; without either, files open in their
-default app. Repositories, tabs and the window frame are kept in `workspace.json` next to it.
+`editor` is the command that opens a file, where `{file}` and `{line}` are replaced by the file's path
+and the line number. An app chosen in the settings is stored in `editor_app` and takes precedence.
 
-The background shows through the glass. For each look you can choose a built-in pattern,
-an image of yours, or the desktop. The 13 patterns for each look are drawn for the top bar
-and the panels on the left. Add images with
-"Add image…" or by dropping them on the settings: anything macOS can read, HEIC and SVG
-included. The app keeps its own copies in `backgrounds` next to `settings.json`. Images up to
-640 px are repeated as tiles, larger ones fill the window, and all are toned for the look so
-that text stays readable. With macOS's "Reduce transparency" (Accessibility › Display) on, the
-glass is solid.
+## Files on disk
 
-## What it writes
+Diff Viewer never changes the files, branches or commits of a repository. The only command it runs
+that updates one is `git fetch`, when you press **Fetch**. Git itself may also write to the `.git`
+folder while the app reads from it: in a partial clone it downloads missing files, and it can update
+the timestamps of a shared index or of existing objects.
 
-Nothing in a repository, except `git fetch` when you press Fetch. In a partial clone git also
-downloads the files a diff needs that aren't there yet, when you open that diff. With a split
-index, git updates the time of the shared index file whenever it reads it; and once a branch you
-commented on is on another base, that of some of its objects.
-
-What the app keeps is in `~/Library/Application Support/Diff Viewer`. Started from the Dock, the
-Finder or `dv`, it writes its errors to `dv.log` there.
+| Location | Contents |
+|---|---|
+| `~/Library/Application Support/Diff Viewer` | Settings, open tabs, comments, viewed marks and downloaded language servers |
+| `~/Library/Application Support/Diff Viewer/dv.log` | Error log |
+| `~/Library/Caches/Diff Viewer` | Build output of language servers |
