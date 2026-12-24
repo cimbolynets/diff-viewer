@@ -133,9 +133,10 @@ impl Ruler {
             if layout.height(s.row as usize) == 0. {
                 continue;
             }
-            let open = s.cards.iter().any(|&c| matches!(c, CardId::Thread(id) if notes.thread(id).is_some_and(|s| s.thread.is_open())));
-            if open {
-                buckets[at(layout.top(s.row as usize))] |= NOTE;
+            let is_open = |c: &&CardId| matches!(c, CardId::Thread(id) if notes.thread(*id).is_some_and(|s| s.thread.is_open()));
+            for &card in s.cards.iter().filter(is_open) {
+                let dy = previews.cell(&doc.rows[s.row as usize], notes.side(card).into()).map_or(0., |rect| rect.0);
+                buckets[at(layout.top(s.row as usize) + dy)] |= NOTE;
             }
         }
         self.buckets = Rc::new(buckets);

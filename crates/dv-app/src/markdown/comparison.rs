@@ -1,8 +1,6 @@
-//! Which blocks of two versions stand beside each other. As in the diff of the source, the lines
-//! that Git left unchanged, blank ones too, keep the two sides level. What blocks say decides only
-//! between two such places, the way it does for the changed lines of a hunk. A blank line gives way
-//! only where a block and what clearly is its new version are on two sides of it: which of several
-//! blank lines Git takes for the unchanged one is chance.
+//! Which blocks of two versions stand beside each other. As in the diff of the source, the text that
+//! Git left unchanged keeps the two sides level. What blocks say decides only between two such
+//! places, the way it does for the changed lines of a hunk. What matches nothing is removed or added.
 
 use super::document::{Passage, Shown, between, form, inks, texts, versions};
 use super::*;
@@ -13,10 +11,6 @@ use std::borrow::Cow;
 /// What two blocks are worth together that have an unchanged line in common, at the least: about
 /// as much as a line of code that is half the same.
 const SHARES_A_LINE: f32 = 12.;
-
-/// What two blocks on two sides of an unchanged blank line are worth together, at the least, to be
-/// versions of one: they have about two thirds of their words in common.
-const CLEARLY_ONE: f32 = 16.;
 
 /// Only use the name of a column or row as evidence when it is distinctive.
 pub(super) fn unique_names(rows: &[Vec<Flow>]) -> HashMap<&str, usize> {
@@ -33,75 +27,36 @@ pub(super) fn unique_names(rows: &[Vec<Flow>]) -> HashMap<&str, usize> {
 /// Which block of the old version became which of the new one, or was removed or added.
 type Step = (Option<usize>, Option<usize>);
 
-/// A place where both sides can be cut: at an unchanged line that no block goes on over.
-struct Cut {
-    /// How many blocks each side has before it.
-    at: (usize, usize),
-    /// Whether the unchanged lines there are only blank.
-    blank: bool,
-}
-
-/// All such places in order, the last one after all blocks.
-fn cuts(a: &[Block], b: &[Block], kept: &[Kept]) -> Vec<Cut> {
+/// The blocks of each side that are between two places where both can be cut: at an unchanged line
+/// of text that no block goes on over. All of them, in order.
+fn groups(a: &[Block], b: &[Block], kept: &[Kept]) -> Vec<(Range<usize>, Range<usize>)> {
     // How far down the blocks up to each one go.
     let ends = |of: &[Block]| of.iter().scan(0, |end, b| { *end = b.lines.1.max(*end); Some(*end) }).collect::<Vec<u32>>();
     let (ea, eb) = (ends(a), ends(b));
     let before = |of: &[Block], line: u32| of.partition_point(|b| b.lines.0 < line);
     let cut = |of: &[Block], ends: &[u32], line: u32| Some(before(of, line)).filter(|&i| i == 0 || ends[i - 1] < line);
-    let mut out: Vec<Cut> = Vec::new();
-    let mut put = |x: usize, y: usize, blank: bool| {
-        let (i, j) = out.last().map_or((0, 0), |c| c.at);
-        if (x, y) == (i, j) {
-            if let Some(last) = out.last_mut() {
-                last.blank &= blank;
-            }
-        } else if x >= i && y >= j {
-            out.push(Cut { at: (x, y), blank });
+    let (mut out, mut i, mut j) = (Vec::new(), 0, 0);
+    let mut put = |x: usize, y: usize| {
+        if x >= i && y >= j && (x, y) != (i, j) {
+            out.push((i..x, j..y));
+            (i, j) = (x, y);
         }
     };
-    for k in kept {
+    // Which blank line Git has as unchanged says nothing: there is one after every block.
+    let is_blank = |k: &&Kept| before(a, k.old + k.len).checked_sub(1).is_none_or(|i| ea[i] < k.old);
+    for k in kept.iter().filter(|k| !is_blank(k)) {
         // Between any two places where a block begins, all are the same.
         let begin = |of: &[Block], first: u32| of[before(of, first)..before(of, first + k.len)].iter().map(|b| b.lines.0 - first).collect::<Vec<_>>();
         let mut at = [vec![0, k.len], begin(a, k.old), begin(b, k.new)].concat();
         at.sort_unstable();
         at.dedup();
-        let blank = !before(a, k.old + k.len).checked_sub(1).is_some_and(|i| ea[i] >= k.old);
         for n in at {
             if let Some((x, y)) = cut(a, &ea, k.old + n).zip(cut(b, &eb, k.new + n)) {
-                put(x, y, blank);
+                put(x, y);
             }
         }
     }
-    put(a.len(), b.len(), false);
-    out
-}
-
-/// The blocks of each side that are level: between two cuts, but for those at blank lines that a
-/// block and its new version are on two sides of. All of them, in order.
-/// `worth`: what an old and a new block are worth together, given what they have in common.
-fn groups(cuts: &[Cut], old: &[&str], new: &[&str], worth: impl Fn(usize, usize, f32) -> f32) -> Vec<(Range<usize>, Range<usize>)> {
-    let mut out = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    for run in cuts.split_inclusive(|c| !c.blank) {
-        let Some((end, blank)) = run.split_last() else { continue };
-        let (from, mut crossing) = ((i, j), Vec::new());
-        if !blank.is_empty() {
-            let sides = |x: usize, y: usize| (blank.partition_point(|c| c.at.0 <= x), blank.partition_point(|c| c.at.1 <= y));
-            let pairs = paired_by(&old[i..end.at.0], &new[j..end.at.1], |x, y, common| {
-                let (x, y) = (from.0 + x, from.1 + y);
-                let (above, below) = sides(x, y);
-                if above == below || common >= CLEARLY_ONE { worth(x, y, common) } else { 0. }
-            });
-            crossing.extend(pairs.into_iter().map(|(x, y)| sides(from.0 + x, from.1 + y)).filter(|(above, below)| above != below));
-        }
-        for (n, cut) in run.iter().enumerate() {
-            if crossing.iter().all(|&(x, y)| (x <= n) == (y <= n)) {
-                out.push((i..cut.at.0, j..cut.at.1));
-                (i, j) = cut.at;
-            }
-        }
-    }
-    out.retain(|(o, n)| !(o.is_empty() && n.is_empty()));
+    put(a.len(), b.len());
     out
 }
 
@@ -135,7 +90,7 @@ pub fn compare(a: &[Block], b: &[Block], kept: &[Kept]) -> Vec<Passage> {
     let (says_a, says_b) = (ka.iter().map(|k| k.1.as_str()).collect::<Vec<_>>(), kb.iter().map(|k| k.1.as_str()).collect::<Vec<_>>());
     let worth = |i: usize, j: usize, common: f32| score(&a[i], &b[j], common, kept);
     let mut out = Vec::new();
-    for (group, (old, new)) in groups(&cuts(a, b, kept), &says_a, &says_b, worth).into_iter().enumerate() {
+    for (group, (old, new)) in groups(a, b, kept).into_iter().enumerate() {
         let mut steps = Vec::new();
         let (mut i, mut j) = (old.start, new.start);
         for (o, n) in differences(&ka[old.clone()], &kb[new.clone()]).into_iter().chain([(old.len()..old.len(), new.len()..new.len())]) {
@@ -152,20 +107,14 @@ pub fn compare(a: &[Block], b: &[Block], kept: &[Kept]) -> Vec<Passage> {
 
 /// What is shown of `steps`: blocks removed, added, or in both versions.
 fn passages(a: &[Block], b: &[Block], steps: &[Step], group: usize) -> Vec<Passage> {
-    // Blocks beside each other have the same space over them, to begin as far down.
-    let gaps = |run: &[Step]| {
-        let old: Vec<f32> = run.iter().filter_map(|s| s.0).map(|i| a[i].gap).collect();
-        let new: Vec<f32> = run.iter().filter_map(|s| s.1).map(|j| b[j].gap).collect();
-        let gap = |k: usize| old.get(k).copied().unwrap_or(0.).max(new.get(k).copied().unwrap_or(0.));
-        let mut next = [0, 0];
-        let own = |s: &Step| {
-            let next = &mut next[usize::from(s.0.is_none())];
-            *next += 1;
-            gap(*next - 1)
-        };
-        run.iter().map(own).collect::<Vec<_>>()
-    };
     let is_single = |s: &Step| s.0.is_none() || s.1.is_none();
+    let gap = |s: &Step| s.0.map_or(0., |i| a[i].gap).max(s.1.map_or(0., |j| b[j].gap));
+    // The two sides begin as far down: the first block of each has the same space over it.
+    let gaps = |run: &[Step]| {
+        let firsts = [run.iter().position(|s| s.0.is_some()), run.iter().position(|s| s.1.is_some())];
+        let level = firsts.iter().flatten().map(|&k| gap(&run[k])).fold(0., f32::max);
+        run.iter().enumerate().map(|(k, s)| if firsts.contains(&Some(k)) { level } else { gap(s) }).collect::<Vec<_>>()
+    };
     steps
         .chunk_by(|s, t| is_single(s) && is_single(t))
         .flat_map(|run| run.iter().copied().zip(gaps(run)))
@@ -222,9 +171,9 @@ mod tests {
     }
 
     #[test]
-    fn blank_lines_keep_rewritten_paragraphs_level() {
+    fn a_blank_line_doesnt_make_the_paragraphs_around_it_level() {
         let p = compared("One.\n\nTwo.\n\nThree.\n", "Uno!\n\nDos!\n\nTres!\n");
-        assert_eq!(lines(&p), [(0, 1, 0), (0, 0, 1), (1, 3, 0), (1, 0, 3), (2, 5, 0), (2, 0, 5)]);
+        assert_eq!(lines(&p), [(0, 1, 0), (0, 3, 0), (0, 5, 0), (0, 0, 1), (0, 0, 3), (0, 0, 5)]);
     }
 
     #[test]
@@ -251,11 +200,27 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_line_keeps_paragraphs_level_that_only_look_alike() {
+    fn a_paragraph_half_reworded_is_beside_its_old_self_past_a_blank_line() {
+        let old = "- The app\n- The tests\n\nBoth are pinned to exact releases: a newer one can change what the app draws.\n";
+        let new = "Both are pinned to exact versions, because updates can change how the app renders.\n\n## Contributing\n";
+        let p = compare(&read(old), &read(new), &[Kept { old: 3, new: 2, len: 1 }]);
+        assert_eq!(lines(&p), [(0, 1, 0), (0, 2, 0), (0, 4, 1), (0, 0, 3)]);
+    }
+
+    #[test]
+    fn paragraphs_that_only_look_alike_are_removed_and_added() {
         let old = "The first file is read from disk.\n\nNothing else happens here.\n";
         let new = "Quite another beginning.\n\nThe last test is run from memory.\n";
-        let p = compare(&read(old), &read(new), &[Kept { old: 2, new: 2, len: 1 }]);
-        assert_eq!(lines(&p), [(0, 1, 0), (0, 0, 1), (1, 3, 0), (1, 0, 3)]);
+        assert_eq!(lines(&compared(old, new)), [(0, 1, 0), (0, 3, 0), (0, 0, 1), (0, 0, 3)]);
+    }
+
+    #[test]
+    fn only_the_first_of_unrelated_blocks_are_level() {
+        let p = compared("Top.\n\n## Mountains\n\nGranite\n", "Top.\n\nOcean\n\n## Reef\n");
+        let gaps: Vec<f32> = p.iter().filter_map(|p| match &p.shown { Shown::Removed(b) | Shown::Added(b) => Some(b.gap), _ => None }).collect();
+        let [mountains, granite, ocean, reef] = gaps[..] else { panic!("{:?}", lines(&p)) };
+        assert_eq!(mountains, ocean);
+        assert!(granite < reef, "each has its own space over it: {gaps:?}");
     }
 
     #[test]

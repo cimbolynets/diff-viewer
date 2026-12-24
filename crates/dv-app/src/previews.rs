@@ -190,7 +190,7 @@ pub struct Preview {
     /// How high they are, and which of those are guesses.
     heights: Vec<f32>,
     runs: Vec<columns::Run>,
-    stops: Vec<usize>,
+    notes: Vec<columns::Notes>,
     guessed: HashSet<usize>,
     /// For what width and sizes they are, once none is a guess.
     measured: Option<(f32, Metrics)>,
@@ -472,7 +472,7 @@ impl Preview {
             made_for: None,
             heights: Vec::new(),
             runs: Vec::new(),
-            stops: Vec::new(),
+            notes: Vec::new(),
             guessed: HashSet::new(),
             measured: None,
             opened: HashSet::new(),
@@ -525,8 +525,9 @@ impl Preview {
     }
 
     /// Puts the rows of passage `start` side by side: one in both versions is a row, and of those
-    /// removed and added next to it in its group each is beside the one as far down, as the lines of
-    /// a hunk are. Says which passage was the last. A band of source lines ends the run too.
+    /// removed and added next to it in its group the first ones are, the second ones and so on
+    /// (`columns` says where in it each is). Says which passage was the last. A band of source lines
+    /// ends the run too.
     fn split_run(&self, start: usize, source: &BTreeMap<usize, Vec<u32>>, mut put: impl FnMut(Item, ReadRow)) -> usize {
         let single = |i: usize| matches!(self.passages[i].shown, Shown::Removed(_) | Shown::Added(_));
         let mut last = start;
@@ -763,8 +764,9 @@ impl Preview {
         self.sizes(item, w).0 != was
     }
 
-    /// How much of the top of row `ix` is above the change that begins there: the unchanged line
-    /// over it in the source, which isn't coloured.
+    /// How much of the top of row `ix` isn't coloured: the space over a change, where both sides are
+    /// level. Removed or added blocks one under another are one change, and so are those without a
+    /// blank line between them.
     fn clear(&self, ix: usize) -> f32 {
         let first = match self.items[ix] {
             // The new version, under the old one.
@@ -773,7 +775,12 @@ impl Preview {
             Item::Sides { old, new } => old.min(new),
             Item::Gap(..) | Item::Source(..) => return 0.,
         };
-        if first > 0 && self.passages[first - 1].group == self.passages[first].group {
+        let goes_on = |a: &Passage, b: &Passage| {
+            let single = |p: &Passage| matches!(p.shown, Shown::Removed(_) | Shown::Added(_));
+            let close = |a: (u32, u32), b: (u32, u32)| a.0 == 0 || b.0 == 0 || b.0 == a.1 + 1;
+            a.group == b.group && (single(a) && single(b) || close(a.old, b.old) && close(a.new, b.new))
+        };
+        if first > 0 && goes_on(&self.passages[first - 1], &self.passages[first]) {
             return 0.;
         }
         self.items[ix].parts().filter_map(|(i, which)| self.passages[i].block(which)).map(Block::over).fold(0., f32::max)
@@ -1082,25 +1089,30 @@ impl Review {
         self.previews.w = self.area_w;
         let w = [false, true].map(|split| self.preview_w(split));
         let Some(doc) = &self.doc else { return };
-        let mut stops: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut notes: HashMap<usize, Vec<columns::Notes>> = HashMap::new();
         for slot in &self.comments.slots {
             if let Some(row) = doc.rows.get(slot.row as usize).filter(|r| r.kind == RowKind::Read) {
-                stops.entry(row.file as usize).or_default().push(row.index as usize);
+                notes.entry(row.file as usize).or_default().push((row.index as usize, slot.sides));
             }
         }
         for (&f, p) in &mut self.previews.read {
             let w = w[usize::from(doc.split_file(f))];
-            let barriers = stops.remove(&f).unwrap_or_default();
+            let notes = notes.remove(&f).unwrap_or_default();
             p.lay_for(w);
-            if p.measured == Some((w, metrics())) && p.stops == barriers {
+            if p.measured == Some((w, metrics())) && p.notes == notes {
                 continue;
             }
             let all: Vec<_> = p.items.iter().map(|i| p.sizes(i, w)).collect();
             p.guessed = all.iter().enumerate().filter(|(_, h)| h.1).map(|(ix, _)| ix).collect();
             p.heights = all.iter().map(|(h, _)| h[0].max(h[1])).collect();
-            p.arrange(&all, &barriers);
-            p.stops = barriers;
+            p.arrange(&all, &notes);
+            p.notes = notes;
             p.measured = p.guessed.is_empty().then(|| (w, metrics()));
+        }
+        for slot in &mut self.comments.slots {
+            if doc.rows.get(slot.row as usize).is_some_and(|r| self.previews.flowing(r)) {
+                slot.h = 0.;
+            }
         }
     }
 

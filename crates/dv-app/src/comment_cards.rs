@@ -448,8 +448,16 @@ impl Review {
         let c = &self.comments;
         let h = |card: &CardId| c.heights.get(card).copied().unwrap_or(GUESS_H);
         let after = |cards: &[CardId]| cards.iter().position(|&x| x == card).map(|i| cards[..i].iter().map(h).sum::<f32>());
-        if let Some((s, y)) = c.slots.iter().find_map(|s| Some((s, after(&s.cards)?))) {
-            return Some((self.slot_top(s.row as usize, s.h) + y + ux(FOLDED_MARGIN), h(&card) - 2. * ux(FOLDED_MARGIN)));
+        if let Some(s) = c.slots.iter().find(|s| s.cards.contains(&card)) {
+            let (row, side) = (s.row as usize, c.side(card));
+            let (top, y) = match self.cell_bounds(row, side.into()) {
+                Some((dy, high)) => {
+                    let same: Vec<CardId> = s.cards.iter().copied().filter(|&x| c.side(x) == side).collect();
+                    (self.layout.top(row) + dy + high, after(&same)?)
+                }
+                None => (self.slot_top(row, s.h), after(&s.cards)?),
+            };
+            return Some((top + y + ux(FOLDED_MARGIN), h(&card) - 2. * ux(FOLDED_MARGIN)));
         }
         after(&c.end).map(|y| (self.layout.total() + self.hidden_message_h() + y + CARD_GAP, h(&card) - CARD_GAP))
     }
@@ -605,7 +613,10 @@ impl Review {
         // room for that over the diff's buttons, the card's foot is beside them: only its number is there.
         let third = (view - head) / 3.;
         let with_lines = if matches!(how, Reveal::Go(_)) {
-            let line = self.comments.first_rows.get(&card).map_or(card_top, |&r| self.layout.top(r as usize).max(card_top - view / 3.));
+            let line = self.comments.first_rows.get(&card).map_or(card_top, |&r| {
+                let top = self.layout.top(r as usize) + self.block_offset(r as usize, self.comments.side(card) == Side::Old);
+                top.max(card_top - view / 3.)
+            });
             let at_top = self.scroll_for_top(line - 10.);
             [clear, TOOLS_BOTTOM].into_iter().find_map(|clear| {
                 let to = self.scroll_for_top(line - third).max(top + h + clear - view);

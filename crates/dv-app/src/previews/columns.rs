@@ -1,37 +1,45 @@
-//! A tall block (code, a table, a picture) beside several others that aren't versions of it: the
-//! two sides go on one under another, each on its own, until both are level again after them. In
-//! rows, a list beside a diagram would be torn apart.
+//! Removed blocks beside added ones that aren't versions of them: the two sides go on one under
+//! another, each on its own, until both are level again after them. In rows they would look as if
+//! they had to do with each other, and a list beside a diagram would be torn apart.
 //!
 //! There is a row for each two that are as far down. It has the strip from where the first of the
 //! two begins to where the first of the next two does: the strips are one under another, as the list
 //! that is scrolled needs its rows. What is drawn, and is under the pointer, goes by where the blocks
-//! are.
+//! are. The comments on a block are in its column, under it.
 
 use super::*;
 use crate::vlist::Layout;
+use dv_core::comments::Side;
 use std::ops::Range;
+
+/// A row, and how high the comments on each side of it are.
+pub(super) type Notes = (usize, [f32; 2]);
 
 pub(super) struct Run {
     pub(super) items: Range<usize>,
+    /// How high the blocks are, without the comments on them.
+    blocks: Vec<[f32; 2]>,
     sides: [Layout; 2],
     strips: Layout,
 }
 
 impl Run {
-    fn new(items: Range<usize>, sizes: &[[f32; 2]]) -> Self {
+    fn new(items: Range<usize>, blocks: Vec<[f32; 2]>, notes: &[Notes]) -> Self {
+        let under = |i: usize, s: usize| notes.iter().filter(|n| n.0 == items.start + i).map(|n| n.1[s]).sum::<f32>();
         // Once one side is exhausted, all remaining items are on the other.
-        let sides = [0, 1].map(|s| Layout::new(sizes.iter().map(|h| h[s]).take_while(|&h| h > 0.)));
+        let sides = [0, 1].map(|s| Layout::new(blocks.iter().map(|h| h[s]).take_while(|&h| h > 0.).enumerate().map(|(i, h)| h + under(i, s))));
         let total = sides[0].total().max(sides[1].total());
         let top = |i| sides.iter().filter(|s| i < s.len()).map(|s| s.top(i)).fold(total, f32::min);
         let strips = Layout::new((0..items.len()).map(|i| top(i + 1) - top(i)));
-        Self { items, sides, strips }
+        Self { items, blocks, sides, strips }
     }
 
-    /// Position relative to the logical row. None for the empty half.
+    /// Position of a block relative to the logical row. None for the empty half.
     pub(super) fn rect(&self, item: usize, side: SelSide) -> Option<(f32, f32)> {
         let i = item - self.items.start;
-        let s = &self.sides[usize::from(side == SelSide::New)];
-        (i < s.len()).then(|| (s.top(i) - self.strips.top(i), s.height(i)))
+        let k = usize::from(side == SelSide::New);
+        let s = &self.sides[k];
+        (i < s.len()).then(|| (s.top(i) - self.strips.top(i), self.blocks[i][k]))
     }
 }
 
@@ -41,19 +49,17 @@ impl Preview {
         self.runs.get(n).filter(|r| r.items.contains(&index))
     }
 
-    /// Finds the runs whose sides go on by themselves. A comment takes the full width under its row
-    /// (`stops`): both sides are level there, for it to be under what it is on.
-    pub(super) fn arrange(&mut self, all: &[([f32; 2], bool)], stops: &[usize]) {
+    /// Finds the runs whose sides go on by themselves. `notes`: the rows with comments, in order.
+    pub(super) fn arrange(&mut self, all: &[([f32; 2], bool)], notes: &[Notes]) {
         self.runs.clear();
         // The group of a row whose two sides aren't versions of one.
         let loose = |i: usize| match self.items[i] {
-            Item::Sides { old, .. } if stops.binary_search(&i).is_err() => {
+            Item::Sides { old, .. } => {
                 let p = &self.passages[old];
                 matches!(p.shown, Shown::Removed(_) | Shown::Added(_)).then_some(p.group)
             }
             _ => None,
         };
-        let is_tall = |i: &usize| self.items[*i].parts().any(|(i, which)| self.passages[i].block(which).is_some_and(Block::is_box));
         let mut i = 0;
         while i < self.items.len() {
             let start = i;
@@ -65,14 +71,13 @@ impl Preview {
             while i < self.items.len() && loose(i) == group {
                 i += 1;
             }
-            if i - start == 1 || !(start..i).any(|k| is_tall(&k)) {
-                continue;
-            }
             let sizes: Vec<_> = all[start..i].iter().map(|s| s.0).collect();
+            // Only one side has any.
             if sizes[0].contains(&0.) {
                 continue;
             }
-            let run = Run::new(start..i, &sizes);
+            let notes = &notes[notes.partition_point(|n| n.0 < start)..notes.partition_point(|n| n.0 < i)];
+            let run = Run::new(start..i, sizes, notes);
             for (k, h) in self.heights[start..i].iter_mut().enumerate() {
                 *h = run.strips.height(k);
             }
@@ -141,7 +146,8 @@ impl Review {
                 let at = self.row_on_side(row, side, y)?;
                 let (dy, h) = self.cell_bounds(at, side)?;
                 let top = self.layout.top(at) + dy;
-                (top + h > y).then_some((at, side == SelSide::Old, top))
+                let notes = self.comments.slot(at).map_or(0., |s| s.sides[usize::from(side == SelSide::New)]);
+                (top + h + notes > y).then_some((at, side == SelSide::Old, top))
             })
             .max_by(|a, b| a.2.total_cmp(&b.2))
     }
@@ -176,12 +182,12 @@ impl Review {
             };
             let first = index - (i - run.items.start);
             let top = self.layout.top(first);
-            for (side, column) in [SelSide::Old, SelSide::New].into_iter().zip(&run.sides) {
+            for (s, (side, column)) in [SelSide::Old, SelSide::New].into_iter().zip(&run.sides).enumerate() {
                 if top + column.total() <= y {
                     continue;
                 }
                 for k in column.visible(y - top, h, 1) {
-                    out.push(Cell { row: first + k, side, top: top + column.top(k), h: column.height(k) });
+                    out.push(Cell { row: first + k, side, top: top + column.top(k), h: run.blocks[k][s] });
                 }
             }
             index = first + run.items.len();
@@ -196,28 +202,41 @@ impl Review {
 
     /// Draw on top of the virtual list's blank strips. The list supplies the
     /// card edges and centre rule, and clips the cells at the sticky header.
-    pub(crate) fn render_columns(&self, clip: f32, bottom: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// `typed_in`: the row and side of the field typed in, drawn wherever the view is.
+    pub(crate) fn render_columns(&self, clip: f32, bottom: f32, typed_in: Option<(usize, Side)>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if self.previews.read.is_empty() {
             return Vec::new();
         }
         let width = (self.row_w() - 1.) / 2.;
-        self.cells_in_view(clip, (bottom - clip).max(0.))
+        let mut cells = self.cells_in_view(clip, (bottom - clip).max(0.));
+        if let Some((row, side)) = typed_in {
+            let side = side.into();
+            if let Some((dy, h)) = self.cell_bounds(row, side)
+                && !cells.iter().any(|c| c.row == row && c.side == side)
+            {
+                cells.push(Cell { row, side, top: self.layout.top(row) + dy, h });
+            }
+        }
+        cells
             .into_iter()
             .filter_map(|cell| {
                 let (p, item) = self.preview_row(cell.row)?;
                 let part = p.shown(item, cell.side)?;
-                let (x, mark) = if cell.side == SelSide::Old { (0., Mark::Removed) } else { (width + 1., Mark::Added) };
-                Some(
-                    div()
-                        .absolute()
-                        .left(px(self.row_x0() + x))
-                        .top(px(cell.top - clip))
-                        .w(px(width))
-                        .h(px(cell.h))
-                        .child(self.read_cell(cell.row, p, part, mark, cell.side, cx))
-                        .into_any_element(),
-                )
+                let (x, mark, k) = if cell.side == SelSide::Old { (0., Mark::Removed, 0) } else { (width + 1., Mark::Added, 1) };
+                let half = || div().absolute().left(px(self.row_x0() + x)).w(px(width));
+                let block = half().top(px(cell.top - clip)).h(px(cell.h)).child(self.read_cell(cell.row, p, part, mark, cell.side, cx));
+                let notes = self.comments.slot(cell.row).filter(|s| s.sides[k] > 0.).map(|s| {
+                    let file = self.doc.as_ref().map_or(0, |d| d.rows[cell.row].file as usize);
+                    let cards: Vec<_> = s.cards.iter().copied().filter(|&card| cell.side == self.comments.side(card).into()).collect();
+                    // Cards are placed by the whole row.
+                    let row = div().absolute().top_0().left(px(-x)).w(px(self.row_w())).children(self.render_slot(&cards, file, cx));
+                    half().top(px(cell.top + cell.h - clip)).h(px(s.sides[k])).overflow_hidden().bg(c(WINDOW_BG)).child(row)
+                });
+                Some([Some(block), notes])
             })
+            .flatten()
+            .flatten()
+            .map(IntoElement::into_any_element)
             .collect()
     }
 }
@@ -227,12 +246,22 @@ mod tests {
     use super::*;
     #[test]
     fn shorter_blocks_flow_without_changing_row_identity() {
-        let run = Run::new(4..8, &[[400., 40.], [20., 50.], [0., 60.], [0., 70.]]);
+        let run = Run::new(4..8, vec![[400., 40.], [20., 50.], [0., 60.], [0., 70.]], &[]);
         assert_eq!(run.strips.total(), 420.);
         assert_eq!(run.rect(5, SelSide::Old), Some((360., 20.)));
         assert_eq!(run.rect(7, SelSide::New), Some((0., 70.)));
         assert_eq!(run.rect(7, SelSide::Old), None);
         assert_eq!(run.sides[0].row_at(180.), 0);
         assert_eq!(run.sides[1].row_at(180.), 3);
+    }
+
+    #[test]
+    fn a_comment_moves_what_is_under_it_on_its_side() {
+        let run = Run::new(4..7, vec![[40., 40.], [20., 50.], [0., 60.]], &[(5, [0., 100.])]);
+        assert_eq!(run.strips.total(), 250.);
+        assert_eq!(run.rect(5, SelSide::Old), Some((0., 20.)));
+        assert_eq!(run.rect(5, SelSide::New), Some((0., 50.)));
+        assert_eq!(run.strips.top(2) + run.rect(6, SelSide::New).unwrap().0, 190.);
+        assert_eq!(run.sides[1].row_at(150.), 1);
     }
 }

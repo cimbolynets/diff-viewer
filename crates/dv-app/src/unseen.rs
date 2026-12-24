@@ -11,7 +11,7 @@ use crate::comments::CardId;
 use crate::review::Review;
 use crate::ui::NEW_FADES;
 use crate::workspace::Workspace;
-use dv_core::comments::{Store, Thread};
+use dv_core::comments::{Side, Store, Thread};
 use dv_core::compare::Subject;
 use dv_core::doc::FileDisplay;
 use dv_core::repo::RepoInfo;
@@ -236,8 +236,9 @@ impl Review {
             .keys()
             .filter_map(|&id| {
                 let card = CardId::Thread(id);
-                if let Some(y) = self.comments.slots.iter().find(|s| s.cards.contains(&card)).and_then(|s| shown(s.row as usize)) {
-                    return Some(y);
+                let row = self.comments.slots.iter().find(|s| s.cards.contains(&card)).map(|s| s.row as usize);
+                if let Some((row, y)) = row.and_then(|row| Some((row, shown(row)?))) {
+                    return Some(y + self.block_offset(row, self.comments.side(card) == Side::Old));
                 }
                 // A folded file has no place for its cards: its header. One that isn't folded and
                 // has no place for it doesn't show it (one commit's diff without its line).

@@ -125,7 +125,10 @@ pub struct Kept {
 pub struct Slot {
     pub row: u32,
     pub cards: Vec<CardId>,
+    /// What they take under the row: nothing where they are in the columns of its two sides.
     pub h: f32,
+    /// What those on each side take.
+    pub sides: [f32; 2],
 }
 
 /// How far to scroll for a card.
@@ -665,7 +668,7 @@ impl Comments {
             self.list_changed();
         }
         self.bars.sort_unstable();
-        self.slots = under.into_iter().map(|(row, cards)| Slot { row, cards, h: 0. }).collect();
+        self.slots = under.into_iter().map(|(row, cards)| Slot { row, cards, h: 0., sides: [0.; 2] }).collect();
         self.slots.sort_unstable_by_key(|s| s.row);
         for s in &mut self.slots {
             s.cards.sort_unstable();
@@ -1945,10 +1948,12 @@ impl Comments {
     pub fn sum_heights(&mut self) {
         let heights = &self.heights;
         let of = |card: &CardId| heights.get(card).copied().unwrap_or(crate::comment_cards::GUESS_H);
-        for s in &mut self.slots {
-            s.h = s.cards.iter().map(of).sum();
-        }
+        let on = |s: &Slot, side: Side| s.cards.iter().filter(|&&card| self.side(card) == side).map(of).sum();
+        let sums: Vec<_> = self.slots.iter().map(|s| (s.cards.iter().map(of).sum(), [on(s, Side::Old), on(s, Side::New)])).collect();
         self.end_h = self.end.iter().map(of).sum();
+        for (s, sums) in self.slots.iter_mut().zip(sums) {
+            (s.h, s.sides) = sums;
+        }
     }
 }
 

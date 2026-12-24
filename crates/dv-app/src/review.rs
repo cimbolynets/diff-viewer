@@ -2104,8 +2104,8 @@ impl Review {
         };
         let cur = self.scroll_y();
         let (row, off) = anchor(&self.layout, cur);
-        // A comment can split a flowing run. Preserve a visible selection even
-        // when its logical row is well above the viewport.
+        // Preserve a visible selection even when its logical row is well above
+        // the viewport, as it can be in a flowing run.
         let selected = self.text_sel.and_then(|sel| {
             let at = sel.head.row as usize;
             let base = sel.side == crate::selection::SelSide::Old;

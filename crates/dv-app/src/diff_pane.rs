@@ -884,9 +884,11 @@ impl Review {
             })
             .collect();
         // The row with the field typed in is there wherever the view is: else the keys would go nowhere.
-        let typed_in = self.comments.focused.and_then(|d| self.comments.card_of(d));
-        let typed_in = typed_in.and_then(|card| self.comments.slots.iter().find(|s| s.cards.contains(&card))).map(|s| s.row as usize);
-        let typed_in = typed_in.filter(|&ix| !range.contains(&ix) && (!self.one_file || doc.rows[ix].file as usize == self.view_file));
+        let typed_on = self.comments.focused.and_then(|d| self.comments.card_of(d)).and_then(|card| {
+            let row = self.comments.slots.iter().find(|s| s.cards.contains(&card))?.row as usize;
+            (!self.one_file || doc.rows[row].file as usize == self.view_file).then(|| (row, self.comments.side(card)))
+        });
+        let typed_in = typed_on.map(|t| t.0).filter(|row| !range.contains(row));
         let rows: Vec<AnyElement> = range
             .chain(typed_in)
             .map(|ix| {
@@ -921,7 +923,7 @@ impl Review {
                 let trailing = self.trailing.binary_search(&(ix as u32)).is_ok();
                 let idle = self.trailing_idle.contains(&file);
                 let foot = ends_card(doc, ix);
-                let slot = self.comments.slot(ix);
+                let slot = self.comments.slot(ix).filter(|_| !self.previews.flowing(&doc.rows[ix]));
                 let notes_h = slot.map_or(0., |s| s.h);
                 let content_h = h - notes_h - if trailing { H_EXPAND } else { 0. } - if foot { CARD_FOOT } else { 0. };
                 let gap = doc.diff.files[file].hunks.len();
@@ -1128,7 +1130,7 @@ impl Review {
                                     .overflow_hidden()
                                     .children(shadows)
                                     .children(rows)
-                                    .children(self.render_columns(clip, y + h, cx))
+                                    .children(self.render_columns(clip, y + h, typed_on, cx))
                                     .children(frames)
                                     .children(marks)
                                     .children(end),

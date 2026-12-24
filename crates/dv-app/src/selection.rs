@@ -21,6 +21,15 @@ pub enum SelSide {
     New,
 }
 
+impl From<dv_core::comments::Side> for SelSide {
+    fn from(side: dv_core::comments::Side) -> SelSide {
+        match side {
+            dv_core::comments::Side::Old => SelSide::Old,
+            dv_core::comments::Side::New => SelSide::New,
+        }
+    }
+}
+
 /// One end of a selection: a row, and a byte offset into its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TextPos {

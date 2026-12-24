@@ -599,11 +599,6 @@ impl Block {
         format!("{:?} {:?} {} {:?} {:?}", form(self), inks(self), texts(self), self.markers, self.flows().iter().map(|f| &f.links).collect::<Vec<_>>())
     }
 
-    /// Whether it is something of its own among the text, often higher than what is beside it.
-    pub fn is_box(&self) -> bool {
-        matches!(self.what, What::Code { .. } | What::Table { .. } | What::Picture { .. })
-    }
-
     /// Whether it says itself which of its rows changed.
     pub fn tells_rows(&self) -> bool {
         match &self.what {

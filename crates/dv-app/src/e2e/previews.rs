@@ -144,8 +144,8 @@ fn starts(r: &Review, path: &str) -> Vec<(u32, u32)> {
 }
 
 #[gpui::test]
-fn what_stands_side_by_side_is_what_does_in_the_source(cx: &mut TestAppContext) {
-    // The third paragraph became the last one: Git has it beside another.
+fn only_what_matches_is_level_side_by_side(cx: &mut TestAppContext) {
+    // The third paragraph became the last one, past an unchanged title.
     let old = "# Guide\n\n## Mountains\n\nGranite\n\nSlate is split along its planes\n\n## Shared\n\nWheat\n";
     let new = "# Guide\n\nOcean\n\nCoral\n\nPluto\n\n## Shared\n\nSlate is split along all its planes\n\nVenus\n";
     let repo = Fixture::new(&[("a.md", old.into(), new.into())]);
@@ -155,23 +155,62 @@ fn what_stands_side_by_side_is_what_does_in_the_source(cx: &mut TestAppContext) 
     focus_diff(&review, cx);
     let unified = review.read_with(cx, |r, _| says(r, "a.md"));
     let (slate, now) = ("Slate is split along its planes", "Slate is split along all its planes");
-    assert_eq!(unified, ["#", "Guide", "Mountains", "Ocean", "Granite", "Coral", slate, "Pluto", "Shared", "Wheat", now, "Venus"]);
+    assert_eq!(unified, ["#", "Guide", "Mountains", "Granite", slate, "Ocean", "Coral", "Pluto", "Shared", "Wheat", now, "Venus"]);
     cx.simulate_keystrokes("s");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         assert_eq!(starts(r, "a.md"), [(1, 1), (3, 3), (5, 5), (7, 7), (9, 9), (11, 11), (0, 13)]);
-        // A title is as far down as the paragraph beside it.
-        let row = passage(r, "a.md", "Ocean");
-        let [old, new] = [SelSide::Old, SelSide::New].map(|side| r.read_boxes(row, side, &(0..5))[0]);
-        assert!(f32::from(old.center().y - new.center().y).abs() < 5., "{old:?} {new:?}");
-        // The unchanged line over a change isn't coloured, one that was added with it is.
+        // The two sides begin as far down, and go on by themselves until they match again.
+        let at = |word: &str, side| f32::from(place(r, "a.md", word, side).y);
+        assert!((at("Mountains", SelSide::Old) - at("Ocean", SelSide::New)).abs() < 5.);
+        assert!((at("Granite", SelSide::Old) - at("Coral", SelSide::New)).abs() > 5.);
+        assert_eq!(at("Shared", SelSide::Old), at("Shared", SelSide::New));
+        // Nothing is left clear between blocks that go on by themselves.
         let clear = |text: &str| r.previews.clear(0, r.doc.as_ref().unwrap().rows[passage(r, "a.md", text)].index as usize);
-        assert!(clear("Ocean") > 0. && clear("Coral") > 0. && clear("Wheat") > 0.);
-        assert_eq!(clear("Venus"), 0.);
+        assert!(clear("Ocean") > 0. && clear("Wheat") > 0.);
+        assert_eq!((clear("Coral"), clear("Pluto"), clear("Venus")), (0., 0., 0.));
     });
     cx.simulate_keystrokes("s");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(says(r, "a.md"), unified));
+}
+
+#[gpui::test]
+fn what_matches_has_clear_space_over_it(cx: &mut TestAppContext) {
+    let old = "# Guide\n\nRetries happen three times, with a pause.\n\nErrors are written to the old log file.\n\n- The first of the items here\n- The second of the items here\n";
+    let new = "# Guide\n\nRetries happen five times, with a pause.\n\nErrors are written to the new log file.\n\n- The first of the entries here\n- The second of the entries here\n";
+    let repo = Fixture::new(&[("a.md", old.into(), new.into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    focus_diff(&review, cx);
+    for _ in ["unified", "split"] {
+        review.read_with(cx, |r, _| {
+            let clear = |text: &str| r.previews.clear(0, r.doc.as_ref().unwrap().rows[passage(r, "a.md", text)].index as usize);
+            assert!(clear("Retries") > 0. && clear("Errors") > 0. && clear("first") > 0.);
+            assert_eq!(clear("second"), 0., "no blank line is over it");
+        });
+        cx.simulate_keystrokes("s");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn one_block_in_place_of_another_is_as_high_as_what_it_says(cx: &mut TestAppContext) {
+    let long = "Granite and slate are quarried in the mountains, ".repeat(12);
+    let repo = Fixture::new(&[("a.md", format!("# Guide\n\n{long}\n\n## Shared\n"), "# Guide\n\nOcean\n\n## Shared\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let row = passage(r, "a.md", "Ocean");
+        let high = |side| r.cell_bounds(row, side).expect("on its own").1;
+        assert!(high(SelSide::New) < high(SelSide::Old) / 2.);
+        assert_eq!(place(r, "a.md", "Shared", SelSide::Old).y, place(r, "a.md", "Shared", SelSide::New).y);
+    });
 }
 
 #[gpui::test]
@@ -250,6 +289,84 @@ fn a_comment_is_on_the_lines_of_what_it_is_under(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert!(r.comments.slot(passage(r, "docs/guide.md", "let a")).is_some()));
+}
+
+#[gpui::test]
+fn a_comment_among_unrelated_blocks_moves_only_its_own_side(cx: &mut TestAppContext) {
+    let old = "# Guide\n\nGranite\n\nSlate\n\nBasalt\n\n## Shared\n";
+    let new = "# Guide\n\nOcean\n\nCoral\n\nPluto\n\n## Shared\n";
+    let repo = Fixture::new(&[("a.md", old.into(), new.into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    let (left, right) = (["Granite", "Slate", "Basalt", "Shared"], ["Ocean", "Coral", "Pluto", "Shared"]);
+    let tops = |cx: &mut VisualTestContext| {
+        review.read_with(cx, |r, _| {
+            let at = |word: &str, side| f32::from(place(r, "a.md", word, side).y);
+            (left.map(|w| at(w, SelSide::Old)), right.map(|w| at(w, SelSide::New)))
+        })
+    };
+    let moved = |was: [f32; 4], now: [f32; 4]| [0, 1, 2, 3].map(|i| (now[i] - was[i]).round());
+    let high = |r: &Review, id| r.comments.heights[&crate::comments::CardId::Thread(id)].round();
+    let was = tops(cx);
+    let ocean = review.read_with(cx, |r, _| r.cell_bounds(passage(r, "a.md", "Ocean"), SelSide::New).unwrap().1);
+
+    comment_on(&review, cx, "a.md", Side::New, (3, 3));
+    cx.simulate_input("how deep?");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let (id, now) = (threads(&repo)[0].id, tops(cx));
+    let h = review.read_with(cx, |r, _| high(r, id));
+    assert_eq!(moved(was.1, now.1), [0., h, h, h], "what is under the comment makes room for it");
+    assert_eq!(moved(was.0, now.0), [0., 0., 0., h], "the other side goes on until both match");
+    let card = cx.debug_bounds("comment-1").expect("it is drawn");
+    review.read_with(cx, |r, _| {
+        let at = |word: &str| place(r, "a.md", word, SelSide::New);
+        assert!(card.top() > at("Ocean").y && card.bottom() < at("Coral").y, "right under what it is on");
+        assert!(card.left() > r.diff_scroll.bounds().center().x);
+        assert_eq!(r.comment_at(card.center()), Some(id));
+        let (top, high) = r.card_top(crate::comments::CardId::Thread(id)).unwrap();
+        let middle = f32::from(card.center().y - r.diff_scroll.bounds().top()) + r.scroll_y();
+        assert!((middle - (top + high / 2.)).abs() < 1., "it is drawn where it is gone to");
+        assert_eq!(r.cell_bounds(passage(r, "a.md", "Ocean"), SelSide::New).unwrap().1, ocean, "a card isn't part of the change");
+    });
+
+    // One on the other side: each has its own.
+    comment_on(&review, cx, "a.md", Side::Old, (5, 5));
+    cx.simulate_input("how old?");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let (both, second) = (tops(cx), threads(&repo).iter().map(|t| t.id).max().unwrap());
+    let g = review.read_with(cx, |r, _| high(r, second));
+    assert_eq!(moved(now.1, both.1)[..3], [0., 0., 0.]);
+    assert_eq!(moved(now.0, both.0)[..3], [0., 0., g]);
+    assert_eq!(both.0[3], both.1[3]);
+}
+
+#[gpui::test]
+fn a_field_among_unrelated_blocks_is_typed_in_out_of_view(cx: &mut TestAppContext) {
+    let blocks = |word: &str| (1..=60).map(|i| format!("{word}{i}\n\n")).collect::<String>();
+    let repo = Fixture::new(&[("a.md", blocks("granite"), blocks("ocean")), ("b.md", sections(""), sections(", in short"))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    comment_on(&review, cx, "a.md", Side::New, (5, 5));
+    cx.simulate_input("half ");
+    let card = |r: &Review| r.card_top(crate::comments::CardId::Draft(r.comments.drafts[0].id)).unwrap();
+    let seen = |r: &Review| (0. ..r.viewport_height()).contains(&(card(r).0 - r.scroll_y()));
+    review.read_with(cx, |r, _| assert!(seen(r)));
+    scroll_to(&review, cx, |r| r.max_scroll());
+    review.read_with(cx, |r, _| assert!(!seen(r)));
+    cx.simulate_input("a comment");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(threads(&repo).iter().map(|t| t.messages[0].text.as_str()).collect::<Vec<_>>(), ["half a comment"]);
 }
 
 #[gpui::test]
