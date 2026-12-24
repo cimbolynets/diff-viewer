@@ -1,6 +1,8 @@
 //! Which blocks of two versions stand beside each other. As in the diff of the source, the lines
 //! that Git left unchanged, blank ones too, keep the two sides level. What blocks say decides only
-//! between two such places, the way it does for the changed lines of a hunk.
+//! between two such places, the way it does for the changed lines of a hunk. A blank line gives way
+//! only where a block and what clearly is its new version are on two sides of it: which of several
+//! blank lines Git takes for the unchanged one is chance.
 
 use super::document::{Passage, Shown, between, form, inks, texts, versions};
 use super::*;
@@ -11,6 +13,10 @@ use std::borrow::Cow;
 /// What two blocks are worth together that have an unchanged line in common, at the least: about
 /// as much as a line of code that is half the same.
 const SHARES_A_LINE: f32 = 12.;
+
+/// What two blocks on two sides of an unchanged blank line are worth together, at the least, to be
+/// versions of one: they have about two thirds of their words in common.
+const CLEARLY_ONE: f32 = 16.;
 
 /// Only use the name of a column or row as evidence when it is distinctive.
 pub(super) fn unique_names(rows: &[Vec<Flow>]) -> HashMap<&str, usize> {
@@ -27,19 +33,30 @@ pub(super) fn unique_names(rows: &[Vec<Flow>]) -> HashMap<&str, usize> {
 /// Which block of the old version became which of the new one, or was removed or added.
 type Step = (Option<usize>, Option<usize>);
 
-/// The blocks of each side that are between two places where both can be cut: at an unchanged line
-/// that no block goes on over. All of them, in order.
-fn groups(a: &[Block], b: &[Block], kept: &[Kept]) -> Vec<(Range<usize>, Range<usize>)> {
+/// A place where both sides can be cut: at an unchanged line that no block goes on over.
+struct Cut {
+    /// How many blocks each side has before it.
+    at: (usize, usize),
+    /// Whether the unchanged lines there are only blank.
+    blank: bool,
+}
+
+/// All such places in order, the last one after all blocks.
+fn cuts(a: &[Block], b: &[Block], kept: &[Kept]) -> Vec<Cut> {
     // How far down the blocks up to each one go.
     let ends = |of: &[Block]| of.iter().scan(0, |end, b| { *end = b.lines.1.max(*end); Some(*end) }).collect::<Vec<u32>>();
     let (ea, eb) = (ends(a), ends(b));
     let before = |of: &[Block], line: u32| of.partition_point(|b| b.lines.0 < line);
     let cut = |of: &[Block], ends: &[u32], line: u32| Some(before(of, line)).filter(|&i| i == 0 || ends[i - 1] < line);
-    let (mut out, mut i, mut j) = (Vec::new(), 0, 0);
-    let mut put = |x: usize, y: usize| {
-        if x >= i && y >= j && (x, y) != (i, j) {
-            out.push((i..x, j..y));
-            (i, j) = (x, y);
+    let mut out: Vec<Cut> = Vec::new();
+    let mut put = |x: usize, y: usize, blank: bool| {
+        let (i, j) = out.last().map_or((0, 0), |c| c.at);
+        if (x, y) == (i, j) {
+            if let Some(last) = out.last_mut() {
+                last.blank &= blank;
+            }
+        } else if x >= i && y >= j {
+            out.push(Cut { at: (x, y), blank });
         }
     };
     for k in kept {
@@ -48,13 +65,43 @@ fn groups(a: &[Block], b: &[Block], kept: &[Kept]) -> Vec<(Range<usize>, Range<u
         let mut at = [vec![0, k.len], begin(a, k.old), begin(b, k.new)].concat();
         at.sort_unstable();
         at.dedup();
+        let blank = !before(a, k.old + k.len).checked_sub(1).is_some_and(|i| ea[i] >= k.old);
         for n in at {
             if let Some((x, y)) = cut(a, &ea, k.old + n).zip(cut(b, &eb, k.new + n)) {
-                put(x, y);
+                put(x, y, blank);
             }
         }
     }
-    put(a.len(), b.len());
+    put(a.len(), b.len(), false);
+    out
+}
+
+/// The blocks of each side that are level: between two cuts, but for those at blank lines that a
+/// block and its new version are on two sides of. All of them, in order.
+/// `worth`: what an old and a new block are worth together, given what they have in common.
+fn groups(cuts: &[Cut], old: &[&str], new: &[&str], worth: impl Fn(usize, usize, f32) -> f32) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    for run in cuts.split_inclusive(|c| !c.blank) {
+        let Some((end, blank)) = run.split_last() else { continue };
+        let (from, mut crossing) = ((i, j), Vec::new());
+        if !blank.is_empty() {
+            let sides = |x: usize, y: usize| (blank.partition_point(|c| c.at.0 <= x), blank.partition_point(|c| c.at.1 <= y));
+            let pairs = paired_by(&old[i..end.at.0], &new[j..end.at.1], |x, y, common| {
+                let (x, y) = (from.0 + x, from.1 + y);
+                let (above, below) = sides(x, y);
+                if above == below || common >= CLEARLY_ONE { worth(x, y, common) } else { 0. }
+            });
+            crossing.extend(pairs.into_iter().map(|(x, y)| sides(from.0 + x, from.1 + y)).filter(|(above, below)| above != below));
+        }
+        for (n, cut) in run.iter().enumerate() {
+            if crossing.iter().all(|&(x, y)| (x <= n) == (y <= n)) {
+                out.push((i..cut.at.0, j..cut.at.1));
+                (i, j) = cut.at;
+            }
+        }
+    }
+    out.retain(|(o, n)| !(o.is_empty() && n.is_empty()));
     out
 }
 
@@ -84,20 +131,19 @@ fn score(a: &Block, b: &Block, common: f32, kept: &[Kept]) -> f32 {
 /// `kept`: the lines that both versions have.
 pub fn compare(a: &[Block], b: &[Block], kept: &[Kept]) -> Vec<Passage> {
     let key = |b: &Block| (form(b), texts(b), inks(b));
+    let (ka, kb) = (a.iter().map(key).collect::<Vec<_>>(), b.iter().map(key).collect::<Vec<_>>());
+    let (says_a, says_b) = (ka.iter().map(|k| k.1.as_str()).collect::<Vec<_>>(), kb.iter().map(|k| k.1.as_str()).collect::<Vec<_>>());
+    let worth = |i: usize, j: usize, common: f32| score(&a[i], &b[j], common, kept);
     let mut out = Vec::new();
-    for (group, (old, new)) in groups(a, b, kept).into_iter().enumerate() {
-        let (ka, kb) = (a[old.clone()].iter().map(key).collect::<Vec<_>>(), b[new.clone()].iter().map(key).collect::<Vec<_>>());
+    for (group, (old, new)) in groups(&cuts(a, b, kept), &says_a, &says_b, worth).into_iter().enumerate() {
         let mut steps = Vec::new();
-        let (mut i, mut j) = (0, 0);
-        for (o, n) in differences(&ka, &kb).into_iter().chain([(ka.len()..ka.len(), kb.len()..kb.len())]) {
-            steps.extend((i..o.start).zip(j..n.start).map(|(i, j)| (Some(old.start + i), Some(new.start + j))));
-            let says = |of: &[(_, String, _)]| of.iter().map(|k| k.1.clone()).collect::<Vec<_>>();
-            let (left, right) = (says(&ka[o.clone()]), says(&kb[n.clone()]));
-            let (left, right) = (left.iter().map(String::as_str).collect::<Vec<_>>(), right.iter().map(String::as_str).collect::<Vec<_>>());
-            let at = (old.start + o.start, new.start + n.start);
-            let pairs = paired_by(&left, &right, |x, y, common| score(&a[at.0 + x], &b[at.1 + y], common, kept));
-            between(pairs, at.0..at.0 + o.len(), at.1..at.1 + n.len(), &mut steps);
+        let (mut i, mut j) = (old.start, new.start);
+        for (o, n) in differences(&ka[old.clone()], &kb[new.clone()]).into_iter().chain([(old.len()..old.len(), new.len()..new.len())]) {
+            let (o, n) = (old.start + o.start..old.start + o.end, new.start + n.start..new.start + n.end);
+            steps.extend((i..o.start).zip(j..n.start).map(|(i, j)| (Some(i), Some(j))));
+            let pairs = paired_by(&says_a[o.clone()], &says_b[n.clone()], |x, y, common| worth(o.start + x, n.start + y, common));
             (i, j) = (o.end, n.end);
+            between(pairs, o, n, &mut steps);
         }
         out.extend(passages(a, b, &steps, group));
     }
@@ -193,6 +239,23 @@ mod tests {
         let p = compared("Retries happen three times.\n", "Something else first.\n\nRetries happen five times.\n");
         assert_eq!(lines(&p), [(0, 0, 1), (0, 1, 3)]);
         assert!(matches!(p[1].shown, Shown::Changed { one: Some(_), .. }));
+    }
+
+    #[test]
+    fn a_reworded_paragraph_is_beside_its_old_self_past_a_blank_line() {
+        let old = "An answer you haven't seen is tagged New on its card.\n\nThe open window shows answers as they come.\n";
+        let new = "An agent can begin comments too.\n\nThey count as open.\n\nWhat an agent said that you haven't seen is tagged New on its card.\n\nThe open window shows messages as they come.\n";
+        // Git has the blank line under the first paragraphs as unchanged.
+        let p = compare(&read(old), &read(new), &[Kept { old: 2, new: 2, len: 1 }]);
+        assert_eq!(lines(&p), [(0, 0, 1), (0, 0, 3), (0, 1, 5), (0, 3, 7)]);
+    }
+
+    #[test]
+    fn a_blank_line_keeps_paragraphs_level_that_only_look_alike() {
+        let old = "The first file is read from disk.\n\nNothing else happens here.\n";
+        let new = "Quite another beginning.\n\nThe last test is run from memory.\n";
+        let p = compare(&read(old), &read(new), &[Kept { old: 2, new: 2, len: 1 }]);
+        assert_eq!(lines(&p), [(0, 1, 0), (0, 0, 1), (1, 3, 0), (1, 0, 3)]);
     }
 
     #[test]
