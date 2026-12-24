@@ -18,9 +18,16 @@ sha1_smol = "1"
 # Line diffs of a commented file's saved copy and its current text.
 similar = { version = "2.7", default-features = false }
 thiserror = "2"
-# Syntax highlighting: Sublime syntaxes (bat's set), pure-Rust regexes, as GPUI Kit uses them.
+# Syntax highlighting: Sublime syntaxes, put together by `build.rs`.
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-onig"] }
+
+[build-dependencies]
+serde_json = "1"
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-onig", "yaml-load"] }
+# bat's syntaxes.
 two-face = { version = "0.4.5", default-features = false, features = ["syntect-onig"] }
 
 [dev-dependencies]
 tempfile = "3"
+# The licenses of bat's syntaxes (`examples/syntax_licenses.rs`).
+two-face = { version = "0.4.5", default-features = false, features = ["syntect-onig"] }

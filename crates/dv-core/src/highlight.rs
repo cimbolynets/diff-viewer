@@ -1,5 +1,5 @@
-//! Syntax highlighting with Sublime syntaxes (syntect, with bat's collection from
-//! two-face), reduced to the few styles the diff colors: the roles GitHub's themes have, given
+//! Syntax highlighting with Sublime syntaxes (syntect, with the collection that `build.rs` puts
+//! together), reduced to the few styles the diff colors: the roles GitHub's themes have, given
 //! out as its VS Code theme does (github-vscode-theme, `theme-syntax.js`).
 //!
 //! A diff shows pieces of files. Given a file's new side, each hunk is highlighted from where
@@ -48,7 +48,10 @@ const MAX_LINE: usize = 4096;
 /// second a megabyte): they start afresh.
 const MAX_TEXT: usize = 1 << 20;
 
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(|| {
+    let set = include_bytes!(concat!(env!("OUT_DIR"), "/syntaxes.bin"));
+    syntect::dumps::from_uncompressed_data(set).expect("written by build.rs")
+});
 
 /// The syntax of a file named `path`, by its name or extension, else by its first line (a
 /// shebang); `None` for plain text.
@@ -66,6 +69,8 @@ pub fn syntax_for(path: &str, first_line: Option<&str>) -> Option<&'static Synta
         "yml" => Some("yaml"),
         "htm" | "xhtml" => Some("html"),
         "pyi" | "pyw" => Some("py"),
+        "less" => Some("scss"),
+        "rkt" => Some("lisp"),
         _ => None,
     };
     set.find_syntax_by_extension(name)
@@ -855,5 +860,53 @@ mod tests {
         // The context line after the change is code, not a comment.
         assert!(h.line(3).iter().any(|s| s.style == Style::Keyword), "{:?}", h.line(3));
         assert!(h.line(4).is_empty() && h.line(5).is_empty(), "plain text has no spans");
+    }
+
+    #[test]
+    fn only_syntaxes_with_a_license_are_included() {
+        let names: Vec<&str> = SYNTAXES.syntaxes().iter().map(|s| s.name.as_str()).collect();
+        for name in ["SSH Config", "SSHD Config", "SSH Common", "SSH Crypto", "Known Hosts", "Authorized Keys", "Private Key", "Less", "F#", "Verilog", "Fortran (Modern)", "OpenMP (Fortran)", "Todo.txt", "HTML (Jinja2)", "Racket"] {
+            assert!(!names.contains(&name), "{name}");
+        }
+        for name in ["Rust", "TypeScript", "Vue Component", "Svelte", "Markdown", "INI", "Jinja"] {
+            assert_eq!(names.iter().filter(|n| **n == name).count(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn ini_files_are_highlighted() {
+        let lines = ["; note", "[*.{js,ts}]", "key = value ; note", "path=/usr/bin;x", "quoted = \"a b\"", "n: 12"];
+        for path in ["a.ini", ".editorconfig", "setup.cfg"] {
+            let s = styled(path, &lines);
+            assert!(has(&s[0], "; note", Style::Comment), "{path}: {:?}", s[0]);
+            assert!(has(&s[1], "*.{js,ts}", Style::Constant), "{path}: {:?}", s[1]);
+            assert!(has(&s[2], "key", Style::Keyword) && has(&s[2], "value", Style::String) && has(&s[2], "; note", Style::Comment), "{path}: {:?}", s[2]);
+            assert!(has(&s[3], "path", Style::Keyword) && has(&s[3], "/usr/bin;x", Style::String), "{path}: {:?}", s[3]);
+            assert!(has(&s[4], "quoted", Style::Keyword), "{path}: {:?}", s[4]);
+            assert!(has(&s[5], "n", Style::Keyword) && has(&s[5], "12", Style::String), "{path}: {:?}", s[5]);
+        }
+    }
+
+    #[test]
+    fn templates_are_highlighted() {
+        let jinja = styled("a.j2", &["{% if a == 'b' %}", "{{ c|upper }}", "{# note", "note #}", "plain"]);
+        assert!(has(&jinja[0], "if", Style::Keyword) && has(&jinja[0], "'b'", Style::String), "{:?}", jinja[0]);
+        assert!(has(&jinja[1], "{{", Style::Constant), "{:?}", jinja[1]);
+        assert!(has(&jinja[3], "note ", Style::Comment) || has(&jinja[3], "note #}", Style::Comment), "{:?}", jinja[3]);
+        assert_eq!(jinja[4], []);
+        let salt = styled("a.sls", &["{% if a %}", "pkg:", "{% endif %}"]);
+        assert!(has(&salt[0], "if", Style::Keyword) && has(&salt[1], "pkg", Style::Tag), "{salt:?}");
+    }
+
+    #[test]
+    fn less_is_highlighted_alone_and_in_components() {
+        let lines = ["// note", "@color: #ff0000;", ".box { width: 10px; }"];
+        let s = styled("a.less", &lines);
+        assert!(has(&s[0], "// note", Style::Comment) && has(&s[2], "width", Style::Constant), "{s:?}");
+        for path in ["a.vue", "a.svelte"] {
+            let s = styled(path, &["<style lang=\"less\">", "// note", ".box { width: 10px; }", "</style>", "<script>", "let a = 1;", "</script>"]);
+            assert!(has(&s[1], "// note", Style::Comment) && has(&s[2], "width", Style::Constant), "{path}: {s:?}");
+            assert!(has(&s[5], "let", Style::Keyword), "{path}: {s:?}");
+        }
     }
 }

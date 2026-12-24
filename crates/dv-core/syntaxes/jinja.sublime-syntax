@@ -1,0 +1,43 @@
+%YAML 1.2
+---
+name: Jinja
+file_extensions: [j2, jinja2, jinja]
+scope: source.jinja2
+
+contexts:
+  main:
+    - match: '\{#'
+      scope: punctuation.definition.comment.begin.jinja2
+      push: comment
+    - match: '\{%[-+]?'
+      scope: constant.other.tag.begin.jinja2
+      push:
+        - match: '[-+]?%\}'
+          scope: constant.other.tag.end.jinja2
+          pop: true
+        - include: expression
+    - match: '\{\{-?'
+      scope: constant.other.tag.begin.jinja2
+      push:
+        - match: '-?\}\}'
+          scope: constant.other.tag.end.jinja2
+          pop: true
+        - include: expression
+
+  comment:
+    - meta_scope: comment.block.jinja2
+    - match: '#\}'
+      scope: punctuation.definition.comment.end.jinja2
+      pop: true
+
+  expression:
+    - match: '"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*'''
+      scope: string.quoted.jinja2
+    - match: '\b\d+(?:\.\d+)?\b'
+      scope: constant.numeric.jinja2
+    - match: '\b(?:[Tt]rue|[Ff]alse|[Nn]one)\b'
+      scope: constant.language.jinja2
+    - match: '\b(?:if|elif|else|endif|for|endfor|in|is|and|or|not|recursive|block|endblock|extends|include|import|from|as|with|endwith|without|context|ignore|missing|macro|endmacro|call|endcall|filter|endfilter|set|endset|raw|endraw|autoescape|endautoescape|trans|endtrans|pluralize|do|break|continue|scoped|required)\b'
+      scope: keyword.control.jinja2
+    - match: '[=!<>]=|[-+*/%~|=<>]'
+      scope: keyword.operator.jinja2
