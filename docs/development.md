@@ -63,6 +63,4 @@ GPUI and GPUI Kit are pinned to exact versions, because updates can change how t
 
 ## Contributing
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this
-project by you, as defined in the Apache-2.0 license, shall be dual licensed under the MIT and
-Apache-2.0 licenses, without any additional terms or conditions.
+Contributions are licensed under the project's [MIT license](../LICENSE).

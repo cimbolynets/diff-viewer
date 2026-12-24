@@ -33,5 +33,4 @@ it.
 
 ## License
 
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE). See also
-[third-party licenses](docs/third-party.md).
+[MIT](LICENSE). Third-party components are listed in [third-party licenses](docs/third-party.md).

@@ -7,7 +7,7 @@ edition = "2024"
 # GPUI 0.3 needs it.
 rust-version = "1.100"
 version = "1.0.0"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 repository = "https://github.com/cimbolynets/diff-viewer"
 publish = false
 
