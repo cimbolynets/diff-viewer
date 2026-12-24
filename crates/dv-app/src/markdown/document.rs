@@ -216,12 +216,14 @@ pub struct Passage {
     pub boundary: Option<comparison::Boundary>,
 }
 
+type Matches = Vec<(usize, usize)>;
+
 pub enum Shown {
     Same { old: Option<Box<Block>>, new: Block },
     Added(Block),
     Removed(Block),
     /// Both, each with what differs marked, and the one in the other where that can be read.
-    Changed { one: Option<Box<Block>>, old: Box<Block>, new: Block },
+    Changed { one: Option<Box<Block>>, old: Box<Block>, new: Block, rows: Matches },
 }
 
 impl Passage {
@@ -297,31 +299,31 @@ pub(super) fn inks(b: &Block) -> Vec<(usize, u8)> {
 /// Two versions of a block: what is shown of them, if anything differs.
 pub(super) fn versions(old: &Block, new: &Block) -> Option<Shown> {
     let with = |of: &Block, what: What| Block { what, ..of.clone() };
-    let changed = |one: Option<What>, a: What, b: What| Some(Shown::Changed { one: one.map(|w| Box::new(with(new, w))), old: Box::new(with(old, a)), new: with(new, b) });
+    let changed = |one: Option<What>, a: What, b: What, rows| Some(Shown::Changed { rows, one: one.map(|w| Box::new(with(new, w))), old: Box::new(with(old, a)), new: with(new, b) });
     let alike = form(old) == form(new);
     if !alike && !matches!(old.what, What::Text(_)) {
-        return changed(None, old.what.clone(), new.what.clone());
+        return changed(None, old.what.clone(), new.what.clone(), Vec::new());
     }
     match (&old.what, &new.what) {
         (What::Text(a), What::Text(b)) => {
             let w = weave(a, b);
             // A title of another depth, or an item ticked, is shown both ways.
             let one = w.one.filter(|_| alike);
-            (w.words || w.links || !alike).then(|| changed(one.map(What::Text), What::Text(w.old), What::Text(w.new)))?
+            (w.words || w.links || !alike).then(|| changed(one.map(What::Text), What::Text(w.old), What::Text(w.new), Vec::new()))?
         }
         (What::Table { rows: a, align: aa, .. }, What::Table { rows: b, align: ab, .. }) => {
             let t = weave_rows(a, b)?;
             let table = |(rows, marks): (Vec<Vec<Flow>>, Vec<Mark>), align: &Vec<AlignKind>| What::Table { rows, align: align.clone(), marks };
-            changed(t.0.map(|t| table(t, ab)), table(t.1, aa), table(t.2, ab))
+            changed(t.0.map(|t| table(t, ab)), table(t.1, aa), table(t.2, ab), t.3)
         }
         (What::Code { text: a, spans: sa, drawn: da }, What::Code { text: b, spans: sb, drawn: db }) => {
             if a == b {
                 return None;
             }
-            let [one, a, b] = weave_code((a, sa, da), (b, sb, db));
-            changed(Some(one), a, b)
+            let ([one, a, b], rows) = weave_code((a, sa, da), (b, sb, db));
+            changed(Some(one), a, b, rows)
         }
-        (a, b) if a != b => changed(None, a.clone(), b.clone()),
+        (a, b) if a != b => changed(None, a.clone(), b.clone(), Vec::new()),
         _ => None,
     }
 }
@@ -329,7 +331,7 @@ pub(super) fn versions(old: &Block, new: &Block) -> Option<Shown> {
 type Rows = (Vec<Vec<Flow>>, Vec<Mark>);
 
 /// Two versions of a table: the one in the other, where they have the same columns, and each.
-fn weave_rows(a: &[Vec<Flow>], b: &[Vec<Flow>]) -> Option<(Option<Rows>, Rows, Rows)> {
+fn weave_rows(a: &[Vec<Flow>], b: &[Vec<Flow>]) -> Option<(Option<Rows>, Rows, Rows, Matches)> {
     let (ta, tb) = (a.iter().map(|r| row_text(r)).collect::<Vec<_>>(), b.iter().map(|r| row_text(r)).collect::<Vec<_>>());
     let names = comparison::unique_names(b);
     let old_names = comparison::unique_names(a);
@@ -343,6 +345,7 @@ fn weave_rows(a: &[Vec<Flow>], b: &[Vec<Flow>]) -> Option<(Option<Rows>, Rows, R
     };
     let columns = a.first().map(Vec::len) == b.first().map(Vec::len);
     let (mut differs, mut readable) = (false, columns);
+    let matches = steps.iter().filter_map(|&(i,j)| i.zip(j)).collect();
     for step in steps {
         match step {
             (Some(i), Some(j)) => {
@@ -373,7 +376,7 @@ fn weave_rows(a: &[Vec<Flow>], b: &[Vec<Flow>]) -> Option<(Option<Rows>, Rows, R
             (None, None) => {}
         }
     }
-    differs.then_some((readable.then_some(one), old, new))
+    differs.then_some((readable.then_some(one), old, new, matches))
 }
 
 /// Rows removed and added next to each other that `are` one, by what is in their first column, are
@@ -408,7 +411,7 @@ fn both(old: &Flow, new: &Flow) -> Flow {
 type Spans = Vec<(Range<usize>, Style)>;
 
 /// Two versions of code: the removed lines over those that came instead, and each.
-fn weave_code((a, sa, da): (&str, &Spans, &Lines), (b, sb, db): (&str, &Spans, &Lines)) -> [What; 3] {
+fn weave_code((a, sa, da): (&str, &Spans, &Lines), (b, sb, db): (&str, &Spans, &Lines)) -> ([What; 3], Matches) {
     #[derive(Default)]
     struct Out {
         text: String,
@@ -445,6 +448,7 @@ fn weave_code((a, sa, da): (&str, &Spans, &Lines), (b, sb, db): (&str, &Spans, &
     let (mut one, mut old, mut new) = (Out::default(), Out::default(), Out::default());
     // Lines added wait for the removed ones next to them.
     let mut waiting: Vec<(usize, Vec<[u32; 2]>)> = Vec::new();
+    let matches = steps.iter().filter_map(|&(i,j)| i.zip(j)).collect();
     for step in steps {
         let same = matches!(step, (Some(i), Some(j)) if la[i].0 == lb[j].0);
         if same {
@@ -468,7 +472,7 @@ fn weave_code((a, sa, da): (&str, &Spans, &Lines), (b, sb, db): (&str, &Spans, &
         }
     }
     waiting.drain(..).for_each(|(j, w)| one.line(&lb, j, (sb, db), Mark::Added, &w));
-    [one.done(true), old.done(false), new.done(false)]
+    ([one.done(true), old.done(false), new.done(false)], matches)
 }
 
 /// How one list of texts became another: which became which, or was removed or added, in order.
@@ -535,7 +539,7 @@ pub(super) fn code_lines<'a>(code: &'a str, spans: &[(Range<usize>, Style)]) -> 
         .collect()
 }
 
-pub(super) fn code_view(code: &str, spans: &[(Range<usize>, Style)], drawn: &Lines, lit: &[Lit], w: f32) -> gpui::Div {
+pub(super) fn code_view(code: &str, spans: &[(Range<usize>, Style)], drawn: &Lines, lit: &[Lit], w: f32, laid: &Laid) -> gpui::Div {
     let (size, row) = code_size(true);
     let mut at = 0;
     let lines = code_lines(code, spans).into_iter().enumerate().map(|(i, (line, mut runs))| {
@@ -546,7 +550,7 @@ pub(super) fn code_view(code: &str, spans: &[(Range<usize>, Style)], drawn: &Lin
         let lit = spots::within(lit, at, line.len());
         runs = lit.iter().fold(spots::recolored(runs, &lit), |runs, l| spots::restyled(runs, &l.at, |r| r.background_color = Some(l.bg)));
         at += line.len() + 1;
-        div().px(px(ux(CODE_PAD.0))).min_h(px(row)).when(mark != Mark::None, |d| d.bg(mark.ground())).child(StyledText::new(line.to_owned()).with_runs(runs))
+        div().mt(px(laid.before(i))).px(px(ux(CODE_PAD.0))).min_h(px(row)).when(mark != Mark::None, |d| d.bg(mark.ground())).child(StyledText::new(line.to_owned()).with_runs(runs))
     });
     div().w(px(w)).py(px(ux(CODE_PAD.1))).rounded(px(6.)).overflow_hidden().bg(ca(CODE_SPAN_BG)).text_size(size).line_height(px(row)).children(lines.collect::<Vec<_>>())
 }
@@ -717,7 +721,7 @@ mod tests {
                 assert_eq!(shown, lines, "{sha} {path}, base: {base}");
             }
             for p in &passages {
-                if let Shown::Changed { one: Some(one), old, new } = &p.shown {
+                if let Shown::Changed { one: Some(one), old, new, .. } = &p.shown {
                     let plain = |b: &Block| if let What::Text(f) = &b.what { Some(f.text.replace(APART, "")) } else { None };
                     // A space or a sign that both have can be told of either.
                     assert_eq!(without(one, Mark::Cut), plain(new), "{sha} {path}");

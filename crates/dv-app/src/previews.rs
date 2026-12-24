@@ -675,6 +675,12 @@ impl Preview {
         if let Some(laid) = self.laid.borrow().1.get(i, which) {
             return Some(laid.clone());
         }
+        if which != Which::One && let Some([a,b]) = self.passages[i].lay_pair(w,text) {
+            let mut laid = self.laid.borrow_mut();
+            laid.1.put(i,Which::Old,Arc::new(a));
+            laid.1.put(i,Which::New,Arc::new(b));
+            return laid.1.get(i,which).cloned();
+        }
         let laid = Arc::new(block.lay(w, text));
         self.laid.borrow_mut().1.put(i, which, laid.clone());
         Some(laid)
@@ -1055,7 +1061,7 @@ impl Review {
         let left = |(&f, p): (&usize, &Preview)| -> Unlaid {
             let w = self.preview_w(doc.split_file(f));
             let mut parts: Vec<(usize, Which)> = p.guessed.iter().filter_map(|&ix| p.items.get(ix)).flat_map(Item::parts).collect();
-            parts.sort_unstable_by_key(|p| p.0);
+            parts.sort_unstable_by_key(|p| (p.0,p.1 as usize));
             (f, w, p.passages.clone(), parts)
         };
         let mut left: Vec<_> = self.previews.read.iter().filter(|(_, p)| is_guess(p)).map(left).collect();
@@ -1068,7 +1074,16 @@ impl Review {
                 let text = WindowTextSystem::new(text);
                 let lay = |(f, w, passages, parts): Unlaid| {
                     let wanted = parts.into_iter().take_while(|_| !stop.load(Ordering::Relaxed));
-                    let all: Vec<_> = wanted.filter_map(|(i, which)| Some(((i, which), Arc::new(passages[i].block(which)?.lay(w, &text))))).collect();
+                    let mut all = Vec::new();
+                    for (i, which) in wanted {
+                        if all.last().is_some_and(|(key,_)| *key == (i,which)) { continue }
+                        if which == Which::Old && let Some([a,b]) = passages[i].lay_pair(w,&text) {
+                            all.push(((i,Which::Old),Arc::new(a)));
+                            all.push(((i,Which::New),Arc::new(b)));
+                        } else if let Some(block) = passages[i].block(which) {
+                            all.push(((i,which),Arc::new(block.lay(w,&text))));
+                        }
+                    }
                     (f, w, passages, all)
                 };
                 left.into_iter().map(lay).collect::<Vec<_>>()

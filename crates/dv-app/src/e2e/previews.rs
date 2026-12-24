@@ -874,3 +874,24 @@ fn precise_comments_use_the_selected_code_line(cx: &mut TestAppContext) {
     let t = threads(&repo).remove(0);
     assert_eq!((t.side,t.start,t.end),(Side::New,3,3));
 }
+
+#[gpui::test]
+fn inserted_code_and_table_rows_leave_the_next_match_level(cx: &mut TestAppContext) {
+    let source = |insert:&str, row:&str| format!("```\nstart\n{insert}prepare\nfinish\n```\n\n| Key | Qty |\n| --- | --- |\n| first | 1 |\n{row}| second | 4 |\n");
+    let repo = Fixture::new(&[("a.md",source("","") + "\nObsolete.\n",source("extra\n","| inserted | 3 |\n"))]);
+    let (ws, cx) = open(cx,&repo.path);
+    let review = active(&ws,cx);
+    preview(&review,cx,"a.md");
+    focus_diff(&review,cx);
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    review.read_with(cx, |r,_| {
+        for word in ["prepare", "second"] {
+            let at = |side| place(r,"a.md",word,side);
+            assert_eq!(at(SelSide::Old).y,at(SelSide::New).y,"{word}");
+            let row = passage(r,"a.md",word);
+            let old = &r.doc.as_ref().unwrap().said(row,false).unwrap().text;
+            assert!(!old.contains("extra") && !old.contains("inserted") && !old.contains("\n\n"));
+        }
+    });
+}

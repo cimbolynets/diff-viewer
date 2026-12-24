@@ -311,7 +311,10 @@ impl Block {
                 let Some(c) = &laid.columns else { return Vec::new() };
                 let n = rows.first().map_or(0, Vec::len);
                 let left: Vec<f32> = c.widths.iter().scan(x + 1., |x, w| Some(std::mem::replace(x, *x + w + 1.))).collect();
-                let top: Vec<f32> = c.heights.iter().scan(y + 1., |y, h| Some(std::mem::replace(y, *y + h + 1.))).collect();
+                let top: Vec<f32> = c.heights.iter().enumerate().scan(y + 1., |y, (i,h)| {
+                    *y += laid.before(i);
+                    Some(std::mem::replace(y, *y + h + 1.))
+                }).collect();
                 let spot = |(k, (at, f)): (usize, (usize, &'_ Flow))| {
                     let (r, i) = (k / n, k % n);
                     let room = c.widths[i] - 2. * c.pad;
@@ -331,7 +334,8 @@ impl Block {
                 let ((size, row), pad) = (code_size(true), (ux(CODE_PAD.0), ux(CODE_PAD.1)));
                 let (mut at, mut y) = (0, y + pad.1);
                 let mut out = Vec::new();
-                for (line, runs) in document::code_lines(code, spans) {
+                for (i, (line, runs)) in document::code_lines(code, spans).into_iter().enumerate() {
+                    y += laid.before(i);
                     let w = inner - 2. * pad.0;
                     let high = rows(line, &runs, w, size, text) as f32 * row;
                     out.push(Spot { at, text: line, runs, size, row, x: x + pad.0, y, w });

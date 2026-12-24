@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+mod alignment;
 mod comparison;
 pub mod document;
 mod html;
@@ -238,6 +239,8 @@ type Sizes = (f32, Metrics);
 
 /// A block laid out: how high it is, and the columns of a table.
 pub struct Laid {
+    /// Extra space above a table row or code line in a split comparison.
+    before: Vec<f32>,
     h: f32,
     columns: Option<Columns>,
     /// Laid out as wide as this or wider, it is the same: nothing in it is wrapped.
@@ -871,7 +874,11 @@ impl Columns {
     /// that is possible.
     fn new(rows: &[Vec<Flow>], w: f32, text: &WindowTextSystem) -> Columns {
         let cells: Vec<Vec<f32>> = rows.iter().map(|r| r.iter().map(|cell| cell.width(text)).collect()).collect();
-        let (widths, pad, whole) = Self::widths(rows, &cells, w, text);
+        let (widths, pad, whole) = Self::widths(&rows.iter().collect::<Vec<_>>(), &cells, w, text);
+        Self::at_widths(rows, cells, widths, pad, whole, text)
+    }
+
+    fn at_widths(rows: &[Vec<Flow>], cells: Vec<Vec<f32>>, widths: Vec<f32>, pad: f32, whole: bool, text: &WindowTextSystem) -> Columns {
         let high = |row: &Vec<Flow>| {
             let rows = row.iter().zip(&widths).map(|(cell, w)| cell.rows(w - 2. * pad, text)).max().unwrap_or(1);
             let h = row.first().map_or(ux(ROW), |c| c.level.row());
@@ -885,8 +892,8 @@ impl Columns {
         self.widths.iter().sum::<f32>() + self.widths.len() as f32 + 1.
     }
 
-    fn widths(rows: &[Vec<Flow>], cells: &[Vec<f32>], w: f32, text: &WindowTextSystem) -> (Vec<f32>, f32, bool) {
-        let n = rows.first().map_or(0, Vec::len);
+    fn widths(rows: &[&Vec<Flow>], cells: &[Vec<f32>], w: f32, text: &WindowTextSystem) -> (Vec<f32>, f32, bool) {
+        let n = rows.first().map_or(0, |row| row.len());
         let wants: Vec<f32> = (0..n).map(|i| cells.iter().map(|r| r[i]).fold(0., f32::max)).collect();
         // Lines are between them, and around them.
         let room = |pad: f32| (w - n as f32 - 1. - 2. * pad * n as f32).max(0.);
@@ -933,7 +940,7 @@ impl Block {
 
     pub fn lay(&self, w: f32, text: &WindowTextSystem) -> Laid {
         let (x, w) = (ux(self.x), w - ux(self.x));
-        let laid = |h: f32, natural: Option<f32>| Laid { h, columns: None, from: natural.map(|n| x + n) };
+        let laid = |h: f32, natural: Option<f32>| Laid { before: Vec::new(), h, columns: None, from: natural.map(|n| x + n) };
         match &self.what {
             What::Text(flow) => {
                 let (rows, natural) = rows_and_width(&flow.text, &flow.runs(FG, None), w, flow.level.size(), text);
@@ -956,7 +963,7 @@ impl Block {
             }
             What::Table { rows, .. } => {
                 let columns = Columns::new(rows, w, text);
-                Laid { h: 1. + columns.heights.iter().map(|h| h + 1.).sum::<f32>(), from: columns.whole.then(|| x + columns.across() + 1.), columns: Some(columns) }
+                Laid { before: Vec::new(), h: 1. + columns.heights.iter().map(|h| h + 1.).sum::<f32>(), from: columns.whole.then(|| x + columns.across() + 1.), columns: Some(columns) }
             }
             What::Rule => laid(ux(RULE_H), Some(0.)),
         }
@@ -986,7 +993,7 @@ impl Block {
             }
             What::Text(flow) => flow.view((id, 0), inner, tone, leads, lit, text),
             What::Picture { says, at, w, image } => pictures::view(id, says, at, *w, image.as_ref(), inner, !lit.is_empty()),
-            What::Code { text: code, spans, drawn } if drawn.document => document::code_view(code, spans, drawn, lit, inner),
+            What::Code { text: code, spans, drawn } if drawn.document => document::code_view(code, spans, drawn, lit, inner, laid),
             What::Code { text, spans, .. } => div()
                 .w(px(inner))
                 .px(px(ux(CODE_PAD.0)))
@@ -1003,7 +1010,7 @@ impl Block {
                 let line = || c(NOTE_BORDER);
                 let last = rows.len() - 1;
                 div().flex().child(div().rounded(px(6.)).border_1().border_color(line()).overflow_hidden().children(rows.iter().enumerate().map(|(r, row)| {
-                    div().flex().h(px(heights[r] + if r < last { 1. } else { 0. })).when(r < last, |d| d.border_b_1().border_color(line())).when(r == 0, |d| d.bg(ca(CODE_SPAN_BG))).when_some(marks.get(r).filter(|m| **m != Mark::None), |d, m| d.bg(m.ground())).children(
+                    div().flex().mt(px(laid.before(r))).h(px(heights[r] + if r < last { 1. } else { 0. })).when(r < last, |d| d.border_b_1().border_color(line())).when(r == 0, |d| d.bg(ca(CODE_SPAN_BG))).when_some(marks.get(r).filter(|m| **m != Mark::None), |d, m| d.bg(m.ground())).children(
                         row.iter().enumerate().map(|(i, cell)| {
                             let w = widths[i] - 2. * pad;
                             div()
