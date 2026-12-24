@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>Diff Viewer</title>
+  <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+  <domains enable_localSystem="true"/>
+  <volume-check>
+    <allowed-os-versions>
+      <os-version min="13.0"/>
+    </allowed-os-versions>
+  </volume-check>
+  <choices-outline>
+    <line choice="app"/>
+  </choices-outline>
+  <choice id="app" title="Diff Viewer">
+    <pkg-ref id="app.diff-viewer"/>
+  </choice>
+  <pkg-ref id="app.diff-viewer">app.pkg</pkg-ref>
+</installer-gui-script>

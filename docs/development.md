@@ -2,6 +2,15 @@
 
 ## Building and running
 
+Building requires [Rust](https://rustup.rs) 1.100 or later and Xcode with the Metal toolchain
+(`xcodebuild -downloadComponent MetalToolchain`).
+
+```sh
+git clone https://github.com/cimbolynets/diff-viewer.git
+cd diff-viewer
+scripts/bundle.sh --install
+```
+
 `scripts/bundle.sh` builds `target/bundle/Diff Viewer.app`. With `--install`, it also copies the app to
 `/Applications` and links the `dv` command.
 
@@ -27,6 +36,17 @@ cargo test -p dv-app --features dev-tools  # the app, including end-to-end tests
 
 The end-to-end tests in `crates/dv-app/src/e2e` run the whole app without opening a window, using
 GPUI's test platform and temporary repositories.
+
+## Building the installer
+
+```sh
+cargo install --locked cargo-about --features cli
+scripts/package.sh
+```
+
+This builds `target/bundle/Diff-Viewer-<version>-arm64.pkg`, the installer that is attached to
+releases. The app in it includes the licenses of everything it contains, which `scripts/licenses.py`
+collects.
 
 ## Performance
 

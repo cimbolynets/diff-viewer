@@ -88,6 +88,11 @@ done
 iconutil -c icns "$iconset" -o "$out/Contents/Resources/AppIcon.icns"
 rm -rf "$(dirname "$iconset")"
 
+# The licenses of what the app contains, for a copy that is given to others (scripts/package.sh).
+if [ -n "${LICENSES:-}" ]; then
+  cp LICENSE "$LICENSES" "$out/Contents/Resources/"
+fi
+
 cat > "$out/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

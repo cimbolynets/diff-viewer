@@ -14,19 +14,20 @@ A fast, native, read-only git diff viewer.
   <img src="docs/images/light.png" alt="A commit side by side: the files it changed on the left, the changed words marked in the code">
 </picture>
 
+## Supported platforms
+
+macOS 13 or later on Apple silicon.
+
 ## Install
 
-Requires macOS 13 or later, [Rust](https://rustup.rs) 1.100 or later, and Xcode with the Metal toolchain
-(`xcodebuild -downloadComponent MetalToolchain`).
+Download the installer (`.pkg`) from the [latest release](https://github.com/cimbolynets/diff-viewer/releases/latest)
+and open it. It installs Diff Viewer in `/Applications` and adds the `dv` command. Run `dv` in a
+repository to open it.
 
-```sh
-git clone https://github.com/cimbolynets/diff-viewer.git
-cd diff-viewer
-scripts/bundle.sh --install
-```
+The installer is not notarized by Apple, so macOS blocks it at first. To allow it, open **System
+Settings › Privacy & Security** and click **Open Anyway**.
 
-This installs Diff Viewer in `/Applications` and adds the `dv` command. Run `dv` in a repository to open
-it.
+You can also [build it from source](docs/development.md#building-and-running).
 
 ## Documentation
 

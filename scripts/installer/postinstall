@@ -1,0 +1,12 @@
+#!/bin/sh
+# Adds the `dv` command. Another program called dv is left alone.
+set -eu
+bin="${3%/}/usr/local/bin"
+if [ -e "$bin/dv" ] || [ -L "$bin/dv" ]; then
+  case "$(readlink "$bin/dv" || true)" in
+    *"/Diff Viewer.app/Contents/MacOS/dv") ;;
+    *) exit 0 ;;
+  esac
+fi
+mkdir -p "$bin"
+ln -sfn "/Applications/Diff Viewer.app/Contents/MacOS/dv" "$bin/dv"

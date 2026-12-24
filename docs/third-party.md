@@ -14,4 +14,10 @@ own licenses:
 | [TypeScript](https://github.com/microsoft/TypeScript) compiler | [Apache 2.0](../crates/dv-navigation/vendor/typescript-LICENSE.txt), with [notices](../crates/dv-navigation/vendor/typescript-ThirdPartyNoticeText.txt) |
 | [syntect](https://github.com/trishume/syntect) (patched) | [MIT](../vendor/syntect/LICENSE.txt) |
 
-Rust dependencies are listed in `Cargo.lock` and are not part of this repository.
+Rust dependencies are listed in `Cargo.lock` and are not part of this repository. One of them,
+[two-face](https://github.com/CosmicHorrorDev/two-face), provides the syntaxes from
+[bat](https://github.com/sharkdp/bat). `crates/dv-core/build.rs` leaves out those without a license
+that allows them to be included.
+
+The app from the installer contains the licenses of all its components, in
+`Diff Viewer.app/Contents/Resources`.
