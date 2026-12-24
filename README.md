@@ -1,3 +1,5 @@
+<img src="crates/dv-app/assets/AppIcon.png" alt="Diff Viewer icon" width="96">
+
 # Diff Viewer
 
 A fast, native, read-only git diff viewer for macOS.
