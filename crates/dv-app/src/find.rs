@@ -3,6 +3,7 @@
 //! from the selected text it was opened with); the search in the side panel (⇧⌘F) covers every
 //! file.
 
+use crate::selection::SelSide;
 use crate::review::Review;
 use crate::searching::{Place, Searching, What};
 use crate::glass;
@@ -41,7 +42,7 @@ impl Review {
     /// The file to find in: the one with the selected text while that is on screen, or the
     /// current one.
     fn find_file(&self) -> Option<usize> {
-        let selected = self.selected_in_line().filter(|s| self.row_on_screen(s.row));
+        let selected = self.selected_in_line().filter(|s| self.row_on_screen(s.row, self.text_sel.map_or(SelSide::Unified, |s| s.side)));
         selected.and_then(|s| Some(self.doc.as_ref()?.rows[s.row].file as usize)).or_else(|| self.current_file())
     }
 
@@ -178,7 +179,9 @@ impl Review {
     /// current match to another file, it searches that file instead.
     pub fn step_find(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &self.find else { return };
-        let on_screen = f.current_match().and_then(|m| self.doc.as_ref()?.line_row(m.line)).is_some_and(|row| self.row_on_screen(row as usize));
+        let on_screen = f.current_match().zip(self.doc.as_ref()).is_some_and(|(m, doc)| {
+            doc.line_row(m.line).is_some_and(|row| self.row_on_screen(row as usize, doc.diff.lines[m.line as usize].kind.into()))
+        });
         if !on_screen && let Some(file) = self.find_file().filter(|&file| file != f.file) {
             self.retarget_find(file, window, cx);
         }

@@ -124,8 +124,7 @@ impl Ruler {
             if let Some(r) = doc.line_row(m.line)
                 && layout.height(r as usize) > 0.
             {
-                let side = if doc.diff.lines[m.line as usize].kind == LineKind::Removed { SelSide::Old } else { SelSide::New };
-                let dy = previews.cell(&doc.rows[r as usize], side).map_or(0., |rect| rect.0);
+                let dy = previews.cell(&doc.rows[r as usize], doc.diff.lines[m.line as usize].kind.into()).map_or(0., |rect| rect.0);
                 buckets[at(layout.top(r as usize) + dy)] |= HIT;
             }
         }

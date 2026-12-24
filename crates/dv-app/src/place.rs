@@ -2,6 +2,7 @@
 //! height, wherever its lines are by now.
 
 use crate::review::Review;
+use crate::selection::SelSide;
 use dv_core::model::LineKind;
 use dv_core::{DiffDocument, RowKind};
 use std::collections::HashMap;
@@ -57,10 +58,9 @@ fn alike_around(a: &[Line], i: usize, b: &[Line], j: usize) -> usize {
 }
 
 impl Place {
-    /// The row of `file` that has the place now, and where it should start.
-    fn find(&self, doc: &DiffDocument, file: usize) -> (usize, f32) {
-        let header = doc.file_rows[file] as usize;
-        let Some(&(first, _)) = self.seen.first() else { return (header, self.y) };
+    /// The line of `file` that has the place now, if one does, and where it should start.
+    fn find(&self, doc: &DiffDocument, file: usize) -> (Option<u32>, f32) {
+        let Some(&(first, _)) = self.seen.first() else { return (None, self.y) };
         let order = numbered(doc, file);
         let now: Vec<Line> = order.iter().map(|&l| Line::of(doc, l)).collect();
         let mut reading: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -74,16 +74,14 @@ impl Place {
             let best = there.iter().map(|&j| (alike_around(&self.lines, i, &now, j), j)).max_by_key(|&(alike, j)| (alike, std::cmp::Reverse(now[j].no.abs_diff(line.no))));
             let Some((alike, j)) = best else { continue };
             let telling = there.len() == 1 && line.text.chars().filter(|c| c.is_alphanumeric()).count() >= 4;
-            if (alike >= 2 || telling)
-                && let Some(row) = doc.line_row(order[j])
-            {
-                return (row as usize, y);
+            if (alike >= 2 || telling) && doc.line_row(order[j]).is_some() {
+                return (Some(order[j]), y);
             }
         }
         // All of it was rewritten: the line with that number, or the next one shown.
         let was = &self.lines[first];
         let near = (order.iter().zip(&now)).find(|(_, l)| l.removed == was.removed && l.no >= was.no);
-        (near.and_then(|(&l, _)| doc.line_row(l)).map_or(header, |r| r as usize), self.y)
+        (near.map(|(&l, _)| l), self.y)
     }
 }
 
@@ -115,7 +113,7 @@ impl Review {
     pub(crate) fn place(&self) -> Option<Place> {
         let doc = self.doc.as_ref()?;
         // What is written in stays where it is.
-        let (top, under_header) = (self.top_row().max(self.row_written_at().unwrap_or(0)), self.nav_y() + self.head_h());
+        let (top, under_header) = (self.top_row().max(self.written_at().map_or(0, |w| w.0)), self.nav_y() + self.head_h());
         let file = doc.rows.get(top)?.file as usize;
         let start = |row: usize| self.layout.top(row) - under_header;
         let mut place = Place { file, y: start(top), lines: Vec::new(), seen: Vec::new() };
@@ -126,7 +124,10 @@ impl Review {
         let at: HashMap<u32, usize> = order.iter().enumerate().map(|(i, &l)| (l, i)).collect();
         place.seen = (top..doc.rows.len())
             .take_while(|&r| doc.rows[r].file as usize == file)
-            .filter_map(|r| Some((*at.get(&doc.first_line(r)?)?, start(r))))
+            .filter_map(|r| {
+                let line = doc.first_line(r)?;
+                Some((*at.get(&line)?, start(r) + self.cell_bounds(r, doc.diff.lines[line as usize].kind.into()).map_or(0., |b| b.0)))
+            })
             .take(LINES)
             .collect();
         let Some((first, last)) = place.seen.iter().map(|s| s.0).min().zip(place.seen.iter().map(|s| s.0).max()) else {
@@ -142,22 +143,27 @@ impl Review {
         Some(place)
     }
 
-    /// The row with a text being written under it, in view.
-    pub(crate) fn row_written_at(&self) -> Option<usize> {
+    /// The row with a text being written under it, in view, and the side it is on.
+    pub(crate) fn written_at(&self) -> Option<(usize, SelSide)> {
         let c = &self.comments;
         let (from, to) = (self.nav_y(), self.nav_y() + self.viewport_height());
         c.drafts.iter().filter_map(|d| c.card_of(d.id)).find_map(|card| {
             let slot = c.slots.iter().find(|s| s.cards.contains(&card))?;
-            self.card_top(card).filter(|&(top, h)| top < to && top + h > from).map(|_| slot.row as usize)
+            let row = slot.row as usize;
+            // Rows of files not shown one at a time take no room.
+            self.card_top(card).filter(|&(top, h)| self.layout.height(row) > 0. && top < to && top + h > from).map(|_| (row, c.side(card).into()))
         })
     }
 
     /// Scrolls to where `place` is in the document shown now, whose file `file` it is in.
     pub(crate) fn go_back_to(&mut self, place: &Place, file: usize) {
         let Some(doc) = self.doc.as_ref().filter(|d| d.is_shown(file)) else { return };
-        let (row, y) = place.find(doc, file);
+        let (line, y) = place.find(doc, file);
+        let at = line.and_then(|l| Some((doc.line_row(l)? as usize, doc.diff.lines[l as usize].kind.into())));
+        let row = at.map_or(doc.file_rows[file] as usize, |a| a.0);
+        let (dy, h) = at.and_then(|(row, side)| self.cell_bounds(row, side)).unwrap_or((0., self.layout.height(row)));
         // Into the row as far as before, but not past it.
-        let y = if place.lines.is_empty() { y } else { y.max(-self.layout.height(row)) };
-        self.set_scroll_y(self.layout.top(row) - y - self.head_h());
+        let y = if place.lines.is_empty() { y } else { y.max(-h) };
+        self.set_scroll_y(self.layout.top(row) + dy - y - self.head_h());
     }
 }

@@ -6,6 +6,7 @@ use crate::markdown::document::APART;
 use crate::review::Review;
 use crate::theme::*;
 use dv_core::doc::{Layout as DocLayout, NO_ROW};
+use dv_core::model::LineKind;
 use dv_core::search::SearchResult;
 use dv_core::{DiffDocument, Match, RowKind};
 use gpui::{Context, MouseDownEvent, Pixels, Point, TextLayout};
@@ -27,6 +28,13 @@ impl From<dv_core::comments::Side> for SelSide {
             dv_core::comments::Side::Old => SelSide::Old,
             dv_core::comments::Side::New => SelSide::New,
         }
+    }
+}
+
+impl From<LineKind> for SelSide {
+    /// The side by side view's side that a line is on: an unchanged one is where it is by now.
+    fn from(kind: LineKind) -> SelSide {
+        if kind == LineKind::Removed { SelSide::Old } else { SelSide::New }
     }
 }
 

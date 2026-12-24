@@ -24,6 +24,7 @@ use dv_core::highlight::Work;
 use crate::commits_view::{CommitsState, Panel, Selection};
 use dv_core::{DiffDocument, DiffSpec, Match, Repo, RowKind, Target};
 use crate::persist::{Explicit, Folders, TabState, TabTitle};
+use crate::selection::SelSide;
 use crate::workspace::FeatureKey;
 use futures::FutureExt;
 use gpui::{
@@ -369,7 +370,7 @@ pub struct Review {
     /// The name it was opened on.
     pub menu_name: Option<crate::navigation::Name>,
     /// The line of the diff it was opened on (and the side), if it takes comments.
-    pub menu_row: Option<(usize, crate::selection::SelSide)>,
+    pub menu_row: Option<(usize, SelSide)>,
     /// Width of the diff's scroll area at the last render, and the width the rows were
     /// last wrapped for.
     pub area_w: f32,
@@ -506,11 +507,14 @@ impl Read {
     }
 }
 
+/// A block of a file shown as it reads: the file, the side and the block, and where it is in the view.
+type PassageInView = ((usize, bool, u32), f32);
+
 /// What is at the top of the view, to stay there while rows change.
-struct TopAnchor {
+pub(crate) struct TopAnchor {
     file: usize,
-    /// Of a file shown as it reads: the file, side, block and its position in the view.
-    passage: Option<((usize, bool, u32), f32)>,
+    /// In a file shown as it reads.
+    passage: Option<PassageInView>,
     /// The first line, and where it is.
     line: Option<(u32, f32)>,
 }
@@ -1484,7 +1488,10 @@ impl Review {
         // A part of a file shown as it reads can be none of the diff's lines. Not at the file's start,
         // which is what stays then.
         let at_header = self.doc.as_ref().and_then(|d| d.rows.get(self.top_row())).is_some_and(|r| r.kind == RowKind::FileHeader);
-        let read = self.top_anchor().and_then(|a| a.passage).filter(|_| !at_header && self.row_written_at().is_none());
+        let read = match self.written_at() {
+            Some((row, side)) => self.passage_in_view(row, side == SelSide::Old),
+            None => self.top_anchor().and_then(|a| a.passage).filter(|_| !at_header),
+        };
         // Not of one marked viewed meanwhile.
         let asked = self.header_kept.take().filter(|&(f, _)| self.view(f) != dv_core::marks::View::Yes);
         let here = (self.scroll_y(), self.current_file());
@@ -2104,16 +2111,15 @@ impl Review {
         };
         let cur = self.scroll_y();
         let (row, off) = anchor(&self.layout, cur);
-        // Preserve a visible selection even when its logical row is well above
-        // the viewport, as it can be in a flowing run.
+        // In a flowing run only one side can stay: the one written on, or with a visible selection,
+        // whose logical row can be well above the viewport.
+        let flowing = |at: usize, side: SelSide| self.cell_bounds(at, side).map(|(dy, h)| ((at, side == SelSide::Old, self.layout.top(at) + dy - cur), h));
+        let written = self.written_at().and_then(|(row, side)| Some(flowing(row, side)?.0));
         let selected = self.text_sel.and_then(|sel| {
-            let at = sel.head.row as usize;
-            let base = sel.side == crate::selection::SelSide::Old;
-            let (dy, h) = self.cell_bounds(at, sel.side)?;
-            let y = self.layout.top(at) + dy - cur;
-            (y + h > self.head_h() && y < self.viewport_height()).then_some((at, base, y))
+            let (at, h) = flowing(sel.head.row as usize, sel.side)?;
+            (at.2 + h > self.head_h() && at.2 < self.viewport_height()).then_some(at)
         });
-        let visible = selected.or_else(|| self.visible_block(cur + self.head_h()).map(|(r, base, top)| (r, base, top - cur)));
+        let visible = written.or(selected).or_else(|| self.visible_block(cur + self.head_h()).map(|(r, base, top)| (r, base, top - cur)));
         let target = self.glide.as_ref().map(|g| anchor(&self.layout, g.to));
         let held = self.held_file();
         let glide = self.glide.take();
@@ -2192,7 +2198,12 @@ impl Review {
     /// of the viewport in place.
     pub fn relayout(&mut self, change: impl FnOnce(&mut DiffDocument)) {
         self.settle_scroll();
-        let (anchor, held) = (self.top_anchor(), self.held_file());
+        self.relayout_at(self.top_anchor(), change);
+    }
+
+    /// [`Self::relayout`] with what is to stay where it was, seen before anything of it changed.
+    pub(crate) fn relayout_at(&mut self, anchor: Option<TopAnchor>, change: impl FnOnce(&mut DiffDocument)) {
+        let held = self.held_file();
         let scroll = self.scroll_y();
         let Some(doc) = self.doc.as_mut() else { return };
         change(doc);
@@ -2220,26 +2231,32 @@ impl Review {
 
     /// The first row at or below the top of the view that can be found again, and where it is in the
     /// view.
-    fn top_anchor(&self) -> Option<TopAnchor> {
+    pub(crate) fn top_anchor(&self) -> Option<TopAnchor> {
         let (doc, top) = (self.doc.as_ref()?, self.top_row());
         let y = |row: usize| self.layout.top(row) - self.scroll_y();
         let mut rows = top..doc.rows.len();
-        if let Some((row, base, top)) = self.visible_block(self.nav_y() + self.head_h()) {
-            let file = doc.rows[row].file as usize;
-            let block = doc.read_row(row)?.blocks[usize::from(!base)];
-            let line = (row..doc.rows.len()).find_map(|r| Some((doc.first_line(r)?, y(r))));
-            return Some(TopAnchor { file, passage: Some(((file, base, block), top - self.scroll_y())), line });
+        if let Some((row, base, _)) = self.visible_block(self.nav_y() + self.head_h()) {
+            let (file, passage) = (doc.rows[row].file as usize, self.passage_in_view(row, base));
+            let no = doc.read_row(row).map_or(0, |p| if base { p.old.0 } else { p.new.0 });
+            return Some(TopAnchor { file, passage, line: doc.line_numbered(file, base, no).zip(passage.map(|p| p.1)) });
         }
         let (row, passage) = rows.find_map(|r| {
             let passage = doc.read_row(r).filter(|p| p.says.iter().any(Option::is_some)).map(|p| {
                 // Of two versions, the old one is over the new one.
-                let base = p.old.0 > 0 && self.cell_bounds(r, crate::selection::SelSide::Old).is_none_or(|(dy, _)| dy < 0.5);
+                let base = p.old.0 > 0 && self.cell_bounds(r, SelSide::Old).is_none_or(|(dy, _)| dy < 0.5);
                 (doc.rows[r].file as usize, base, p.blocks[usize::from(!base)])
             });
             (passage.is_some() || doc.first_line(r).is_some()).then_some((r, passage))
         })?;
         let line = (row..doc.rows.len()).find_map(|r| Some((doc.first_line(r)?, y(r))));
         Some(TopAnchor { file: doc.rows[row].file as usize, passage: passage.map(|p| (p, y(row))), line })
+    }
+
+    /// The block that row `row` of a file shown as it reads has on a side.
+    fn passage_in_view(&self, row: usize, base: bool) -> Option<PassageInView> {
+        let doc = self.doc.as_ref()?;
+        let block = doc.read_row(row).filter(|p| (if base { p.old.0 } else { p.new.0 }) > 0)?.blocks[usize::from(!base)];
+        Some(((doc.rows[row].file as usize, base, block), self.layout.top(row) + self.block_offset(row, base) - self.scroll_y()))
     }
 
     /// Scrolls to have `anchor` where it was in the view.
@@ -2249,7 +2266,11 @@ impl Review {
             let row = doc.block_row(file, base, block)?;
             Some((row, y - self.block_offset(row, base)))
         });
-        let row = passage.or_else(|| anchor.line.and_then(|(line, y)| Some((doc.line_row(line)? as usize, y))));
+        let row = passage.or_else(|| {
+            let (line, y) = anchor.line?;
+            let row = doc.line_row(line)? as usize;
+            Some((row, y - self.cell_bounds(row, doc.diff.lines[line as usize].kind.into()).map_or(0., |b| b.0)))
+        });
         if let Some((row, y)) = row {
             self.set_scroll_y(self.layout.top(row) - y);
         }
@@ -2428,12 +2449,14 @@ impl Review {
         there.then_some(file)
     }
 
-    /// Whether `row` is on screen, below the sticky header.
-    pub fn row_on_screen(&self, row: usize) -> bool {
+    /// Whether `row` is on screen, or what it has on `side` where the sides go on by themselves,
+    /// below the sticky header.
+    pub fn row_on_screen(&self, row: usize, side: SelSide) -> bool {
         let (top, bottom) = (self.nav_y() + self.head_h(), self.nav_y() + self.viewport_height());
-        let h = self.layout.height(row);
+        let (dy, h) = self.cell_bounds(row, side).unwrap_or((0., self.layout.height(row)));
+        let y = self.layout.top(row) + dy;
         // Rows of files not shown one at a time take no room.
-        h > 0. && self.layout.top(row) < bottom && self.layout.top(row) + h > top
+        self.layout.height(row) > 0. && y < bottom && y + h > top
     }
 
     /// Goes to `file` and outlines it for a moment; a file the filter hides stays hidden.
@@ -2579,7 +2602,11 @@ impl Review {
         let doc = self.doc.as_ref()?;
         let deleted = doc.diff.files[file].new_path.is_none();
         // One not laid out (hidden) is at where its changes start.
-        let from = if doc.is_shown(file) { self.top_row().max(doc.file_rows[file] as usize) } else { doc.rows.len() };
+        let top = || {
+            let row = self.top_row();
+            self.row_on_side(row, if deleted { SelSide::Old } else { SelSide::New }, self.nav_y() + self.head_h()).unwrap_or(row)
+        };
+        let from = if doc.is_shown(file) { top().max(doc.file_rows[file] as usize) } else { doc.rows.len() };
         let in_view = (from..doc.rows.len())
             .take_while(|&r| doc.rows[r].file as usize == file)
             // On the new side; there is none of a removed one.

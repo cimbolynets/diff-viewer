@@ -885,10 +885,12 @@ impl Review {
     fn drop_unwanted(&mut self, at: Option<usize>) {
         let gone: Vec<usize> = self.previews.read.keys().copied().filter(|&f| !self.is_previewed(f)).collect();
         if !gone.is_empty() {
+            self.settle_scroll();
+            let place = self.top_anchor();
             let gone: Previewed = gone.into_iter().filter_map(|f| Some((f, self.previews.read.remove(&f)?))).collect();
             self.clear_selection();
             self.previews.drop_pictures(gone);
-            self.show_previews(at);
+            self.show_previews(at, place);
         }
     }
 
@@ -1046,7 +1048,8 @@ impl Review {
                 }
                 if came {
                     this.clear_selection();
-                    this.show_previews(one.or(this.current_file()));
+                    this.settle_scroll();
+                    this.show_previews(one.or(this.current_file()), this.top_anchor());
                 }
                 cx.notify();
             })
@@ -1056,11 +1059,11 @@ impl Review {
     }
 
     /// Lays the diff out for what files are shown as now: the header of `file` stays where it is, or
-    /// else what is read of it.
-    fn show_previews(&mut self, file: Option<usize>) {
+    /// else what is read of it (`place`: what was at the top of the view).
+    fn show_previews(&mut self, file: Option<usize>, place: Option<crate::review::TopAnchor>) {
         let top = |r: &Review| r.doc.as_ref().zip(file).map_or(-1., |(d, file)| r.layout.top(d.file_rows[file] as usize) - r.scroll_y());
         let was = top(self);
-        self.relayout(|_| {});
+        self.relayout_at(place, |_| {});
         if was >= 0. {
             let y = self.scroll_y() + top(self) - was;
             self.set_scroll_y(y);
@@ -1320,10 +1323,7 @@ impl Review {
             let b = self.read_boxes(row, side, &found).into_iter().next()?;
             Some((f32::from(b.origin.y), f32::from(b.size.height)))
         };
-        at(SelSide::New).or_else(|| at(SelSide::Old)).or_else(|| {
-            let base = doc.diff.lines[m.line as usize].kind == LineKind::Removed;
-            self.cell_bounds(row, if base { SelSide::Old } else { SelSide::New })
-        })
+        at(SelSide::New).or_else(|| at(SelSide::Old)).or_else(|| self.cell_bounds(row, doc.diff.lines[m.line as usize].kind.into()))
     }
 
     /// Where `range` of what row `row` says on `side` is drawn, from the row's top and from where its

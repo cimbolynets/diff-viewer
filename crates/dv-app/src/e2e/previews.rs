@@ -348,14 +348,7 @@ fn a_comment_among_unrelated_blocks_moves_only_its_own_side(cx: &mut TestAppCont
 
 #[gpui::test]
 fn a_field_among_unrelated_blocks_is_typed_in_out_of_view(cx: &mut TestAppContext) {
-    let blocks = |word: &str| (1..=60).map(|i| format!("{word}{i}\n\n")).collect::<String>();
-    let repo = Fixture::new(&[("a.md", blocks("granite"), blocks("ocean")), ("b.md", sections(""), sections(", in short"))]);
-    let (ws, cx) = open(cx, &repo.path);
-    let review = active(&ws, cx);
-    preview(&review, cx, "a.md");
-    focus_diff(&review, cx);
-    cx.simulate_keystrokes("s");
-    cx.run_until_parked();
+    let (repo, _ws, review, cx) = rewritten(cx, blocks("granite", 60, 1), blocks("ocean", 60, 1));
     comment_on(&review, cx, "a.md", Side::New, (5, 5));
     cx.simulate_input("half ");
     let card = |r: &Review| r.card_top(crate::comments::CardId::Draft(r.comments.drafts[0].id)).unwrap();
@@ -367,6 +360,166 @@ fn a_field_among_unrelated_blocks_is_typed_in_out_of_view(cx: &mut TestAppContex
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     assert_eq!(threads(&repo).iter().map(|t| t.messages[0].text.as_str()).collect::<Vec<_>>(), ["half a comment"]);
+}
+
+/// `n` paragraphs of one word and its number, each `rows` lines long as they are shown.
+fn blocks(word: &str, n: usize, rows: usize) -> String {
+    (1..=n).map(|i| vec![format!("{word}{i}"); rows].join("  \n") + "\n\n").collect()
+}
+
+/// `a.md`, of which nothing is left, side by side: `old` beside `new`.
+fn rewritten(cx: &mut TestAppContext, old: String, new: String) -> (Fixture, Entity<Workspace>, Entity<Review>, &mut VisualTestContext) {
+    let code = |word: &str| lines(80, |i| format!("{word}{i}"));
+    let repo = Fixture::new(&[("a.md", old, new), ("b.ts", code("a"), code("b"))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    (repo, ws, review, cx)
+}
+
+#[gpui::test]
+fn a_right_click_among_unrelated_blocks_is_on_the_line_there(cx: &mut TestAppContext) {
+    let (_repo, _ws, review, cx) = rewritten(cx, blocks("granite", 9, 1), blocks("ocean", 4, 3));
+    review.read_with(cx, |r, _| {
+        let line = |at| {
+            let crate::review::MenuTarget::File { line, .. } = r.target_at(at).unwrap() else { panic!() };
+            line
+        };
+        for (word, no) in [("ocean1", 1), ("ocean2", 5), ("ocean4", 13)] {
+            let at = place(r, "a.md", word, SelSide::New);
+            assert_eq!(line(at), Some(no), "{word}");
+            // On what was removed: the line beside it.
+            let beside = point(place(r, "a.md", "granite1", SelSide::Old).x, at.y);
+            assert_eq!(line(beside), Some(no), "beside {word}");
+        }
+    });
+}
+
+#[gpui::test]
+fn a_file_opens_at_the_line_that_is_read_among_unrelated_blocks(cx: &mut TestAppContext) {
+    let (_repo, _ws, review, cx) = rewritten(cx, blocks("granite", 9, 1), blocks("ocean", 12, 5));
+    for (word, no) in [("ocean2", 7), ("ocean8", 43)] {
+        scroll_to(&review, cx, |r| r.scroll_y() + f32::from(place(r, "a.md", word, SelSide::New).y - r.diff_scroll.bounds().top()) - r.head_h() - 20.);
+        review.read_with(cx, |r, _| assert_eq!(r.current_line(file_index(r, "a.md")), Some(no), "{word}"));
+    }
+}
+
+#[gpui::test]
+fn find_stays_in_the_file_whose_match_is_in_view(cx: &mut TestAppContext) {
+    // The last of the long blocks is far under what is beside it.
+    let old = blocks("granite", 12, 6) + "granite and a tail\n\nslate\n";
+    let (_repo, _ws, review, cx) = rewritten(cx, old, blocks("ocean", 14, 1));
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("tail");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let tail = |r: &Review| f32::from(place(r, "a.md", "tail", SelSide::Old).y - r.diff_scroll.bounds().top());
+    // At the top, with the next file in the middle of the view.
+    scroll_to(&review, cx, |r| r.scroll_y() + tail(r) - r.head_h() - 60.);
+    review.read_with(cx, |r, _| {
+        assert!(tail(r) > r.head_h() && r.current_file() == Some(file_index(r, "b.ts")));
+        assert_eq!(current_text(r).as_deref(), Some("granite and a tail"));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(current_text(r).as_deref(), Some("granite and a tail")));
+}
+
+#[gpui::test]
+fn what_is_written_stays_where_it_is_when_the_file_changes(cx: &mut TestAppContext) {
+    let new = blocks("ocean", 12, 1);
+    let (repo, _ws, review, cx) = rewritten(cx, blocks("granite", 8, 6), new.clone());
+    comment_on(&review, cx, "a.md", Side::New, (11, 11));
+    cx.simulate_input("half ");
+    let top = |r: &Review| r.card_top(crate::comments::CardId::Draft(r.comments.drafts[0].id)).unwrap().0 - r.scroll_y();
+    scroll_to(&review, cx, |r| r.scroll_y() + top(r) - 200.);
+    let was = review.read_with(cx, |r, _| top(r));
+    write(&repo, "a.md", &new.replacen("ocean2\n", "ocean2\n\nA reef\n\nA lagoon\n", 1));
+    git(&repo.path, &["commit", "-q", "-a", "-m", "more"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        assert!(says(r, "a.md").contains(&"A lagoon".to_owned()));
+        assert!((top(r) - was).abs() < 1., "{} {was}", top(r));
+    });
+}
+
+#[gpui::test]
+fn what_is_written_stays_where_it_is_when_a_comment_over_it_grows(cx: &mut TestAppContext) {
+    let (repo, ws, review, cx) = rewritten(cx, blocks("granite", 8, 6), blocks("ocean", 12, 3));
+    comment_on(&review, cx, "a.md", Side::New, (1, 3));
+    cx.simulate_input("how deep?");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    comment_on(&review, cx, "a.md", Side::New, (29, 31));
+    cx.simulate_input("half ");
+    let top = |r: &Review| r.card_top(crate::comments::CardId::Draft(r.comments.drafts[0].id)).unwrap().0 - r.scroll_y();
+    // With either side's block nearer the top of the view.
+    for down in [200., 260., 320., 380., 440.] {
+        scroll_to(&review, cx, |r| r.scroll_y() + top(r) - down);
+        let was = review.read_with(cx, |r, _| (top(r), r.layout.total()));
+        super::comments::store(&repo).reply(1, Some("Claude"), "Very.\n\nAs deep as it gets.\n\nAnd then some.").unwrap();
+        super::comments::tell(&ws, cx, &repo);
+        review.read_with(cx, |r, _| {
+            assert!(r.layout.total() > was.1, "the comment is higher");
+            assert!((top(r) - was.0).abs() < 1., "{} {}", top(r), was.0);
+        });
+    }
+}
+
+#[gpui::test]
+fn one_side_stays_when_what_is_at_the_top_of_the_view_changes(cx: &mut TestAppContext) {
+    let new = blocks("ocean", 20, 1);
+    let (repo, _ws, review, cx) = rewritten(cx, blocks("granite", 12, 6), new.clone());
+    let y = |r: &Review, word: &str, side| f32::from(place(r, "a.md", word, side).y - r.diff_scroll.bounds().top());
+    scroll_to(&review, cx, |r| r.scroll_y() + y(r, "ocean9", SelSide::New) - r.head_h() - 20.);
+    let at = |r: &Review| (y(r, "ocean12", SelSide::New), y(r, "granite5", SelSide::Old));
+    let was = review.read_with(cx, |r, _| at(r));
+    // That, and something high over it.
+    let text = new.replacen("ocean9\n", "A reef\n", 1).replacen("ocean2\n", &format!("ocean2\n\n{}", blocks("lagoon", 1, 5)), 1);
+    write(&repo, "a.md", &text);
+    git(&repo.path, &["commit", "-q", "-a", "-m", "more"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        assert!(says(r, "a.md").contains(&"A reef".to_owned()));
+        let now = at(r);
+        assert!((now.0 - was.0).abs() < 1. || (now.1 - was.1).abs() < 1., "{now:?} {was:?}");
+    });
+}
+
+#[gpui::test]
+fn the_source_is_shown_where_the_preview_was_read(cx: &mut TestAppContext) {
+    let (_repo, _ws, review, cx) = rewritten(cx, blocks("granite", 12, 6), blocks("ocean", 24, 1));
+    for (word, side) in [("granite5", SelSide::Old), ("ocean20", SelSide::New)] {
+        scroll_to(&review, cx, |r| r.scroll_y() + f32::from(place(r, "a.md", word, side).y - r.diff_scroll.bounds().top()) - r.head_h() - 20.);
+        cx.simulate_keystrokes("p");
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| {
+            let doc = r.doc.as_ref().unwrap();
+            let first = (r.top_row()..doc.rows.len()).find_map(|row| row_text(doc, row, side).filter(|t| !t.is_empty())).unwrap();
+            assert_eq!((r.is_previewed(file_index(r, "a.md")), first.trim()), (false, word));
+        });
+        cx.simulate_keystrokes("p");
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| {
+            let y = f32::from(place(r, "a.md", word, side).y - r.diff_scroll.bounds().top()) - r.head_h();
+            assert!((-60. ..80.).contains(&y), "{word} at {y}");
+        });
+    }
+}
+
+#[gpui::test]
+fn what_is_written_in_a_file_out_of_sight_isnt_in_view(cx: &mut TestAppContext) {
+    let (_repo, ws, review, cx) = rewritten(cx, blocks("granite", 4, 6), blocks("ocean", 9, 1));
+    ws.update(cx, |w, cx| w.set_one_file(true, cx));
+    comment_on(&review, cx, "a.md", Side::New, (3, 3));
+    cx.simulate_input("half ");
+    review.read_with(cx, |r, _| assert!(r.written_at().is_some()));
+    review.update(cx, |r, cx| r.go_to_file(file_index(r, "b.ts"), cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!((r.current_file(), r.written_at()), (Some(file_index(r, "b.ts")), None)));
 }
 
 #[gpui::test]

@@ -509,11 +509,12 @@ impl Review {
         let file = self.file_under(p)?;
         let doc = self.doc.as_ref()?;
         let ly = f32::from(p.y - self.diff_scroll.bounds().origin.y);
-        let row = self.layout.row_at(ly + self.scroll_y());
+        let (y, gone) = (ly + self.scroll_y(), doc.diff.files[file].new_path.is_none());
         let on_header = ly < self.sticky_header().1 + self.head_h();
-        let line = doc.rows.get(row).filter(|_| !on_header).filter(|r| r.file as usize == file).and_then(|_| {
+        let row = self.row_on_side(self.layout.row_at(y), if gone { crate::selection::SelSide::Old } else { crate::selection::SelSide::New }, y);
+        let line = row.filter(|&row| !on_header && doc.rows[row].file as usize == file).and_then(|row| {
             let (old, new) = crate::comments::numbers(doc, row);
-            Some(if doc.diff.files[file].new_path.is_none() { old } else { new }).filter(|&n| n > 0)
+            Some(if gone { old } else { new }).filter(|&n| n > 0)
         });
         Some(crate::review::MenuTarget::File { path: doc.diff.files[file].path().to_owned(), file, line, serial: self.doc_serial })
     }

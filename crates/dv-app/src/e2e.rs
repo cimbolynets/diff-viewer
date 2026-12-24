@@ -496,7 +496,7 @@ fn k_goes_to_the_change_of_another_file(cx: &mut TestAppContext) {
     let on_change = |cx: &mut VisualTestContext, file: usize, what: &str| {
         review.read_with(cx, |r, _| {
             assert_eq!(r.view_file, file, "{what}");
-            assert!((0..r.layout.len()).any(|i| r.is_change(i) && r.row_on_screen(i)), "{what}: a change is on screen");
+            assert!((0..r.layout.len()).any(|i| r.is_change(i) && r.row_on_screen(i, crate::selection::SelSide::New)), "{what}: a change is on screen");
         })
     };
     cx.simulate_keystrokes("k");
@@ -523,7 +523,7 @@ fn shows_every_change(review: &Entity<Review>, cx: &mut VisualTestContext, n: us
             see(r, &mut seen);
             let changes = seen.iter().filter(|&&i| r.is_change(i)).count();
             assert!(at.last() != Some(&r.nav_y()) || changes == (0..r.layout.len()).filter(|&i| r.is_change(i)).count(), "a press moved nothing");
-            assert!((0..r.layout.len()).any(|i| r.is_change(i) && r.row_on_screen(i)), "a change is on screen");
+            assert!((0..r.layout.len()).any(|i| r.is_change(i) && r.row_on_screen(i, crate::selection::SelSide::New)), "a change is on screen");
             at.push(r.nav_y());
         });
     }
