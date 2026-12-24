@@ -836,62 +836,181 @@ fn a_version_that_cant_be_read_is_not_a_change(cx: &mut TestAppContext) {
 #[gpui::test]
 fn copying_mixed_blocks_omits_deleted_rows_and_keeps_tabs(cx: &mut TestAppContext) {
     use crate::selection::{TextPos, TextSelection, selected_text};
-    let old = "```ts\n\tlet n = 1;\nlet answer = n + 4;\n```\n\n| Key | Qty |\n| --- | --- |\n| ball | 2 |\n| melon | 4 |\n| pear | 8 |\n";
-    let new = "```ts\n\tlet n = 2;\nlet answer = n + 4;\n```\n\n| Key | Qty |\n| --- | --- |\n| melon | 4 |\n";
-    let repo = Fixture::new(&[("a.md",old.into(),new.into())]);
+    let old = "```ts\n\tlet n = 1;\nlet answer = n + 4;\n```\n\n| Key | Qty |\n| --- | --- |\n| ball | 2 |\n| 🍉 | 4 |\n| 🍐 | 8 |\n";
+    let new = "```ts\n\tlet n = 2;\nlet answer = n + 4;\n```\n\n| Key | Qty |\n| --- | --- |\n| 🍉 | 4 |\n";
+    let repo = Fixture::new(&[("a.md", old.into(), new.into())]);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     preview(&review, cx, "a.md");
-    review.read_with(cx, |r,_| {
+    review.read_with(cx, |r, _| {
         let doc = r.doc.as_ref().unwrap();
         let copy = |text: &str, first: bool| {
-            let row = passage(r,"a.md",text) as u32;
+            let row = passage(r, "a.md", text) as u32;
             let shown = &doc.said(row as usize, false).unwrap().text;
-            let end = if first {shown.find('\n').unwrap()} else {shown.len()};
-            selected_text(doc, &TextSelection::new(doc, TextPos {row, offset:0}, TextPos {row, offset:end as u32}, SelSide::Unified))
+            let end = if first { shown.find('\n').unwrap() } else { shown.len() };
+            selected_text(doc, &TextSelection::new(doc, TextPos { row, offset: 0 }, TextPos { row, offset: end as u32 }, SelSide::Unified))
         };
-        assert_eq!(copy("let n",false),"\tlet n = 2;\nlet answer = n + 4;");
-        assert_eq!(copy("let n",true),"\tlet n = 1;");
-        assert_eq!(copy("Qty",false),"Key\tQty\nmelon\t4");
+        assert_eq!(copy("let n", false), "\tlet n = 2;\nlet answer = n + 4;");
+        assert_eq!(copy("let n", true), "\tlet n = 1;");
+        assert_eq!(copy("Qty", false), "Key\tQty\n🍉\t4");
     });
 }
 
 #[gpui::test]
 fn precise_comments_use_the_selected_code_line(cx: &mut TestAppContext) {
     let code = |n| format!("```rust\nlet x = {n};\nlet total = x + 3;\n```\n");
-    let repo = Fixture::new(&[("a.md",code(2),code(4))]);
+    let repo = Fixture::new(&[("a.md", code(2), code(4))]);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     preview(&review, cx, "a.md");
     let pos = review.read_with(cx, |r, _| place(r, "a.md", "total", SelSide::Unified));
-    drag(cx,pos,pos+point(px(18.),px(0.)));
-    focus_diff(&review,cx);
+    drag(cx, pos, pos + point(px(18.), px(0.)));
+    focus_diff(&review, cx);
     cx.simulate_keystrokes("c");
     cx.run_until_parked();
     cx.simulate_input("only the total");
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     let t = threads(&repo).remove(0);
-    assert_eq!((t.side,t.start,t.end),(Side::New,3,3));
+    assert_eq!((t.side, t.start, t.end), (Side::New, 3, 3));
 }
 
 #[gpui::test]
 fn inserted_code_and_table_rows_leave_the_next_match_level(cx: &mut TestAppContext) {
-    let source = |insert:&str, row:&str| format!("```\nstart\n{insert}prepare\nfinish\n```\n\n| Key | Qty |\n| --- | --- |\n| first | 1 |\n{row}| second | 4 |\n");
-    let repo = Fixture::new(&[("a.md",source("","") + "\nObsolete.\n",source("extra\n","| inserted | 3 |\n"))]);
-    let (ws, cx) = open(cx,&repo.path);
-    let review = active(&ws,cx);
-    preview(&review,cx,"a.md");
-    focus_diff(&review,cx);
+    let source =
+        |insert: &str, row: &str| format!("```\nstart\n{insert}prepare\nfinish\n```\n\n| Key | Qty |\n| --- | --- |\n| first | 1 |\n{row}| second | 4 |\n");
+    let repo = Fixture::new(&[("a.md", source("", "") + "\nObsolete.\n", source("extra\n", "| inserted | 3 |\n"))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    focus_diff(&review, cx);
     cx.simulate_keystrokes("s");
     cx.run_until_parked();
-    review.read_with(cx, |r,_| {
+    review.read_with(cx, |r, _| {
         for word in ["prepare", "second"] {
-            let at = |side| place(r,"a.md",word,side);
-            assert_eq!(at(SelSide::Old).y,at(SelSide::New).y,"{word}");
-            let row = passage(r,"a.md",word);
-            let old = &r.doc.as_ref().unwrap().said(row,false).unwrap().text;
+            let at = |side| place(r, "a.md", word, side);
+            assert_eq!(at(SelSide::Old).y, at(SelSide::New).y, "{word}");
+            let row = passage(r, "a.md", word);
+            let old = &r.doc.as_ref().unwrap().said(row, false).unwrap().text;
             assert!(!old.contains("extra") && !old.contains("inserted") && !old.contains("\n\n"));
         }
+    });
+}
+
+#[gpui::test]
+fn uneven_columns_select_and_comment_on_the_block_under_the_pointer(cx: &mut TestAppContext) {
+    let old = "# Guide\n\n```\na\nb\nc\nd\ne\nf\ng\nh\n```\n\nGranite\n\n## Shared\n";
+    let new = "# Guide\n\nOcean\n\nCoral\n\nBeach\n\n## Shared\n";
+    let repo = Fixture::new(&[("a.md", old.into(), new.into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    let at = |r: &Review, word, side| place(r, "a.md", word, side);
+    review.read_with(cx, |r, _| {
+        assert!(at(r, "Beach", SelSide::New).y < at(r, "Granite", SelSide::Old).y);
+        assert_eq!(at(r, "Shared", SelSide::Old).y, at(r, "Shared", SelSide::New).y);
+    });
+    for (side, word) in [(SelSide::New, "Beach"), (SelSide::Old, "Granite")] {
+        let position = review.read_with(cx, |r, _| at(r, word, side));
+        cx.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 3, first_mouse: false });
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| assert_eq!(selected(r), word));
+    }
+    cx.simulate_resize(size(px(1040.), px(900.)));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(selected(r), "Granite"));
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("c");
+    cx.run_until_parked();
+    cx.simulate_input("This was on the left");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let t = threads(&repo).remove(0);
+    assert_eq!((t.side, t.start, t.end), (Side::Old, 14, 14));
+}
+
+#[gpui::test]
+fn a_long_blank_column_offers_a_jump_to_the_next_pair(cx: &mut TestAppContext) {
+    let old = "# Guide\n\nGranite\n\nSlate\n\n## Shared\n";
+    let new = format!("# Guide\n\n{}## Shared\n", "Coral\n\n".repeat(90));
+    let repo = Fixture::new(&[("a.md", old.into(), new)]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    let row = review.read_with(cx, |r, _| passage(r, "a.md", "Shared"));
+    let button = cx.debug_bounds(Box::leak(format!("next-passage-{row}").into_boxed_str())).expect("jump");
+    cx.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(r.layout.top(row) - r.scroll_y() < r.viewport_height()));
+}
+
+#[gpui::test]
+fn blocks_on_the_same_source_line_keep_their_own_selection(cx: &mut TestAppContext) {
+    use crate::selection::{TextPos, TextSelection};
+    let repo = Fixture::new(&[("a.md", "Old\n".into(), "![First](one.png) ![Second](two.png)\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    review.update(cx, |r, _| {
+        let doc = r.doc.as_ref().unwrap();
+        let row = passage(r, "a.md", "Second") as u32;
+        r.text_sel = Some(TextSelection::new(doc, TextPos { row, offset: 0 }, TextPos { row, offset: 6 }, SelSide::Unified));
+        r.rows_changed();
+        assert_eq!(selected(r), "Second");
+    });
+}
+
+#[gpui::test]
+fn large_rewrites_load_pictures_near_their_actual_position(cx: &mut TestAppContext) {
+    let old = format!("# Guide\n\n```\n{}```\n\nGranite\n\n## End\n", "x\n".repeat(220));
+    let new = format!("# Guide\n\n{}![Lake](lake.png)\n\n{}## End\n", "Coral\n\n".repeat(120), "Anemone\n\n".repeat(280));
+    let repo = Fixture::new(&[("a.md", old, new)]);
+    std::fs::write(repo.path.join("lake.png"), png(300, 100, 1)).unwrap();
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "picture"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    focus_diff(&review, cx);
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    let drawn = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.previews.pictures_shown().len());
+    assert_eq!(drawn(cx), 0);
+    let laying = hold("laying");
+    cx.simulate_resize(size(px(1000.), px(900.)));
+    cx.run_until_parked();
+    scroll_to(&review, cx, |r| {
+        let row = passage(r, "a.md", "Lake");
+        r.layout.top(row) + r.block_offset(row, false) - r.head_h()
+    });
+    let pos = |cx: &mut VisualTestContext| {
+        review.read_with(cx, |r, _| {
+            let row = passage(r, "a.md", "Lake");
+            r.layout.top(row) + r.block_offset(row, false) - r.scroll_y()
+        })
+    };
+    let was = pos(cx);
+    release(laying, cx);
+    assert!((pos(cx) - was).abs() < 1.);
+    assert_eq!(drawn(cx), 1);
+    cx.simulate_keystrokes("cmd-=");
+    cx.run_until_parked();
+    assert!(pos(cx).abs() < 100.);
+    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_input("Granite");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        let pos = place(r, "a.md", "Granite", SelSide::Old);
+        assert!(r.diff_scroll.bounds().contains(&pos));
+        let m = r.highlights().1.unwrap();
+        assert!(r.read_match_at(passage(r, "a.md", "Granite"), m).is_some());
     });
 }

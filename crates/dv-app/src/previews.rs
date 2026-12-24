@@ -4,6 +4,8 @@
 //!
 //! They are read, and measured, with the diff they are in, before it is shown.
 
+mod columns;
+
 use crate::diff_pane::{eid, expand_button};
 use crate::markdown::document::{self, Passage, Shown};
 use crate::markdown::pictures::{self, Document, Picture, files_at};
@@ -170,6 +172,8 @@ pub struct Preview {
     made_for: Option<MadeFor>,
     /// How high they are, and which of those are guesses.
     heights: Vec<f32>,
+    runs: Vec<columns::Run>,
+    stops: Vec<usize>,
     guessed: HashSet<usize>,
     /// For what width and sizes they are, once none is a guess.
     measured: Option<(f32, Metrics)>,
@@ -188,13 +192,13 @@ type Texts = [Option<u64>; 2];
 pub struct Moved {
     /// The files that stayed as they were, and which they are there.
     kept: HashMap<usize, usize>,
-    /// By the file, side and first line of each: its file and line there.
+    /// By file, side and passage index, independent of wrapping and line numbers.
     moved: HashMap<(usize, bool, u32), (usize, u32)>,
 }
 
 impl Moved {
-    pub fn get(&self, file: usize, base: bool, no: u32) -> Option<(usize, u32)> {
-        self.kept.get(&file).map(|&f| (f, no)).or_else(|| self.moved.get(&(file, base, no)).copied())
+    pub fn get(&self, file: usize, base: bool, block: u32) -> Option<(usize, u32)> {
+        self.kept.get(&file).map(|&f| (f, block)).or_else(|| self.moved.get(&(file, base, block)).copied())
     }
 }
 
@@ -256,7 +260,9 @@ impl Item {
             Item::Part(i, which, _) => [Some((i, which)), None],
             Item::Sides { old, new } => [Some((old, Which::Old)), Some((new, Which::New))],
             Item::Gap(..) | Item::Source(..) => [None, None],
-        }.into_iter().flatten()
+        }
+        .into_iter()
+        .flatten()
     }
 }
 
@@ -349,9 +355,14 @@ impl Reader {
             let passages = match std::mem::take(&mut *versions.lock().ok()?) {
                 [_, Some(now)] if sides.whole => document::alone(now, |new| Shown::Same { old: None, new }, false),
                 [Some(was), Some(now)] => {
-                    let context = diff.files[*i].hunks.iter().flat_map(|h| h.lines.clone())
-                        .map(|l| &diff.lines[l as usize]).filter(|l| l.kind == LineKind::Context)
-                        .map(|l| (l.old_no, l.new_no)).collect();
+                    let context = diff.files[*i]
+                        .hunks
+                        .iter()
+                        .flat_map(|h| h.lines.clone())
+                        .map(|l| &diff.lines[l as usize])
+                        .filter(|l| l.kind == LineKind::Context)
+                        .map(|l| (l.old_no, l.new_no))
+                        .collect();
                     document::compare_in(&was, &now, &context)
                 }
                 [None, Some(now)] => document::alone(now, Shown::Added, false),
@@ -453,6 +464,8 @@ impl Preview {
             items: Vec::new(),
             made_for: None,
             heights: Vec::new(),
+            runs: Vec::new(),
+            stops: Vec::new(),
             guessed: HashSet::new(),
             measured: None,
             opened: HashSet::new(),
@@ -511,8 +524,11 @@ impl Preview {
         let single = |i: usize| matches!(self.passages[i].shown, Shown::Removed(_) | Shown::Added(_));
         let mut last = start;
         if single(start) {
-            while last + 1 < self.passages.len() && !source.contains_key(&last) && single(last + 1)
-                && self.passages[last+1].boundary == self.passages[start].boundary {
+            while last + 1 < self.passages.len()
+                && !source.contains_key(&last)
+                && single(last + 1)
+                && self.passages[last + 1].boundary == self.passages[start].boundary
+            {
                 last += 1;
             }
         }
@@ -528,7 +544,7 @@ impl Preview {
             let says = [self.said(old, Which::Old), self.said(new, Which::New)];
             let removed = a.is_change() && says[0].is_some();
             let added = b.is_change() && says[1].is_some();
-            put(Item::Sides { old, new }, ReadRow { old: a.old, new: b.new, removed, added, says, ..ReadRow::default() });
+            put(Item::Sides { old, new }, ReadRow { old: a.old, new: b.new, blocks: [old as u32, new as u32], removed, added, says, ..ReadRow::default() });
         }
         last
     }
@@ -580,7 +596,10 @@ impl Preview {
                 let p = &self.passages[i];
                 let (old, new, none) = (p.old, p.new, (0, 0));
                 let mut part = |which: Which, mark: Mark, old, new, removed, added| {
-                    put(Item::Part(i, which, mark), ReadRow { old, new, removed, added, says: [self.said(i, which), None], ..ReadRow::default() });
+                    put(
+                        Item::Part(i, which, mark),
+                        ReadRow { old, new, blocks: [i as u32; 2], removed, added, says: [self.said(i, which), None], ..ReadRow::default() },
+                    );
                 };
                 match &p.shown {
                     Shown::Same { .. } => part(Which::One, Mark::None, old, new, false, false),
@@ -675,11 +694,13 @@ impl Preview {
         if let Some(laid) = self.laid.borrow().1.get(i, which) {
             return Some(laid.clone());
         }
-        if which != Which::One && let Some([a,b]) = self.passages[i].lay_pair(w,text) {
+        if which != Which::One
+            && let Some([a, b]) = self.passages[i].lay_pair(w, text)
+        {
             let mut laid = self.laid.borrow_mut();
-            laid.1.put(i,Which::Old,Arc::new(a));
-            laid.1.put(i,Which::New,Arc::new(b));
-            return laid.1.get(i,which).cloned();
+            laid.1.put(i, Which::Old, Arc::new(a));
+            laid.1.put(i, Which::New, Arc::new(b));
+            return laid.1.get(i, which).cloned();
         }
         let laid = Arc::new(block.lay(w, text));
         self.laid.borrow_mut().1.put(i, which, laid.clone());
@@ -700,34 +721,39 @@ impl Preview {
         laid.0 = key;
     }
 
-    /// How high `item` is, and whether that is a guess: something in it isn't laid out.
-    fn height(&self, item: &Item, w: f32) -> (f32, bool) {
+    /// Heights on each side, before sharing vertical space.
+    fn sizes(&self, item: &Item, w: f32) -> ([f32; 2], bool) {
         match item {
             Item::Part(..) | Item::Sides { .. } => {}
-            Item::Gap(..) => return (metrics().hunk_h, false),
-            Item::Source(..) => return (ux(BAND_H), false),
-        };
+            Item::Gap(..) => return ([metrics().hunk_h, 0.], false),
+            Item::Source(..) => return ([ux(BAND_H), 0.], false),
+        }
         let laid = &self.laid.borrow().1;
-        item.parts().fold((0., false), |(most, guess), (i, which)| {
-            let Some(block) = self.passages[i].block(which) else { return (most, guess) };
+        let mut h = [0.; 2];
+        let mut guess = false;
+        for (k, (i, which)) in item.parts().enumerate() {
+            let Some(block) = self.passages[i].block(which) else { continue };
             let known = laid.get(i, which).map(|l| l.height());
-            let h = block.over() + known.unwrap_or_else(|| block.about(w)) + ux(BELOW);
-            (h.max(most), guess || known.is_none())
-        })
+            h[k] = block.over() + known.unwrap_or_else(|| block.about(w)) + ux(BELOW);
+            guess |= known.is_none();
+        }
+        (h, guess)
     }
 
     #[cfg(test)]
     fn is_as_high(&self, ix: usize) -> bool {
-        let (h, guess) = self.height(&self.items[ix], self.laid.borrow().0.map_or(0., |l| l.0));
-        !guess && (h - self.heights[ix]).abs() < 0.5
+        let (h, guess) = self.sizes(&self.items[ix], self.laid.borrow().0.map_or(0., |l| l.0));
+        if let Some(run) = self.run(ix) {
+            return !guess && [SelSide::Old, SelSide::New].into_iter().zip(h).all(|(side, high)| (run.rect(ix, side).map_or(0., |r| r.1) - high).abs() < 0.5);
+        }
+        !guess && (h[0].max(h[1]) - self.heights[ix]).abs() < 0.5
     }
 
-    /// Lays out what row `ix` shows, whose height was guessed: whether it has another.
     fn lay_row(&self, ix: usize, w: f32, text: &WindowTextSystem) -> bool {
         let Some(item) = self.items.get(ix).filter(|_| self.guessed.contains(&ix)) else { return false };
-        let was = self.height(item, w).0;
+        let was = self.sizes(item, w).0;
         item.parts().for_each(|(i, which)| drop(self.laid(i, which, w, text)));
-        (self.height(item, w).0 - was).abs() >= 0.5
+        self.sizes(item, w).0 != was
     }
 
     /// The titles that passage `i` is under.
@@ -905,7 +931,11 @@ impl Review {
             new.take_laid(old, &now);
             for (&i, &j) in &now {
                 let (a, b) = (&old.passages[i], &new.passages[j]);
-                moved.extend([(true, a.old.0, b.old.0), (false, a.new.0, b.new.0)].into_iter().filter(|m| m.1 > 0 && m.2 > 0).map(|(base, a, b)| ((*was, base, a), (f, b))));
+                for (base, from, to) in [(true, a.old, b.old), (false, a.new, b.new)] {
+                    if from.0 > 0 && to.0 > 0 {
+                        moved.insert((*was, base, i as u32), (f, j as u32));
+                    }
+                }
             }
         }
         self.previews.drop_pictures(before);
@@ -1029,15 +1059,24 @@ impl Review {
         self.previews.w = self.area_w;
         let w = [false, true].map(|split| self.preview_w(split));
         let Some(doc) = &self.doc else { return };
+        let mut stops: HashMap<usize, Vec<usize>> = HashMap::new();
+        for slot in &self.comments.slots {
+            if let Some(row) = doc.rows.get(slot.row as usize).filter(|r| r.kind == RowKind::Read) {
+                stops.entry(row.file as usize).or_default().push(row.index as usize);
+            }
+        }
         for (&f, p) in &mut self.previews.read {
             let w = w[usize::from(doc.split_file(f))];
+            let barriers = stops.remove(&f).unwrap_or_default();
             p.lay_for(w);
-            if p.measured == Some((w, metrics())) {
+            if p.measured == Some((w, metrics())) && p.stops == barriers {
                 continue;
             }
-            let all: Vec<_> = p.items.iter().map(|i| p.height(i, w)).collect();
+            let all: Vec<_> = p.items.iter().map(|i| p.sizes(i, w)).collect();
             p.guessed = all.iter().enumerate().filter(|(_, h)| h.1).map(|(ix, _)| ix).collect();
-            p.heights = all.into_iter().map(|h| h.0).collect();
+            p.heights = all.iter().map(|(h, _)| h[0].max(h[1])).collect();
+            p.arrange(&all, &barriers);
+            p.stops = barriers;
             p.measured = p.guessed.is_empty().then(|| (w, metrics()));
         }
     }
@@ -1061,7 +1100,7 @@ impl Review {
         let left = |(&f, p): (&usize, &Preview)| -> Unlaid {
             let w = self.preview_w(doc.split_file(f));
             let mut parts: Vec<(usize, Which)> = p.guessed.iter().filter_map(|&ix| p.items.get(ix)).flat_map(Item::parts).collect();
-            parts.sort_unstable_by_key(|p| (p.0,p.1 as usize));
+            parts.sort_unstable_by_key(|p| (p.0, p.1 as usize));
             (f, w, p.passages.clone(), parts)
         };
         let mut left: Vec<_> = self.previews.read.iter().filter(|(_, p)| is_guess(p)).map(left).collect();
@@ -1076,12 +1115,16 @@ impl Review {
                     let wanted = parts.into_iter().take_while(|_| !stop.load(Ordering::Relaxed));
                     let mut all = Vec::new();
                     for (i, which) in wanted {
-                        if all.last().is_some_and(|(key,_)| *key == (i,which)) { continue }
-                        if which == Which::Old && let Some([a,b]) = passages[i].lay_pair(w,&text) {
-                            all.push(((i,Which::Old),Arc::new(a)));
-                            all.push(((i,Which::New),Arc::new(b)));
+                        if all.last().is_some_and(|(key, _)| *key == (i, which)) {
+                            continue;
+                        }
+                        if which == Which::Old
+                            && let Some([a, b]) = passages[i].lay_pair(w, &text)
+                        {
+                            all.push(((i, Which::Old), Arc::new(a)));
+                            all.push(((i, Which::New), Arc::new(b)));
                         } else if let Some(block) = passages[i].block(which) {
-                            all.push(((i,which),Arc::new(block.lay(w,&text))));
+                            all.push(((i, which), Arc::new(block.lay(w, &text))));
                         }
                     }
                     (f, w, passages, all)
@@ -1122,10 +1165,19 @@ impl Review {
             return;
         }
         let (y, h) = (self.scroll_y(), f32::from(window.viewport_size().height));
-        let rows = self.layout.visible(y, h, 0).chain(self.layout.visible((y - h).max(0.), 3. * h, 0));
+        let rows = self.visible_preview_rows(y, h).chain(self.visible_preview_rows((y - h).max(0.), 3. * h));
         let mut near: Vec<Picture> = Vec::new();
-        for (p, item) in rows.filter_map(|row| self.preview_row(row)) {
-            for picture in item.parts().filter_map(|(i, which)| p.passages[i].block(which)?.picture()) {
+        for row in rows {
+            let Some((p, item)) = self.preview_row(row) else { continue };
+            for (i, which) in item.parts() {
+                let Some(picture) = p.passages[i].block(which).and_then(Block::picture) else { continue };
+                let side = if which == Which::Old { SelSide::Old } else { SelSide::New };
+                if let Some((dy, height)) = self.cell_bounds(row, side) {
+                    let top = self.layout.top(row) + dy;
+                    if top + height < y - h || top > y + 2. * h {
+                        continue;
+                    }
+                }
                 if !near.contains(picture) {
                     near.push(picture.clone());
                 }
@@ -1181,7 +1233,7 @@ impl Review {
             p.lay_for(w);
             Some(p.lay_row(r.index as usize, w, text))
         };
-        self.layout.visible(self.scroll_y(), h, 2).filter(|&row| lay(row) == Some(true)).count() > 0
+        self.visible_preview_rows(self.scroll_y(), h).filter(|&row| lay(row) == Some(true)).count() > 0
     }
 
     /// The view has another width: what is laid out for the one before isn't any use.
@@ -1219,7 +1271,8 @@ impl Review {
             let ((p, item), text) = (self.preview_row(row)?, self.text_system.as_ref()?);
             let (i, which) = p.shown(item, side)?;
             let w = self.preview_w(matches!(item, Item::Sides { .. }));
-            Some(p.passages[i].block(which)?.offset_at((x, y), w, &*p.laid(i, which, w, text)?, text))
+            let dy = self.cell_bounds(row, side).map_or(0., |r| r.0);
+            Some(p.passages[i].block(which)?.offset_at((x, y - dy), w, &*p.laid(i, which, w, text)?, text))
         };
         place().unwrap_or(0)
     }
@@ -1232,7 +1285,10 @@ impl Review {
             let b = self.read_boxes(row, side, &found).into_iter().next()?;
             Some((f32::from(b.origin.y), f32::from(b.size.height)))
         };
-        at(SelSide::New).or_else(|| at(SelSide::Old))
+        at(SelSide::New).or_else(|| at(SelSide::Old)).or_else(|| {
+            let base = doc.diff.lines[m.line as usize].kind == LineKind::Removed;
+            self.cell_bounds(row, if base { SelSide::Old } else { SelSide::New })
+        })
     }
 
     /// Where `range` of what row `row` says on `side` is drawn, from the row's top and from where its
@@ -1242,7 +1298,11 @@ impl Review {
             let ((p, item), text) = (self.preview_row(row)?, self.text_system.as_ref()?);
             let (i, which) = p.shown(item, side)?;
             let w = self.preview_w(matches!(item, Item::Sides { .. }));
-            Some(p.passages[i].block(which)?.boxes(range, w, &*p.laid(i, which, w, text)?, text))
+            let mut boxes = p.passages[i].block(which)?.boxes(range, w, &*p.laid(i, which, w, text)?, text);
+            if let Some((dy, _)) = self.cell_bounds(row, side) {
+                boxes.iter_mut().for_each(|b| b.origin.y += px(dy));
+            }
+            Some(boxes)
         };
         boxes().unwrap_or_default()
     }
@@ -1302,7 +1362,7 @@ impl Review {
             // One that is the same on both sides is where it is on the new one.
             let row = line.and_then(|no| self.passage_row(file, base, no).filter(|&r| self.is_at(r, base, no)).or_else(|| self.passage_row(file, false, no)));
             match row {
-                Some(row) => self.go_to_passage(row, cx),
+                Some(row) => self.go_to_passage(row, base, cx),
                 None => self.say(format!("No title {to}").into(), cx),
             }
             return;
@@ -1338,8 +1398,8 @@ impl Review {
         self.doc.as_ref().and_then(|d| d.read_row(row)).is_some_and(|r| (if base { r.old.0 } else { r.new.0 }) == no)
     }
 
-    fn go_to_passage(&mut self, row: usize, cx: &mut Context<Self>) {
-        let y = self.layout.top(row) - self.head_h();
+    fn go_to_passage(&mut self, row: usize, base: bool, cx: &mut Context<Self>) {
+        let y = self.layout.top(row) + self.block_offset(row, base) - self.head_h();
         self.glide_to(y);
         cx.notify();
     }
@@ -1353,6 +1413,14 @@ impl Review {
         match item {
             Item::Part(i, which, mark) => self.read_cell(ix, p, (*i, *which), *mark, SelSide::Unified, cx),
             Item::Sides { old, new } => {
+                if p.run(doc.rows[ix].index as usize).is_some() {
+                    return div()
+                        .relative()
+                        .size_full()
+                        .bg(ca(SPLIT_EMPTY_BG))
+                        .child(div().absolute().top_0().bottom_0().left(px((self.row_w() - 1.) / 2.)).w(px(1.)).bg(ca(HAIRLINE)))
+                        .into_any_element();
+                }
                 let marks = match p.passages[*old].shown {
                     Shown::Same { .. } => [Mark::None; 2],
                     _ => [Mark::Removed, Mark::Added],
@@ -1485,7 +1553,13 @@ impl Review {
             Mark::Removed | Mark::Cut => LineKind::Removed,
             Mark::None => LineKind::Context,
         });
-        let (sign, sign_color) = if passage.boundary.is_some() { ("↵", c(OUTDATED_FG)) } else if woven { ("±", c(OUTDATED_FG)) } else { (colors.sign, c(colors.sign_color)) };
+        let (sign, sign_color) = if passage.boundary.is_some() {
+            ("↵", c(OUTDATED_FG))
+        } else if woven {
+            ("±", c(OUTDATED_FG))
+        } else {
+            (colors.sign, c(colors.sign_color))
+        };
         let gutter = if woven { Some(ca(OUTDATED_BG)) } else { colors.gutter_bg.map(ca) };
         let number_color = if woven { c(OUTDATED_FG) } else { c(colors.number) };
         // In line with its first row.
@@ -1525,6 +1599,16 @@ impl Review {
             SelSide::New => self.comments.is_covered(row, Side::New),
         };
         let (lit, hidden) = self.lit(row, p, (i, which), side);
+        let source = hidden
+            .then(|| {
+                let m = self.highlights().1?;
+                let doc = self.doc.as_ref()?;
+                let line = doc.display_text(m.line as usize);
+                let start = line.floor_char_boundary((m.start as usize).saturating_sub(100));
+                let end = line.ceil_char_boundary((m.end as usize + 100).min(start + 350));
+                Some(format!("Match in source · {}", &line[start..end]))
+            })
+            .flatten();
         let file = self.doc.as_ref().map_or(0, |d| d.rows[row].file as usize);
         let base = which == Which::Old || removed;
         let review = cx.entity().downgrade();
@@ -1543,13 +1627,34 @@ impl Review {
             .when(side != SelSide::New && !whole, |d| d.child(number(old)))
             .when(side != SelSide::Old, |d| d.child(number(new)))
             .child(
-                div().w(px(m.sign_w)).flex_none().flex().justify_center().pt(px(down)).in_code_font().text_size(px(m.code)).line_height(px(m.line_h)).text_color(sign_color).child(sign)
-                    .id(("passage-sign", row * 2 + usize::from(side == SelSide::Old))).when_some(passage.boundary, |d, edit| d.tip(edit.label())),
+                div()
+                    .w(px(m.sign_w))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .pt(px(down))
+                    .in_code_font()
+                    .text_size(px(m.code))
+                    .line_height(px(m.line_h))
+                    .text_color(sign_color)
+                    .child(sign)
+                    .id(("passage-sign", row * 2 + usize::from(side == SelSide::Old)))
+                    .when_some(passage.boundary, |d, edit| d.tip(edit.label())),
             )
             .child(div().font_family(UI_FONT).text_color(c(FG)).child(block.view(row * 2 + usize::from(side == SelSide::Old), w, &laid, &leads, &lit, text)))
             .children(plus)
             .when(covered, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(c(ACCENT))))
-            .when(hidden, |d| d.child(div().absolute().inset_0().border_2().border_color(ca(MATCH_CURRENT_BG))))
+            .when_some(source, |d, source| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_2()
+                        .border_color(ca(MATCH_CURRENT_BG))
+                        .id(("source-hit", row * 2 + usize::from(side == SelSide::Old)))
+                        .tip(source),
+                )
+            })
             .into_any_element()
     }
 

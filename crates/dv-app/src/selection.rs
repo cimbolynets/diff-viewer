@@ -33,8 +33,12 @@ pub struct TextPos {
 enum RowKey {
     Line(u32),
     Header(u32),
-    /// A part of a file shown as it reads, by the line it begins with on a side (`base`: the old one).
-    Passage { file: u32, base: bool, no: u32 },
+    /// A part of a file shown as it reads, by its index on a side (`base`: the old one).
+    Passage {
+        file: u32,
+        base: bool,
+        block: u32,
+    },
     Other,
 }
 
@@ -67,7 +71,7 @@ impl TextSelection {
         let now = |key: RowKey| match key {
             RowKey::Line(l) => line(l).map(RowKey::Line),
             RowKey::Header(f) => file(f as usize).map(|f| RowKey::Header(f as u32)),
-            RowKey::Passage { file, base, no } => passage(file as usize, base, no).map(|(f, no)| RowKey::Passage { file: f as u32, base, no }),
+            RowKey::Passage { file, base, block } => passage(file as usize, base, block).map(|(f, block)| RowKey::Passage { file: f as u32, base, block }),
             RowKey::Other => None,
         };
         Some(TextSelection { keys: [now(self.keys[0])?, now(self.keys[1])?], ..self })
@@ -109,8 +113,8 @@ fn row_key(doc: &DiffDocument, row: u32, side: SelSide) -> RowKey {
     match doc.rows.get(row as usize) {
         Some(r) if r.kind == RowKind::FileHeader => RowKey::Header(r.file),
         Some(r) if r.kind == RowKind::Read => match doc.read_row(row as usize) {
-            Some(p) if p.new.0 > 0 && !(side == SelSide::Old && p.old.0 > 0) => RowKey::Passage { file: r.file, base: false, no: p.new.0 },
-            Some(p) if p.old.0 > 0 => RowKey::Passage { file: r.file, base: true, no: p.old.0 },
+            Some(p) if p.new.0 > 0 && !(side == SelSide::Old && p.old.0 > 0) => RowKey::Passage { file: r.file, base: false, block: p.blocks[1] },
+            Some(p) if p.old.0 > 0 => RowKey::Passage { file: r.file, base: true, block: p.blocks[0] },
             _ => RowKey::Other,
         },
         Some(r) => side_line(doc, row as usize, side).or(r.line()).map_or(RowKey::Other, RowKey::Line),
@@ -142,60 +146,69 @@ pub fn row_text(doc: &DiffDocument, row: usize, side: SelSide) -> Option<&str> {
     }
 }
 
-/// What is copied of `at` in what row `row` of a file shown as it reads says: tabs are tabs, and what is
-/// struck out isn't said, unless nothing else is selected.
-fn said(doc: &DiffDocument, row: usize, side: SelSide, at: &Range<usize>) -> Option<String> {
-    let s = doc.said(row, side == SelSide::New)?;
-    let mut parts: Vec<_> = s.gone.iter().map(|r| (r, true)).chain(s.tabs.iter().map(|r| (r, false))).collect();
+/// Copy just the selected text, turning displayed spaces back into tabs. A
+/// removed row can contain a tab, so process the outer range first.
+fn said(s: &dv_core::Said, at: &Range<usize>, omit: bool) -> String {
+    let mut parts: Vec<_> = s.gone.iter().filter(|_| omit).map(|r| (r, true)).chain(s.tabs.iter().map(|r| (r, false))).collect();
     parts.sort_unstable_by_key(|(r, gone)| (r.start, !gone));
-    let copy = |omit: bool| {
-        let (mut out, mut from) = (String::new(), at.start);
-        for (r, gone) in &parts {
-            let (start, end) = (r.start as usize, r.end as usize);
-            if *gone && !omit || end <= from || start >= at.end { continue }
-            out.push_str(&s.text[from..start.max(from)]);
-            if !gone { out.push('\t') }
-            from = end;
-            if *gone && s.text[end..].starts_with(APART) {
-                from += APART.len_utf8();
-            }
+    let (mut out, mut from) = (String::new(), at.start);
+    for (r, gone) in parts {
+        let (start, end) = (r.start as usize, r.end as usize);
+        if end <= from || start >= at.end {
+            continue;
         }
-        out.push_str(s.text.get(from..at.end).unwrap_or_default());
-        out
-    };
-    let current = copy(true);
-    Some(if current.trim().is_empty() && !s.gone.is_empty() { copy(false) } else { current })
-}
-
-/// The text copied for a selection: each row's selected part, one per line. A line selected
-/// from its start, or on into the next one, is copied whole, even past the display limit.
-pub fn selected_text(doc: &DiffDocument, sel: &TextSelection) -> String {
-    let (s, e) = sel.ordered();
-    let mut out = String::new();
-    let mut first = true;
-    let rows = s.row as usize..=(e.row as usize).min(doc.rows.len().saturating_sub(1));
-    let current = sel.side == SelSide::Unified && rows.clone().any(|row| doc.read_row(row).is_some_and(|p| {
-        p.new.0 > 0 && p.says[0].as_ref().is_some_and(|t| sel.in_row(row, t.text.len()).is_some_and(|(r,_)| !r.is_empty()))
-    }));
-    for row in rows {
-        if current && doc.read_row(row).is_some_and(|p| p.new.0 == 0 && p.removed) { continue }
-        let Some(shown) = row_text(doc, row, sel.side) else { continue };
-        let full = match side_line(doc, row, sel.side) {
-            Some(l) => doc.diff.line_text(&doc.diff.lines[l as usize]),
-            None => shown,
-        };
-        let Some((r, goes_on)) = sel.in_row(row, shown.len()) else { continue };
-        let end = if r.end == shown.len() && (r.start == 0 || goes_on) { full.len() } else { r.end };
-        if !first {
-            out.push('\n');
+        out.push_str(&s.text[from..start.max(from)]);
+        if !gone {
+            out.push('\t');
         }
-        first = false;
-        match said(doc, row, sel.side, &r) {
-            Some(said) => out.push_str(&said),
-            None => out.push_str(&full[r.start..end]),
+        from = end;
+        if gone && s.text[end..].starts_with(APART) {
+            from += APART.len_utf8();
         }
     }
+    out.push_str(s.text.get(from..at.end).unwrap_or_default());
     out
+}
+
+/// Apply the deletion-only fallback to the entire selection. Doing it once
+/// per block would put a deleted last table row back before a new paragraph.
+pub fn selected_text(doc: &DiffDocument, sel: &TextSelection) -> String {
+    let (s, e) = sel.ordered();
+    let rows = s.row as usize..=(e.row as usize).min(doc.rows.len().saturating_sub(1));
+    let copy = |omit: bool| {
+        let mut out = String::new();
+        let mut first = true;
+        let mut removed = false;
+        for row in rows.clone() {
+            if omit && doc.read_row(row).is_some_and(|p| p.new.0 == 0 && p.removed) {
+                removed = true;
+                continue;
+            }
+            let Some(shown) = row_text(doc, row, sel.side) else { continue };
+            let Some((r, goes_on)) = sel.in_row(row, shown.len()) else { continue };
+            let text = if let Some(part) = doc.said(row, sel.side == SelSide::New) {
+                let text = said(part, &r, omit);
+                if omit && !part.gone.is_empty() && !r.is_empty() && text.trim().is_empty() {
+                    removed = true;
+                    continue;
+                }
+                std::borrow::Cow::Owned(text)
+            } else {
+                // Lines copied whole include anything past the display limit.
+                let full = side_line(doc, row, sel.side).map_or(shown, |l| doc.diff.line_text(&doc.diff.lines[l as usize]));
+                let end = if r.end == shown.len() && (r.start == 0 || goes_on) { full.len() } else { r.end };
+                std::borrow::Cow::Borrowed(&full[r.start..end])
+            };
+            if !first {
+                out.push('\n');
+            }
+            first = false;
+            out.push_str(&text);
+        }
+        (out, removed)
+    };
+    let (current, removed) = copy(sel.side == SelSide::Unified);
+    if removed && current.trim().is_empty() { copy(false).0 } else { current }
 }
 
 /// Selected text that is part of one row, for searching for it.
@@ -339,6 +352,7 @@ impl Review {
             let span = crate::diff_pane::file_span(doc, self.view_file);
             row = row.clamp(span.start, span.end - 1);
         }
+        row = self.row_on_side(row, side, y)?;
         let r = doc.rows[row];
         let offset = match r.kind {
             RowKind::FileHeader => {
@@ -569,7 +583,7 @@ impl Review {
         let find = |key: RowKey| match key {
             RowKey::Line(l) => doc.line_row(l),
             RowKey::Header(f) => doc.file_rows.get(f as usize).copied().filter(|&r| r != dv_core::doc::NO_ROW),
-            RowKey::Passage { file, base, no } => doc.passage_at(file as usize, base, no).map(|r| r as u32),
+            RowKey::Passage { file, base, block } => doc.block_row(file as usize, base, block).map(|r| r as u32),
             RowKey::Other => None,
         };
         let same_kind = (sel.side == SelSide::Unified) == unified;

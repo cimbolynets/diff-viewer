@@ -1128,6 +1128,7 @@ impl Review {
                                     .overflow_hidden()
                                     .children(shadows)
                                     .children(rows)
+                                    .children(self.render_columns(clip, y + h, cx))
                                     .children(frames)
                                     .children(marks)
                                     .children(end),

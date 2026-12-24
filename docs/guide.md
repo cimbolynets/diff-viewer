@@ -99,7 +99,9 @@ marked. To open all Markdown files this way, turn on **Preview by default** in t
 - Unchanged parts of the document are hidden. Click the button in a gap to show 20 more lines, or
   ⌥-click it to show them all.
 
-Selecting, searching, commenting and moving between changes work as they do in the source.
+Selecting, searching, commenting and moving between changes work as they do in the source. A comment
+applies to the source lines of the selected text, or to the whole block if no text is selected. Copying
+from unified view leaves out removed text, unless only removed text is selected.
 
 Images are read from the repository, in the version being compared. Nothing is loaded from the
 network: a remote image is replaced by a link. Basic HTML such as `<details>`, `<img>` and `<kbd>` is

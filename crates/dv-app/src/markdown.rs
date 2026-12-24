@@ -963,7 +963,12 @@ impl Block {
             }
             What::Table { rows, .. } => {
                 let columns = Columns::new(rows, w, text);
-                Laid { before: Vec::new(), h: 1. + columns.heights.iter().map(|h| h + 1.).sum::<f32>(), from: columns.whole.then(|| x + columns.across() + 1.), columns: Some(columns) }
+                Laid {
+                    before: Vec::new(),
+                    h: 1. + columns.heights.iter().map(|h| h + 1.).sum::<f32>(),
+                    from: columns.whole.then(|| x + columns.across() + 1.),
+                    columns: Some(columns),
+                }
             }
             What::Rule => laid(ux(RULE_H), Some(0.)),
         }

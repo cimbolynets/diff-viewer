@@ -353,7 +353,8 @@ impl Review {
         let line = doc.line_numbered(file, gone, no);
         let row = match self.passage_row(file, gone, no) {
             Some(row) => {
-                self.reveal_row(row);
+                let side = if gone { crate::selection::SelSide::Old } else { crate::selection::SelSide::New };
+                self.reveal_in_row(row, self.cell_bounds(row, side));
                 cx.notify();
                 return true;
             }

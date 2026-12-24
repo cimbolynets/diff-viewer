@@ -509,8 +509,7 @@ impl Read {
 /// What is at the top of the view, to stay there while rows change.
 struct TopAnchor {
     file: usize,
-    /// Of a file shown as it reads: the side and the line that a part of it begins with. With where it
-    /// is in the view.
+    /// Of a file shown as it reads: the file, side, block and its position in the view.
     passage: Option<((usize, bool, u32), f32)>,
     /// The first line, and where it is.
     line: Option<(u32, f32)>,
@@ -1555,7 +1554,7 @@ impl Review {
         let line = |l: u32| doc.line_then(&old, carried, l);
         let again = |m: Option<Match>| m.and_then(|m| Some(Match { line: line(m.line)?, ..m }));
         let (found, found_in_file) = (again(found), again(found_in_file));
-        self.text_sel = selected.and_then(|s| s.carried(line, |f| carried.file(f), |f, base, no| passages.get(f, base, no)));
+        self.text_sel = selected.and_then(|s| s.carried(line, |f| carried.file(f), |f, base, block| passages.get(f, base, block)));
         self.selecting = selecting && self.text_sel.is_some();
         self.run_find(cx);
         self.once_found(Place::FindBar, cx, move |r, _| r.stay_at_found(found_in_file));
@@ -1571,9 +1570,10 @@ impl Review {
         }
         let doc = self.doc.as_ref();
         let there = places.iter().find_map(|p| Some((p, carried.file(p.file).filter(|&f| doc.is_some_and(|d| d.is_shown(f)))?)));
-        let read = read.and_then(|((f, base, no), y)| {
-            let (f, no) = passages.get(f, base, no)?;
-            Some((doc.filter(|d| d.is_shown(f))?.passage_at(f, base, no)?, y))
+        let read = read.and_then(|((f, base, block), y)| {
+            let (f, block) = passages.get(f, base, block)?;
+            let row = doc.filter(|d| d.is_shown(f))?.block_row(f, base, block)?;
+            Some((row, y - self.block_offset(row, base)))
         });
         if let Some((path, place, _)) = left
             && self.go_to_left(&path, &place)
@@ -2075,14 +2075,17 @@ impl Review {
         let cols = self.wrap_cols(false).zip(self.wrap_cols(true));
         self.wrapped_w = if cols.is_some() { self.area_w } else { 0. };
         self.file_cols.clear();
+        if let Some(doc) = &self.doc {
+            self.comments.place(doc, self.shown, self.stash.as_ref());
+        }
         self.measure_previews();
+        self.ruler.invalidate();
         if let Some(doc) = &self.doc {
             self.trailing = if self.file.is_some() { Vec::new() } else { crate::context::trailing_rows(doc, &self.trailing_done) };
             if cols.is_some() {
                 self.widths.measure(doc);
             }
             let wrap = cols.map(|(full, split)| diff_pane::Wrap { split, full, widths: &self.widths });
-            self.comments.place(doc, self.shown, self.stash.as_ref());
             self.layout = diff_pane::layout(doc, self.one_file.then_some(self.view_file), &self.trailing, &self.comments.slots, wrap, self.file.is_some(), |file, ix| self.previews.height(file, ix));
             self.diff_laid_out_for = Some((self.wrap, crate::theme::metrics()));
         }
@@ -2101,12 +2104,26 @@ impl Review {
         };
         let cur = self.scroll_y();
         let (row, off) = anchor(&self.layout, cur);
+        // A comment can split a flowing run. Preserve a visible selection even
+        // when its logical row is well above the viewport.
+        let selected = self.text_sel.and_then(|sel| {
+            let at = sel.head.row as usize;
+            let base = sel.side == crate::selection::SelSide::Old;
+            let (dy, h) = self.cell_bounds(at, sel.side)?;
+            let y = self.layout.top(at) + dy - cur;
+            (y + h > self.head_h() && y < self.viewport_height()).then_some((at, base, y))
+        });
+        let visible = selected.or_else(|| self.visible_block(cur + self.head_h()).map(|(r, base, top)| (r, base, top - cur)));
         let target = self.glide.as_ref().map(|g| anchor(&self.layout, g.to));
         let held = self.held_file();
         let glide = self.glide.take();
         self.rows_changed();
         let back = self.back_to(cur);
-        let y = back.unwrap_or_else(|| self.layout.top(row) + off.min(self.layout.height(row))).clamp(0., self.max_scroll());
+        let anchored = back.or_else(|| {
+            let (at, base, y) = visible?;
+            Some(self.layout.top(at) + self.block_offset(at, base) - y)
+        });
+        let y = anchored.unwrap_or_else(|| self.layout.top(row) + off.min(self.layout.height(row))).clamp(0., self.max_scroll());
         self.diff_scroll.set_offset(point(px(0.), px(-y)));
         if back.is_some() && let Some(b) = &mut self.back_at {
             b.left = y;
@@ -2207,11 +2224,17 @@ impl Review {
         let (doc, top) = (self.doc.as_ref()?, self.top_row());
         let y = |row: usize| self.layout.top(row) - self.scroll_y();
         let mut rows = top..doc.rows.len();
+        if let Some((row, base, top)) = self.visible_block(self.nav_y() + self.head_h()) {
+            let file = doc.rows[row].file as usize;
+            let block = doc.read_row(row)?.blocks[usize::from(!base)];
+            let line = (row..doc.rows.len()).find_map(|r| Some((doc.first_line(r)?, y(r))));
+            return Some(TopAnchor { file, passage: Some(((file, base, block), top - self.scroll_y())), line });
+        }
         let (row, passage) = rows.find_map(|r| {
             let passage = doc.read_row(r).filter(|p| p.says.iter().any(Option::is_some)).map(|p| {
                 // Of two versions, the old one is over the new one.
-                let base = p.old.0 > 0;
-                (doc.rows[r].file as usize, base, if base { p.old.0 } else { p.new.0 })
+                let base = p.old.0 > 0 && self.cell_bounds(r, crate::selection::SelSide::Old).is_none_or(|(dy, _)| dy < 0.5);
+                (doc.rows[r].file as usize, base, p.blocks[usize::from(!base)])
             });
             (passage.is_some() || doc.first_line(r).is_some()).then_some((r, passage))
         })?;
@@ -2222,7 +2245,10 @@ impl Review {
     /// Scrolls to have `anchor` where it was in the view.
     fn keep_at_top(&mut self, anchor: TopAnchor) {
         let Some(doc) = &self.doc else { return };
-        let passage = anchor.passage.and_then(|((file, base, no), y)| Some((doc.passage_at(file, base, no)?, y)));
+        let passage = anchor.passage.and_then(|((file, base, block), y)| {
+            let row = doc.block_row(file, base, block)?;
+            Some((row, y - self.block_offset(row, base)))
+        });
         let row = passage.or_else(|| anchor.line.and_then(|(line, y)| Some((doc.line_row(line)? as usize, y))));
         if let Some((row, y)) = row {
             self.set_scroll_y(self.layout.top(row) - y);
@@ -2357,7 +2383,7 @@ impl Review {
 
     /// [`Review::reveal_row`], or only the part of it that starts `part.0` down and is `part.1`
     /// high.
-    fn reveal_in_row(&mut self, row: usize, part: Option<(f32, f32)>) {
+    pub(crate) fn reveal_in_row(&mut self, row: usize, part: Option<(f32, f32)>) {
         self.pending_line = None;
         let other_file = self.show_file_of_row(row);
         let notes = self.comments.slot(row).map_or(0., |s| s.h);

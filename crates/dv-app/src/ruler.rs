@@ -4,6 +4,8 @@
 
 use crate::comments::{CardId, Comments};
 use crate::review::Review;
+use crate::previews::Previews;
+use crate::selection::SelSide;
 use crate::glass;
 use crate::theme::*;
 use crate::vlist::Layout;
@@ -53,6 +55,10 @@ pub struct Ruler {
 pub struct RulerDrag;
 
 impl Ruler {
+    pub fn invalidate(&mut self) {
+        self.key = Default::default();
+    }
+
     /// Marks for `doc` laid out as `layout` (and `end` more pixels after it), `search`'s
     /// matches and the open comments; `results` names those matches (it changes whenever they
     /// do).
@@ -61,6 +67,7 @@ impl Ruler {
         &mut self,
         doc: &DiffDocument,
         layout: &Layout,
+        previews: &Previews,
         end: f32,
         height: f32,
         search: &SearchResult,
@@ -86,6 +93,17 @@ impl Ruler {
             if !matches!(row.kind, RowKind::Line | RowKind::Read) || layout.height(ix) == 0. {
                 continue;
             }
+            if previews.flowing(row) {
+                for (side, bit) in [(SelSide::Old, DEL), (SelSide::New, ADD)] {
+                    if let Some((dy, h)) = previews.cell(row, side) {
+                        let top = layout.top(ix) + dy;
+                        for bucket in &mut buckets[at(top)..=at(top + h - 0.01)] {
+                            *bucket |= bit;
+                        }
+                    }
+                }
+                continue;
+            }
             // Both sides of a split row.
             let kind = |l: u32| if l == NO_ROW { None } else { Some(doc.diff.lines[l as usize].kind) };
             let read = doc.read_row(ix).map(|r| if r.added { ADD } else { 0 } | if r.removed { DEL } else { 0 });
@@ -106,7 +124,9 @@ impl Ruler {
             if let Some(r) = doc.line_row(m.line)
                 && layout.height(r as usize) > 0.
             {
-                buckets[at(layout.top(r as usize))] |= HIT;
+                let side = if doc.diff.lines[m.line as usize].kind == LineKind::Removed { SelSide::Old } else { SelSide::New };
+                let dy = previews.cell(&doc.rows[r as usize], side).map_or(0., |rect| rect.0);
+                buckets[at(layout.top(r as usize) + dy)] |= HIT;
             }
         }
         for s in &notes.slots {
@@ -161,7 +181,7 @@ impl Review {
         let mut ruler = std::mem::take(&mut self.ruler);
         if let Some(doc) = &self.doc {
             let results = (self.results_serial << 1) | u64::from(self.finding());
-            ruler.update(doc, &self.layout, self.end_height(), height, self.highlights().0, results, &self.comments, (self.unseen_serial, || self.pins()));
+            ruler.update(doc, &self.layout, &self.previews, self.end_height(), height, self.highlights().0, results, &self.comments, (self.unseen_serial, || self.pins()));
         }
         self.ruler = ruler;
         let (buckets, pins) = (self.ruler.buckets.clone(), self.ruler.pins.clone());

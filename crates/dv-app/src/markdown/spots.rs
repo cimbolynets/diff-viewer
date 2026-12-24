@@ -242,7 +242,7 @@ impl Block {
         let mut spans = [(u32::MAX, 0u32); 2];
         let mut include = |gone: bool, no: u32, at: Range<usize>| {
             if no > 0 && at.start < range.end && range.start < at.end {
-                let (lo,hi) = &mut spans[usize::from(gone)];
+                let (lo, hi) = &mut spans[usize::from(gone)];
                 *lo = (*lo).min(no);
                 *hi = (*hi).max(no);
             }
@@ -252,22 +252,21 @@ impl Block {
                 let mut start = 0;
                 for (i, (line, &(no, _))) in text.split('\n').zip(&drawn.from).enumerate() {
                     let end = start + line.len();
-                    include(drawn.both && drawn.marks.get(i) == Some(&Mark::Removed), no, start..end+1);
+                    include(drawn.both && drawn.marks.get(i) == Some(&Mark::Removed), no, start..end + 1);
                     start = end + 1;
                 }
             }
             What::Text(_) | What::Table { .. } => {
-                let cells = if let What::Text(f) = &self.what { vec![(0,f)] } else { self.cells() };
+                let cells = if let What::Text(f) = &self.what { vec![(0, f)] } else { self.cells() };
                 for (at, f) in cells {
                     for o in &f.origins {
-                        include(o.gone, o.line, at+o.at..at+o.at+o.len);
+                        include(o.gone, o.line, at + o.at..at + o.at + o.len);
                     }
                 }
             }
             _ => {}
         }
-        spans.into_iter().enumerate().find(|(_,s)| s.1 > 0).map(|(i,s)| (i == 1, s))
-
+        spans.into_iter().enumerate().find(|(_, s)| s.1 > 0).map(|(i, s)| (i == 1, s))
     }
 
     /// Where what is found is in what it says: nowhere, if it is something that isn't shown (where a
@@ -311,10 +310,15 @@ impl Block {
                 let Some(c) = &laid.columns else { return Vec::new() };
                 let n = rows.first().map_or(0, Vec::len);
                 let left: Vec<f32> = c.widths.iter().scan(x + 1., |x, w| Some(std::mem::replace(x, *x + w + 1.))).collect();
-                let top: Vec<f32> = c.heights.iter().enumerate().scan(y + 1., |y, (i,h)| {
-                    *y += laid.before(i);
-                    Some(std::mem::replace(y, *y + h + 1.))
-                }).collect();
+                let top: Vec<f32> = c
+                    .heights
+                    .iter()
+                    .enumerate()
+                    .scan(y + 1., |y, (i, h)| {
+                        *y += laid.before(i);
+                        Some(std::mem::replace(y, *y + h + 1.))
+                    })
+                    .collect();
                 let spot = |(k, (at, f)): (usize, (usize, &'_ Flow))| {
                     let (r, i) = (k / n, k % n);
                     let room = c.widths[i] - 2. * c.pad;

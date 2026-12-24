@@ -219,11 +219,19 @@ pub struct Passage {
 type Matches = Vec<(usize, usize)>;
 
 pub enum Shown {
-    Same { old: Option<Box<Block>>, new: Block },
+    Same {
+        old: Option<Box<Block>>,
+        new: Block,
+    },
     Added(Block),
     Removed(Block),
     /// Both, each with what differs marked, and the one in the other where that can be read.
-    Changed { one: Option<Box<Block>>, old: Box<Block>, new: Block, rows: Matches },
+    Changed {
+        one: Option<Box<Block>>,
+        old: Box<Block>,
+        new: Block,
+        rows: Matches,
+    },
 }
 
 impl Passage {
@@ -267,12 +275,21 @@ pub(super) fn form(b: &Block) -> Form {
         Marker::Task(done) => 2 + u8::from(*done),
     };
     let alignment = match &b.what {
-        What::Table { align, .. } => align.iter().map(|a| match a {
-            AlignKind::Left => 1, AlignKind::Right => 2, AlignKind::Center => 3, _ => 0,
-        }).collect(),
+        What::Table { align, .. } => align
+            .iter()
+            .map(|a| match a {
+                AlignKind::Left => 1,
+                AlignKind::Right => 2,
+                AlignKind::Center => 3,
+                _ => 0,
+            })
+            .collect(),
         _ => Vec::new(),
     };
-    let language = match &b.what { What::Code { drawn, .. } => drawn.language.clone(), _ => String::new() };
+    let language = match &b.what {
+        What::Code { drawn, .. } => drawn.language.clone(),
+        _ => String::new(),
+    };
     Form { kind, level, containers: b.containers.clone(), markers: b.markers.iter().map(marker).collect(), alignment, language }
 }
 
@@ -299,7 +316,9 @@ pub(super) fn inks(b: &Block) -> Vec<(usize, u8)> {
 /// Two versions of a block: what is shown of them, if anything differs.
 pub(super) fn versions(old: &Block, new: &Block) -> Option<Shown> {
     let with = |of: &Block, what: What| Block { what, ..of.clone() };
-    let changed = |one: Option<What>, a: What, b: What, rows| Some(Shown::Changed { rows, one: one.map(|w| Box::new(with(new, w))), old: Box::new(with(old, a)), new: with(new, b) });
+    let changed = |one: Option<What>, a: What, b: What, rows| {
+        Some(Shown::Changed { rows, one: one.map(|w| Box::new(with(new, w))), old: Box::new(with(old, a)), new: with(new, b) })
+    };
     let alike = form(old) == form(new);
     if !alike && !matches!(old.what, What::Text(_)) {
         return changed(None, old.what.clone(), new.what.clone(), Vec::new());
@@ -335,9 +354,20 @@ fn weave_rows(a: &[Vec<Flow>], b: &[Vec<Flow>]) -> Option<(Option<Rows>, Rows, R
     let (ta, tb) = (a.iter().map(|r| row_text(r)).collect::<Vec<_>>(), b.iter().map(|r| row_text(r)).collect::<Vec<_>>());
     let names = comparison::unique_names(b);
     let old_names = comparison::unique_names(a);
-    let steps = same_name(steps(&ta, &tb), |i, j| a[i].first().is_some_and(|x| {
-        old_names.get(x.text.as_str()) == Some(&i) && names.get(x.text.as_str()) == Some(&j)
-    }));
+    // A repeated first cell can dominate the similarity score. Keep exact
+    // anchors, but compare the other cells in a gap for such rows.
+    let values = |rows: &[Vec<Flow>], names: &HashMap<&str, usize>| {
+        rows.iter()
+            .map(|r| match r.first() {
+                Some(c) if r.len() > 1 && !names.contains_key(c.text.as_str()) => row_text(&r[1..]),
+                _ => row_text(r),
+            })
+            .collect::<Vec<_>>()
+    };
+    let (va, vb) = (values(a, &old_names), values(b, &names));
+    let steps = same_name(steps(&ta, &tb, &va, &vb), |i, j| {
+        a[i].first().is_some_and(|x| old_names.get(x.text.as_str()) == Some(&i) && names.get(x.text.as_str()) == Some(&j))
+    });
     let (mut one, mut old, mut new): (Rows, Rows, Rows) = Default::default();
     let put = |to: &mut Rows, row: Vec<Flow>, mark: Mark| {
         to.0.push(row);
@@ -345,7 +375,7 @@ fn weave_rows(a: &[Vec<Flow>], b: &[Vec<Flow>]) -> Option<(Option<Rows>, Rows, R
     };
     let columns = a.first().map(Vec::len) == b.first().map(Vec::len);
     let (mut differs, mut readable) = (false, columns);
-    let matches = steps.iter().filter_map(|&(i,j)| i.zip(j)).collect();
+    let matches = steps.iter().filter_map(|&(i, j)| i.zip(j)).collect();
     for step in steps {
         match step {
             (Some(i), Some(j)) => {
@@ -444,11 +474,12 @@ fn weave_code((a, sa, da): (&str, &Spans, &Lines), (b, sb, db): (&str, &Spans, &
     }
     let (la, lb) = (lines(a), lines(b));
     let own = |of: &[(&str, usize)]| of.iter().map(|l| l.0.to_owned()).collect::<Vec<_>>();
-    let steps = steps(&own(&la), &own(&lb));
+    let (ta, tb) = (own(&la), own(&lb));
+    let steps = steps(&ta, &tb, &ta, &tb);
     let (mut one, mut old, mut new) = (Out::default(), Out::default(), Out::default());
     // Lines added wait for the removed ones next to them.
     let mut waiting: Vec<(usize, Vec<[u32; 2]>)> = Vec::new();
-    let matches = steps.iter().filter_map(|&(i,j)| i.zip(j)).collect();
+    let matches = steps.iter().filter_map(|&(i, j)| i.zip(j)).collect();
     for step in steps {
         let same = matches!(step, (Some(i), Some(j)) if la[i].0 == lb[j].0);
         if same {
@@ -476,12 +507,12 @@ fn weave_code((a, sa, da): (&str, &Spans, &Lines), (b, sb, db): (&str, &Spans, &
 }
 
 /// How one list of texts became another: which became which, or was removed or added, in order.
-fn steps(a: &[String], b: &[String]) -> Vec<(Option<usize>, Option<usize>)> {
+fn steps(a: &[String], b: &[String], left: &[String], right: &[String]) -> Vec<(Option<usize>, Option<usize>)> {
     let mut out = Vec::new();
     let (mut i, mut j) = (0, 0);
     for (o, n) in differences(a, b).into_iter().chain([(a.len()..a.len(), b.len()..b.len())]) {
         out.extend((i..o.start).zip(j..n.start).map(|(i, j)| (Some(i), Some(j))));
-        within(&a[o.clone()], &b[n.clone()], (o.start, n.start), &mut out);
+        within(&left[o.clone()], &right[n.clone()], (o.start, n.start), &mut out);
         (i, j) = (o.end, n.end);
     }
     out
@@ -489,17 +520,17 @@ fn steps(a: &[String], b: &[String]) -> Vec<(Option<usize>, Option<usize>)> {
 
 fn within(a: &[String], b: &[String], at: (usize, usize), out: &mut Vec<(Option<usize>, Option<usize>)>) {
     let pairs = paired(&a.iter().map(String::as_str).collect::<Vec<_>>(), &b.iter().map(String::as_str).collect::<Vec<_>>());
-    between(pairs, at.0..at.0+a.len(), at.1..at.1+b.len(), out);
+    between(pairs, at.0..at.0 + a.len(), at.1..at.1 + b.len(), out);
 }
 
 pub(super) fn between(pairs: Vec<(usize, usize)>, old: Range<usize>, new: Range<usize>, out: &mut Vec<(Option<usize>, Option<usize>)>) {
     let (mut i, mut j) = (old.start, new.start);
-    for (x,y) in pairs {
-        let (x,y) = (x+old.start,y+new.start);
+    for (x, y) in pairs {
+        let (x, y) = (x + old.start, y + new.start);
         out.extend((i..x).map(|i| (Some(i), None)));
         out.extend((j..y).map(|j| (None, Some(j))));
         out.push((Some(x), Some(y)));
-        (i,j) = (x+1,y+1);
+        (i, j) = (x + 1, y + 1);
     }
     out.extend((i..old.end).map(|i| (Some(i), None)));
     out.extend((j..new.end).map(|j| (None, Some(j))));
@@ -507,11 +538,11 @@ pub(super) fn between(pairs: Vec<(usize, usize)>, old: Range<usize>, new: Range<
 
 #[cfg(test)]
 pub fn compare(a: &[Block], b: &[Block]) -> Vec<Passage> {
-    comparison::compare(a,b,&HashMap::new())
+    comparison::compare(a, b, &HashMap::new())
 }
 
-pub fn compare_in(a: &[Block], b: &[Block], context: &HashMap<u32,u32>) -> Vec<Passage> {
-    comparison::compare(a,b,context)
+pub fn compare_in(a: &[Block], b: &[Block], context: &HashMap<u32, u32>) -> Vec<Passage> {
+    comparison::compare(a, b, context)
 }
 
 /// A document there is nothing to compare with: all of it the same, added or removed.
@@ -550,7 +581,12 @@ pub(super) fn code_view(code: &str, spans: &[(Range<usize>, Style)], drawn: &Lin
         let lit = spots::within(lit, at, line.len());
         runs = lit.iter().fold(spots::recolored(runs, &lit), |runs, l| spots::restyled(runs, &l.at, |r| r.background_color = Some(l.bg)));
         at += line.len() + 1;
-        div().mt(px(laid.before(i))).px(px(ux(CODE_PAD.0))).min_h(px(row)).when(mark != Mark::None, |d| d.bg(mark.ground())).child(StyledText::new(line.to_owned()).with_runs(runs))
+        div()
+            .mt(px(laid.before(i)))
+            .px(px(ux(CODE_PAD.0)))
+            .min_h(px(row))
+            .when(mark != Mark::None, |d| d.bg(mark.ground()))
+            .child(StyledText::new(line.to_owned()).with_runs(runs))
     });
     div().w(px(w)).py(px(ux(CODE_PAD.1))).rounded(px(6.)).overflow_hidden().bg(ca(CODE_SPAN_BG)).text_size(size).line_height(px(row)).children(lines.collect::<Vec<_>>())
 }

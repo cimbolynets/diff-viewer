@@ -51,6 +51,9 @@ pub struct ReadRow {
     /// Whether it shows something that was added or removed.
     pub added: bool,
     pub removed: bool,
+    /// Identities within this reading, old and new. Only meaningful on sides
+    /// with a source range. Several blocks can begin on the same line.
+    pub blocks: [u32; 2],
     /// What it says: in one column, or on the old side and on the new one.
     pub says: [Option<Said>; 2],
     /// The lines of the diff it stands for, that nothing which reads tells of; `open`: they are shown
@@ -657,6 +660,16 @@ impl DiffDocument {
         let rows = (first..self.rows.len()).take_while(|&r| self.rows[r].file as usize == file);
         let begins = |r: &ReadRow| (if base { r.old.0 } else { r.new.0 }) == no && r.says.iter().any(Option::is_some);
         { rows }.find(|&r| self.read_row(r).is_some_and(begins))
+    }
+
+    /// Find a block again after reflow, folding or a switch between layouts.
+    pub fn block_row(&self, file: usize, base: bool, block: u32) -> Option<usize> {
+        let first = *self.file_rows.get(file).filter(|&&r| r != NO_ROW)? as usize;
+        let mut rows = (first..self.rows.len()).take_while(|&r| self.rows[r].file as usize == file);
+        rows.find(|&r| self.read_row(r).is_some_and(|p| {
+            let start = if base { p.old.0 } else { p.new.0 };
+            start > 0 && p.blocks[usize::from(!base)] == block && p.says.iter().any(Option::is_some)
+        }))
     }
 
     /// What row `row` of a file shown as it reads says, on the new side with `new` if it is shown side

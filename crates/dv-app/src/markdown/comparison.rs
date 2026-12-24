@@ -109,6 +109,9 @@ fn same_prose(single: &Block, parts: &[Block]) -> bool {
 /// Check both directions after matching, so edited text cannot consume the
 /// next real match. At most four successive paragraphs may form one.
 fn boundary(a: &[Block], b: &[Block], steps: &[Step]) -> Option<(usize, Range<usize>, Range<usize>)> {
+    if steps.len() < 2 || !steps.iter().take(5).any(|s| s.0.is_some()) || !steps.iter().take(5).any(|s| s.1.is_some()) {
+        return None;
+    }
     let (mut old, mut new) = (Vec::new(), Vec::new());
     for (ix, &(x, y)) in steps.iter().take(5).enumerate() {
         old.extend(x);
@@ -191,7 +194,9 @@ pub(super) fn compare(a: &[Block], b: &[Block], context: &HashMap<u32, u32>) -> 
         super::document::between(pairs, o.clone(), n.clone(), &mut steps);
         let mut rest = steps.as_slice();
         while let Some(&(x, y)) = rest.first() {
-            if let Some((count, old, new)) = boundary(a, b, rest) {
+            if let Some((count, old, new)) = boundary(a, b, rest)
+                && !repeated(if old.len() == 1 { &ka[old.start] } else { &kb[new.start] })
+            {
                 let edit = Some(Boundary { first: old.start, split: old.len() == 1 });
                 old.for_each(|i| put(Some(i), None, edit));
                 new.for_each(|j| put(None, Some(j), edit));
@@ -257,12 +262,23 @@ mod tests {
         let b = read("## Dogs\n\nDetails here");
         let p = super::compare(&a, &b, &HashMap::from([(7, 3)]));
         assert_eq!(p.last().unwrap().old, (7, 7));
+        let repeated = read("## Options\n\nFirst\n\n## Options\n\nSecond");
+        let kept = super::compare(&repeated, &read("## Options\n\nSecond"), &HashMap::from([(5, 1), (7, 3)]));
+        assert_eq!(kept.iter().find(|p| p.new.0 == 1).unwrap().old, (5, 5));
         let moved = read("## Dogs\n\nDetails here\n\n## Cats\n\nDetails here");
         let changes = compare(&a, &moved);
         for (old, which) in [(true, &a), (false, &moved)] {
             let lines: Vec<_> = changes.iter().map(|p| if old { p.old } else { p.new }).filter(|p| p.0 > 0).collect();
             assert_eq!(lines, which.iter().map(|b| b.lines).collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn repeated_keys_alone_do_not_make_two_table_rows_correspond() {
+        let table = |v: &str| read(&format!("|Key|Value|\n|---|---|\n|repeated key|{v}|\n|repeated key|last|"));
+        let changes = compare(&table("apple"), &table("pear"));
+        let Shown::Changed { rows, .. } = &changes[0].shown else { panic!("table edit") };
+        assert_eq!(rows, &[(0, 0), (2, 2)]);
     }
 
     #[test]
