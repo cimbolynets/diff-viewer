@@ -361,8 +361,8 @@ fn weave_rows(a: &[Vec<Flow>], b: &[Vec<Flow>]) -> Option<(Option<Rows>, Rows, R
     let values = |rows: &[Vec<Flow>], names: &HashMap<&str, usize>| {
         rows.iter()
             .map(|r| match r.first() {
-                Some(c) if r.len() > 1 && !names.contains_key(c.text.as_str()) => row_text(&r[1..]),
-                _ => row_text(r),
+                Some(c) if r.len() > 1 && !names.contains_key(c.text.as_str()) => row_text(&r[1..]).to_lowercase(),
+                _ => row_text(r).to_lowercase(),
             })
             .collect::<Vec<_>>()
     };

@@ -87,7 +87,9 @@ fn score(a: &Block, b: &Block, common: f32, kept: &[Kept]) -> f32 {
 pub fn compare(a: &[Block], b: &[Block], kept: &[Kept]) -> Vec<Passage> {
     let key = |b: &Block| (form(b), texts(b), inks(b));
     let (ka, kb) = (a.iter().map(key).collect::<Vec<_>>(), b.iter().map(key).collect::<Vec<_>>());
-    let (says_a, says_b) = (ka.iter().map(|k| k.1.as_str()).collect::<Vec<_>>(), kb.iter().map(|k| k.1.as_str()).collect::<Vec<_>>());
+    // A title is the same with other capitals.
+    let (low_a, low_b) = (ka.iter().map(|k| k.1.to_lowercase()).collect::<Vec<_>>(), kb.iter().map(|k| k.1.to_lowercase()).collect::<Vec<_>>());
+    let (says_a, says_b) = (low_a.iter().map(String::as_str).collect::<Vec<_>>(), low_b.iter().map(String::as_str).collect::<Vec<_>>());
     let worth = |i: usize, j: usize, common: f32| score(&a[i], &b[j], common, kept);
     let mut out = Vec::new();
     for (group, (old, new)) in groups(a, b, kept).into_iter().enumerate() {
@@ -208,6 +210,17 @@ mod tests {
     }
 
     #[test]
+    fn a_heading_with_other_capitals_is_beside_its_old_self() {
+        for (x, y) in [("How to contribute", "How To Contribute"), ("GETTING STARTED", "Getting started")] {
+            let old = format!("Ask in the chat first.\n\n## {x}\n\nFork our repository.\n");
+            let new = format!("Every language has its own project.\n\nThey are reviewed weekly.\n\n## {y}\n\nOpen an issue with your locale.\n");
+            let p = compared(&old, &new);
+            assert_eq!(lines(&p), [(0, 1, 0), (0, 0, 1), (0, 0, 3), (0, 3, 5), (0, 5, 0), (0, 0, 7)]);
+            assert!(p[3].is_change(), "{x}");
+        }
+    }
+
+    #[test]
     fn paragraphs_that_only_look_alike_are_removed_and_added() {
         let old = "The first file is read from disk.\n\nNothing else happens here.\n";
         let new = "Quite another beginning.\n\nThe last test is run from memory.\n";
@@ -269,6 +282,14 @@ mod tests {
         let changes = compared(&table("apple"), &table("pear"));
         let Shown::Changed { rows, .. } = &changes[0].shown else { panic!("table edit") };
         assert_eq!(rows, &[(0, 0), (2, 2)]);
+    }
+
+    #[test]
+    fn a_table_header_with_other_capitals_is_the_same_row() {
+        let table = |key: &str, value: &str| format!("|{key}|{value}|\n|---|---|\n|retry|3|\n");
+        let p = compared(&table("config option", "default value"), &table("Config Option", "Default Value"));
+        let Shown::Changed { one: Some(_), rows, .. } = &p[0].shown else { panic!("one table") };
+        assert_eq!(rows, &[(0, 0), (1, 1)]);
     }
 
     #[test]
