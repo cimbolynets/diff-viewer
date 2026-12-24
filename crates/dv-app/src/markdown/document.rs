@@ -102,12 +102,12 @@ pub(super) fn source(lang: &str, text: &str, first: u32) -> What {
         start += line.len() + 1;
     }
     let from = (first..).map(|no| (no, 0)).take(text.split('\n').count()).collect();
-    What::Code { text: text.to_owned(), spans, drawn: Lines { document: true, from, ..Lines::default() } }
+    What::Code { text: text.to_owned(), spans, drawn: Lines { language: lang.to_owned(), document: true, from, ..Lines::default() } }
 }
 
 impl Flow {
     /// Its words and signs, each with how it is drawn and where it leads.
-    fn tokens(&self) -> Vec<Token<'_>> {
+    pub(super) fn tokens(&self) -> Vec<Token<'_>> {
         let mut out = Vec::new();
         let mut at = 0;
         for &(len, ink) in &self.parts {
@@ -139,13 +139,13 @@ impl Flow {
     }
 }
 
-struct Token<'a> {
-    text: &'a str,
-    ink: Ink,
+pub(super) struct Token<'a> {
+    pub(super) text: &'a str,
+    pub(super) ink: Ink,
     /// The text it is in, and where.
     of: &'a Flow,
     at: usize,
-    to: Option<&'a SharedString>,
+    pub(super) to: Option<&'a SharedString>,
 }
 
 /// Two versions of a text.
@@ -213,10 +213,11 @@ pub struct Passage {
     pub shown: Shown,
     /// The same, though its number in a list is another.
     pub renumbered: bool,
+    pub boundary: Option<comparison::Boundary>,
 }
 
 pub enum Shown {
-    Same(Block),
+    Same { old: Option<Box<Block>>, new: Block },
     Added(Block),
     Removed(Block),
     /// Both, each with what differs marked, and the one in the other where that can be read.
@@ -225,12 +226,12 @@ pub enum Shown {
 
 impl Passage {
     pub fn is_change(&self) -> bool {
-        !matches!(self.shown, Shown::Same(_))
+        !matches!(self.shown, Shown::Same { .. })
     }
 
     /// The title it is, and how deep.
     pub fn title(&self) -> Option<(u8, &str)> {
-        let (Shown::Same(b) | Shown::Added(b) | Shown::Removed(b) | Shown::Changed { new: b, .. }) = &self.shown;
+        let (Shown::Same { new: b, .. } | Shown::Added(b) | Shown::Removed(b) | Shown::Changed { new: b, .. }) = &self.shown;
         match &b.what {
             What::Text(Flow { level: Level::Heading(n), text, .. }) => Some((*n, text)),
             _ => None,
@@ -239,7 +240,17 @@ impl Passage {
 }
 
 /// What a block is besides its text: only those alike are versions of one.
-fn form(b: &Block) -> (u8, u8, u32, usize, Vec<u8>) {
+#[derive(Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) struct Form {
+    kind: u8,
+    level: u8,
+    containers: Vec<Container>,
+    markers: Vec<u8>,
+    alignment: Vec<u8>,
+    language: String,
+}
+
+pub(super) fn form(b: &Block) -> Form {
     let (kind, level) = match &b.what {
         What::Text(Flow { level: Level::Heading(n), .. }) => (0, *n),
         What::Text(_) => (0, 0),
@@ -253,10 +264,17 @@ fn form(b: &Block) -> (u8, u8, u32, usize, Vec<u8>) {
         Marker::Number(_) => 1,
         Marker::Task(done) => 2 + u8::from(*done),
     };
-    (kind, level, b.x as u32, b.quotes.len(), b.markers.iter().map(marker).collect())
+    let alignment = match &b.what {
+        What::Table { align, .. } => align.iter().map(|a| match a {
+            AlignKind::Left => 1, AlignKind::Right => 2, AlignKind::Center => 3, _ => 0,
+        }).collect(),
+        _ => Vec::new(),
+    };
+    let language = match &b.what { What::Code { drawn, .. } => drawn.language.clone(), _ => String::new() };
+    Form { kind, level, containers: b.containers.clone(), markers: b.markers.iter().map(marker).collect(), alignment, language }
 }
 
-fn texts(b: &Block) -> String {
+pub(super) fn texts(b: &Block) -> String {
     match &b.what {
         What::Text(f) => f.text.clone(),
         What::Code { text, .. } => text.clone(),
@@ -271,16 +289,19 @@ fn row_text(row: &[Flow]) -> String {
 }
 
 /// How the parts of a block's text are drawn, for two with the same words to be told apart.
-fn inks(b: &Block) -> Vec<(usize, u8)> {
+pub(super) fn inks(b: &Block) -> Vec<(usize, u8)> {
     let bits = |i: &Ink| u8::from(i.bold) | u8::from(i.italic) << 1 | u8::from(i.strike) << 2 | u8::from(i.code) << 3 | u8::from(i.link) << 4;
     b.flows().iter().flat_map(|f| f.parts.iter().map(|p| (p.0, bits(&p.1)))).collect()
 }
 
 /// Two versions of a block: what is shown of them, if anything differs.
-fn versions(old: &Block, new: &Block) -> Option<Shown> {
+pub(super) fn versions(old: &Block, new: &Block) -> Option<Shown> {
     let with = |of: &Block, what: What| Block { what, ..of.clone() };
     let changed = |one: Option<What>, a: What, b: What| Some(Shown::Changed { one: one.map(|w| Box::new(with(new, w))), old: Box::new(with(old, a)), new: with(new, b) });
     let alike = form(old) == form(new);
+    if !alike && !matches!(old.what, What::Text(_)) {
+        return changed(None, old.what.clone(), new.what.clone());
+    }
     match (&old.what, &new.what) {
         (What::Text(a), What::Text(b)) => {
             let w = weave(a, b);
@@ -310,7 +331,11 @@ type Rows = (Vec<Vec<Flow>>, Vec<Mark>);
 /// Two versions of a table: the one in the other, where they have the same columns, and each.
 fn weave_rows(a: &[Vec<Flow>], b: &[Vec<Flow>]) -> Option<(Option<Rows>, Rows, Rows)> {
     let (ta, tb) = (a.iter().map(|r| row_text(r)).collect::<Vec<_>>(), b.iter().map(|r| row_text(r)).collect::<Vec<_>>());
-    let steps = same_name(steps(&ta, &tb), |i, j| a[i].first().zip(b[j].first()).is_some_and(|(x, y)| x.text == y.text && !x.text.is_empty()));
+    let names = comparison::unique_names(b);
+    let old_names = comparison::unique_names(a);
+    let steps = same_name(steps(&ta, &tb), |i, j| a[i].first().is_some_and(|x| {
+        old_names.get(x.text.as_str()) == Some(&i) && names.get(x.text.as_str()) == Some(&j)
+    }));
     let (mut one, mut old, mut new): (Rows, Rows, Rows) = Default::default();
     let put = |to: &mut Rows, row: Vec<Flow>, mark: Mark| {
         to.0.push(row);
@@ -333,7 +358,11 @@ fn weave_rows(a: &[Vec<Flow>], b: &[Vec<Flow>]) -> Option<(Option<Rows>, Rows, R
             }
             (Some(i), None) => {
                 (differs, readable) = (true, readable && i > 0);
-                put(&mut one, a[i].clone(), Mark::Removed);
+                let mut gone = a[i].clone();
+                for f in &mut gone {
+                    f.origins.iter_mut().for_each(|o| o.gone = true);
+                }
+                put(&mut one, gone, Mark::Removed);
                 put(&mut old, a[i].clone(), Mark::Removed);
             }
             (None, Some(j)) => {
@@ -455,62 +484,37 @@ fn steps(a: &[String], b: &[String]) -> Vec<(Option<usize>, Option<usize>)> {
 }
 
 fn within(a: &[String], b: &[String], at: (usize, usize), out: &mut Vec<(Option<usize>, Option<usize>)>) {
-    let own = |of: &[String]| of.iter().map(|s| s.as_str().to_owned()).collect::<Vec<_>>();
-    let (a, b) = (own(a), own(b));
     let pairs = paired(&a.iter().map(String::as_str).collect::<Vec<_>>(), &b.iter().map(String::as_str).collect::<Vec<_>>());
-    let (mut i, mut j) = (0, 0);
-    for (x, y) in pairs.into_iter().map(Some).chain([None]).map(|p| p.unwrap_or((a.len(), b.len()))) {
-        out.extend((i..x).map(|i| (Some(at.0 + i), None)));
-        out.extend((j..y).map(|j| (None, Some(at.1 + j))));
-        if x < a.len() {
-            out.push((Some(at.0 + x), Some(at.1 + y)));
-        }
-        (i, j) = (x + 1, y + 1);
-    }
+    between(pairs, at.0..at.0+a.len(), at.1..at.1+b.len(), out);
 }
 
-/// The two versions of a document, as one read through.
-pub fn compare(a: &[Block], b: &[Block]) -> Vec<Passage> {
-    let key = |b: &Block| (form(b), texts(b), inks(b));
-    let (ka, kb) = (a.iter().map(key).collect::<Vec<_>>(), b.iter().map(key).collect::<Vec<_>>());
-    let mut out = Vec::new();
-    let mut put = |i: Option<usize>, j: Option<usize>| {
-        let (x, y) = (i.map(|i| &a[i]), j.map(|j| &b[j]));
-        let (old, new) = (x.map_or((0, 0), |b| b.lines), y.map_or((0, 0), |b| b.lines));
-        let shown = match (x, y) {
-            (Some(x), Some(y)) => versions(x, y).unwrap_or_else(|| Shown::Same(y.clone())),
-            (Some(x), None) => Shown::Removed(x.clone()),
-            (None, Some(y)) => Shown::Added(y.clone()),
-            (None, None) => return,
-        };
-        let renumbered = x.zip(y).is_some_and(|(x, y)| x.markers != y.markers);
-        out.push(Passage { old, new, shown, renumbered });
-    };
-    let (mut i, mut j) = (0, 0);
-    for (o, n) in differences(&ka, &kb).into_iter().chain([(a.len()..a.len(), b.len()..b.len())]) {
-        (i..o.start).zip(j..n.start).for_each(|(i, j)| put(Some(i), Some(j)));
-        let mut steps = Vec::new();
-        let texts = |k: &[(_, String, _)]| k.iter().map(|k| k.1.clone()).collect::<Vec<_>>();
-        within(&texts(&ka[o.clone()]), &texts(&kb[n.clone()]), (o.start, n.start), &mut steps);
-        for step in steps {
-            match step {
-                (Some(i), Some(j)) if std::mem::discriminant(&a[i].what) != std::mem::discriminant(&b[j].what) => {
-                    put(Some(i), None);
-                    put(None, Some(j));
-                }
-                (i, j) => put(i, j),
-            }
-        }
-        (i, j) = (o.end, n.end);
+pub(super) fn between(pairs: Vec<(usize, usize)>, old: Range<usize>, new: Range<usize>, out: &mut Vec<(Option<usize>, Option<usize>)>) {
+    let (mut i, mut j) = (old.start, new.start);
+    for (x,y) in pairs {
+        let (x,y) = (x+old.start,y+new.start);
+        out.extend((i..x).map(|i| (Some(i), None)));
+        out.extend((j..y).map(|j| (None, Some(j))));
+        out.push((Some(x), Some(y)));
+        (i,j) = (x+1,y+1);
     }
-    out
+    out.extend((i..old.end).map(|i| (Some(i), None)));
+    out.extend((j..new.end).map(|j| (None, Some(j))));
+}
+
+#[cfg(test)]
+pub fn compare(a: &[Block], b: &[Block]) -> Vec<Passage> {
+    comparison::compare(a,b,&HashMap::new())
+}
+
+pub fn compare_in(a: &[Block], b: &[Block], context: &HashMap<u32,u32>) -> Vec<Passage> {
+    comparison::compare(a,b,context)
 }
 
 /// A document there is nothing to compare with: all of it the same, added or removed.
 pub fn alone(blocks: Vec<Block>, shown: fn(Block) -> Shown, base: bool) -> Vec<Passage> {
     let passage = |b: Block| {
         let (old, new) = if base { (b.lines, (0, 0)) } else { ((0, 0), b.lines) };
-        Passage { old, new, shown: shown(b), renumbered: false }
+        Passage { old, new, shown: shown(b), renumbered: false, boundary: None }
     };
     blocks.into_iter().map(passage).collect()
 }
@@ -559,12 +563,16 @@ pub(super) fn note(nodes: &[Node]) -> Option<(&'static str, usize)> {
 impl Block {
     /// What tells it from others.
     pub fn key(&self) -> String {
-        format!("{:?} {:?} {}", form(self), inks(self), texts(self))
+        format!("{:?} {:?} {} {:?} {:?}", form(self), inks(self), texts(self), self.markers, self.flows().iter().map(|f| &f.links).collect::<Vec<_>>())
     }
 
     /// Whether it says itself which of its rows changed.
     pub fn tells_rows(&self) -> bool {
-        matches!(self.what, What::Table { .. } | What::Code { .. })
+        match &self.what {
+            What::Table { marks, .. } => !marks.is_empty(),
+            What::Code { drawn, .. } => !drawn.marks.is_empty(),
+            _ => false,
+        }
     }
 
     /// The space over it, and how high it is with that.
@@ -628,7 +636,7 @@ mod tests {
             _ => texts(b),
         };
         compare(&read(old), &read(new)).iter().map(|p| match &p.shown {
-            Shown::Same(b) => text(b),
+            Shown::Same { new: b, .. } => text(b),
             Shown::Added(b) => format!("+ {}", text(b)),
             Shown::Removed(b) => format!("- {}", text(b)),
             Shown::Changed { one: Some(b), .. } => format!("~ {}", text(b)),

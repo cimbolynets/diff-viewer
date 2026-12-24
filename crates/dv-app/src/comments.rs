@@ -1385,7 +1385,7 @@ impl Review {
     pub fn plus_lines(&self, row: usize, side: SelSide) -> Option<(usize, Side, u32, u32)> {
         self.versions_shown()?;
         let own = self.line_of_row(row, side)?;
-        let selected = self.selected_lines().filter(|s| s.0 == own.0 && s.1 == own.1 && (s.2..=s.3).contains(&own.2));
+        let selected = self.selected_lines().filter(|s| s.0 == own.0 && s.1 == own.1 && s.2 <= own.3 && own.2 <= s.3);
         Some(selected.unwrap_or(own))
     }
 
@@ -1404,6 +1404,13 @@ impl Review {
         let split = doc.split_file(file as usize);
         let (mut old, mut new) = (Vec::new(), Vec::new());
         for r in rows.filter(|&r| doc.rows[r].file == file) {
+            if let Some(text) = doc.said(r, sel.side == SelSide::New)
+                && let Some((range, _)) = sel.in_row(r, text.text.len())
+                && !range.is_empty() && range != (0..text.text.len())
+                && let Some((base, (start, end))) = self.selected_source(r, sel.side, range) {
+                if base { &mut old } else { &mut new }.extend([start, end]);
+                continue;
+            }
             let (o, n) = doc.read_row(r).map_or_else(|| { let (o, n) = numbers(doc, r); ((o, o), (n, n)) }, |r| (r.old, r.new));
             old.extend([o.0, o.1]);
             new.extend([n.0, n.1]);

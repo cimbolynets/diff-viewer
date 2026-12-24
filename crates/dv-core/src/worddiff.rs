@@ -132,11 +132,17 @@ fn changes_in(diff: &Diff, lines: Range<u32>, pairs: &mut Vec<(u32, u32)>, range
 /// Which of the texts `old` became which of `new`: pairs, in order on both sides, by how much they
 /// have in common.
 pub fn paired(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
+    paired_by(old, new, |_, _, score| score)
+}
+
+/// As `paired`, with a preference for each candidate, in original coordinates.
+/// Zero rules out a pair. The comparison budget and monotonic ordering still apply.
+pub fn paired_by(old: &[&str], new: &[&str], score: impl Fn(usize, usize, f32) -> f32) -> Vec<(usize, usize)> {
     fn words<'a>(of: &[&'a str]) -> Vec<Words<'a>> {
         of.iter().map(|t| Words::of(t)).collect()
     }
     let mut out = Vec::new();
-    pair(&words(old), &words(new), (0, 0), &mut out);
+    pair_with(&words(old), &words(new), (0, 0), &mut out, &score);
     out
 }
 
@@ -220,19 +226,24 @@ impl<'a> Words<'a> {
 /// Pairs of `dels` and `adds`, in order on both sides, that are worth the most together.
 /// `at`: where the two begin in what they are parts of.
 fn pair(dels: &[Words], adds: &[Words], at: (usize, usize), out: &mut Vec<(usize, usize)>) {
+    pair_with(dels, adds, at, out, &|_, _, value| value);
+}
+
+fn pair_with(dels: &[Words], adds: &[Words], at: (usize, usize), out: &mut Vec<(usize, usize)>, score: &dyn Fn(usize, usize, f32) -> f32) {
+    let worth_of = |d: usize, a: usize| score(at.0 + d, at.1 + a, dels[d].worth(&adds[a]).unwrap_or(0.));
     if dels.is_empty() || adds.is_empty() {
         return;
     }
     if dels.len().saturating_mul(adds.len()) > MOST_COMPARED {
         let (mut d, mut a) = (0, 0);
-        let same = in_both_once(dels, adds);
+        let same: Vec<_> = in_both_once(dels, adds).into_iter().filter(|&(d, a)| worth_of(d, a) > 0.).collect();
         if same.is_empty() {
             // Nothing to go by: line by line.
-            out.extend((0..dels.len().min(adds.len())).filter(|&k| dels[k].worth(&adds[k]).is_some()).map(|k| (at.0 + k, at.1 + k)));
+            out.extend((0..dels.len().min(adds.len())).filter(|&k| worth_of(k, k) > 0.).map(|k| (at.0 + k, at.1 + k)));
             return;
         }
         for (sd, sa) in same.into_iter().chain([(dels.len(), adds.len())]) {
-            pair(&dels[d..sd], &adds[a..sa], (at.0 + d, at.1 + a), out);
+            pair_with(&dels[d..sd], &adds[a..sa], (at.0 + d, at.1 + a), out, score);
             if sd < dels.len() {
                 out.push((at.0 + sd, at.1 + sa));
             }
@@ -246,7 +257,7 @@ fn pair(dels: &[Words], adds: &[Words], at: (usize, usize), out: &mut Vec<(usize
     let mut worth = vec![0f32; dels.len() * adds.len()];
     for d in (0..dels.len()).rev() {
         for a in (0..adds.len()).rev() {
-            let v = dels[d].worth(&adds[a]).unwrap_or(0.);
+            let v = worth_of(d, a);
             worth[d * adds.len() + a] = v;
             let paired = if v > 0. { v + best[(d + 1) * w + a + 1] } else { 0. };
             best[d * w + a] = paired.max(best[(d + 1) * w + a]).max(best[d * w + a + 1]);

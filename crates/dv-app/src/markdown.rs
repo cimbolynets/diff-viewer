@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+mod comparison;
 pub mod document;
 mod html;
 pub mod pictures;
@@ -189,6 +190,7 @@ enum What {
 /// How a document's code is drawn: line by line, with what was added and removed.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Lines {
+    language: String,
     document: bool,
     /// Of each line; none: nothing was.
     marks: Vec<Mark>,
@@ -201,9 +203,18 @@ struct Lines {
     both: bool,
 }
 
+/// Structure survives line wrapping, marker width changes and clipped indentation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Container {
+    Quote,
+    List { ordered: bool, task: Option<bool> },
+    Footnote,
+}
+
 /// A block, the space over it, and how far in it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
+    containers: Vec<Container>,
     what: What,
     /// The lines of the text it is, first and last.
     lines: (u32, u32),
@@ -300,6 +311,7 @@ struct Mode<'a> {
 /// What blocks are in.
 #[derive(Clone, Default)]
 struct In {
+    containers: Vec<Container>,
     x: f32,
     quotes: Vec<f32>,
     /// How many blocks.
@@ -329,7 +341,7 @@ impl Reader<'_> {
     fn push(&mut self, what: What, at: &In, gap: f32) {
         let over = self.out.last().map(|b| b.quotes.iter().map(|q| q.0).collect::<Vec<_>>()).unwrap_or_default();
         let quotes = at.quotes.iter().enumerate().map(|(i, &x)| (x, gap > 0. && over.get(i) == Some(&x))).collect();
-        self.out.push(Block { what, lines: self.lines, gap, x: at.x, quotes, markers: std::mem::take(&mut self.markers) });
+        self.out.push(Block { containers: at.containers.clone(), what, lines: self.lines, gap, x: at.x, quotes, markers: std::mem::take(&mut self.markers) });
     }
 
     /// `nodes`, the first with `first` over it and the others with `between`.
@@ -359,7 +371,8 @@ impl Reader<'_> {
                 Node::Definition(_) if document => {}
                 Node::FootnoteDefinition(note) if document => {
                     self.markers.push((at.x, Marker::Number(format!("{}.", note.identifier))));
-                    let inner = In { x: at.x + 24., quotes: at.quotes.clone(), depth: at.depth + 1 };
+                    let mut inner = In { x: at.x + 24., depth: at.depth + 1, ..at.clone() };
+                    inner.containers.push(Container::Footnote);
                     self.blocks(&note.children, &inner, gap, apart);
                 }
                 Node::Yaml(written) if document => self.push(document::source("yaml", &written.value, self.lines.0 + 1), at, boxed),
@@ -377,6 +390,7 @@ impl Reader<'_> {
                     }
                     inner.x = at.x.min(DEEPEST) + QUOTE_W;
                     inner.depth += 1;
+                    inner.containers.push(Container::Quote);
                     // Quotes one after another are apart.
                     let from = self.out.len();
                     self.blocks(&q.children, &inner, gap, apart);
@@ -410,7 +424,8 @@ impl Reader<'_> {
                             self.markers.push((into, Marker::Bullet));
                             into += w;
                         }
-                        let inner = In { x: into, quotes: at.quotes.clone(), depth: at.depth + 1 };
+                        let mut inner = In { x: into, depth: at.depth + 1, ..at.clone() };
+                        inner.containers.push(Container::List { ordered: list.ordered, task: item.checked });
                         let over = if n == 0 { gap } else if list.spread { apart } else { tight };
                         if item.children.is_empty() {
                             self.lines = item.position.as_ref().map_or((0, 0), |p| (p.start.line as u32, p.end.line as u32));
@@ -453,7 +468,7 @@ impl Reader<'_> {
                         text = if text.is_empty() { said } else { format!("{said}\n{text}") };
                     }
                     let from = if document { spots::code_lines(self.source, code, text.split('\n').count()) } else { Vec::new() };
-                    self.push(What::Code { text, spans, drawn: Lines { document, from, tabs, ..Lines::default() } }, at, boxed);
+                    self.push(What::Code { text, spans, drawn: Lines { language: lang.to_owned(), document, from, tabs, ..Lines::default() } }, at, boxed);
                 }
                 Node::Table(table) => {
                     let cells = |row: &Node| row.children().into_iter().flatten().map(|cell| self.flow_of(cell.children().map_or(&[], Vec::as_slice))).collect();

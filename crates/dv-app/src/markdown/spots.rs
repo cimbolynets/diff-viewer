@@ -186,6 +186,10 @@ impl Block {
 
     /// What it says, as it is copied: the cells of a table with tabs between them.
     pub fn said(&self) -> Said {
+        self.said_in(false)
+    }
+
+    pub fn said_in(&self, unified: bool) -> Said {
         let (mut text, mut gone, mut tabs) = (String::new(), Vec::new(), Vec::new());
         let u = |r: Range<usize>| r.start as u32..r.end as u32;
         let mut cut = |at: usize, f: &Flow| gone.extend(f.marks().into_iter().filter(|m| m.1 == Mark::Cut).map(|m| u(at + m.0.start..at + m.0.end)));
@@ -206,7 +210,64 @@ impl Block {
             What::Picture { says, .. } => text = says.clone(),
             What::Rule => {}
         }
+        // Whole removed rows in a unified block include one separator per
+        // row. At the end take the preceding separator instead.
+        let marks = match &self.what {
+            What::Table { marks, .. } if unified => marks.as_slice(),
+            What::Code { drawn, .. } if drawn.both => drawn.marks.as_slice(),
+            _ => &[],
+        };
+        if !marks.is_empty() {
+            let mut start = 0;
+            let mut cut_from = None;
+            for (line, mark) in text.split('\n').zip(marks) {
+                if *mark == Mark::Removed {
+                    cut_from.get_or_insert(start);
+                } else if let Some(from) = cut_from.take() {
+                    gone.push(u(from..start));
+                }
+                start += line.len() + 1;
+            }
+            if let Some(from) = cut_from {
+                gone.push(u(from.saturating_sub(1)..text.len()));
+            }
+            gone.sort_unstable_by_key(|r| r.start);
+        }
         Said { text: text.into(), gone: gone.into(), tabs: tabs.into() }
+    }
+
+    /// The narrowest recoverable source lines. Prefer current text when
+    /// the selection covers both versions, as for a selection across blocks.
+    pub fn source_lines(&self, range: Range<usize>) -> Option<(bool, (u32, u32))> {
+        let mut spans = [(u32::MAX, 0u32); 2];
+        let mut include = |gone: bool, no: u32, at: Range<usize>| {
+            if no > 0 && at.start < range.end && range.start < at.end {
+                let (lo,hi) = &mut spans[usize::from(gone)];
+                *lo = (*lo).min(no);
+                *hi = (*hi).max(no);
+            }
+        };
+        match &self.what {
+            What::Code { text, drawn, .. } => {
+                let mut start = 0;
+                for (i, (line, &(no, _))) in text.split('\n').zip(&drawn.from).enumerate() {
+                    let end = start + line.len();
+                    include(drawn.both && drawn.marks.get(i) == Some(&Mark::Removed), no, start..end+1);
+                    start = end + 1;
+                }
+            }
+            What::Text(_) | What::Table { .. } => {
+                let cells = if let What::Text(f) = &self.what { vec![(0,f)] } else { self.cells() };
+                for (at, f) in cells {
+                    for o in &f.origins {
+                        include(o.gone, o.line, at+o.at..at+o.at+o.len);
+                    }
+                }
+            }
+            _ => {}
+        }
+        spans.into_iter().enumerate().find(|(_,s)| s.1 > 0).map(|(i,s)| (i == 1, s))
+
     }
 
     /// Where what is found is in what it says: nowhere, if it is something that isn't shown (where a

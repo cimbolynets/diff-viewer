@@ -832,3 +832,45 @@ fn a_version_that_cant_be_read_is_not_a_change(cx: &mut TestAppContext) {
         assert_eq!(r.notice.as_deref(), Some("Nothing to preview"));
     });
 }
+
+#[gpui::test]
+fn copying_mixed_blocks_omits_deleted_rows_and_keeps_tabs(cx: &mut TestAppContext) {
+    use crate::selection::{TextPos, TextSelection, selected_text};
+    let old = "```ts\n\tlet n = 1;\nlet answer = n + 4;\n```\n\n| Key | Qty |\n| --- | --- |\n| ball | 2 |\n| melon | 4 |\n| pear | 8 |\n";
+    let new = "```ts\n\tlet n = 2;\nlet answer = n + 4;\n```\n\n| Key | Qty |\n| --- | --- |\n| melon | 4 |\n";
+    let repo = Fixture::new(&[("a.md",old.into(),new.into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    review.read_with(cx, |r,_| {
+        let doc = r.doc.as_ref().unwrap();
+        let copy = |text: &str, first: bool| {
+            let row = passage(r,"a.md",text) as u32;
+            let shown = &doc.said(row as usize, false).unwrap().text;
+            let end = if first {shown.find('\n').unwrap()} else {shown.len()};
+            selected_text(doc, &TextSelection::new(doc, TextPos {row, offset:0}, TextPos {row, offset:end as u32}, SelSide::Unified))
+        };
+        assert_eq!(copy("let n",false),"\tlet n = 2;\nlet answer = n + 4;");
+        assert_eq!(copy("let n",true),"\tlet n = 1;");
+        assert_eq!(copy("Qty",false),"Key\tQty\nmelon\t4");
+    });
+}
+
+#[gpui::test]
+fn precise_comments_use_the_selected_code_line(cx: &mut TestAppContext) {
+    let code = |n| format!("```rust\nlet x = {n};\nlet total = x + 3;\n```\n");
+    let repo = Fixture::new(&[("a.md",code(2),code(4))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    let pos = review.read_with(cx, |r, _| place(r, "a.md", "total", SelSide::Unified));
+    drag(cx,pos,pos+point(px(18.),px(0.)));
+    focus_diff(&review,cx);
+    cx.simulate_keystrokes("c");
+    cx.run_until_parked();
+    cx.simulate_input("only the total");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let t = threads(&repo).remove(0);
+    assert_eq!((t.side,t.start,t.end),(Side::New,3,3));
+}

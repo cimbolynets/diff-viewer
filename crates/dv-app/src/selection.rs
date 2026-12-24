@@ -146,17 +146,25 @@ pub fn row_text(doc: &DiffDocument, row: usize, side: SelSide) -> Option<&str> {
 /// struck out isn't said, unless nothing else is selected.
 fn said(doc: &DiffDocument, row: usize, side: SelSide, at: &Range<usize>) -> Option<String> {
     let s = doc.said(row, side == SelSide::New)?;
-    let mut parts: Vec<(Range<usize>, &str)> = s.gone.iter().map(|r| (r, "")).chain(s.tabs.iter().map(|r| (r, "\t"))).map(|(r, to)| (r.start as usize..r.end as usize, to)).collect();
-    parts.sort_by_key(|p| p.0.start);
-    let (mut out, mut from) = (String::new(), at.start);
-    for (r, to) in parts.into_iter().filter(|p| p.0.start < at.end && at.start < p.0.end) {
-        out.push_str(&s.text[from..r.start.max(from)]);
-        out.push_str(to);
-        // Between it and what is there now is a thin space.
-        from = r.end + if to.is_empty() && s.text[r.end..].starts_with(APART) { APART.len_utf8() } else { 0 };
-    }
-    out.push_str(s.text.get(from..at.end).unwrap_or_default());
-    Some(if out.trim().is_empty() { s.text[at.clone()].to_owned() } else { out })
+    let mut parts: Vec<_> = s.gone.iter().map(|r| (r, true)).chain(s.tabs.iter().map(|r| (r, false))).collect();
+    parts.sort_unstable_by_key(|(r, gone)| (r.start, !gone));
+    let copy = |omit: bool| {
+        let (mut out, mut from) = (String::new(), at.start);
+        for (r, gone) in &parts {
+            let (start, end) = (r.start as usize, r.end as usize);
+            if *gone && !omit || end <= from || start >= at.end { continue }
+            out.push_str(&s.text[from..start.max(from)]);
+            if !gone { out.push('\t') }
+            from = end;
+            if *gone && s.text[end..].starts_with(APART) {
+                from += APART.len_utf8();
+            }
+        }
+        out.push_str(s.text.get(from..at.end).unwrap_or_default());
+        out
+    };
+    let current = copy(true);
+    Some(if current.trim().is_empty() && !s.gone.is_empty() { copy(false) } else { current })
 }
 
 /// The text copied for a selection: each row's selected part, one per line. A line selected
@@ -165,7 +173,12 @@ pub fn selected_text(doc: &DiffDocument, sel: &TextSelection) -> String {
     let (s, e) = sel.ordered();
     let mut out = String::new();
     let mut first = true;
-    for row in s.row as usize..=(e.row as usize).min(doc.rows.len().saturating_sub(1)) {
+    let rows = s.row as usize..=(e.row as usize).min(doc.rows.len().saturating_sub(1));
+    let current = sel.side == SelSide::Unified && rows.clone().any(|row| doc.read_row(row).is_some_and(|p| {
+        p.new.0 > 0 && p.says[0].as_ref().is_some_and(|t| sel.in_row(row, t.text.len()).is_some_and(|(r,_)| !r.is_empty()))
+    }));
+    for row in rows {
+        if current && doc.read_row(row).is_some_and(|p| p.new.0 == 0 && p.removed) { continue }
         let Some(shown) = row_text(doc, row, sel.side) else { continue };
         let full = match side_line(doc, row, sel.side) {
             Some(l) => doc.diff.line_text(&doc.diff.lines[l as usize]),

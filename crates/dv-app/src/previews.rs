@@ -347,8 +347,13 @@ impl Reader {
         let until = Instant::now() + MEASURED_FOR;
         let read = pictures::each(&versions, at_once, |(i, versions)| {
             let passages = match std::mem::take(&mut *versions.lock().ok()?) {
-                [_, Some(now)] if sides.whole => document::alone(now, Shown::Same, false),
-                [Some(was), Some(now)] => document::compare(&was, &now),
+                [_, Some(now)] if sides.whole => document::alone(now, |new| Shown::Same { old: None, new }, false),
+                [Some(was), Some(now)] => {
+                    let context = diff.files[*i].hunks.iter().flat_map(|h| h.lines.clone())
+                        .map(|l| &diff.lines[l as usize]).filter(|l| l.kind == LineKind::Context)
+                        .map(|l| (l.old_no, l.new_no)).collect();
+                    document::compare_in(&was, &now, &context)
+                }
                 [None, Some(now)] => document::alone(now, Shown::Added, false),
                 [Some(was), None] => document::alone(was, Shown::Removed, true),
                 [None, None] => return None,
@@ -405,7 +410,8 @@ fn texts(repo: &Repo, rev: Option<&str>, paths: &[String]) -> HashMap<String, Ve
 impl Passage {
     fn block(&self, which: Which) -> Option<&Block> {
         match (&self.shown, which) {
-            (Shown::Same(b), _) => Some(b),
+            (Shown::Same { old: Some(old), .. }, Which::Old) => Some(old),
+            (Shown::Same { new, .. }, _) => Some(new),
             (Shown::Added(b), Which::One | Which::New) | (Shown::Removed(b), Which::One | Which::Old) => Some(b),
             (Shown::Changed { one, .. }, Which::One) => one.as_deref(),
             (Shown::Changed { old, .. }, Which::Old) => Some(old),
@@ -505,7 +511,8 @@ impl Preview {
         let single = |i: usize| matches!(self.passages[i].shown, Shown::Removed(_) | Shown::Added(_));
         let mut last = start;
         if single(start) {
-            while last + 1 < self.passages.len() && !source.contains_key(&last) && single(last + 1) {
+            while last + 1 < self.passages.len() && !source.contains_key(&last) && single(last + 1)
+                && self.passages[last+1].boundary == self.passages[start].boundary {
                 last += 1;
             }
         }
@@ -576,7 +583,7 @@ impl Preview {
                     put(Item::Part(i, which, mark), ReadRow { old, new, removed, added, says: [self.said(i, which), None], ..ReadRow::default() });
                 };
                 match &p.shown {
-                    Shown::Same(_) => part(Which::One, Mark::None, old, new, false, false),
+                    Shown::Same { .. } => part(Which::One, Mark::None, old, new, false, false),
                     Shown::Added(_) => part(Which::One, Mark::Added, none, new, false, true),
                     Shown::Removed(_) => part(Which::One, Mark::Removed, old, none, true, false),
                     Shown::Changed { one: Some(_), .. } => part(Which::One, Mark::None, old, new, true, true),
@@ -657,7 +664,7 @@ impl Preview {
         let block = self.passages[i].block(which)?;
         let mut said = self.said.borrow_mut();
         if said.get(i, which).is_none() {
-            said.put(i, which, block.said());
+            said.put(i, which, block.said_in(which == Which::One && self.passages[i].is_change()));
         }
         said.get(i, which).cloned()
     }
@@ -767,8 +774,7 @@ impl Preview {
     /// its line, and nowhere if what it is in isn't shown.
     fn found(&self, doc: &DiffDocument, (i, which): (usize, Which), m: &Match) -> Option<Vec<std::ops::Range<usize>>> {
         let (p, line) = (&self.passages[i], &doc.diff.lines[m.line as usize]);
-        // A passage that is the same is the new side's text on both.
-        let base = matches!(p.shown, Shown::Removed(_)) || which == Which::Old && p.is_change();
+        let base = matches!(p.shown, Shown::Removed(_)) || which == Which::Old;
         let gone = which == Which::One && p.is_change() && line.kind == LineKind::Removed && !base;
         let no = if base || gone { line.old_no } else { line.new_no };
         let block = p.block(which).filter(|_| no > 0)?;
@@ -1180,6 +1186,18 @@ impl Review {
         Some((p, p.items.get(r.index as usize)?))
     }
 
+    /// Map a partial text selection back to this version, including deleted
+    /// words in a unified edit. Unknown origins retain the block-level target.
+    pub(crate) fn selected_source(&self, row: usize, side: SelSide, range: std::ops::Range<usize>) -> Option<(bool, (u32, u32))> {
+        let (p, item) = self.preview_row(row)?;
+        let (i, which) = p.shown(item, side)?;
+        let passage = &p.passages[i];
+        let (gone, lines) = passage.block(which)?.source_lines(range)?;
+        let base = which == Which::Old || gone || matches!(passage.shown, Shown::Removed(_));
+        let span = if base { passage.old } else { passage.new };
+        (span.0 > 0 && span.0 <= lines.0 && lines.1 <= span.1).then_some((base, lines))
+    }
+
     /// The offset in what row `row` says on `side` that is nearest to (`x`, `y`) in it.
     pub(crate) fn read_offset_at(&self, row: usize, side: SelSide, x: f32, y: f32) -> usize {
         let place = || {
@@ -1321,7 +1339,7 @@ impl Review {
             Item::Part(i, which, mark) => self.read_cell(ix, p, (*i, *which), *mark, SelSide::Unified, cx),
             Item::Sides { old, new } => {
                 let marks = match p.passages[*old].shown {
-                    Shown::Same(_) => [Mark::None; 2],
+                    Shown::Same { .. } => [Mark::None; 2],
                     _ => [Mark::Removed, Mark::Added],
                 };
                 let half = |d: gpui::Div| d.flex_1().min_w_0().h_full();
@@ -1452,7 +1470,7 @@ impl Review {
             Mark::Removed | Mark::Cut => LineKind::Removed,
             Mark::None => LineKind::Context,
         });
-        let (sign, sign_color) = if woven { ("±", c(OUTDATED_FG)) } else { (colors.sign, c(colors.sign_color)) };
+        let (sign, sign_color) = if passage.boundary.is_some() { ("↵", c(OUTDATED_FG)) } else if woven { ("±", c(OUTDATED_FG)) } else { (colors.sign, c(colors.sign_color)) };
         let gutter = if woven { Some(ca(OUTDATED_BG)) } else { colors.gutter_bg.map(ca) };
         let number_color = if woven { c(OUTDATED_FG) } else { c(colors.number) };
         // In line with its first row.
@@ -1506,11 +1524,12 @@ impl Review {
             .items_start()
             .overflow_hidden()
             // A table or code says itself which of its rows changed.
-            .when(!(block.tells_rows() && matches!(passage.shown, Shown::Changed { .. })), |d| d.bg(mark.ground()))
+            .when(passage.boundary.is_none() && !(block.tells_rows() && matches!(passage.shown, Shown::Changed { .. })), |d| d.bg(mark.ground()))
             .when(side != SelSide::New && !whole, |d| d.child(number(old)))
             .when(side != SelSide::Old, |d| d.child(number(new)))
             .child(
-                div().w(px(m.sign_w)).flex_none().flex().justify_center().pt(px(down)).in_code_font().text_size(px(m.code)).line_height(px(m.line_h)).text_color(sign_color).child(sign),
+                div().w(px(m.sign_w)).flex_none().flex().justify_center().pt(px(down)).in_code_font().text_size(px(m.code)).line_height(px(m.line_h)).text_color(sign_color).child(sign)
+                    .id(("passage-sign", row * 2 + usize::from(side == SelSide::Old))).when_some(passage.boundary, |d, edit| d.tip(edit.label())),
             )
             .child(div().font_family(UI_FONT).text_color(c(FG)).child(block.view(row * 2 + usize::from(side == SelSide::Old), w, &laid, &leads, &lit, text)))
             .children(plus)
