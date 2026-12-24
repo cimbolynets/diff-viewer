@@ -779,6 +779,8 @@ impl Painter {
                     let gap = smooth(1.02, 1.10, px) * smooth(1.28, 1.22, px) * smooth(0.050, 0.042, py);
                     gap.max(smooth(1.20, 1.28, px) * smooth(0.040, 0.050, py))
                 };
+                // How much of a flower's colour shows, in shadow and in the light.
+                let shown = |lit: f32| 0.45 + 0.55 * lit;
                 let mut col = sky;
                 // A trunk on the left, a branch along the top, and twigs off it.
                 let bough = |x: f32| if night {
@@ -822,7 +824,7 @@ impl Painter {
                         let (d, a) = ((dx * dx + dy * dy).sqrt(), dy.atan2(dx) + hash(id, 3) * TAU);
                         let petal = petal_radius(r, a);
                         let hue = mix(c[3], c[5], 0.75 * hash(id, 4) * smooth(0., 1., d / r) + 0.15);
-                        let hue = mix(sky, lift(hue, -0.03 * layer as f32 * (1. - d / r)), 0.15 + 0.85 * lit);
+                        let hue = mix(sky, lift(hue, -0.03 * layer as f32 * (1. - d / r)), shown(lit));
                         let col = mix(col, hue, smooth(petal + e, petal - e, d) * 0.96);
                         mix(col, c[4], smooth(0.22 * r + e, 0.16 * r, d) * 0.8 * lit)
                     });
@@ -833,7 +835,7 @@ impl Painter {
                     let (u, v) = (dx * a.cos() + dy * a.sin(), dy * a.cos() - dx * a.sin());
                     let r = 0.005 + 0.005 * hash(id, 2);
                     let d = (u * u + (v * 1.9).powi(2)).sqrt();
-                    if hash(id, 1) < 0.5 { mix(col, c[3], 0.85 * (0.15 + 0.85 * light(x - dx, y - dy)) * smooth(r + e, r - e, d)) } else { col }
+                    if hash(id, 1) < 0.5 { mix(col, c[3], 0.85 * shown(light(x - dx, y - dy)) * smooth(r + e, r - e, d)) } else { col }
                 });
                 if night { mix(flowers, ground, smooth(0.09, 0.17, y)) } else { mix(flowers, sky, 0.74 * smooth(0.065, 0.21, y)) }
             }
