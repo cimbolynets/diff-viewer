@@ -4,7 +4,7 @@
 
 A fast, native, read-only git diff viewer.
 
-- Smooth scrolling, even in diffs with 200,000 changed lines
+- Organize and review the work across multiple different projects and worktrees
 - Rendered Markdown diffs
 - Go to definition and find references
 - Review comments that coding agents can read and answer from the command line
