@@ -2,7 +2,7 @@
 
 # Diff Viewer
 
-A fast, native, read-only git diff viewer for macOS.
+A fast, native, read-only git diff viewer.
 
 - Smooth scrolling, even in diffs with 200,000 changed lines
 - Rendered Markdown diffs
