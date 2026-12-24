@@ -7,7 +7,7 @@ use crate::glass::Glass;
 use crate::review::{MenuTarget, Review, ReviewEvent, app_icon};
 use crate::side_panel::{dir_row, tree_layout};
 use crate::theme::*;
-use crate::ui::{PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, TipExt, heading, icon_button_if, list_line};
+use crate::ui::{PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, ROW_END, TipExt, heading, icon_button_if, list_line};
 use crate::vlist::Layout;
 use dv_core::Repo;
 use dv_core::model::FileStatus;
@@ -393,7 +393,7 @@ impl Review {
                         .items_center()
                         .gap(px(6.))
                         .pl(px(8. + r.depth as f32 * 14.))
-                        .pr(px(8.))
+                        .pr(px(ROW_END))
                         .glass_row(here)
                         .text_size(tx(TEXT))
                         .text_color(c(FG))

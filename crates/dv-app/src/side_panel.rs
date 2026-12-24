@@ -3,7 +3,7 @@
 use crate::diff_pane::{counts, eid};
 use crate::commits_view::Panel;
 use crate::review::Review;
-use crate::ui::{CONTROL_H, INNER_H, PANEL_GAP, PANEL_INSET, TipExt, UNDER_PANEL_HEAD, icon_button, inner_button, note, sign_toggle, tag};
+use crate::ui::{CONTROL_H, INNER_H, PANEL_GAP, PANEL_INSET, ROW_END, TipExt, UNDER_PANEL_HEAD, icon_button, inner_button, note, sign_toggle, tag};
 use crate::review::MenuTarget;
 use crate::glass::{self, Glass};
 use crate::theme::*;
@@ -134,7 +134,7 @@ pub fn dir_row(id: gpui::ElementId, r: &dv_core::tree::TreeRow, open: bool, view
         .items_center()
         .gap(px(6.))
         .pl(px(8. + r.depth as f32 * 14.))
-        .pr(px(8.))
+        .pr(px(ROW_END))
         .glass_row(false)
         .text_size(tx(TEXT))
         .whitespace_nowrap()
@@ -571,7 +571,7 @@ impl Review {
                 .items_center()
                 .gap(px(6.))
                 .pl(px(pad))
-                .pr(px(8.))
+                .pr(px(ROW_END))
                 .glass_row(false)
                 .text_size(tx(TEXT))
                 .whitespace_nowrap()

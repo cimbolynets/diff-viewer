@@ -347,6 +347,17 @@ fn counts_end_in_line_with_and_without_removed_lines(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_totals_end_in_line_with_the_counts_under_them(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    for (font, side) in [(11., 250.), (13., 312.), (14., 320.), (16., 645.)] {
+        sized(cx, font, 1920., side);
+        let (totals, counts) = (right_of(cx, "totals-said"), right_of(cx, "tree-counts-1"));
+        assert!((totals - counts).abs() < 0.5, "{font} px, {side} wide: the totals end at {totals}, the counts at {counts}");
+    }
+}
+
+#[gpui::test]
 fn no_preset_is_cut_off_where_a_line_of_their_own_has_room(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (_ws, cx) = open(cx, &repo.path);

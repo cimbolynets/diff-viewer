@@ -142,6 +142,8 @@ pub const PANEL_HEAD_H: f32 = 40.;
 /// some below itself.
 pub const PANEL_INSET: f32 = 6.;
 pub const PANEL_TEXT: f32 = PANEL_INSET + 10.;
+/// From what a row of its lists ends with to the row's end.
+pub const ROW_END: f32 = 8.;
 pub const PANEL_GAP: f32 = 8.;
 pub const UNDER_PANEL_HEAD: f32 = PANEL_GAP - (PANEL_HEAD_H - CONTROL_H - 2.) / 2.;
 /// Of a tag's corners.

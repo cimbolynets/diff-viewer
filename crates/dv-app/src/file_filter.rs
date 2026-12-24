@@ -8,7 +8,7 @@ use crate::glass;
 use crate::popup;
 use crate::review::{Review, app_icon};
 use crate::theme::*;
-use crate::ui::{PANEL_TEXT, TipExt, icon_button, inner_button, list_line};
+use crate::ui::{PANEL_INSET, PANEL_TEXT, ROW_END, TipExt, icon_button, inner_button, list_line};
 use dv_core::DiffDocument;
 use dv_core::filter::PathFilter;
 use dv_core::model::FileDiff;
@@ -334,13 +334,16 @@ impl Review {
         } else {
             doc.order.iter().map(|&f| &doc.diff.files[f as usize]).fold((0, 0), |(a, d), f| (a + f.counts().0 as u64, d + f.counts().1 as u64))
         };
-        let room = crate::ui::panels(cx).side_w - crate::glass::GAP - 2. - 2. * PANEL_TEXT;
+        let room = crate::ui::panels(cx).side_w - crate::glass::GAP - 2. - PANEL_TEXT - PANEL_INSET - ROW_END;
         let totals = Totals { shown, all, adds, dels, viewed: self.viewed_shown() };
         let said = totals.in_room(room, |text, mono, size| {
             let font = if mono { gpui::font(MONO_FONT) } else { gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(UI_FONT) } };
-            f32::from(crate::ui::text_width(text.to_owned(), font, tx(size), window))
+            // What a text is in is whole pixels wide.
+            f32::from(crate::ui::text_width(text.to_owned(), font, tx(size), window)).ceil()
         });
+        // The lines changed end where those of the rows under it do.
         let row = list_line()
+            .pr(px(PANEL_INSET + ROW_END))
             .child(
                 div()
                     .id("totals")
@@ -351,6 +354,7 @@ impl Review {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
+                    .justify_between()
                     .gap(px(TOTALS_GAP))
                     .child(
                         div()
