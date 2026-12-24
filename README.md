@@ -1,19 +1,34 @@
 # Diff Viewer
 
-A native, read-only git diff viewer for macOS, with a command line for agents. It never
-writes to a repository, except `git fetch` when you press Fetch. (In a partial clone git also
+A native, read-only git diff viewer for macOS, with a command line for agents.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
+  <img src="docs/images/light.png" alt="A commit side by side: the files it changed on the left, the changed words marked in the code">
+</picture>
+
+- Opens diffs of 200,000 changed lines and scrolls through them smoothly.
+- Compares branches, commits and the working tree, and follows the files as they change.
+- Shows Markdown as it reads, with what changed in it.
+- Review comments that your coding agent reads and answers from the command line.
+- Finds definitions and references, and searches the diff or the whole repository.
+
+It never writes to a repository, except `git fetch` when you press Fetch. (In a partial clone git also
 downloads the files a diff needs that aren't there yet, when you open that diff. With a split
 index, git updates the time of the shared index file whenever it reads it; and once a branch you
 commented on is on another base, that of some of its objects.)
 
 ## Install
 
+It is built from source, on macOS 13 or later. That needs [Rust](https://rustup.rs) 1.100+ and Xcode
+with its Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
+
 ```sh
+git clone https://github.com/cimbolynets/diff-viewer.git
+cd diff-viewer
 scripts/bundle.sh --install   # builds Diff Viewer.app, copies it to /Applications,
                               # links `dv` into /opt/homebrew/bin or /usr/local/bin
 ```
-
-Needs Rust 1.100+ and Xcode's Metal toolchain.
 
 Started from the Dock, the Finder or `dv`, the app writes its errors to
 `~/Library/Application Support/Diff Viewer/dv.log`.
@@ -348,4 +363,22 @@ cargo test --release -p dv-app --features dev-tools e2e::frames::frames -- --ign
 - `crates/dv-bench`: the performance harness (`bench-run`, over the vite clone in
   `bench/repos/`).
 - `scripts/bundle.sh`: builds `Diff Viewer.app`.
-- `docs/`: the UI framework evaluation, the v1 plan, and what may come later (`later.md`).
+- `docs/`: the UI framework evaluation, and what may come later (`later.md`).
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you prefer. A contribution you submit is
+under both, unless you say otherwise.
+
+What others made keeps its own license, which is beside it:
+
+| | License |
+|---|---|
+| Icons from [Lucide](https://lucide.dev) | [ISC, some MIT](crates/dv-app/assets/LICENSE-LUCIDE) |
+| File icons from [Seti UI](https://github.com/jesseweed/seti-ui) | [MIT](crates/dv-app/assets/icons/files/LICENSE-SETI) |
+| [Cascadia Code](https://github.com/microsoft/cascadia-code) | [OFL 1.1](crates/dv-app/assets/fonts/LICENSE-CASCADIA-CODE) |
+| [Fira Code](https://github.com/tonsky/FiraCode) | [OFL 1.1](crates/dv-app/assets/fonts/LICENSE-FIRA-CODE) |
+| [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | [OFL 1.1](crates/dv-app/assets/fonts/LICENSE-JETBRAINS-MONO) |
+| Code colours from [Primer](https://github.com/primer/primitives) | [MIT](crates/dv-app/assets/LICENSE-PRIMER) |
+| [TypeScript](https://github.com/microsoft/TypeScript)'s compiler | [Apache 2.0](crates/dv-navigation/vendor/typescript-LICENSE.txt), with [notices](crates/dv-navigation/vendor/typescript-ThirdPartyNoticeText.txt) |
+| [syntect](https://github.com/trishume/syntect), with changes | [MIT](vendor/syntect/LICENSE.txt) |

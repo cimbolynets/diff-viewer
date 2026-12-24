@@ -4,6 +4,8 @@ description = "Command line of the diff viewer: queries for agents and opening t
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
