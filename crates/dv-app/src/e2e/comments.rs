@@ -2863,3 +2863,41 @@ fn a_place_in_an_answer_is_gone_to(cx: &mut TestAppContext) {
         assert!(on_screen(r, row_of(r, "src/same.ts", 70)));
     });
 }
+
+/// The old side is the copy that was viewed, whose lines aren't those of the comparison's old side.
+#[gpui::test]
+fn a_comment_on_a_passage_removed_since_viewed_is_on_its_lines(cx: &mut TestAppContext) {
+    let base = "# Guide\n# Two\n# Three\n# Four\n# Five\n# Six\n# Remove me\n# Eight\n# Keep this\n# Other\n# End\n";
+    let viewed = format!("# Extra\n# Extra two\n{base}");
+    let repo = Fixture::new(&[("a.md", base.into(), viewed.clone())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.toggle_preview(0, cx));
+    cx.run_until_parked();
+    review.update(cx, |r, cx| r.toggle_viewed(0, cx));
+    cx.run_until_parked();
+    write(&repo, "a.md", &viewed.replace("# Remove me\n", "").replace("# Extra two\n", ""));
+    git(&repo.path, &["commit", "-q", "-a", "-m", "removed"]);
+    refresh(&review, cx);
+    click(cx, "since-viewed-0");
+    let row = |r: &Review, text: &str| {
+        let doc = r.doc.as_ref().unwrap();
+        (0..doc.rows.len()).find(|&row| doc.said(row, false).is_some_and(|s| s.text.contains(text))).unwrap()
+    };
+    // The comparison's old side has no such line.
+    let gone = review.read_with(cx, |r, _| row(r, "Extra two"));
+    assert!(cx.debug_bounds(format!("passage-{gone}-0").leak()).is_some());
+    assert!(cx.debug_bounds(format!("plus-{gone}").leak()).is_none());
+    review.read_with(cx, |r, _| assert_eq!(r.plus_lines(gone, SelSide::Unified), None));
+    let at = review.read_with(cx, |r, _| row(r, "Remove me"));
+    click_hidden(cx, &format!("plus-{at}"), &format!("plus-{at}"));
+    cx.simulate_input("why remove it");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let t = threads(&repo).remove(0);
+    let saved = store(&repo).saved(&t).unwrap();
+    assert_eq!((t.side, t.start, saved.lines().nth(t.start as usize - 1)), (Side::Old, 7, Some("# Remove me")));
+    // Its card is under what it is about.
+    let under = review.read_with(cx, |r, _| r.comments.slots.iter().find(|s| s.cards.contains(&CardId::Thread(t.id))).map(|s| s.row as usize));
+    assert_eq!(under, Some(review.read_with(cx, |r, _| row(r, "Remove me"))));
+}

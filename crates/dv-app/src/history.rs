@@ -152,7 +152,7 @@ impl Review {
             let there = match doc.rows[*row].kind {
                 RowKind::FileHeader => true,
                 // Not what stands for the lines left out, and of several that begin in a line the first.
-                RowKind::Read => doc.passage_at(doc.rows[*row].file as usize, base, no) == Some(*row),
+                RowKind::Read => no != 0 && doc.passage_at(doc.rows[*row].file as usize, base, no) == Some(*row),
                 _ => no != 0,
             };
             // Rows of files not shown one at a time take no room.
@@ -328,7 +328,7 @@ impl Review {
     fn block_read_at(&mut self, file: usize, base: bool, no: u32) -> Option<On> {
         let there = self.doc.as_ref()?.passage_at(file, base, no);
         let row = there.or_else(|| self.passage_row(file, base, no))?;
-        let block = self.doc.as_ref()?.read_row(row)?.blocks[usize::from(!base)];
+        let block = self.doc.as_ref()?.read_row(row)?.block(base)?;
         Some(On::Block { base, block })
     }
 }

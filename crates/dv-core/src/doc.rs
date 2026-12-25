@@ -45,14 +45,17 @@ pub struct Reading {
 /// A row of a [`Reading`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadRow {
-    /// The lines it is of on each side, first and last (0, 0: none).
+    /// The lines it is of on each side of the diff, first and last (0, 0: none).
     pub old: (u32, u32),
     pub new: (u32, u32),
+    /// Where it begins in the old version that is read (0: it isn't in that): not that of the diff, where
+    /// only what is new since the file was viewed is shown ([`Diff::was_no`]).
+    pub was: u32,
     /// Whether it shows something that was added or removed.
     pub added: bool,
     pub removed: bool,
-    /// Identities within this reading, old and new. Only meaningful on sides
-    /// with a source range. Several blocks can begin on the same line.
+    /// Identities within this reading, in the old version and the new one, for those it is in
+    /// ([`ReadRow::block`]). Several blocks can begin on the same line.
     pub blocks: [u32; 2],
     /// What it says: in one column, or on the old side and on the new one.
     pub says: [Option<Said>; 2],
@@ -73,6 +76,11 @@ pub struct Said {
 }
 
 impl ReadRow {
+    /// Which block it is in the old version (`base`) or the new one, if it is in that.
+    pub fn block(&self, base: bool) -> Option<u32> {
+        (if base { self.was } else { self.new.0 } > 0).then(|| self.blocks[usize::from(!base)])
+    }
+
     pub fn is_change(&self) -> bool {
         self.added || self.removed
     }
@@ -667,8 +675,7 @@ impl DiffDocument {
         let first = *self.file_rows.get(file).filter(|&&r| r != NO_ROW)? as usize;
         let mut rows = (first..self.rows.len()).take_while(|&r| self.rows[r].file as usize == file);
         rows.find(|&r| self.read_row(r).is_some_and(|p| {
-            let start = if base { p.old.0 } else { p.new.0 };
-            start > 0 && p.blocks[usize::from(!base)] == block && p.says.iter().any(Option::is_some)
+            p.block(base) == Some(block) && p.says.iter().any(Option::is_some)
         }))
     }
 
@@ -707,12 +714,12 @@ impl DiffDocument {
     /// its [`Reading`] are.
     fn place_lines(&mut self, file: usize, rows: &[u32]) {
         let Some((reading, _)) = self.readings.get(&file) else { return };
-        let starts = |side: fn(&ReadRow) -> (u32, u32)| -> Vec<(u32, u32)> {
-            let mut all: Vec<_> = reading.rows.iter().zip(rows).map(|(r, &at)| (side(r).0, at)).filter(|s| s.0 > 0).collect();
+        let starts = |start: fn(&ReadRow) -> u32| -> Vec<(u32, u32)> {
+            let mut all: Vec<_> = reading.rows.iter().zip(rows).map(|(r, &at)| (start(r), at)).filter(|s| s.0 > 0).collect();
             all.sort_unstable();
             all
         };
-        let (old, new) = (starts(|r| r.old), starts(|r| r.new));
+        let (old, new) = (starts(|r| r.was), starts(|r| r.new.0));
         let at = |of: &[(u32, u32)], no: u32| of[..of.partition_point(|s| s.0 <= no)].last().or(of.first()).map(|s| s.1);
         for (r, &row) in reading.rows.iter().zip(rows).filter(|(r, _)| !r.open) {
             r.lines.iter().for_each(|&l| self.line_rows[l as usize] = row);
@@ -723,8 +730,9 @@ impl DiffDocument {
             let line = &self.diff.lines[l as usize];
             if self.line_rows[l as usize] == NO_ROW {
                 // The note that a file doesn't end with a new line is with its last line.
-                let of = if line.kind == LineKind::NoNewline { &self.diff.lines[l as usize - 1] } else { line };
-                let row = if of.kind == LineKind::Removed { at(&old, of.old_no) } else { at(&new, of.new_no) };
+                let last = if line.kind == LineKind::NoNewline { l - 1 } else { l };
+                let of = &self.diff.lines[last as usize];
+                let row = if of.kind == LineKind::Removed { at(&old, self.diff.was_no(file, last)) } else { at(&new, of.new_no) };
                 self.line_rows[l as usize] = row.or(rows.first().copied()).unwrap_or(NO_ROW);
             }
             if let Ok(i) = rows.binary_search(&self.line_rows[l as usize]) {
@@ -1554,10 +1562,10 @@ mod tests {
         let mut d = DiffDocument::new(parse::parse(patch).unwrap());
         let by_lines = d.rows.clone();
         let said = |t: &str| Some(Said { text: t.into(), gone: Arc::new([]), tabs: Arc::new([]) });
-        let title = ReadRow { old: (1, 1), new: (1, 1), says: [said("Title"), None], ..ReadRow::default() };
-        let same = ReadRow { old: (3, 4), new: (3, 3), says: [said("one two"), said("one two now")], ..ReadRow::default() };
+        let title = ReadRow { old: (1, 1), was: 1, new: (1, 1), says: [said("Title"), None], ..ReadRow::default() };
+        let same = ReadRow { old: (3, 4), was: 3, new: (3, 3), says: [said("one two"), said("one two now")], ..ReadRow::default() };
         let source = ReadRow { added: true, removed: true, lines: vec![2, 3, 4, 5], ..ReadRow::default() };
-        let link = ReadRow { old: (6, 6), new: (6, 6), added: true, removed: true, ..ReadRow::default() };
+        let link = ReadRow { old: (6, 6), was: 6, new: (6, 6), added: true, removed: true, ..ReadRow::default() };
         let show = |d: &mut DiffDocument, open: bool| {
             let rows = vec![title.clone(), same.clone(), ReadRow { open, ..source.clone() }, link.clone()];
             d.set_readings(HashMap::from([(0, Some(Reading { rows }))]));

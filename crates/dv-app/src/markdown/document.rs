@@ -469,7 +469,9 @@ fn weave_code((a, sa, da): (&str, &Spans, &Lines), (b, sb, db): (&str, &Spans, &
             self.spans.extend(own.map(|(r, s)| (r.start.max(at) - at + to..r.end.min(at + text.len()) - at + to, *s)));
             self.drawn.words.extend(words.iter().map(|w| (to + w[0] as usize..to + w[1] as usize, mark)));
             self.drawn.from.push(of.from.get(i).copied().unwrap_or_default());
-            self.drawn.tabs.extend(of.tabs.iter().filter(|t| (at..at + text.len()).contains(&t.start)).map(|t| t.start - at + to..t.end - at + to));
+            let from = of.tabs.partition_point(|t| t.start < at);
+            let own = of.tabs[from..].iter().take_while(|t| t.start < at + text.len());
+            self.drawn.tabs.extend(own.map(|t| t.start - at + to..t.end - at + to));
             self.drawn.marks.push(mark);
             self.text.push_str(text);
         }
@@ -574,7 +576,8 @@ pub(super) fn code_view(code: &str, spans: &[(Range<usize>, Style)], drawn: &Lin
     let mut at = 0;
     let lines = code_lines(code, spans).into_iter().enumerate().flat_map(|(i, (line, mut runs))| {
         let mark = drawn.marks.get(i).copied().unwrap_or_default();
-        for (r, m) in drawn.words.iter().filter(|(r, _)| r.start < at + line.len() && at < r.end) {
+        let from = drawn.words.partition_point(|(r, _)| r.end <= at);
+        for (r, m) in drawn.words[from..].iter().take_while(|(r, _)| r.start < at + line.len()) {
             runs = spots::restyled(runs, &(r.start.max(at) - at..r.end.min(at + line.len()) - at), |r| r.background_color = Some(m.color()));
         }
         let lit = spots::within(lit, at, line.len());

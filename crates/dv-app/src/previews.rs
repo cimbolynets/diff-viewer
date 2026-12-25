@@ -580,8 +580,8 @@ impl Preview {
         shown.iter_mut().enumerate().for_each(|(i, shown)| *shown |= whole || self.opened.contains(&i));
         // Whatever the diff's lines show is: no comment on them, and nothing found, is left out.
         let mut in_diff = [Vec::new(), Vec::new()];
-        for line in doc.lines_of(file).map(|l| &doc.diff.lines[l as usize]).filter(|l| !doc.diff.line_text(l).trim().is_empty()) {
-            in_diff[0].push(line.old_no);
+        for (l, line) in doc.lines_of(file).map(|l| (l, &doc.diff.lines[l as usize])).filter(|(_, l)| !doc.diff.line_text(l).trim().is_empty()) {
+            in_diff[0].push(doc.diff.was_no(file, l));
             in_diff[1].push(line.new_no);
         }
         in_diff.iter_mut().for_each(|of| of.sort_unstable());
@@ -591,9 +591,11 @@ impl Preview {
         }
         let split = doc.split_file(file);
         let (mut items, mut rows) = (Vec::new(), Vec::new());
+        let since = doc.diff.files[file].since_viewed.as_deref();
+        // Its passages have the lines of what was viewed.
         let mut put = |item: Item, row: ReadRow| {
             items.push(item);
-            rows.push(row);
+            rows.push(ReadRow { was: row.old.0, old: since.map_or(row.old, |s| s.old_lines(row.old)), ..row });
         };
         let mut i = 0;
         while i < n {
@@ -669,7 +671,7 @@ impl Preview {
         for l in doc.lines_of(file) {
             let line = &doc.diff.lines[l as usize];
             let (side, no) = match line.kind {
-                LineKind::Removed => (0, line.old_no),
+                LineKind::Removed => (0, doc.diff.was_no(file, l)),
                 LineKind::Added => (1, line.new_no),
                 // That there is no new line at the end is said under the last line.
                 LineKind::NoNewline if last.is_some_and(|(_, at)| at + 1 == l) => {
@@ -854,7 +856,7 @@ impl Preview {
         let (p, line) = (&self.passages[i], &doc.diff.lines[m.line as usize]);
         let base = matches!(p.shown, Shown::Removed(_)) || which == Which::Old;
         let gone = which == Which::One && p.is_change() && line.kind == LineKind::Removed && !base;
-        let no = if base || gone { line.old_no } else { line.new_no };
+        let no = if base || gone { doc.diff.was_no(doc.file_of_line(m.line), m.line) } else { line.new_no };
         let block = p.block(which).filter(|_| no > 0)?;
         Some(block.found(&Hit { no, gone, line: doc.display_text(m.line as usize), at: m.start as usize..m.end as usize }))
     }
@@ -1309,11 +1311,13 @@ impl Review {
     pub(crate) fn selected_source(&self, row: usize, side: SelSide, range: std::ops::Range<usize>) -> Option<(bool, (u32, u32))> {
         let (p, item) = self.preview_row(row)?;
         let (i, which) = p.shown(item, side)?;
-        let passage = &p.passages[i];
+        let (passage, file) = (&p.passages[i], self.doc.as_ref()?.rows[row].file as usize);
         let (gone, lines) = passage.block(which)?.source_lines(range)?;
         let base = which == Which::Old || gone || matches!(passage.shown, Shown::Removed(_));
         let span = if base { passage.old } else { passage.new };
-        (span.0 > 0 && span.0 <= lines.0 && lines.1 <= span.1).then_some((base, lines))
+        let since = self.doc.as_ref()?.diff.files[file].since_viewed.as_ref().filter(|_| base);
+        let there = |lines: &(u32, u32)| lines.0 > 0;
+        Some(lines).filter(|l| span.0 > 0 && span.0 <= l.0 && l.1 <= span.1).map(|l| since.map_or(l, |s| s.old_lines(l))).filter(there).map(|l| (base, l))
     }
 
     /// The offset in what row `row` says on `side` that is nearest to (`x`, `y`) in it.
@@ -1365,7 +1369,7 @@ impl Review {
         }
     }
 
-    /// Opens what was left out from passage `gap.0` up to `gap.1`, as far as line `no` of a side.
+    /// Opens what was left out from passage `gap.0` up to `gap.1`, as far as line `no` of a version.
     fn open_passage(&mut self, file: usize, gap: (usize, usize), base: bool, no: u32) {
         self.open_part(file, |p| {
             let at = (gap.0..gap.1).find(|&i| p.passages[i].has(base, no)).unwrap_or(gap.0);
@@ -1376,6 +1380,12 @@ impl Review {
     /// The row that line `no` of a side of `file` is in, if that is shown as it reads: there from now
     /// on, if it wasn't.
     pub(crate) fn passage_row(&mut self, file: usize, base: bool, no: u32) -> Option<usize> {
+        let since = self.doc.as_ref()?.diff.files[file].since_viewed.as_ref().filter(|_| base);
+        self.read_row_of(file, base, since.map_or(no, |s| s.was_at(no)))
+    }
+
+    /// [`Review::passage_row`] of line `no` of the old version (`base`) or the new one, as that was read.
+    fn read_row_of(&mut self, file: usize, base: bool, no: u32) -> Option<usize> {
         self.previews.read.get(&file)?;
         let doc = self.doc.as_mut()?;
         if doc.is_folded(file) || !doc.is_card_open(file) {
@@ -1385,7 +1395,7 @@ impl Review {
         }
         let find = |r: &Review| {
             let doc = r.doc.as_ref()?;
-            let start = |row: &usize| doc.read_row(*row).map_or(0, |r| if base { r.old.0 } else { r.new.0 });
+            let start = |row: &usize| doc.read_row(*row).map_or(0, |r| if base { r.was } else { r.new.0 });
             crate::diff_pane::file_span(doc, file).filter(|r| start(r) > 0).take_while(|r| start(r) <= no).last()
         };
         let row = find(self)?;
@@ -1408,7 +1418,7 @@ impl Review {
             let blocks: Vec<Block> = p.passages.iter().filter_map(|p| p.block(which).cloned()).collect();
             let line = anchor.and_then(|a| document::title_line(&blocks, &a));
             // One that is the same on both sides is where it is on the new one.
-            let row = line.and_then(|no| self.passage_row(file, base, no).filter(|&r| self.is_at(r, base, no)).or_else(|| self.passage_row(file, false, no)));
+            let row = line.and_then(|no| self.read_row_of(file, base, no).filter(|&r| self.is_at(r, base, no)).or_else(|| self.read_row_of(file, false, no)));
             match row {
                 Some(row) => self.go_to_passage(row, base, cx),
                 None => self.say(format!("No title {to}").into(), cx),
@@ -1441,9 +1451,9 @@ impl Review {
         .detach();
     }
 
-    /// Whether row `row` is of line `no` of a side.
+    /// Whether row `row` begins with line `no` of the old version (`base`) or the new one.
     fn is_at(&self, row: usize, base: bool, no: u32) -> bool {
-        self.doc.as_ref().and_then(|d| d.read_row(row)).is_some_and(|r| (if base { r.old.0 } else { r.new.0 }) == no)
+        self.doc.as_ref().and_then(|d| d.read_row(row)).is_some_and(|r| (if base { r.was } else { r.new.0 }) == no)
     }
 
     fn go_to_passage(&mut self, row: usize, base: bool, cx: &mut Context<Self>) {
@@ -1626,14 +1636,12 @@ impl Review {
                 .when(n > 0, |d| d.child(n.to_string()))
         };
         let removed = matches!(passage.shown, Shown::Removed(_));
-        let (old, new) = match which {
-            Which::Old => (passage.old.0, 0),
-            Which::New => (0, passage.new.0),
-            Which::One => (passage.old.0, passage.new.0),
-        };
+        let (old, new) = self.doc.as_ref().map_or((0, 0), |d| crate::comments::numbers(d, row));
+        let (old, new) = (if which == Which::New { 0 } else { old }, if which == Which::Old { 0 } else { new });
         let group = SharedString::from(format!("read-{row}-{}", side as u8));
         let whole = self.file.is_some();
-        let plus = (!whole).then(|| {
+        // One that was viewed and is gone may be on neither side.
+        let plus = (!whole && old.max(new) > 0).then(|| {
             let numbers = if split { m.gutter_w } else { self.numbers_w() };
             div().absolute().left_0().top(px(down)).child(self.plus_button(row, side, numbers, group.clone(), cx))
         });

@@ -76,6 +76,8 @@ pub struct SinceViewed {
     pub now: Arc<str>,
     /// The lines of `was` that the diff's old side has.
     old: Vec<Run>,
+    /// The number in `was` of each line of its hunks: 0 for one that isn't in it.
+    nos: Vec<u32>,
 }
 
 /// `len` lines from `was` on are those from `old` on.
@@ -87,10 +89,24 @@ struct Run {
 }
 
 impl SinceViewed {
+    /// The number in what was viewed of line `i` of the hunks.
+    pub(crate) fn no_of(&self, i: usize) -> Option<u32> {
+        self.nos.get(i).copied()
+    }
+
     /// The number that line `was` has on the diff's old side: 0 if that doesn't have it.
     pub fn old_no(&self, was: u32) -> u32 {
         let run = self.old[..self.old.partition_point(|r| r.was <= was)].last();
         run.filter(|r| was < r.was + r.len).map_or(0, |r| r.old + (was - r.was))
+    }
+
+    /// The first and the last line that `was`, the first and the last of some, have on the diff's old
+    /// side: (0, 0) if it has none of them.
+    pub fn old_lines(&self, was: (u32, u32)) -> (u32, u32) {
+        let there = |r: &&Run| r.was <= was.1 && r.was + r.len > was.0;
+        let first = self.old[self.old.partition_point(|r| r.was + r.len <= was.0)..].first().filter(there);
+        let last = self.old[..self.old.partition_point(|r| r.was <= was.1)].last().filter(there);
+        first.zip(last).map_or((0, 0), |(a, b)| (a.old + was.0.saturating_sub(a.was), b.old + (was.1 - b.was).min(b.len - 1)))
     }
 
     /// Where line `was` is, or would be, on the diff's old side.
@@ -203,7 +219,7 @@ impl Marked {
                     return Ok((news, None));
                 }
                 let (additions, deletions) = diff.files[file].counts();
-                let since = SinceViewed { viewed: mark.change.clone(), change, additions, deletions, on: now.on, old: Vec::new(), was: was.into(), now: now.new.into() };
+                let since = SinceViewed { viewed: mark.change.clone(), change, additions, deletions, on: now.on, old: Vec::new(), nos: Vec::new(), was: was.into(), now: now.new.into() };
                 Ok((news, Some(Part { hunks, since, old: now.old })))
             };
             match look() {
@@ -243,6 +259,7 @@ impl Marked {
             since.old = same_lines((&whole, &whole.files[f]), &old, (&diff, &diff.files[f]), &since);
             for l in diff.files[f].line_range() {
                 let l = &mut diff.lines[l as usize];
+                since.nos.push(l.old_no);
                 l.old_no = since.old_no(l.old_no);
             }
             diff.files[f].since_viewed = Some(since.into());
@@ -634,10 +651,12 @@ mod tests {
         let (old, was) = ("1\n2\n3\n4\n5\n", "1\ntwo\n2.5\n3\n5\n");
         let whole = diff("@@ -2 +2,2 @@\n-2\n+two\n+2.5\n@@ -4,2 +5 @@\n-4\n-5\n+six\n");
         let part = diff("@@ -5 +5 @@\n-5\n+six\n");
-        let mut since = SinceViewed { viewed: String::new(), change: String::new(), additions: 0, deletions: 0, on: None, old: Vec::new(), was: was.into(), now: "".into() };
+        let mut since = SinceViewed { viewed: String::new(), change: String::new(), additions: 0, deletions: 0, on: None, old: Vec::new(), nos: Vec::new(), was: was.into(), now: "".into() };
         since.old = same_lines((&whole, &whole.files[0]), old, (&part, &part.files[0]), &since);
         assert_eq!([1, 2, 3, 4, 5, 6].map(|l| since.old_no(l)), [1, 0, 0, 3, 5, 6], "past its end, as many more");
         assert_eq!([1, 2, 3, 4, 5].map(|l| since.old_at(l)), [1, 2, 2, 3, 5]);
+        let some = [(1, 1), (1, 3), (2, 3), (2, 4), (3, 6), (0, 0)];
+        assert_eq!(some.map(|l| since.old_lines(l)), [(1, 1), (1, 1), (0, 0), (3, 3), (3, 6), (0, 0)]);
         assert_eq!([1, 2, 3, 4, 5].map(|l| since.was_at(l)), [1, 2, 4, 5, 5]);
     }
 

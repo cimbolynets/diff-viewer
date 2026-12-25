@@ -147,8 +147,8 @@ fn row_key(doc: &DiffDocument, row: u32, side: SelSide) -> RowKey {
     match doc.rows.get(row as usize) {
         Some(r) if r.kind == RowKind::FileHeader => RowKey::Header(r.file),
         Some(r) if r.kind == RowKind::Read => match doc.read_row(row as usize) {
-            Some(p) if p.new.0 > 0 && !(side == SelSide::Old && p.old.0 > 0) => RowKey::Passage { file: r.file, base: false, block: p.blocks[1] },
-            Some(p) if p.old.0 > 0 => RowKey::Passage { file: r.file, base: true, block: p.blocks[0] },
+            Some(p) if let Some(block) = p.block(false).filter(|_| side != SelSide::Old || p.block(true).is_none()) => RowKey::Passage { file: r.file, base: false, block },
+            Some(p) if let Some(block) = p.block(true) => RowKey::Passage { file: r.file, base: true, block },
             _ => RowKey::Other,
         },
         Some(r) => side_line(doc, row as usize, side).or(r.line()).map_or(RowKey::Other, RowKey::Line),

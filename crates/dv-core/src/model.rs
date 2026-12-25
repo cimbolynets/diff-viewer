@@ -117,6 +117,15 @@ impl Diff {
         with && without
     }
 
+    /// The number of line `line` of `file` in the old version that its hunks are from: what was viewed,
+    /// where they are only what is new since, and else the old side.
+    pub fn was_no(&self, file: usize, line: u32) -> u32 {
+        let (f, no) = (&self.files[file], self.lines[line as usize].old_no);
+        let Some(s) = &f.since_viewed else { return no };
+        // One shown around the hunks is on both.
+        line.checked_sub(f.line_range().start).and_then(|i| s.no_of(i as usize)).unwrap_or_else(|| s.was_at(no))
+    }
+
     pub fn line_text(&self, line: &Line) -> &str {
         &self.text[line.text.start as usize..line.text.end as usize]
     }

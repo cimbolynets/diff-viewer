@@ -165,8 +165,8 @@ impl Review {
         let block = |row: usize| {
             let p = doc.read_row(row).filter(|p| p.says.iter().any(Option::is_some))?;
             // Of two versions, the old one is over the new one.
-            let base = p.old.0 > 0 && self.cell_bounds(row, SelSide::Old).is_none_or(|(dy, _)| dy < 0.5);
-            Some((On::Block { base, block: p.blocks[usize::from(!base)] }, y(row)))
+            let old = p.block(true).filter(|_| self.cell_bounds(row, SelSide::Old).is_none_or(|(dy, _)| dy < 0.5));
+            Some((On::Block { base: old.is_some(), block: old.or(p.block(false))? }, y(row)))
         };
         let (row, block) = (self.top_row()..doc.rows.len()).find_map(|r| {
             let block = block(r);
@@ -179,7 +179,7 @@ impl Review {
     /// The block that row `row` of a file shown as it reads has on a side.
     pub(crate) fn block_anchor(&self, row: usize, base: bool) -> Option<Anchor> {
         let doc = self.doc.as_ref()?;
-        let block = doc.read_row(row).filter(|p| (if base { p.old.0 } else { p.new.0 }) > 0)?.blocks[usize::from(!base)];
+        let block = doc.read_row(row)?.block(base)?;
         let y = self.layout.top(row) + self.block_offset(row, base) - self.scroll_y();
         Some(Anchor::new(doc.rows[row].file as usize, On::Block { base, block }, y))
     }
