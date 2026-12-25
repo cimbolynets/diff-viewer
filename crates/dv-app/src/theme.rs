@@ -339,7 +339,8 @@ pub const MATCH_CURRENT_FG: Tone = t(0x1a1a1a, 0x332000);
 pub const RESULT_MATCH_BG: Tone = t(0xffb340, 0xffd16a);
 
 pub const TITLE_BAR_H: f32 = 48.;
-pub const COMPARE_BAR_H: f32 = 46.;
+/// The gap above its controls included; the one under them is what is above a card.
+pub const COMPARE_BAR_H: f32 = 38.;
 pub const STATUS_BAR_H: f32 = 26.;
 /// Between the panels and the status bar.
 pub const PANEL_FOOT: f32 = 4.;

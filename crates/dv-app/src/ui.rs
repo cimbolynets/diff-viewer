@@ -519,7 +519,8 @@ thread_local! {
 }
 
 /// A thin scrollbar over the right edge of the list `handle` scrolls (put it in a
-/// `relative` parent beside the scrolling element). Nothing when the list fits.
+/// `relative` parent beside the scrolling element). Nothing when the list fits. It ends above the
+/// round corner that the list has under it.
 pub fn scrollbar(id: &'static str, handle: &gpui::ScrollHandle) -> AnyElement {
     let b = handle.bounds();
     let view = f32::from(b.size.height);
@@ -529,7 +530,8 @@ pub fn scrollbar(id: &'static str, handle: &gpui::ScrollHandle) -> AnyElement {
     }
     let content = max + view;
     let y = (-f32::from(handle.offset().y)).clamp(0., max);
-    let (top, h) = thumb(view, view, content, y);
+    let track = (view - crate::glass::SURFACE_RADIUS).max(0.);
+    let (top, h) = thumb(track, view, content, y);
     let group: SharedString = format!("{id}-group").into();
     let press = {
         let handle = handle.clone();
@@ -539,7 +541,7 @@ pub fn scrollbar(id: &'static str, handle: &gpui::ScrollHandle) -> AnyElement {
             let at = f32::from(ev.position.y - b.origin.y);
             let g = if (top..=top + h).contains(&at) { at - top } else { h / 2. };
             GRAB.set(g);
-            let y = thumb_scroll(view, view, content, h, at - g);
+            let y = thumb_scroll(track, view, content, h, at - g);
             handle.set_offset(gpui::point(px(0.), px(-y)));
             window.refresh();
         }
@@ -561,12 +563,13 @@ pub fn scrollbar(id: &'static str, handle: &gpui::ScrollHandle) -> AnyElement {
             }
             let b = d.handle.bounds();
             let at = f32::from(ev.event.position.y - b.origin.y);
-            let y = thumb_scroll(view, view, content, h, at - GRAB.get());
+            let y = thumb_scroll(track, view, content, h, at - GRAB.get());
             d.handle.set_offset(gpui::point(px(0.), px(-y)));
             window.refresh();
         })
         .child(
             div()
+                .debug_selector(move || format!("{id}-thumb"))
                 .absolute()
                 .top(px(top))
                 // Beside the rows, which end further in.

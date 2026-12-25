@@ -41,7 +41,7 @@ impl Review {
         // Over the files, from their cards' edge to the other, beside the panels.
         let edges = 2. * crate::diff_pane::CARD_INSET + crate::ruler::RULER_W + crate::ruler::RULER_INSET;
         let bar = div().flex_none().pl(px(crate::diff_pane::CARD_INSET)).pr(px(edges - crate::diff_pane::CARD_INSET));
-        let line = || div().h(px(COMPARE_BAR_H)).flex().items_center().gap(px(10.));
+        let line = || div().h(px(COMPARE_BAR_H)).pt(px(crate::glass::GAP)).flex().items_center().gap(px(10.));
         let Some(subject) = &self.subject else { return bar.child(line()) };
         let p = crate::ui::panels(cx);
         let room = f32::from(window.viewport_size().width) - if p.sidebar_open { p.sidebar_w } else { 0. } - if p.side_open { p.side_w } else { 0. };
@@ -283,7 +283,7 @@ impl Review {
             // Swapping goes with what it swaps.
             return bar
                 .child(line().child(presets).child(div().flex_1()).child(options))
-                .child(line().h(px(CONTROL_H + 10.)).items_start().child(base).child(range).child(target).child(swap));
+                .child(line().h(px(crate::glass::GAP + CONTROL_H)).child(base).child(range).child(target).child(swap));
         }
         bar.child(
             line()

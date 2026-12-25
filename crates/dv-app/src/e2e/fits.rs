@@ -1,6 +1,7 @@
 //! Nothing is cut off at the interface font sizes and window widths people use.
 
 use super::*;
+use gpui::{Modifiers, MouseButton, MouseDownEvent};
 
 /// Sets the interface font, the window's width and the width of the Files/Commits panel.
 fn sized(cx: &mut VisualTestContext, font: f32, window: f32, side: f32) {
@@ -152,6 +153,42 @@ fn the_comparison_bar_fits_half_a_screen(cx: &mut TestAppContext) {
     let [panel, presets, swap, options] = ["side-panel", "presets", "swap", "compare-options"].map(|n| cx.debug_bounds(n).unwrap());
     assert!(presets.left() > panel.right() && options.top() < presets.bottom() && swap.top() >= presets.bottom(), "{presets:?} {swap:?} {options:?}");
     assert!(swap.right() <= px(960.) && options.right() <= px(960.), "{swap:?} {options:?}");
+}
+
+/// In one line and in two: what is over the diff is as far from it as the panel beside it.
+#[gpui::test]
+fn the_diff_is_as_far_from_the_bar_as_from_the_panel(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for (window, lowest) in [(1920., "presets"), (960., "swap")] {
+        sized(cx, 14., window, 300.);
+        let [panel, bar] = ["side-panel", lowest].map(|n| cx.debug_bounds(n).unwrap());
+        let area = review.read_with(cx, |r, _| r.diff_scroll.bounds());
+        let (over, beside) = (area.top() + px(crate::diff_pane::CARD_GAP) - bar.bottom(), area.left() + px(crate::diff_pane::CARD_INSET) - panel.right());
+        assert!((over - beside).abs() <= px(1.), "{window} wide: {over} over it, {beside} beside it");
+    }
+}
+
+/// Nor does it get to the round corner under it, at the end of the list; dragged there, it is at its end.
+#[gpui::test]
+fn a_scrollbar_stays_inside_its_panel(cx: &mut TestAppContext) {
+    let files: Vec<_> = (0..90).map(|i| (format!("f{i}.ts"), "1\n".to_owned(), "2\n".to_owned())).collect();
+    let repo = Fixture::new(&files.iter().map(|(p, a, b)| (&p[..], a.clone(), b.clone())).collect::<Vec<_>>());
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    sized(cx, 14., 1440., 300.);
+    let from = cx.debug_bounds("side-scrollbar-thumb").unwrap().center();
+    let to = from + gpui::point(px(0.), px(2000.));
+    cx.simulate_mouse_move(from, None, Modifiers::default());
+    cx.simulate_event(MouseDownEvent { position: from, click_count: 1, button: MouseButton::Left, ..Default::default() });
+    for at in [from + gpui::point(px(0.), px(20.)), to, to] {
+        cx.simulate_mouse_move(at, Some(MouseButton::Left), Modifiers::default());
+    }
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(-r.side_scroll.offset().y, r.side_scroll.max_offset().y));
+    let [thumb, panel] = ["side-scrollbar-thumb", "side-panel"].map(|n| cx.debug_bounds(n).unwrap());
+    assert!(thumb.bottom() <= panel.bottom() - px(crate::glass::SURFACE_RADIUS), "{thumb:?} in {panel:?}");
 }
 
 /// Over the code, they leave the comparison's bar its room, and the end of the last file in view.
