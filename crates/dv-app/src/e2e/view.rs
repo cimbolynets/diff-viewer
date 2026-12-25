@@ -121,7 +121,7 @@ fn a_menu_acts_on_its_line_wherever_that_is_by_now(cx: &mut TestAppContext) {
     refresh(&review, cx);
     press(cx, at + point(px(60.), px(COMMENT)), MouseButton::Left, 1);
     review.read_with(cx, |r, _| match r.comments.drafts.first().expect("a composer").on() {
-        crate::comments::DraftOn::New { at, .. } => assert_eq!(at.path, "b.txt"),
+        crate::comments::DraftOn::New(on) => assert_eq!(on.at.path, "b.txt"),
         other => panic!("{other:?}"),
     });
 }

@@ -7,7 +7,7 @@ use crate::request::{self, git_message};
 use crate::ink::Ink;
 use crate::{Env, ipc, json};
 use dv_core::agents::{Agents, clean_name};
-use dv_core::comments::{CommentError, NewThread, Side, Store, Thread, branch_of};
+use dv_core::comments::{CommentError, NewThread, Side, Store, Thread, branch_compared, branch_of};
 use dv_core::follow::{self, Code, CodeLine, Located, Place, Versions};
 use dv_core::git::{GitError, is_binary};
 use dv_core::when::when;
@@ -208,12 +208,14 @@ pub(crate) fn comment(a: &CommentArgs, env: &Env, out: Out) -> Result<(), Failur
     let git = |e| Failure::from(CommentError::Git(e));
     let mut tip = if subject.checked_out { "HEAD".to_owned() } else { subject.revs.branch.clone() };
     // Which version is read: how an error tells it, and the answer.
+    let mut branch = branch_of(&info, &subject);
     let (rev, there, version) = if a.old {
         let compared = a.compare.compare(&subject).resolve(&subject)?;
         check_refs(&info, &compared)?;
+        branch = branch_compared(&info, &subject, compared.comparison.is_none().then_some(&compared.spec), None);
         let spec = compared.spec;
-        if let Target::Rev(target) = spec.target {
-            tip = target;
+        if let Target::Rev(target) = &spec.target {
+            tip = target.clone();
         }
         let commit = |rev: &str| repo::resolve(&repo, rev).map_err(git)?.ok_or_else(|| Failure::Error(format!("unknown revision: {rev}")));
         let base = commit(&spec.base)?;
@@ -253,7 +255,7 @@ pub(crate) fn comment(a: &CommentArgs, env: &Env, out: Out) -> Result<(), Failur
     let uncommitted = rev.is_none() && (commit.is_none() || differs().map_err(git)?);
     let store = Store::open(&env.state_dir, &repo)?;
     let new = NewThread {
-        branch: &branch_of(&info, &subject),
+        branch: &branch,
         commit: &commit.unwrap_or_default(),
         uncommitted,
         path: &path,

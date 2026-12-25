@@ -32,5 +32,5 @@ pub mod worddiff;
 pub use commits::{Commit, CommitFile};
 pub use doc::{Card, DiffDocument, Layout, LoadTimings, ReadRow, Reading, Row, RowKind, Said};
 pub use git::{DiffSpec, GitError, Repo, Target};
-pub use repo::{Branch, Head, RepoInfo, StatusEntry, Worktree};
+pub use repo::{Branch, Head, RepoInfo, RepositoryId, StatusEntry, Worktree};
 pub use search::{Match, SearchOptions, SearchResult};

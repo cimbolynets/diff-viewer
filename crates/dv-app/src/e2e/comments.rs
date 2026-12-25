@@ -141,7 +141,7 @@ fn c_comments_on_the_selected_lines(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("c");
         cx.run_until_parked();
         review.read_with(cx, |r, _| match r.comments.drafts.last().expect("a composer").on() {
-            DraftOn::New { side, at, .. } => (at.path.clone(), *side, at.place.unwrap()),
+            DraftOn::New(on) => (on.at.path.clone(), on.side, on.at.place.unwrap()),
             other => panic!("{other:?}"),
         })
     };
@@ -1147,7 +1147,8 @@ fn text_typed_while_saving_goes_on_as_an_edit(cx: &mut TestAppContext) {
     assert_eq!(threads(&repo)[0].messages[0].text, "one line");
     let id = review.read_with(cx, |r, cx| {
         let d = &r.comments.drafts[0];
-        assert_eq!((d.on(), d.input.read(cx).value().as_ref()), (&DraftOn::Edit { thread: 1, message: 1 }, "one line and the next"));
+        assert!(matches!(d.on(), DraftOn::Edit { thread: 1, message: 1, .. }), "{:?}", d.on());
+        assert_eq!(d.input.read(cx).value().as_ref(), "one line and the next");
         d.id
     });
     review.update(cx, |r, cx| r.save_draft(id, cx));
@@ -1314,7 +1315,7 @@ pub(super) fn quit(repo: &Fixture, ws: &Entity<Workspace>, cx: &mut VisualTestCo
     let state = ws.read_with(cx, |w, cx| w.state(cx));
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
-    crate::comments::finish_writes_of(&repo.path);
+    crate::comments::finish_writes_of(store(repo).id());
     crate::drafts::flush();
     serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap()
 }
@@ -1430,14 +1431,13 @@ fn a_comment_sent_as_the_app_quit_is_back_unless_it_was_saved(cx: &mut TestAppCo
     let repo = repo();
     leave(&repo, "src/a.ts", Side::New, (22, 22), "original");
     store(&repo).reply(1, None, "made it").unwrap();
-    let repository = store(&repo).repository().to_owned();
+    let repository = store(&repo).id().clone();
     let sent = |text: &str| Record {
         key: dv_core::drafts::new_key(),
         repository: repository.clone(),
         branch: "feature".into(),
         target: Target::Reply { thread: 1, instead: None },
         text: text.into(),
-        was: String::new(),
         reviewed: None,
         state: State::Sent,
         time: dv_core::comments::now() - 1,
@@ -2529,8 +2529,8 @@ fn writing(review: &Entity<Review>, cx: &mut VisualTestContext) -> Option<(Optio
     review.read_with(cx, |r, _| {
         assert!(r.comments.drafts.len() < 2, "one at a time");
         r.comments.drafts.first().map(|d| match d.on() {
-            DraftOn::Reply(thread) => (Some(*thread), None),
-            DraftOn::New { at, .. } => match at.place {
+            DraftOn::Reply { thread, .. } => (Some(*thread), None),
+            DraftOn::New(on) => match on.at.place {
                 Some(Place::Lines { end, .. }) => (None, Some(end)),
                 other => panic!("{other:?}"),
             },
@@ -2862,6 +2862,58 @@ fn a_place_in_an_answer_is_gone_to(cx: &mut TestAppContext) {
         assert_eq!(r.file.as_ref().map(|f| f.path.as_str()), Some("src/same.ts"));
         assert!(on_screen(r, row_of(r, "src/same.ts", 70)));
     });
+}
+
+/// Its comments are numbered from one too.
+#[gpui::test]
+fn an_answer_stays_with_its_repository(cx: &mut TestAppContext) {
+    let a = Fixture::new(&[("a.ts", "one\n".into(), "two\n".into())]);
+    let b = Fixture::new(&[("a.ts", "oneB\n".into(), "twoB\n".into())]);
+    leave(&a, "a.ts", Side::New, (1, 1), "about first");
+    let (ws, cx) = open(cx, &a.path);
+    let r = active(&ws, cx);
+    click(cx, "comment-reply-1");
+    cx.simulate_input("for the first");
+    cx.run_until_parked();
+    assert!(crate::drafts::flush());
+    replace_repository(&a, &b);
+    write(&a, "a.ts", "twoB\n");
+    assert_eq!(leave(&a, "a.ts", Side::New, (1, 1), "about second"), 1);
+    refresh(&r, cx);
+    let said = |r: &Review| r.comments.shown.iter().map(|s| s.thread.messages[0].text.clone()).collect::<Vec<_>>();
+    assert_eq!(r.read_with(cx, |r, _| said(r)), ["about second"]);
+    let answers = |cx: &mut VisualTestContext| r.read_with(cx, |r, _| r.comments.reply_to(1).is_some());
+    assert!(!answers(cx), "an answer to another comment");
+    // It is there again with its repository.
+    put_back_repository(&a, &b);
+    write(&a, "a.ts", "two\n");
+    refresh(&r, cx);
+    assert_eq!(r.read_with(cx, |r, _| said(r)), ["about first"]);
+    assert!(answers(cx));
+    save_first(&r, cx);
+    assert_eq!(threads(&a)[0].messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["about first", "for the first"]);
+}
+
+/// Whichever thread is the first to get to them.
+#[gpui::test]
+fn changes_to_comments_are_made_in_the_order_they_are_asked_for(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", "one\n".into(), "two\n".into())]);
+    leave(&repo, "a.ts", Side::New, (1, 1), "Why?");
+    let (ws, cx) = open(cx, &repo.path);
+    let r = active(&ws, cx);
+    let held = hold("write");
+    click(cx, "comment-toggle-1");
+    assert!(threads(&repo)[0].is_open());
+    click(cx, "comment-reply-1");
+    cx.simulate_input("Wait, still relevant.");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    release(held, cx);
+    r.update(cx, |r, cx| r.settle(cx));
+    cx.run_until_parked();
+    let t = &threads(&repo)[0];
+    assert_eq!(t.messages[1].text, "Wait, still relevant.");
+    assert!(t.is_open() && r.read_with(cx, |r, _| r.comments.shown[0].thread.is_open()));
 }
 
 /// The old side is the copy that was viewed, whose lines aren't those of the comparison's old side.

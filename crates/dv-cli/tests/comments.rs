@@ -461,3 +461,17 @@ fn agents_have_names_and_avatars() {
         assert!(err.starts_with(&format!("dv: {message}\nusage: dv agents")), "{args:?}: {err}");
     }
 }
+
+/// The branch compared can be another than the one checked out.
+#[test]
+fn a_comment_on_what_another_branch_removed_is_for_that_branch() {
+    let sb = Sandbox::new();
+    let (r, env) = shop(&sb);
+    git(&r, &["checkout", "-q", "-b", "other", "main"]);
+    write(&r, "README", b"new\n");
+    commit_all(&r, "new", 1_700_000_120);
+    git(&r, &["checkout", "-q", "discount-codes"]);
+    ok(&env, &["comment", "--old", "--base=main", "--target=other", "--direct", "README:1", "on other only"]);
+    assert!(!ok(&env, &["comments", "--agents"]).contains("on other only"));
+    assert!(ok(&env, &["comments", "--agents", "--branch=other"]).contains("on other only"));
+}

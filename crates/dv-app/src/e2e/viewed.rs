@@ -652,3 +652,27 @@ fn marking_a_folder_keeps_what_is_read_in_place(cx: &mut TestAppContext) {
         assert_eq!(place(r), was);
     });
 }
+
+/// The same changes in another repository are others, though it is in the place of this one.
+#[gpui::test]
+fn marks_stay_with_their_repository(cx: &mut TestAppContext) {
+    let with = |other: &str| Fixture::new(&[("a.ts", "one\n".into(), "two\n".into()), ("other", format!("{other}\n"), format!("{other}\n"))]);
+    let (a, b) = (with("A"), with("B"));
+    let (ws, cx) = open(cx, &a.path);
+    let r = active(&ws, cx);
+    r.update(cx, |r, cx| r.toggle_viewed(0, cx));
+    cx.run_until_parked();
+    assert_eq!(r.read_with(cx, |r, _| views(r)), [View::Yes]);
+    replace_repository(&a, &b);
+    std::fs::write(a.path.join("other"), "B\n").unwrap();
+    refresh(&r, cx);
+    assert_eq!(r.read_with(cx, |r, _| views(r)), [View::No]);
+    r.update(cx, |r, cx| r.toggle_viewed(0, cx));
+    cx.run_until_parked();
+    r.update(cx, |r, cx| r.toggle_viewed(0, cx));
+    cx.run_until_parked();
+    put_back_repository(&a, &b);
+    std::fs::write(a.path.join("other"), "A\n").unwrap();
+    refresh(&r, cx);
+    assert_eq!(r.read_with(cx, |r, _| views(r)), [View::Yes]);
+}

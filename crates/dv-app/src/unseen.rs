@@ -14,7 +14,7 @@ use crate::workspace::Workspace;
 use dv_core::comments::{Side, Store, Thread};
 use dv_core::compare::Subject;
 use dv_core::doc::FileDisplay;
-use dv_core::repo::RepoInfo;
+use dv_core::repo::{RepoInfo, RepositoryId};
 use gpui::{App, Context, Entity, EntityId, Window};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -31,9 +31,9 @@ pub fn says_new(answers: usize) -> String {
 /// The comments of the repositories the tabs are of, for those not shown: they don't read them.
 #[derive(Default)]
 pub struct Behind {
-    /// The repository (its common folder) of each directory a tab is of.
-    repositories: HashMap<PathBuf, PathBuf>,
-    threads: HashMap<PathBuf, Vec<Thread>>,
+    /// The repository of each directory a tab is of.
+    repositories: HashMap<PathBuf, RepositoryId>,
+    threads: HashMap<RepositoryId, Vec<Thread>>,
     /// The branch that each tab not read yet is to show the comments of.
     branches: HashMap<EntityId, String>,
     reads: u64,
@@ -67,16 +67,16 @@ impl Workspace {
                             && let Some(info) = infos.entry(repo.path().to_owned()).or_insert_with(|| RepoInfo::load(repo.path()).ok())
                             && let Ok(subject) = branch.map_or_else(|| Subject::detect(info), |b| Subject::for_branch(info, &b))
                         {
-                            behind.branches.insert(tab, crate::comments::branch_compared(info, &subject, explicit.as_ref(), of.as_deref()));
+                            behind.branches.insert(tab, dv_core::comments::branch_compared(info, &subject, explicit.as_ref(), of.as_deref()));
                         }
                         if behind.repositories.contains_key(repo.path()) {
                             continue;
                         }
                         let Ok(store) = Store::open(&dir, &repo) else { continue };
-                        let common = store.repository().to_owned();
-                        behind.repositories.insert(repo.path().to_owned(), common.clone());
-                        behind.threads.entry(common.clone()).or_insert_with(|| store.threads().unwrap_or_default());
-                        found.entry(common).or_insert(repo);
+                        let id = store.id().clone();
+                        behind.repositories.insert(repo.path().to_owned(), id.clone());
+                        behind.threads.entry(id.clone()).or_insert_with(|| store.threads().unwrap_or_default());
+                        found.entry(id).or_insert(repo);
                     }
                     (behind, found)
                 })
@@ -87,8 +87,8 @@ impl Workspace {
                     return;
                 }
                 this.behind = behind;
-                for (common, repo) in found {
-                    crate::marks::read(&common, &repo, cx);
+                for (id, repo) in found {
+                    crate::marks::read(&id, &repo, cx);
                 }
                 cx.notify();
             })
@@ -99,8 +99,8 @@ impl Workspace {
 
     /// How many comments of tab `id`, one behind, have answers not seen yet, and how many answers.
     pub(crate) fn waiting_in(&self, id: EntityId, tab: &Review, cx: &App) -> (usize, usize) {
-        let common = self.behind.repositories.get(tab.spec_path()).filter(|_| tab.file.is_none());
-        let Some((threads, kept)) = common.and_then(|c| Some((self.behind.threads.get(c)?, crate::marks::of(c, cx)?))) else { return (0, 0) };
+        let repository = self.behind.repositories.get(tab.spec_path()).filter(|_| tab.file.is_none());
+        let Some((threads, kept)) = repository.and_then(|id| Some((self.behind.threads.get(id)?, crate::marks::of(id, cx)?))) else { return (0, 0) };
         let branch = tab.branch_shown.as_ref().or_else(|| self.behind.branches.get(&id));
         let own = threads.iter().filter(|t| branch == Some(&t.branch) || tab.comments.thread(t.id).is_some());
         own.map(|t| kept.seen.unseen(t).count()).filter(|&n| n > 0).fold((0, 0), |(comments, answers), n| (comments + 1, answers + n))
@@ -111,7 +111,7 @@ impl Review {
     /// Finds the answers not seen yet: none while the marks aren't read. The marks of those seen
     /// since fade out, each from the moment it was seen.
     pub(crate) fn follow_seen(&mut self, cx: &mut Context<Self>) {
-        let seen = self.info.as_ref().and_then(|i| crate::marks::of(&i.common_dir, cx)).map(|k| &k.seen);
+        let seen = self.repository().and_then(|id| crate::marks::of(&id, cx)).map(|k| &k.seen);
         let unseen: HashMap<u32, u32> = match seen {
             Some(seen) => self.comments.shown.iter().filter(|s| seen.unseen(&s.thread).next().is_some()).map(|s| (s.thread.id, seen.seen_to(&s.thread))).collect(),
             None => HashMap::new(),
@@ -334,8 +334,8 @@ impl Review {
 
     /// Sees each comment up to its message given.
     fn see(&mut self, to: &[(u32, u32)], cx: &mut Context<Self>) {
-        let Some(common) = self.info.as_ref().map(|i| i.common_dir.clone()) else { return };
-        crate::marks::change_seen(&common, cx, |s| to.iter().fold(false, |further, &(id, last)| s.see(id, last) | further));
+        let Some(id) = self.repository() else { return };
+        crate::marks::change_seen(&id, cx, |s| to.iter().fold(false, |further, &(id, last)| s.see(id, last) | further));
         self.follow_seen(cx);
     }
 

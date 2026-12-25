@@ -1060,7 +1060,7 @@ impl Review {
             return Folders { listed: e.files.read(cx).open_dirs().cloned().collect(), ..Folders::default() };
         }
         // Without marks, those of a comparison say nothing any more.
-        let marks = self.info.as_ref().and_then(|i| crate::marks::of(&i.common_dir, cx));
+        let marks = self.repository().and_then(|id| crate::marks::of(&id, cx));
         let marked = |key: &str| marks.is_none_or(|m| m.viewed.comparisons.contains_key(key));
         let opened = self.opened_dirs.iter().filter(|(key, dirs)| !dirs.is_empty() && marked(key));
         Folders {
@@ -1134,7 +1134,11 @@ impl Review {
                             this.explicit = None;
                         }
                         // It can be another repository by now, in the same place too.
-                        if this.info.as_ref().is_none_or(|i| (&i.common_dir, &i.identity) != (&info.common_dir, &info.identity)) {
+                        if this.repository().is_some_and(|id| id != info.id()) {
+                            this.leave_repository(cx);
+                        }
+                        // Or the same one elsewhere.
+                        if this.info.as_ref().is_none_or(|i| i.common_dir != info.common_dir) {
                             this.comments.forget_store();
                         }
                         this.info = Some(info);
@@ -1568,6 +1572,11 @@ impl Review {
             self.reload(cx);
         }
         cx.notify();
+    }
+
+    /// Which repository it is of, once that was read.
+    pub(crate) fn repository(&self) -> Option<dv_core::RepositoryId> {
+        self.info.as_ref().map(RepoInfo::id)
     }
 
     /// The diff the current comparison asks for.

@@ -5,7 +5,8 @@
 //! wait for git, and waited for alike.
 
 use crate::review::Review;
-use dv_core::drafts::{Drafts, Record, Target};
+use dv_core::RepositoryId;
+use dv_core::drafts::{Drafts, NewOn, Record, Target};
 use gpui::{App, Entity, EntityId, Global, WeakEntity};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -23,9 +24,11 @@ enum Job {
     Read(PathBuf, u64, String, Arc<str>),
     /// Run once what was asked for before it is written.
     Done(Box<dyn Fn() + Send>),
-    /// Writes another record, named by its path.
-    Write(PathBuf, Box<dyn Fn() + Send>),
+    Write(OwnRecord, Box<dyn Fn() + Send>),
 }
+
+/// Another record of a repository, by its name.
+pub type OwnRecord = (RepositoryId, &'static str);
 
 /// What a thread writes: the texts, or the other records, so that neither holds the other up.
 #[derive(Clone, Copy)]
@@ -110,10 +113,10 @@ pub fn reading(key: u64) -> bool {
     reading_now().as_ref().is_some_and(|r| r.contains(&key))
 }
 
-/// Has `write` write the record at `path` in turn, by the records' thread: of those asked for at
+/// Has `write` write `record` in turn, by the records' thread: of those asked for at
 /// once, the last.
-pub fn write_in_turn(path: PathBuf, write: impl Fn() + Send + 'static) {
-    send(Lane::Records, Job::Write(path, Box::new(write)));
+pub fn write_in_turn(record: OwnRecord, write: impl Fn() + Send + 'static) {
+    send(Lane::Records, Job::Write(record, Box::new(write)));
 }
 
 /// Waits until all that was asked for is written, a while at most: whether it is.
@@ -177,7 +180,7 @@ fn write(rx: mpsc::Receiver<Job>) {
                     // Sent without the file of the new comment it is, that file is read by now: as
                     // the save of one begun before its file was read fails, say.
                     let mut r = r.clone();
-                    if let Target::New { source: source @ None, .. } = &mut r.target {
+                    if let Target::New(NewOn { source: source @ None, .. }) = &mut r.target {
                         let read = jobs[..i].iter().rev().find_map(|j| match j {
                             Job::Read(_, k, name, text) if *k == r.key => Some((name, text)),
                             _ => None,
@@ -187,7 +190,7 @@ fn write(rx: mpsc::Receiver<Job>) {
                                 keep(&drafts, name, text);
                                 Some(name.clone())
                             }
-                            None => drafts.get(r.key).and_then(|was| if let Target::New { source, .. } = was.target { source } else { None }),
+                            None => drafts.get(r.key).and_then(|was| if let Target::New(on) = was.target { on.source } else { None }),
                         };
                     }
                     put(&drafts, &r);
@@ -195,7 +198,7 @@ fn write(rx: mpsc::Receiver<Job>) {
                 Job::Read(dir, key, name, text) if last(i, *key) => {
                     let drafts = Drafts::new(dir);
                     if let Some(mut r) = drafts.get(*key)
-                        && let Target::New { source: source @ None, .. } = &mut r.target
+                        && let Target::New(NewOn { source: source @ None, .. }) = &mut r.target
                     {
                         keep(&drafts, name, text);
                         *source = Some(name.clone());
@@ -207,7 +210,7 @@ fn write(rx: mpsc::Receiver<Job>) {
                         eprintln!("dv: can't forget a comment's text: {e}");
                     }
                 }
-                Job::Write(path, write) if !jobs[i + 1..].iter().take_while(|j| !matches!(j, Job::Done(_))).any(|j| matches!(j, Job::Write(p, _) if p == path)) => write(),
+                Job::Write(record, write) if !jobs[i + 1..].iter().take_while(|j| !matches!(j, Job::Done(_))).any(|j| matches!(j, Job::Write(r, _) if r == record)) => write(),
                 Job::Done(done) => done(),
                 _ => {}
             }
@@ -262,6 +265,13 @@ pub fn give(key: u64, by: &Entity<Review>, cx: &mut App) {
     cx.default_global::<Holders>().0.insert(key, by.downgrade());
 }
 
+/// Text `key` is shown nowhere any more: whoever shows what it is on next can have it.
+pub fn let_go(key: u64, cx: &mut App) {
+    if cx.has_global::<Holders>() {
+        cx.global_mut::<Holders>().0.remove(&key);
+    }
+}
+
 /// The texts shown in open tabs, `me`'s among them.
 pub fn held(me: EntityId, cx: &App) -> HashSet<u64> {
     let Some(holders) = cx.try_global::<Holders>() else { return HashSet::new() };
@@ -287,8 +297,8 @@ mod tests {
 
     fn record(key: u64, text: &str, source: Option<&str>) -> Record {
         let side = dv_core::comments::Side::New;
-        let target = Target::New { side, path: "a.ts".into(), start: 1, end: 1, commit: "c".into(), uncommitted: false, source: source.map(str::to_owned) };
-        Record { key, repository: "/r".into(), branch: "b".into(), target, text: text.into(), was: String::new(), reviewed: None, state: State::Open, time: dv_core::comments::now() }
+        let target = Target::New(NewOn { side, path: "a.ts".into(), start: 1, end: 1, commit: "c".into(), uncommitted: false, source: source.map(str::to_owned) });
+        Record { key, repository: RepositoryId::of(std::path::Path::new("/r")), branch: "b".into(), target, text: text.into(), reviewed: None, state: State::Open, time: dv_core::comments::now() }
     }
 
     /// The writer, given `jobs` all at once.
@@ -309,7 +319,7 @@ mod tests {
         let at = dir.path().to_owned();
         let (release, held) = mpsc::channel::<()>();
         let held = Mutex::new(held);
-        write_in_turn(at.join("slow"), move || {
+        write_in_turn((RepositoryId::of(&at), "slow"), move || {
             held.lock().unwrap().recv_timeout(Duration::from_secs(5)).ok();
         });
         put_in(at.clone(), record(1, "typed", None), Vec::new());
@@ -327,9 +337,9 @@ mod tests {
     #[test]
     fn a_record_is_written_as_last_asked() {
         let made = Arc::new(Mutex::new(Vec::new()));
-        let job = |path: &str, n: u32| {
+        let job = |name: &'static str, n: u32| {
             let made = made.clone();
-            Job::Write(PathBuf::from(path), Box::new(move || made.lock().unwrap().push(n)))
+            Job::Write((RepositoryId::of(std::path::Path::new("/r")), name), Box::new(move || made.lock().unwrap().push(n)))
         };
         written(vec![job("a", 1), job("b", 2), job("a", 3), Job::Done(Box::new(|| {})), job("a", 4)]);
         assert_eq!(*made.lock().unwrap(), [2, 3, 4]);
@@ -358,7 +368,7 @@ mod tests {
         let drafts = Drafts::new(&at);
         let file = "the file\n";
         let name = dv_core::drafts::name_of(file);
-        let source = |key| drafts.get(key).and_then(|r| if let Target::New { source, .. } = r.target { source } else { None });
+        let source = |key| drafts.get(key).and_then(|r| if let Target::New(on) = r.target { on.source } else { None });
         written(vec![Job::Read(at.clone(), 1, name.clone(), file.into()), Job::Put(at.clone(), record(1, "not saved", None), Vec::new())]);
         assert_eq!(source(1).as_deref(), Some(name.as_str()), "read just before");
         assert_eq!(&*drafts.source(&name).unwrap(), file);

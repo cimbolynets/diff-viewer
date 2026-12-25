@@ -54,7 +54,7 @@ fn answering(review: &Entity<Review>, cx: &mut VisualTestContext) -> Option<u32>
         let r = review.read(cx);
         let d = r.comments.drafts.first().filter(|_| r.comments.drafts.len() == 1)?;
         assert!(gpui::Focusable::focus_handle(d.input.read(cx), cx).is_focused(window), "typed in");
-        if let DraftOn::Reply(id) = *d.on() { Some(id) } else { None }
+        if let DraftOn::Reply { thread, .. } = *d.on() { Some(thread) } else { None }
     })
 }
 

@@ -224,6 +224,23 @@ fn on_screen(r: &Review, row: usize) -> bool {
 }
 
 /// Reads the repository and the diff again, as coming back to the app does.
+/// Puts the repository of `other` in the place of the one of `here`, with the app's folder, which is in
+/// it here.
+fn replace_repository(here: &Fixture, other: &Fixture) {
+    let (git, theirs, aside) = (here.path.join(".git"), other.path.join(".git"), other.path.join("aside.git"));
+    std::fs::rename(&git, &aside).unwrap();
+    std::fs::rename(&theirs, &git).unwrap();
+    std::fs::rename(aside.join("dv-state"), git.join("dv-state")).unwrap();
+}
+
+/// Undoes [`replace_repository`].
+fn put_back_repository(here: &Fixture, other: &Fixture) {
+    let (git, theirs, aside) = (here.path.join(".git"), other.path.join(".git"), other.path.join("aside.git"));
+    std::fs::rename(&git, &theirs).unwrap();
+    std::fs::rename(&aside, &git).unwrap();
+    std::fs::rename(theirs.join("dv-state"), git.join("dv-state")).unwrap();
+}
+
 fn refresh(review: &Entity<Review>, cx: &mut VisualTestContext) {
     review.update(cx, |r, cx| r.refresh(cx));
     cx.run_until_parked();

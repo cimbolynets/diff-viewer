@@ -2,7 +2,7 @@
 //! single line, the composer, and that of a comment being written on a file that isn't in the diff
 //! any more. Heights are measured before anything is laid out, so nothing moves once it is drawn.
 
-use crate::comments::{CardId, Draft, DraftOn, Reveal, Shown, earlier};
+use crate::comments::{CardId, Draft, DraftOn, NewOn, Reveal, Shown, earlier};
 use crate::diff_pane::{CARD_FOOT, CARD_GAP, CARD_INSET, CARD_RADIUS, H_EXPAND, HBAR_H, TOOLS_BOTTOM, TOOLS_CLEAR, eid};
 use crate::flash::Flash;
 use crate::glass;
@@ -708,8 +708,8 @@ impl Review {
                 let h = self.comments.heights.get(&card).copied()?;
                 let CardId::Draft(id) = card else { return None };
                 let d = self.comments.draft(id)?;
-                let DraftOn::New { at: located, .. } = d.on() else { return None };
-                let path = located.path.clone();
+                let DraftOn::New(on) = d.on() else { return None };
+                let path = on.at.path.clone();
                 let body = self.composer_card(d, at, h - CARD_GAP - metrics().file_h - 2. - CARD_FOOT, cx);
                 let (dir, name) = path.rfind('/').map_or(("", path.as_str()), |i| path.split_at(i + 1));
                 let head = div()
@@ -1064,7 +1064,7 @@ impl Review {
     fn composer_card(&self, d: &Draft, at: Span, h: f32, cx: &mut Context<Self>) -> AnyElement {
         let margin = ux(MARGIN);
         let place = match d.on() {
-            DraftOn::New { at, .. } => {
+            DraftOn::New(NewOn { at, .. }) => {
                 let name = at.path.rsplit('/').next().unwrap_or_default();
                 match at.place {
                     Some(Place::Lines { start, end, .. }) if start != end => format!("{name}:{start}–{end}"),

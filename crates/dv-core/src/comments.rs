@@ -8,8 +8,8 @@
 
 use crate::compare::Subject;
 use crate::files::{FileError, io_at, lock, read_json, sha, write_atomic, write_json, write_unsynced};
-use crate::git::{GitError, Repo};
-use crate::repo::{Head, RepoInfo, directory_identity};
+use crate::git::{DiffSpec, GitError, Repo, Target};
+use crate::repo::{Head, RepoInfo, RepositoryId, directory_identity};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::collections::{HashMap, HashSet};
@@ -156,6 +156,27 @@ pub fn branch_on(head: &Head, linked: Option<&str>) -> String {
     }
 }
 
+/// The branch that comments on what `subject` is compared with belong to, `explicit` being the refs compared
+/// if they were named: the target, where that is a branch. Else `of`, the branch these were gone to from,
+/// or [`branch_of`] the subject.
+pub fn branch_compared(info: &RepoInfo, subject: &Subject, explicit: Option<&DiffSpec>, of: Option<&str>) -> String {
+    match explicit.map(|e| &e.target) {
+        Some(Target::Rev(t)) if let Some((name, _)) = named_branch(info, t) => name.to_owned(),
+        _ => of.map_or_else(|| branch_of(info, subject), str::to_owned),
+    }
+}
+
+/// The branch `rev` names, and whether as a remote has it: `origin/x` is `x`, as it is called
+/// where it is worked on.
+pub fn named_branch<'a>(info: &'a RepoInfo, rev: &'a str) -> Option<(&'a str, bool)> {
+    let full = rev.strip_prefix("refs/heads/").or_else(|| rev.strip_prefix("heads/"));
+    if let Some(b) = info.branches.iter().find(|b| b.rev == rev).or_else(|| info.branches.iter().find(|b| full == Some(&b.name))) {
+        return Some((&b.name, false));
+    }
+    let rev = rev.strip_prefix("refs/remotes/").or_else(|| rev.strip_prefix("remotes/")).unwrap_or(rev);
+    info.remotes.iter().find_map(|r| rev.strip_prefix(r.as_str())?.strip_prefix('/')).map(|b| (b, true))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CommentError {
     #[error("no comment #{0}")]
@@ -170,6 +191,8 @@ pub enum CommentError {
     /// The file a new comment is on.
     #[error("{0} can't be read")]
     Unreadable(String),
+    #[error("another repository is in its place now")]
+    Replaced,
     #[error(transparent)]
     File(#[from] FileError),
     #[error(transparent)]
@@ -202,6 +225,7 @@ pub struct Store {
     all: PathBuf,
     repo: Repo,
     common_dir: PathBuf,
+    id: RepositoryId,
     dir: OnceLock<PathBuf>,
     /// The saved files read, by name: one copy of each while a comment holds it.
     texts: Mutex<HashMap<String, Weak<str>>>,
@@ -212,12 +236,23 @@ impl Store {
     pub fn open(state_dir: &Path, repo: &Repo) -> Result<Store> {
         let common = repo.git_path(&["--git-common-dir"])?;
         let common_dir = common.canonicalize().unwrap_or(common);
-        Ok(Store { all: state_dir.join("comments"), repo: repo.clone(), common_dir, dir: OnceLock::new(), texts: Mutex::default() })
+        let id = RepositoryId::of(&common_dir);
+        Ok(Store { all: state_dir.join("comments"), repo: repo.clone(), common_dir, id, dir: OnceLock::new(), texts: Mutex::default() })
+    }
+
+    /// [`Store::open`], for `id` alone: not if another repository is in its place by now.
+    pub fn open_of(state_dir: &Path, repo: &Repo, id: &RepositoryId) -> Result<Store> {
+        Store::open(state_dir, repo).and_then(|s| if s.id == *id { Ok(s) } else { Err(CommentError::Replaced) })
     }
 
     /// The repository these are of, as [`Store::open`] finds it: the same for all its worktrees.
     pub fn repository(&self) -> &Path {
         &self.common_dir
+    }
+
+    /// Which one that is.
+    pub fn id(&self) -> &RepositoryId {
+        &self.id
     }
 
     /// The repository's folder, if it has one.

@@ -4,7 +4,7 @@
 
 use crate::commits_view::{CommitsState, Selection};
 use crate::review::{LoadState, Review, Which};
-use dv_core::Target;
+use dv_core::{RepositoryId, Target};
 use dv_core::git::DiffSpec;
 use dv_core::marks::{Mark, View, which};
 use dv_core::since_viewed::{Marked, New, News};
@@ -12,7 +12,6 @@ use dv_core::tree::TreeRow;
 use gpui::{App, Context};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::Path;
 
 /// Whether `name` is of what is checked out: it names another commit once that changes.
 fn moves(name: &str) -> bool {
@@ -64,21 +63,18 @@ impl Review {
         }
     }
 
-    fn common_dir(&self) -> Option<&Path> {
-        self.info.as_ref().map(|i| i.common_dir.as_path())
-    }
 
     /// Has the marks of the repository read, once it is known.
     pub(crate) fn want_marks(&self, cx: &mut App) {
-        if let Some(common) = self.common_dir() {
-            crate::marks::read(common, &self.repo, cx);
+        if let Some(id) = self.repository() {
+            crate::marks::read(&id, &self.repo, cx);
         }
     }
 
     /// How each file of the diff shown is marked: none while that isn't known.
     pub(crate) fn views_of(&self, cx: &App) -> Vec<View> {
-        let (Some(doc), Some(key), Some(common)) = (self.doc.as_ref(), self.viewed_key(), self.common_dir()) else { return Vec::new() };
-        let Some(kept) = crate::marks::of(common, cx) else { return Vec::new() };
+        let (Some(doc), Some(key), Some(id)) = (self.doc.as_ref(), self.viewed_key(), self.repository()) else { return Vec::new() };
+        let Some(kept) = crate::marks::of(&id, cx) else { return Vec::new() };
         if doc.changes.len() != doc.diff.files.len() {
             return Vec::new();
         }
@@ -93,8 +89,8 @@ impl Review {
     /// The files that `views` says changed since they were marked, with their marks.
     fn changed_marks<'a>(&self, views: &[View], cx: &'a App) -> Vec<(usize, &'a Mark)> {
         let changed: Vec<usize> = (0..views.len()).filter(|&f| views[f] == View::Changed).collect();
-        let (Some(doc), Some(key), Some(common)) = (self.doc.as_ref().filter(|_| !changed.is_empty()), self.viewed_key(), self.common_dir()) else { return Vec::new() };
-        let marks = crate::marks::of(common, cx).map(|k| k.viewed.marks(&key)).unwrap_or_default();
+        let (Some(doc), Some(key), Some(id)) = (self.doc.as_ref().filter(|_| !changed.is_empty()), self.viewed_key(), self.repository()) else { return Vec::new() };
+        let marks = crate::marks::of(&id, cx).map(|k| k.viewed.marks(&key)).unwrap_or_default();
         let mark = |f: usize| marks.get(&which(doc.diff.files[f].old_path.as_deref(), doc.diff.files[f].new_path.as_deref())).copied();
         changed.into_iter().filter_map(|f| Some((f, mark(f)?))).collect()
     }
@@ -124,10 +120,10 @@ impl Review {
     fn follow_views_of(&mut self, own: Option<usize>, cx: &mut Context<Self>) {
         // Its marks are kept while it is shown: noted once a day.
         let now = dv_core::comments::now();
-        if let (Some(common), Some(key)) = (self.common_dir().map(Path::to_owned), self.viewed_key())
-            && crate::marks::of(&common, cx).and_then(|k| k.viewed.comparisons.get(&key)).is_some_and(|m| m.marked < now - dv_core::marks::SHOWN_EVERY)
+        if let (Some(id), Some(key)) = (self.repository(), self.viewed_key())
+            && crate::marks::of(&id, cx).and_then(|k| k.viewed.comparisons.get(&key)).is_some_and(|m| m.marked < now - dv_core::marks::SHOWN_EVERY)
         {
-            crate::marks::change_viewed(&common, cx, |v| {
+            crate::marks::change_viewed(&id, cx, |v| {
                 v.shown(&key, now);
             });
         }
@@ -178,7 +174,7 @@ impl Review {
         let asked = self.news_asked == self.doc_serial;
         let open = |n: Option<News>| n.is_none() || n == Some(News::Asked) && !asked;
         let files: Vec<(usize, Mark)> = self.changed_marks(views, cx).into_iter().filter(|(f, m)| m.sides.is_some() && open(self.news_of(*f, m))).map(|(f, m)| (f, m.clone())).collect();
-        let store = self.common_dir().and_then(|common| crate::marks::of(common, cx)?.store.clone());
+        let store = self.repository().and_then(|id| crate::marks::of(&id, cx)?.store.clone());
         let (Some(store), Some(doc), false) = (store, self.doc.as_mut(), files.is_empty()) else { return };
         doc.news.extend(files.iter().map(|(f, m)| (*f, New::asked(m.change.clone()))));
         let (diff, serial) = (doc.diff.clone(), self.doc_serial);
@@ -312,7 +308,7 @@ impl Review {
 
     /// The files marked viewed in what is shown, that it is known of what they were.
     pub(crate) fn marked(&self, cx: &App) -> Option<Marked> {
-        let kept = crate::marks::of(self.common_dir()?, cx)?;
+        let kept = crate::marks::of(&self.repository()?, cx)?;
         let marks = kept.viewed.comparisons.get(&self.viewed_key()?)?.files.iter().filter(|m| m.sides.is_some());
         let asked = |m: &Mark| !self.since_viewed.is_empty() && self.since_viewed.contains(&owned(which(m.old.as_deref(), m.new.as_deref())));
         let files = marks.map(|m| (m.clone(), asked(m))).collect();
@@ -328,19 +324,19 @@ impl Review {
     }
 
     /// Keeps what `files` are, just marked viewed: as the diff shows them, whatever they are by now.
-    fn keep_viewed(&self, common: &Path, key: &str, files: &[usize], cx: &mut Context<Self>) {
+    fn keep_viewed(&self, id: &RepositoryId, key: &str, files: &[usize], cx: &mut Context<Self>) {
         // A commit's never change.
         if matches!(self.before().map_or(self.shown, |b| b.sel()), Selection::Commit(_)) {
             return;
         }
-        let (Some(doc), Some(store)) = (&self.doc, crate::marks::of(common, cx).and_then(|k| k.store.clone())) else { return };
+        let (Some(doc), Some(store)) = (&self.doc, crate::marks::of(id, cx).and_then(|k| k.store.clone())) else { return };
         let files: Vec<(usize, String)> = files.iter().filter_map(|&f| Some((f, doc.changes.get(f)?.clone()))).collect();
         let (diff, repo, base) = (doc.diff.clone(), self.repo.clone(), self.old_rev_shown());
-        let (common, key) = (common.to_owned(), key.to_owned());
+        let (id, key) = (id.clone(), key.to_owned());
         cx.spawn(async move |_, cx| {
             let marks = cx.background_executor().spawn(async move { dv_core::since_viewed::keep(&store, &repo, &|| base.clone(), &diff, &files) }).await;
             crate::pause("keep").await;
-            cx.update(|cx| crate::marks::change_viewed(&common, cx, |v| v.keep_sides(&key, marks)));
+            cx.update(|cx| crate::marks::change_viewed(&id, cx, |v| v.keep_sides(&key, marks)));
         })
         .detach();
     }
@@ -351,8 +347,8 @@ impl Review {
         if views.is_empty() || std::mem::replace(&mut self.kept_for, self.doc_serial) == self.doc_serial {
             return;
         }
-        let (Some(common), Some(key), Some(doc)) = (self.common_dir().map(Path::to_owned), self.viewed_key(), self.doc.as_ref()) else { return };
-        let marks = crate::marks::of(&common, cx).map(|k| k.viewed.marks(&key)).unwrap_or_default();
+        let (Some(id), Some(key), Some(doc)) = (self.repository(), self.viewed_key(), self.doc.as_ref()) else { return };
+        let marks = crate::marks::of(&id, cx).map(|k| k.viewed.marks(&key)).unwrap_or_default();
         let lacks = |f: &usize| {
             let file = &doc.diff.files[*f];
             let mark = marks.get(&which(file.old_path.as_deref(), file.new_path.as_deref()));
@@ -360,7 +356,7 @@ impl Review {
         };
         let files: Vec<usize> = (0..views.len()).filter(|&f| views[f] == View::Yes).filter(lacks).collect();
         if !files.is_empty() {
-            self.keep_viewed(&common, &key, &files, cx);
+            self.keep_viewed(&id, &key, &files, cx);
         }
     }
 
@@ -378,7 +374,7 @@ impl Review {
     }
 
     fn set_viewed(&self, files: &[usize], viewed: bool, cx: &mut Context<Self>) {
-        let (Some(common), Some(key), Some(doc)) = (self.common_dir().map(Path::to_owned), self.viewed_key(), self.doc.as_ref()) else { return };
+        let (Some(id), Some(key), Some(doc)) = (self.repository(), self.viewed_key(), self.doc.as_ref()) else { return };
         let marks: Vec<_> = files
             .iter()
             .filter_map(|&f| {
@@ -387,9 +383,9 @@ impl Review {
             })
             .collect();
         if !marks.is_empty() {
-            crate::marks::change_viewed(&common, cx, |v| v.set(&key, &marks, dv_core::comments::now()));
+            crate::marks::change_viewed(&id, cx, |v| v.set(&key, &marks, dv_core::comments::now()));
             if viewed {
-                self.keep_viewed(&common, &key, files, cx);
+                self.keep_viewed(&id, &key, files, cx);
             }
         }
     }
@@ -445,8 +441,8 @@ impl Review {
 
     /// Unmarks every file of the comparison shown.
     pub fn clear_viewed(&mut self, cx: &mut Context<Self>) {
-        let (Some(common), Some(key)) = (self.common_dir().map(Path::to_owned), self.viewed_key()) else { return };
-        crate::marks::change_viewed(&common, cx, |v| {
+        let (Some(id), Some(key)) = (self.repository(), self.viewed_key()) else { return };
+        crate::marks::change_viewed(&id, cx, |v| {
             v.comparisons.remove(&key);
         });
         self.follow_views(cx);

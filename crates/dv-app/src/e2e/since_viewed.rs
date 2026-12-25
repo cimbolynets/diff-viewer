@@ -152,8 +152,8 @@ fn the_key_says_why_there_is_nothing_to_show(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.go_to_file(a, cx));
     assert_eq!(says(cx), "Nothing new in a.ts");
     // One marked before what it was could be kept.
-    let common = review.read_with(cx, |r, _| r.info.as_ref().unwrap().common_dir.clone());
-    cx.update(|_, cx| crate::marks::change_viewed(&common, cx, |v| v.comparisons.values_mut().flat_map(|c| &mut c.files).for_each(|m| m.sides = None)));
+    let id = review.read_with(cx, |r, _| r.repository().unwrap());
+    cx.update(|_, cx| crate::marks::change_viewed(&id, cx, |v| v.comparisons.values_mut().flat_map(|c| &mut c.files).for_each(|m| m.sides = None)));
     commit(&repo, "a.ts", &text(NEW));
     refresh(&review, cx);
     review.update(cx, |r, cx| r.go_to_file(a, cx));
@@ -743,8 +743,8 @@ fn what_wasnt_kept_is_kept_later(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     let a = mark(&review, cx, "a.ts");
-    let common = review.read_with(cx, |r, _| r.info.as_ref().unwrap().common_dir.clone());
-    cx.update(|_, cx| crate::marks::change_viewed(&common, cx, |v| v.comparisons.values_mut().flat_map(|c| &mut c.files).for_each(|m| m.sides = None)));
+    let id = review.read_with(cx, |r, _| r.repository().unwrap());
+    cx.update(|_, cx| crate::marks::change_viewed(&id, cx, |v| v.comparisons.values_mut().flat_map(|c| &mut c.files).for_each(|m| m.sides = None)));
     commit(&repo, "z.ts", &text(&[(6, "zz")]));
     refresh(&review, cx);
     commit(&repo, "a.ts", &text(NEW));

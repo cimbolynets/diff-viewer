@@ -6,6 +6,7 @@
 
 use crate::comments::{Message, Reviewed, Side, Thread};
 use crate::files::{FileError, io_at, read_json, sha, write_atomic, write_json};
+use crate::repo::RepositoryId;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,36 +18,50 @@ const SOURCES: &str = "files";
 /// How long a text is kept unchanged.
 const KEPT_FOR: i64 = 30 * 86_400;
 
+/// The lines a new comment is on: `start..=end` (1-based, in the file as it was) of `path`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewOn {
+    pub side: Side,
+    pub path: String,
+    pub start: u32,
+    pub end: u32,
+    /// The commit reviewed (for uncommitted code the last one before it).
+    pub commit: String,
+    /// The code isn't in a commit.
+    pub uncommitted: bool,
+    /// The whole file as it was commented on ([`Drafts::source`]): none if it wasn't read yet.
+    /// The comments store's name for a file is the same.
+    pub source: Option<String>,
+}
+
 /// What a text is for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Target {
-    /// A new comment on lines `start..=end` (1-based, in the file as it was) of `path`.
-    New {
-        side: Side,
-        path: String,
-        start: u32,
-        end: u32,
-        /// The commit reviewed (for uncommitted code the last one before it).
-        commit: String,
-        /// The code isn't in a commit.
-        uncommitted: bool,
-        /// The whole file as it was commented on ([`Drafts::source`]): none if it wasn't read yet.
-        /// The comments store's name for a file is the same.
-        source: Option<String>,
-    },
+    New(NewOn),
     /// An answer to comment `thread`; `instead` a comment of its own on the same lines, should
     /// that be deleted.
     Reply {
         thread: u32,
-        instead: Option<Box<Target>>,
+        instead: Option<NewOn>,
     },
-    /// A new text for one of the user's messages.
+    /// A new text for one of the user's messages, which said `was` when changing it was begun.
     Edit {
         thread: u32,
         message: u32,
-        instead: Option<Box<Target>>,
+        was: String,
+        instead: Option<NewOn>,
     },
+}
+
+impl Target {
+    /// The lines a new comment is on, or would be.
+    pub fn lines(&self) -> Option<&NewOn> {
+        match self {
+            Target::New(on) => Some(on),
+            Target::Reply { instead, .. } | Target::Edit { instead, .. } => instead.as_ref(),
+        }
+    }
 }
 
 /// Where a text is at.
@@ -68,15 +83,11 @@ pub enum State {
 pub struct Record {
     /// Unique ([`new_key`]): names its file.
     pub key: u64,
-    /// The repository ([`crate::comments::Store::repository`]).
-    pub repository: PathBuf,
+    pub repository: RepositoryId,
     /// The branch it is for, as it was called then.
     pub branch: String,
     pub target: Target,
     pub text: String,
-    /// An edit's message as it was when changing it was begun.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub was: String,
     /// What was reviewed as it was begun.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed: Option<Reviewed>,
@@ -135,8 +146,8 @@ impl Drafts {
     }
 
     /// The texts for `branch` of `repository`, oldest first.
-    pub fn of(&self, repository: &Path, branch: &str) -> Vec<Record> {
-        self.all().into_iter().filter(|r| r.repository == repository && r.branch == branch).collect()
+    pub fn of(&self, repository: &RepositoryId, branch: &str) -> Vec<Record> {
+        self.all().into_iter().filter(|r| r.repository == *repository && r.branch == branch).collect()
     }
 
     /// The path of the copy named `name` ([`name_of`]).
@@ -179,16 +190,7 @@ impl Drafts {
                 let _ = self.remove(r.key);
                 continue;
             }
-            let mut target = Some(&r.target);
-            while let Some(t) = target {
-                target = match t {
-                    Target::New { source, .. } => {
-                        on.extend(source.clone());
-                        None
-                    }
-                    Target::Reply { instead, .. } | Target::Edit { instead, .. } => instead.as_deref(),
-                };
-            }
+            on.extend(r.target.lines().and_then(|l| l.source.clone()));
         }
         let Ok(entries) = fs::read_dir(self.dir.join(SOURCES)) else { return };
         let day_ago = SystemTime::now() - Duration::from_secs(86_400);
@@ -224,8 +226,8 @@ pub fn delivered(r: &Record, threads: &[Thread]) -> bool {
     let since = r.time - 2;
     let mine = |m: &Message| m.agent.is_none() && m.text == text && m.edited.unwrap_or(m.time) >= since;
     match &r.target {
-        Target::New { side, path, start, end, .. } => threads.iter().any(|t| {
-            t.branch == r.branch && t.path == *path && t.side == *side && (t.start, t.end) == (*start, *end) && t.messages.first().is_some_and(mine)
+        Target::New(on) => threads.iter().any(|t| {
+            t.branch == r.branch && t.path == on.path && t.side == on.side && (t.start, t.end) == (on.start, on.end) && t.messages.first().is_some_and(mine)
         }),
         Target::Reply { thread, .. } => threads.iter().any(|t| t.id == *thread && t.messages.iter().any(mine)),
         Target::Edit { thread, message, .. } => threads.iter().any(|t| t.id == *thread && t.messages.iter().any(|m| m.id == *message && m.text == text)),
@@ -237,11 +239,15 @@ mod tests {
     use super::*;
 
     fn record(key: u64, branch: &str, target: Target) -> Record {
-        Record { key, repository: "/r/.git".into(), branch: branch.into(), target, text: "hello".into(), was: String::new(), reviewed: None, state: State::Open, time: 100 }
+        Record { key, repository: RepositoryId::of(Path::new("/r/.git")), branch: branch.into(), target, text: "hello".into(), reviewed: None, state: State::Open, time: 100 }
+    }
+
+    fn lines(path: &str) -> NewOn {
+        NewOn { side: Side::New, path: path.into(), start: 2, end: 3, commit: "c".into(), uncommitted: false, source: None }
     }
 
     fn new_on(path: &str) -> Target {
-        Target::New { side: Side::New, path: path.into(), start: 2, end: 3, commit: "c".into(), uncommitted: false, source: None }
+        Target::New(lines(path))
     }
 
     #[test]
@@ -251,11 +257,11 @@ mod tests {
         assert!(d.all().is_empty(), "nothing made yet");
         let mut a = record(1, "feature", new_on("a.rs"));
         d.put(&a).unwrap();
-        d.put(&record(2, "other", Target::Reply { thread: 4, instead: Some(Box::new(new_on("b.rs"))) })).unwrap();
+        d.put(&record(2, "other", Target::Reply { thread: 4, instead: Some(lines("b.rs")) })).unwrap();
         (a.text, a.state, a.time) = ("hello again".into(), State::Failed("changed meanwhile".into()), 200);
         d.put(&a).unwrap();
-        assert_eq!(d.of(Path::new("/r/.git"), "feature"), [a.clone()]);
-        assert_eq!(d.of(Path::new("/elsewhere/.git"), "feature"), []);
+        assert_eq!(d.of(&a.repository, "feature"), [a.clone()]);
+        assert_eq!(d.of(&RepositoryId::of(Path::new("/elsewhere/.git")), "feature"), []);
         assert_eq!(d.all().iter().map(|r| r.key).collect::<Vec<_>>(), [2, 1], "oldest first");
         std::fs::write(dir.path().join("drafts/broken.json"), "{").unwrap();
         d.remove(2).unwrap();
@@ -274,9 +280,8 @@ mod tests {
         assert!(d.source("../x").is_err() && d.keep_source("../x", "").is_err());
         d.keep_source(&other, "three\n").unwrap();
         let on = |name: &str| {
-            let Target::New { side, path, start, end, commit, uncommitted, .. } = new_on("a.rs") else { unreachable!() };
-            let instead = Target::New { side, path, start, end, commit, uncommitted, source: Some(name.into()) };
-            Target::Edit { thread: 1, message: 1, instead: Some(Box::new(instead)) }
+            let instead = Some(NewOn { source: Some(name.into()), ..lines("a.rs") });
+            Target::Edit { thread: 1, message: 1, was: String::new(), instead }
         };
         d.put(&Record { time: crate::comments::now(), ..record(1, "b", on(&name)) }).unwrap();
         d.prune();
@@ -328,7 +333,7 @@ mod tests {
         assert!(!delivered(&sent(new_on("a.rs"), "hello", 120), &threads), "an earlier one says the same");
         assert!(delivered(&sent(Target::Reply { thread: 7, instead: None }, "an answer", 149), &threads));
         assert!(!delivered(&sent(Target::Reply { thread: 8, instead: None }, "an answer", 149), &threads));
-        assert!(delivered(&sent(Target::Edit { thread: 7, message: 2, instead: None }, "an answer", 149), &threads));
-        assert!(!delivered(&sent(Target::Edit { thread: 7, message: 2, instead: None }, "edited", 149), &threads));
+        assert!(delivered(&sent(Target::Edit { thread: 7, message: 2, was: "another".into(), instead: None }, "an answer", 149), &threads));
+        assert!(!delivered(&sent(Target::Edit { thread: 7, message: 2, was: "another".into(), instead: None }, "edited", 149), &threads));
     }
 }

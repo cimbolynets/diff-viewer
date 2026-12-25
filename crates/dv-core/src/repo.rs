@@ -219,6 +219,10 @@ impl RepoInfo {
         Ok(RepoInfo { root, linked, main_root, common_dir, identity, name, head, rebasing, remotes, fetch_urls, remote, base, branches, worktrees })
     }
 
+    pub fn id(&self) -> RepositoryId {
+        RepositoryId::new(self.identity.clone(), &self.common_dir)
+    }
+
     /// The ref to compare branches with, in full: the local base branch if it exists, else
     /// the remote's.
     pub fn base_ref(&self) -> Option<String> {
@@ -447,6 +451,23 @@ pub(crate) fn directory_identity(dir: &Path) -> Option<String> {
     let meta = std::fs::metadata(dir).ok()?;
     let born = meta.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some(format!("{}-{}.{:09}", meta.ino(), born.as_secs(), born.subsec_nanos()))
+}
+
+/// Which repository it is, whatever path it has on its disk: another one in the same place isn't it. The
+/// same from all of its worktrees.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct RepositoryId(String);
+
+impl RepositoryId {
+    /// Of the one with common git directory `common_dir`.
+    pub fn of(common_dir: &Path) -> RepositoryId {
+        RepositoryId::new(directory_identity(common_dir), common_dir)
+    }
+
+    /// By its path where its file system can't tell.
+    fn new(identity: Option<String>, common_dir: &Path) -> RepositoryId {
+        RepositoryId(identity.unwrap_or_else(|| common_dir.display().to_string()))
+    }
 }
 
 /// Check again before starting a server: the worktree may have been replaced.
