@@ -7,6 +7,7 @@
 mod columns;
 
 use crate::diff_pane::{eid, expand_button};
+use crate::hold::{Anchor, On};
 use crate::markdown::comparison;
 use crate::markdown::document::{self, Passage, Shown};
 use crate::markdown::pictures::{self, Document, Picture, files_at};
@@ -1075,14 +1076,10 @@ impl Review {
 
     /// Lays the diff out for what files are shown as now: the header of `file` stays where it is, or
     /// else what is read of it (`place`: what was at the top of the view).
-    fn show_previews(&mut self, file: Option<usize>, place: Option<crate::review::TopAnchor>) {
-        let top = |r: &Review| r.doc.as_ref().zip(file).map_or(-1., |(d, file)| r.layout.top(d.file_rows[file] as usize) - r.scroll_y());
-        let was = top(self);
-        self.relayout_at(place, |_| {});
-        if was >= 0. && self.back_to(self.scroll_y()).is_none() {
-            let y = self.scroll_y() + top(self) - was;
-            self.set_scroll_y(y);
-        }
+    fn show_previews(&mut self, file: Option<usize>, place: Option<Anchor>) {
+        let header = file.zip(self.doc.as_ref()).map(|(file, d)| (file, self.layout.top(d.file_rows[file] as usize) - self.scroll_y()));
+        let header = header.filter(|&(_, y)| y >= 0.).map(|(file, y)| Anchor::new(file, On::Header, y));
+        self.relayout_at(header.or(place), |_| {});
     }
 
     /// Gives the document the rows of the files shown as they read.
@@ -1294,7 +1291,8 @@ impl Review {
         if let Some(stop) = &self.previews.laying {
             stop.store(true, Ordering::Relaxed);
         }
-        self.relayout(|_| {});
+        self.settle_scroll();
+        self.relayout_at(self.anchor(), |_| {});
     }
 
     // ---- what is where -----------------------------------------------------------------

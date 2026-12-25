@@ -1,6 +1,7 @@
 //! Keeping the reader's place when the diff shown is read again: the same code at the same
 //! height, wherever its lines are by now.
 
+use crate::hold::{Anchor, On, Why};
 use crate::review::Review;
 use crate::selection::SelSide;
 use dv_core::model::LineKind;
@@ -164,11 +165,11 @@ impl Review {
     pub(crate) fn go_back_to(&mut self, place: &Place, file: usize) {
         let Some(doc) = self.doc.as_ref().filter(|d| d.is_shown(file)) else { return };
         let (line, y) = place.find(doc, file);
-        let at = line.and_then(|l| Some((doc.line_row(l)? as usize, doc.diff.lines[l as usize].kind.into())));
-        let row = at.map_or(doc.file_rows[file] as usize, |a| a.0);
-        let (dy, h) = at.and_then(|(row, side)| self.cell_bounds(row, side)).unwrap_or((0., self.layout.height(row)));
+        let at = line.and_then(|l| Some((l, doc.line_row(l)? as usize)));
+        let row = at.map_or(doc.file_rows[file] as usize, |a| a.1);
+        let h = at.and_then(|(l, row)| self.cell_bounds(row, doc.diff.lines[l as usize].kind.into())).map_or(self.layout.height(row), |b| b.1);
         // Into the row as far as before, but not past it.
         let y = if place.lines.is_empty() { y } else { y.max(-h) };
-        self.set_scroll_y(self.layout.top(row) + dy - y - self.head_h());
+        self.hold_at(Anchor::new(file, at.map_or(On::Header, |(l, _)| On::Line(l)), y + self.head_h()), Why::Relaid);
     }
 }

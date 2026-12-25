@@ -833,6 +833,132 @@ fn what_is_under_the_header_stays_there_in_the_other_layout(cx: &mut TestAppCont
     assert!(moved.is_empty(), "{moved:?}");
 }
 
+/// What is under the header, and how far it is from the top of the view.
+fn read_at(r: &Review) -> (String, i32) {
+    let doc = r.doc.as_ref().unwrap();
+    let row = r.top_row();
+    let text = doc.said(row, true).or(doc.said(row, false)).map_or_else(|| doc.row_text(&doc.rows[row]).to_owned(), |s| s.text.to_string());
+    (text, (r.layout.top(row) - r.scroll_y()).round() as i32)
+}
+
+/// Texts and tables, which take more room than guessed: the end of the diff is further down than it
+/// seems until they are measured.
+fn tables() -> Fixture {
+    let rows = |i: usize| (0..i % 5 + 2).map(|k| format!("| {k} | {} |\n", "cell with words in it ".repeat(i % 12 + 1))).collect::<String>();
+    let part = |i: usize, w: &str| format!("Text {i}{w}. {}\n\n| a | b |\n|---|---|\n{}\n", "Some words of it. ".repeat(i % 9 + 1), rows(i));
+    let all = |w: &str| (1..=40).map(|i| part(i, w)).collect::<String>();
+    let code = |w: &str| lines(200, |i| if i % 4 == 0 { format!("let {w}{i} = {i};") } else { format!("let a{i} = {i};") });
+    let repo = Fixture::new(&[("a.md", all(""), all(", now")), ("b.ts", code("a"), code("b"))]);
+    saved_by_default(&repo);
+    repo
+}
+
+/// One file at a time, `path` from each of `from_end` over its end, begun in both layouts.
+fn at_the_end_of(path: &str, from_end: &[f32], cx: &mut TestAppContext, check: impl Fn(&Entity<Workspace>, &Entity<Review>, bool, &mut VisualTestContext) -> Option<String>) {
+    let repo = tables();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    ws.update(cx, |w, cx| w.set_one_file(true, cx));
+    review.update(cx, |r, cx| r.go_to_file(file_index(r, path), cx));
+    let mut moved = Vec::new();
+    for split in [true, false] {
+        for from_end in from_end {
+            ws.update(cx, |w, cx| w.set_split(split, cx));
+            cx.run_until_parked();
+            scroll_to(&review, cx, |r| (r.max_scroll() - from_end).round());
+            cx.run_until_parked();
+            moved.extend(check(&ws, &review, split, cx).map(|what| format!("{from_end} over the end, side by side: {split}: {what}")));
+        }
+    }
+    assert!(moved.is_empty(), "{path}\n{}", moved.join("\n"));
+}
+
+const NEAR_THE_END: [f32; 8] = [0., 40., 100., 200., 300., 450., 600., 900.];
+
+/// Only the end of the diff, where that is once all is measured, moves it.
+#[gpui::test]
+fn what_is_read_near_the_end_stays_in_the_other_layout(cx: &mut TestAppContext) {
+    at_the_end_of("a.md", &NEAR_THE_END, cx, |ws, review, split, cx| {
+        let top = |r: &Review| r.layout.top(r.top_row()) - r.scroll_y();
+        let (block, was) = review.read_with(cx, |r, _| (r.doc.as_ref().unwrap().read_row(r.top_row()).unwrap().blocks[1], top(r)));
+        ws.update(cx, |w, cx| w.set_split(!split, cx));
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| {
+            let row = r.doc.as_ref().unwrap().block_row(0, false, block).unwrap();
+            let (now, at_end) = (r.layout.top(row) - r.scroll_y(), r.scroll_y() >= r.max_scroll() - 0.5);
+            // Its height can be less than what was over the view.
+            let seen = was + r.layout.height(row) > r.head_h();
+            ((now - was).abs() > 0.5 && !at_end && seen).then(|| format!("{was} -> {now}, scrolled to {} of {}", r.scroll_y(), r.max_scroll()))
+        })
+    });
+}
+
+#[gpui::test]
+fn the_other_layout_and_back_is_where_it_was_read(cx: &mut TestAppContext) {
+    for path in ["a.md", "b.ts"] {
+        at_the_end_of(path, &NEAR_THE_END, cx, |ws, review, split, cx| {
+            let was = review.read_with(cx, |r, _| (read_at(r), r.scroll_y()));
+            for to in [!split, split, !split, split] {
+                ws.update(cx, |w, cx| w.set_split(to, cx));
+                cx.run_until_parked();
+            }
+            let now = review.read_with(cx, |r, _| (read_at(r), r.scroll_y()));
+            (now != was).then(|| format!("{:?} -> {:?}", (was.0.0.chars().take(20).collect::<String>(), was.0.1, was.1), (now.0.0.chars().take(20).collect::<String>(), now.0.1, now.1)))
+        });
+    }
+}
+
+/// The end of a file that is followed by others can't be reached in all of them, nor its start that is
+/// under others by itself.
+#[gpui::test]
+fn a_file_by_itself_and_among_others_again_is_where_it_was_read(cx: &mut TestAppContext) {
+    for path in ["a.md", "b.ts"] {
+        at_the_end_of(path, &NEAR_THE_END, cx, |ws, review, _, cx| {
+            let was = review.read_with(cx, |r, _| (read_at(r), r.scroll_y()));
+            for on in [false, true] {
+                ws.update(cx, |w, cx| w.set_one_file(on, cx));
+                cx.run_until_parked();
+            }
+            let now = review.read_with(cx, |r, _| (read_at(r), r.scroll_y()));
+            (now != was).then(|| format!("{} -> {}, {:?} -> {:?}", was.1, now.1, was.0.1, now.0.1))
+        });
+    }
+}
+
+/// Lines shown over what was at the top move it down, with nothing scrolled.
+#[gpui::test]
+fn lines_shown_since_stay_in_view_in_the_other_layout(cx: &mut TestAppContext) {
+    let code = |w: &str| lines(300, |i| if [20, 21, 150, 280].contains(&i) { format!("let {w}{i} = {i};") } else { format!("let a{i} = {i};") });
+    let repo = Fixture::new(&[("a.ts", code("a"), code("b")), ("b.ts", code("a"), code("b"))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let second = |r: &Review| (0..r.doc.as_ref().unwrap().rows.len()).filter(|&row| r.doc.as_ref().unwrap().rows[row].kind == RowKind::HunkHeader).nth(1).unwrap();
+    scroll_to(&review, cx, |r| r.layout.top(second(r)) - r.head_h());
+    ws.update(cx, |w, cx| w.set_split(true, cx));
+    cx.run_until_parked();
+    review.update(cx, |r, cx| r.expand(0, 1, false, cx));
+    cx.run_until_parked();
+    let was = review.read_with(cx, |r, _| read_at(r));
+    ws.update(cx, |w, cx| w.set_split(false, cx));
+    cx.run_until_parked();
+    assert_eq!(review.read_with(cx, |r, _| read_at(r)), was);
+}
+
+/// Scrolled since, the other layout is of what is read now.
+#[gpui::test]
+fn the_other_layout_is_where_it_was_scrolled_to(cx: &mut TestAppContext) {
+    at_the_end_of("b.ts", &[0.], cx, |ws, review, split, cx| {
+        ws.update(cx, |w, cx| w.set_split(!split, cx));
+        cx.run_until_parked();
+        scroll_to(review, cx, |r| r.max_scroll() - 1000.);
+        let was = review.read_with(cx, |r, _| read_at(r));
+        ws.update(cx, |w, cx| w.set_split(split, cx));
+        cx.run_until_parked();
+        let now = review.read_with(cx, |r, _| read_at(r));
+        (now.1 != was.1 || now.0.trim_start_matches("let ")[1..] != was.0.trim_start_matches("let ")[1..]).then(|| format!("{was:?} -> {now:?}"))
+    });
+}
+
 #[gpui::test]
 fn what_is_read_stays_where_it_is_when_the_file_changes_around_it(cx: &mut TestAppContext) {
     let repo = repo();

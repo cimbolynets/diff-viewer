@@ -2,6 +2,7 @@
 
 use crate::commits_view::{CommitsState, Selection};
 use crate::file_tab::FileRef;
+use crate::hold::On;
 use crate::navigation::{Locations, Name, Spot, spot_of};
 use crate::review::{LoadState, Review, TabSpec};
 use crate::selection::SelSide;
@@ -62,30 +63,6 @@ impl Look {
     pub(crate) fn line(&self) -> Option<u32> {
         Some(self.at.as_ref()?.line.as_ref()?.no)
     }
-}
-
-/// Where a line gone back to is to be on screen: its comments, and those above it, make room only once
-/// they are read, files viewed are folded only once that is known, and lines wrap and passages have
-/// their height only once the view's width is.
-pub(crate) struct BackAt {
-    /// The diff it is in ([`Review::doc_serial`]).
-    diff: u64,
-    file: usize,
-    at: Held,
-    /// Where it starts, from the top of the view.
-    y: f32,
-    /// Where the view was left: scrolled since, it isn't held any more.
-    pub(crate) left: f32,
-}
-
-/// What of a file is gone back to.
-#[derive(Clone, Copy)]
-pub(crate) enum Held {
-    Header,
-    Line(u32),
-    /// The part of a file shown as it reads that begins in this line of the old side (`true`) or of
-    /// the new one.
-    Passage(bool, u32),
 }
 
 /// A tab, and what was read in it.
@@ -196,7 +173,7 @@ impl Review {
             path: if base { file.old_path.clone() } else { file.new_path.clone() }?,
             base,
             line: (!header).then(|| LineAt { no, text: text() }),
-            y: self.layout.top(row) - self.nav_y(),
+            y: self.layout.top(row) + self.block_offset(row, base) - self.nav_y(),
         })
     }
 
@@ -318,20 +295,20 @@ impl Review {
         let Some(at) = look.at else { return };
         let Some(file) = self.file_of(&at.path, at.base) else { return };
         self.show_hidden(&[file], cx);
-        let held = match &at.line {
-            None => Held::Header,
+        let on = match &at.line {
+            None => On::Header,
             Some(l) => {
                 let line = self.line_then(file, at.base, l);
                 let no = line.zip(self.doc.as_ref()).map_or(l.no, |(line, doc)| {
                     let l = &doc.diff.lines[line as usize];
                     if at.base { l.old_no } else { l.new_no }
                 });
-                if let Some(no) = self.passage_begun_at(file, at.base, no) {
-                    Held::Passage(at.base, no)
+                if let Some(block) = self.block_read_at(file, at.base, no) {
+                    block
                 } else if let Some(line) = line {
                     self.doc.as_mut().and_then(|doc| doc.reveal_line(line));
                     self.rows_changed();
-                    Held::Line(line)
+                    On::Line(line)
                 } else {
                     // It was around the hunks, and isn't shown any more.
                     self.go_to_line(file, l.no, cx);
@@ -342,62 +319,16 @@ impl Review {
                 }
             }
         };
-        self.put_back(file, held, at.y);
+        self.put_back(file, on, at.y);
     }
 
-    /// The line of a side of `file` where the passage begins that was read there, if the file is shown
-    /// as it reads: shown now, if it was left out.
-    fn passage_begun_at(&mut self, file: usize, base: bool, no: u32) -> Option<u32> {
-        if self.doc.as_ref()?.passage_at(file, base, no).is_some() {
-            return Some(no);
-        }
-        let row = self.passage_row(file, base, no)?;
-        let passage = self.doc.as_ref()?.read_row(row)?;
-        Some(if base { passage.old.0 } else { passage.new.0 })
-    }
-
-    /// Scrolls to have `held` of `file` `y` from the top of the view, where it stays until the reader
-    /// scrolls.
-    pub(crate) fn put_back(&mut self, file: usize, held: Held, y: f32) {
-        let Some(row) = self.row_back(file, held) else { return };
-        self.show_file_of_row(row);
-        self.set_scroll_y(self.layout.top(row) - y);
-        self.back_at = Some(BackAt { diff: self.doc_serial, file, at: held, y, left: self.scroll_y() });
-    }
-
-    fn row_back(&self, file: usize, held: Held) -> Option<usize> {
-        let doc = self.doc.as_ref().filter(|d| d.is_shown(file))?;
-        match held {
-            Held::Header => Some(doc.file_rows[file] as usize),
-            Held::Line(line) => doc.line_row(line).map(|r| r as usize),
-            Held::Passage(base, no) => doc.passage_at(file, base, no),
-        }
-    }
-
-    /// The file with the line gone back to, while that is still there.
-    pub(crate) fn file_gone_back_to(&self) -> Option<usize> {
-        self.back_to(self.scroll_y())?;
-        self.back_at.as_ref().filter(|b| !matches!(b.at, Held::Header)).map(|b| b.file)
-    }
-
-    /// Where the view goes as the heights change, scrolled to `now` before: to the line gone back to,
-    /// while it is still there.
-    pub(crate) fn back_to(&self, now: f32) -> Option<f32> {
-        let is_seen = |file: usize| !self.one_file || self.view_file == file;
-        let back = self.back_at.as_ref().filter(|b| b.diff == self.doc_serial && b.left == now && is_seen(b.file))?;
-        Some(self.layout.top(self.row_back(back.file, back.at)?) - back.y)
-    }
-
-    /// Rows came or went, with the view scrolled to `now` before: what was gone back to is where it
-    /// was, if the view is still there. Whether it is.
-    pub(crate) fn stay_back(&mut self, now: f32) -> bool {
-        let Some(y) = self.back_to(now) else { return false };
-        self.set_scroll_y(y);
-        let left = self.scroll_y();
-        if let Some(b) = &mut self.back_at {
-            b.left = left;
-        }
-        true
+    /// The passage of `file`, shown as it reads, that was read at line `no` of a side: shown now, if it
+    /// was left out.
+    fn block_read_at(&mut self, file: usize, base: bool, no: u32) -> Option<On> {
+        let there = self.doc.as_ref()?.passage_at(file, base, no);
+        let row = there.or_else(|| self.passage_row(file, base, no))?;
+        let block = self.doc.as_ref()?.read_row(row)?.blocks[usize::from(!base)];
+        Some(On::Block { base, block })
     }
 }
 

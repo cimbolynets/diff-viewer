@@ -2,7 +2,7 @@
 //! the reviewed (new) side of each file.
 
 use crate::commits_view::Selection;
-use crate::history::Held;
+use crate::hold::On;
 use crate::review::Review;
 use dv_core::carried::Carried;
 use dv_core::DiffDocument;
@@ -289,7 +289,7 @@ impl Review {
         if let Some((no, y)) = line.filter(|_| self.doc.as_ref().is_some_and(|d| d.is_shown(file))) {
             self.reveal_line_no(file, no, &text, cx);
             if let Some((line, y)) = self.line_numbered(file, false, no).zip(y) {
-                self.put_back(file, Held::Line(line), y);
+                self.put_back(file, On::Line(line), y);
             }
             self.check_landing(cx);
         }

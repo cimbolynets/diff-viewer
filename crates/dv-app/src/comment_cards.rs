@@ -342,7 +342,7 @@ impl Review {
         // Nor do files fold any more for being viewed, or passages turn out higher than guessed.
         let settled = (self.file.is_some() || self.views_known()) && self.previews.are_laid();
         if self.area_w > 0. && self.comments.placed && !self.comments.stale && settled {
-            self.back_at = None;
+            self.settle_hold();
         }
         if let Some((card, how)) = self.comments.reveal
             && self.viewport_height() > 1.

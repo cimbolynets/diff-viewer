@@ -6,6 +6,7 @@ use crate::assets::icon;
 use crate::diff_pane;
 use crate::entrance::Arrival;
 use crate::file_tab::FileRef;
+use crate::hold::{Anchor, On, Why};
 use crate::palette::{Mode, Palette, PaletteEvent, Source};
 use crate::searching::{Place, Searching, What};
 use crate::side_panel::{TreeAt, TreePlace};
@@ -441,8 +442,8 @@ pub struct Review {
     pub pending_look: Option<crate::history::Look>,
     /// Where its tree is to be, once that is there.
     pub(crate) pending_tree: Option<TreeAt>,
-    /// Gone back to, until its comments are there too.
-    pub(crate) back_at: Option<crate::history::BackAt>,
+    /// What stays where it is in the view ([`crate::hold`]).
+    pub(crate) hold: Option<crate::hold::Hold>,
     /// The filter was cleared without a window: the input still shows the old text.
     pub(crate) filter_input_stale: bool,
     pub(crate) generation: u64,
@@ -518,18 +519,6 @@ impl Read {
     pub(crate) fn sides(&self) -> crate::previews::Sides {
         crate::previews::Sides { old: Some(self.old_side.clone()), new: self.new_side.clone(), whole: false }
     }
-}
-
-/// A block of a file shown as it reads: the file, the side and the block, and where it is in the view.
-type PassageInView = ((usize, bool, u32), f32);
-
-/// What is at the top of the view, to stay there while rows change.
-pub(crate) struct TopAnchor {
-    file: usize,
-    /// In a file shown as it reads.
-    passage: Option<PassageInView>,
-    /// The first line, and where it is.
-    line: Option<(u32, f32)>,
 }
 
 /// The whole comparison while one of its commits is shown, and where the reader was in it.
@@ -821,7 +810,7 @@ impl Review {
             finder: crate::found::Finder::of(spec.file.is_some()),
             pending_look: spec.look.clone(),
             pending_tree: spec.tree.clone(),
-            back_at: None,
+            hold: None,
             filter_input_stale: false,
             generation: 0,
             repo_reads: 0,
@@ -1511,8 +1500,8 @@ impl Review {
         // which is what stays then.
         let at_header = self.doc.as_ref().and_then(|d| d.rows.get(self.top_row())).is_some_and(|r| r.kind == RowKind::FileHeader);
         let read = match self.written_at() {
-            Some((row, side)) => self.passage_in_view(row, side == SelSide::Old),
-            None => self.top_anchor().and_then(|a| a.passage).filter(|_| !at_header),
+            Some((row, side)) => self.block_anchor(row, side == SelSide::Old),
+            None => self.top_anchor().filter(|_| !at_header),
         };
         // Not of one marked viewed meanwhile.
         let asked = self.header_kept.take().filter(|&(f, _)| self.view(f) != dv_core::marks::View::Yes);
@@ -1599,10 +1588,11 @@ impl Review {
         }
         let doc = self.doc.as_ref();
         let there = places.iter().find_map(|p| Some((p, carried.file(p.file).filter(|&f| doc.is_some_and(|d| d.is_shown(f)))?)));
-        let read = read.and_then(|((f, base, block), y)| {
-            let (f, block) = passages.get(f, base, block)?;
-            let row = doc.filter(|d| d.is_shown(f))?.block_row(f, base, block)?;
-            Some((row, y - self.block_offset(row, base)))
+        let read = read.and_then(|anchor| {
+            let (base, block, y) = anchor.block()?;
+            let (f, block) = passages.get(anchor.file, base, block)?;
+            doc.filter(|d| d.is_shown(f))?.block_row(f, base, block)?;
+            Some(Anchor::new(f, On::Block { base, block }, y))
         });
         if let Some((path, place, _)) = left
             && self.go_to_left(&path, &place)
@@ -1610,7 +1600,7 @@ impl Review {
             return;
         }
         match (there, next_place) {
-            _ if let Some((row, y)) = read => self.set_scroll_y(self.layout.top(row) - y),
+            _ if let Some(anchor) = read => self.hold_at(anchor, Why::Relaid),
             (Some((place, file)), _) => self.go_back_to(place, file),
             (None, Some(file)) => self.go_to_header(file),
             (None, None) => {}
@@ -2154,15 +2144,15 @@ impl Review {
         let held = self.held_file();
         let glide = self.glide.take();
         self.rows_changed();
-        let back = self.back_to(cur);
-        let anchored = back.or_else(|| {
+        let held_at = self.scroll_held(cur);
+        let anchored = held_at.or_else(|| {
             let (at, base, y) = visible?;
             Some(self.layout.top(at) + self.block_offset(at, base) - y)
         });
         let y = anchored.unwrap_or_else(|| self.layout.top(row) + off.min(self.layout.height(row)) - head).clamp(0., self.max_scroll());
         self.diff_scroll.set_offset(point(px(0.), px(-y)));
-        if back.is_some() && let Some(b) = &mut self.back_at {
-            b.left = y;
+        if held_at.is_some() {
+            self.left_holding();
         }
         if let (Some(mut g), Some((row, off))) = (glide, target) {
             g.from += y - cur;
@@ -2180,7 +2170,7 @@ impl Review {
         }
         self.settle_scroll();
         let file = self.current_file();
-        let anchor = self.top_anchor();
+        let anchor = self.anchor();
         self.one_file = on;
         if let Some(f) = file {
             self.view_file = f;
@@ -2189,7 +2179,7 @@ impl Review {
         if let Some(f) = file {
             match anchor.filter(|a| a.file == f) {
                 Some(anchor) => {
-                    self.keep_at_top(anchor);
+                    self.hold_at(anchor, Why::Relaid);
                     self.went_to(f);
                 }
                 None => {
@@ -2219,7 +2209,8 @@ impl Review {
             return;
         }
         self.split = on;
-        self.relayout(|doc| doc.set_layout(if on { DocLayout::Split } else { DocLayout::Unified }));
+        self.settle_scroll();
+        self.relayout_at(self.anchor(), |doc| doc.set_layout(if on { DocLayout::Split } else { DocLayout::Unified }));
         cx.emit(ReviewEvent::LayoutChanged);
         cx.notify();
     }
@@ -2232,7 +2223,7 @@ impl Review {
     }
 
     /// [`Self::relayout`] with what is to stay where it was, seen before anything of it changed.
-    pub(crate) fn relayout_at(&mut self, anchor: Option<TopAnchor>, change: impl FnOnce(&mut DiffDocument)) {
+    pub(crate) fn relayout_at(&mut self, anchor: Option<Anchor>, change: impl FnOnce(&mut DiffDocument)) {
         let held = self.held_file();
         let scroll = self.scroll_y();
         let Some(doc) = self.doc.as_mut() else { return };
@@ -2240,8 +2231,8 @@ impl Review {
         self.lay_out_previews();
         self.rows_changed();
         self.set_scroll_y(scroll);
-        if !self.stay_back(scroll) && let Some(anchor) = anchor {
-            self.keep_at_top(anchor);
+        if !self.stay_held(scroll) && let Some(anchor) = anchor {
+            self.hold_at(anchor, Why::Relaid);
         }
         self.still_at(held);
     }
@@ -2259,53 +2250,6 @@ impl Review {
         }
     }
 
-    /// The first row at or below the top of the view that can be found again, and where it is in the
-    /// view.
-    pub(crate) fn top_anchor(&self) -> Option<TopAnchor> {
-        let (doc, top) = (self.doc.as_ref()?, self.top_row());
-        let y = |row: usize| self.layout.top(row) - self.scroll_y();
-        let mut rows = top..doc.rows.len();
-        if let Some((row, base, _)) = self.visible_block(self.nav_y() + self.head_h()) {
-            let (file, passage) = (doc.rows[row].file as usize, self.passage_in_view(row, base));
-            let no = doc.read_row(row).map_or(0, |p| if base { p.old.0 } else { p.new.0 });
-            return Some(TopAnchor { file, passage, line: doc.line_numbered(file, base, no).zip(passage.map(|p| p.1)) });
-        }
-        let (row, passage) = rows.find_map(|r| {
-            let passage = doc.read_row(r).filter(|p| p.says.iter().any(Option::is_some)).map(|p| {
-                // Of two versions, the old one is over the new one.
-                let base = p.old.0 > 0 && self.cell_bounds(r, SelSide::Old).is_none_or(|(dy, _)| dy < 0.5);
-                (doc.rows[r].file as usize, base, p.blocks[usize::from(!base)])
-            });
-            (passage.is_some() || doc.first_line(r).is_some()).then_some((r, passage))
-        })?;
-        let line = (row..doc.rows.len()).find_map(|r| Some((doc.first_line(r)?, y(r))));
-        Some(TopAnchor { file: doc.rows[row].file as usize, passage: passage.map(|p| (p, y(row))), line })
-    }
-
-    /// The block that row `row` of a file shown as it reads has on a side.
-    fn passage_in_view(&self, row: usize, base: bool) -> Option<PassageInView> {
-        let doc = self.doc.as_ref()?;
-        let block = doc.read_row(row).filter(|p| (if base { p.old.0 } else { p.new.0 }) > 0)?.blocks[usize::from(!base)];
-        Some(((doc.rows[row].file as usize, base, block), self.layout.top(row) + self.block_offset(row, base) - self.scroll_y()))
-    }
-
-    /// Scrolls to have `anchor` where it was in the view.
-    fn keep_at_top(&mut self, anchor: TopAnchor) {
-        let Some(doc) = &self.doc else { return };
-        let passage = anchor.passage.and_then(|((file, base, block), y)| {
-            let row = doc.block_row(file, base, block)?;
-            Some((row, y - self.block_offset(row, base)))
-        });
-        let row = passage.or_else(|| {
-            let (line, y) = anchor.line?;
-            let row = doc.line_row(line)? as usize;
-            Some((row, y - self.cell_bounds(row, doc.diff.lines[line as usize].kind.into()).map_or(0., |b| b.0)))
-        });
-        if let Some((row, y)) = row {
-            self.set_scroll_y(self.layout.top(row) - y);
-        }
-    }
-
     /// Font sizes or wrapping changed: every list's row heights follow.
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
         let s = crate::settings::settings(cx);
@@ -2318,7 +2262,8 @@ impl Review {
         // lists at once (one can be shown beside another tab), of the diff when it is in sight.
         let key = (s.word_wrap, crate::theme::metrics());
         if !self.hidden && self.diff_laid_out_for != Some(key) {
-            self.relayout(|_| {});
+            self.settle_scroll();
+            self.relayout_at(self.anchor(), |_| {});
         }
         if self.laid_out_for != Some(key) {
             self.laid_out_for = Some(key);
