@@ -155,18 +155,16 @@ fn the_comparison_bar_fits_half_a_screen(cx: &mut TestAppContext) {
     assert!(swap.right() <= px(960.) && options.right() <= px(960.), "{swap:?} {options:?}");
 }
 
-/// In one line and in two: what is over the diff is as far from it as the panel beside it.
 #[gpui::test]
-fn the_diff_is_as_far_from_the_bar_as_from_the_panel(cx: &mut TestAppContext) {
+fn the_diff_is_as_far_from_the_bar_in_one_line_and_in_two(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     for (window, lowest) in [(1920., "presets"), (960., "swap")] {
         sized(cx, 14., window, 300.);
-        let [panel, bar] = ["side-panel", lowest].map(|n| cx.debug_bounds(n).unwrap());
-        let area = review.read_with(cx, |r, _| r.diff_scroll.bounds());
-        let (over, beside) = (area.top() + px(crate::diff_pane::CARD_GAP) - bar.bottom(), area.left() + px(crate::diff_pane::CARD_INSET) - panel.right());
-        assert!((over - beside).abs() <= px(1.), "{window} wide: {over} over it, {beside} beside it");
+        let bar = cx.debug_bounds(lowest).unwrap();
+        let gap = review.read_with(cx, |r, _| r.diff_scroll.bounds().top()) + px(crate::diff_pane::CARD_GAP) - bar.bottom();
+        assert!((gap - px(16.)).abs() <= px(1.), "{window} wide: {gap}");
     }
 }
 
@@ -189,6 +187,21 @@ fn a_scrollbar_stays_inside_its_panel(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert_eq!(-r.side_scroll.offset().y, r.side_scroll.max_offset().y));
     let [thumb, panel] = ["side-scrollbar-thumb", "side-panel"].map(|n| cx.debug_bounds(n).unwrap());
     assert!(thumb.bottom() <= panel.bottom() - px(crate::glass::SURFACE_RADIUS), "{thumb:?} in {panel:?}");
+}
+
+/// What shows that a panel's edge can be dragged is along the straight part of it, though all of the edge
+/// can be.
+#[gpui::test]
+fn the_strip_on_a_panels_edge_leaves_its_round_corners(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    sized(cx, 14., 1440., 300.);
+    let round = px(crate::glass::SURFACE_RADIUS);
+    for (panel, edge, strip) in [("workspace-panel", "resize-sidebar", "resize-sidebar-strip"), ("side-panel", "resize-side-panel", "resize-side-panel-strip")] {
+        let [panel, edge, strip] = [panel, edge, strip].map(|n| cx.debug_bounds(n).unwrap_or_else(|| panic!("no {n}")));
+        assert!(strip.top() >= panel.top() + round && strip.bottom() <= panel.bottom() - round, "{strip:?} on {panel:?}");
+        assert!(edge.top() <= panel.top() + px(1.) && edge.bottom() >= panel.bottom() - px(1.), "{edge:?} of {panel:?}");
+    }
 }
 
 /// Over the code, they leave the comparison's bar its room, and the end of the last file in view.

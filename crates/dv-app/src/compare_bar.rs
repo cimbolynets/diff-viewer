@@ -40,7 +40,7 @@ impl Review {
     pub fn render_compare_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Over the files, from their cards' edge to the other, beside the panels.
         let edges = 2. * crate::diff_pane::CARD_INSET + crate::ruler::RULER_W + crate::ruler::RULER_INSET;
-        let bar = div().flex_none().pl(px(crate::diff_pane::CARD_INSET)).pr(px(edges - crate::diff_pane::CARD_INSET));
+        let bar = div().flex_none().pl(px(crate::diff_pane::CARD_INSET)).pr(px(edges - crate::diff_pane::CARD_INSET)).pb(px(UNDER_COMPARE_BAR - crate::diff_pane::CARD_GAP));
         let line = || div().h(px(COMPARE_BAR_H)).pt(px(crate::glass::GAP)).flex().items_center().gap(px(10.));
         let Some(subject) = &self.subject else { return bar.child(line()) };
         let p = crate::ui::panels(cx);

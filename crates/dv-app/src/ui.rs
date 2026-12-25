@@ -650,7 +650,8 @@ impl Render for Nothing {
     }
 }
 
-/// A handle on the right edge of a panel (which must be `relative`); double-click resets it.
+/// A handle on the right edge of a panel (which must be `relative`); double-click resets it. It shows
+/// between the panel's round corners.
 pub fn resize_handle(edge: Edge) -> gpui::Stateful<gpui::Div> {
     let id = match edge {
         Edge::Sidebar => "resize-sidebar",
@@ -658,13 +659,23 @@ pub fn resize_handle(edge: Edge) -> gpui::Stateful<gpui::Div> {
     };
     div()
         .id(id)
+        .debug_selector(move || id.into())
+        .group(id)
         .absolute()
         .top_0()
         .bottom_0()
         .right(px(-3.))
         .w(px(6.))
         .cursor_col_resize()
-        .hover(|s| s.bg(ca(RESIZE_HOVER)))
+        .child(
+            div()
+                .debug_selector(move || format!("{id}-strip"))
+                .absolute()
+                .top(px(crate::glass::SURFACE_RADIUS))
+                .bottom(px(crate::glass::SURFACE_RADIUS))
+                .w_full()
+                .group_hover(id, |s| s.bg(ca(RESIZE_HOVER))),
+        )
         .on_drag(Resize(edge), |_, _, _, cx| cx.new(|_| Nothing))
         .on_click(move |ev, _, cx| {
             if ev.click_count() == 2 {
