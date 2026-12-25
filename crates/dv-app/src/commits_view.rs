@@ -529,7 +529,6 @@ impl Review {
                     self.set_doc(stash.doc, cx);
                     // Folded as they were left, but for those marked or unmarked since.
                     (self.views, self.since_viewed) = (stash.views, stash.since_viewed);
-                    self.close_viewed_dirs();
                     self.put_tree_back(stash.tree);
                     self.follow_views(cx);
                     if let Some(f) = stash.view_file.filter(|&f| self.doc.as_ref().is_some_and(|d| d.is_shown(f))) {
@@ -602,9 +601,6 @@ impl Review {
                             let (views, since_viewed) = (std::mem::take(&mut this.views), std::mem::take(&mut this.since_viewed));
                             let previews = this.previews.put_aside();
                             this.stash = this.doc.take().map(|doc| Stash { doc, place, held, cards, view_file, texts, side, tree, views, since_viewed, previews });
-                        }
-                        if this.lists_shown() {
-                            this.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         }
                         this.shown = sel;
                         this.since_viewed.clear();
