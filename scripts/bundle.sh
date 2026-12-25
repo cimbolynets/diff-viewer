@@ -31,12 +31,47 @@ link_dv() {
   echo "no writable bin directory for the dv link"
 }
 
+# Puts the app back that was moved aside, if there is no other in its place.
+put_back() {
+  if [ ! -e "$to" ] && [ -e "$old" ]; then
+    mv "$old" "$to"
+  fi
+}
+
+# However it ends, there is an app.
+clean_up() {
+  put_back || true
+  rm -rf "${new:?}"
+  rm -f "$lock"
+}
+
+# Takes the lock, which has the number of the process that holds it: one that was killed holds none.
+take_lock() {
+  if (set -C; echo $$ >"$lock") 2>/dev/null; then
+    return 0
+  fi
+  if ps -p "$(cat "$lock" 2>/dev/null || echo 0)" >/dev/null 2>&1; then
+    return 1
+  fi
+  rm -f "$lock"
+  (set -C; echo $$ >"$lock") 2>/dev/null
+}
+
 # install_app APP DIR: puts APP into DIR in place of the version there, which stays until the
-# new one is complete. Another app of that name is left alone.
+# new one is complete. Another app of that name is left alone. One installation at a time, those
+# of scripts/install.sh included.
 install_app() {
   to="$2/$(basename "$1")"
   new="$2/.$(basename "$1").new"
   old="$2/.$(basename "$1").old"
+  lock="$2/.$(basename "$1").lock"
+  if ! take_lock; then
+    echo "not installed: another installation is running (if not, delete $lock)" >&2
+    return 1
+  fi
+  trap clean_up EXIT
+  trap 'exit 1' HUP INT TERM
+  put_back
   if [ -e "$to" ] || [ -L "$to" ]; then
     id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$to/Contents/Info.plist" 2>/dev/null || true)
     if [ "$id" != "app.diff-viewer" ]; then
@@ -51,7 +86,6 @@ install_app() {
   fi
   rm -rf "${new:?}" "${old:?}"
   if ! cp -R "$1" "$new" || ! codesign --verify "$new"; then
-    rm -rf "${new:?}"
     echo "not installed: $1 could not be copied to $2" >&2
     return 1
   fi
@@ -59,9 +93,6 @@ install_app() {
     mv "$to" "$old"
   fi
   if ! mv "$new" "$to"; then
-    if [ -e "$old" ]; then
-      mv "$old" "$to"
-    fi
     echo "not installed: $to could not be replaced" >&2
     return 1
   fi

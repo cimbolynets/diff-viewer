@@ -11,6 +11,11 @@ apps=/Applications
 name="Diff Viewer.app"
 app="$apps/$name"
 program="$app/Contents/MacOS/dv"
+# Beside it while it is replaced, as scripts/bundle.sh has them.
+new="$apps/.$name.new"
+old="$apps/.$name.old"
+lock="$apps/.$name.lock"
+work=
 
 fail() {
   echo "Not installed: $1" >&2
@@ -24,6 +29,40 @@ info() {
   fi
 }
 
+# Puts the app back that was moved aside, if there is no other in its place.
+put_back() {
+  if [ ! -e "$app" ] && [ -e "$old" ]; then
+    mv "$old" "$app" 2>/dev/null || sudo mv "$old" "$app"
+  fi
+}
+
+# However it ends, there is an app.
+clean_up() {
+  put_back || true
+  rm -rf "$new" ${work:+"$work"}
+  rm -f "$lock"
+}
+
+# Takes the lock, which has the number of the process that holds it: one that was killed holds none.
+take_lock() {
+  if (set -C; echo $$ >"$lock") 2>/dev/null; then
+    return 0
+  fi
+  if ps -p "$(cat "$lock" 2>/dev/null || echo 0)" >/dev/null 2>&1; then
+    return 1
+  fi
+  rm -f "$lock"
+  (set -C; echo $$ >"$lock") 2>/dev/null
+}
+
+# One installation at a time.
+begin() {
+  take_lock || fail "another installation is running (if not, delete $lock)"
+  trap clean_up EXIT
+  trap 'exit 1' HUP INT TERM
+  put_back
+}
+
 # Puts the app of release $1 into /Applications. The one there stays until the new one is complete.
 install_app() {
   # The installer's copy belongs to root.
@@ -35,9 +74,6 @@ install_app() {
   fi
 
   work=$(mktemp -d)
-  new="$apps/.$name.new"
-  old="$apps/.$name.old"
-  trap 'rm -rf "$work" "$new"' EXIT
   file="Diff-Viewer-$1-arm64"
   echo "Downloading Diff Viewer $1"
   curl -fL --progress-bar -o "$work/$file.zip" "$releases/download/v$1/$file.zip" || fail "the download failed"
@@ -47,17 +83,12 @@ install_app() {
   codesign --verify --deep --strict "$unpacked" || fail "the download is damaged"
 
   rm -rf "$new"
-  $as_owner rm -rf "$old"
+  rm -rf "$old" 2>/dev/null || sudo rm -rf "$old"
   mv "$unpacked" "$new"
   if [ -e "$app" ]; then
     $as_owner mv "$app" "$old"
   fi
-  if ! mv "$new" "$app"; then
-    if [ -e "$old" ]; then
-      $as_owner mv "$old" "$app"
-    fi
-    fail "$app can't be replaced"
-  fi
+  mv "$new" "$app" || fail "$app can't be replaced"
   $as_owner rm -rf "$old"
 }
 
@@ -104,6 +135,7 @@ main() {
   if [ ! -w "$apps" ]; then
     fail "$apps can't be changed from this account; use an administrator's"
   fi
+  begin
   if [ -e "$app" ] && [ "$(info CFBundleIdentifier)" != app.diff-viewer ]; then
     fail "$app is another app"
   fi
