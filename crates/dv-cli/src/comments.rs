@@ -127,7 +127,7 @@ fn own_commits(repo: &Repo, info: &RepoInfo, tip: &str) -> HashSet<String> {
 }
 
 fn print(t: &Thread, l: &Located, ink: Ink, out: Out) -> Result<(), Failure> {
-    let commit = &t.commit[..t.commit.len().min(7)];
+    let commit = dv_core::commits::short(&t.commit);
     let state = match &t.resolved {
         Some(r) => format!("resolved by {} · {}", r.agent.as_deref().unwrap_or("you"), when(r.time)),
         None => format!("{commit} · {}", when(t.messages[0].time)),
@@ -223,7 +223,7 @@ pub(crate) fn comment(a: &CommentArgs, env: &Env, out: Out) -> Result<(), Failur
             let there = format!("in {}", spec.base);
             (there.clone(), there)
         } else {
-            let (there, sha) = (format!("where {} left {}", subject.branch, spec.base), &left[..7]);
+            let (there, sha) = (format!("where {} left {}", subject.branch, spec.base), dv_core::commits::short(&left));
             (format!("{there} ({sha})"), format!("{there}, {sha}"))
         };
         (Some(left), there, format!(" (old, {version})"))

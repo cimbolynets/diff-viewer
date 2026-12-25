@@ -41,7 +41,7 @@ impl Version {
     /// A branch, tag or commit, called `label`: a commit by the start of its hash.
     pub fn of(rev: String, label: &str, base: bool) -> Version {
         let hash = label.len() == 40 && label.bytes().all(|b| b.is_ascii_hexdigit());
-        Version { rev: Some(rev), label: if hash { &label[..7] } else { label }.to_owned(), base, made_from: None }
+        Version { rev: Some(rev), label: if hash { dv_core::commits::short(label) } else { label }.to_owned(), base, made_from: None }
     }
 
     /// The revision it is to the user.
@@ -144,7 +144,7 @@ impl Review {
             Selection::Commit(i) => {
                 let CommitsState::Ready(c) = &self.commits else { return None };
                 let sha = &c.list.get(i)?.sha;
-                if base { named(format!("{sha}^"), &format!("{}^", &sha[..sha.len().min(7)])) } else { named(sha.clone(), sha) }
+                if base { named(format!("{sha}^"), &format!("{}^", dv_core::commits::short(sha))) } else { named(sha.clone(), sha) }
             }
             Selection::Wip if base => named(self.part(sel)?.old.clone(), "HEAD"),
             Selection::Wip => working_tree(),

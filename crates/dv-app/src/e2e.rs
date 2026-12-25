@@ -2,7 +2,8 @@
 //! keystrokes through the app's key bindings, over a throwaway repository.
 
 use crate::persist::State;
-use crate::review::{Review, TabSpec};
+use crate::persist::TabSpec;
+use crate::review::Review;
 use crate::workspace::Workspace;
 use dv_core::git::DiffSpec;
 use futures::channel::oneshot;

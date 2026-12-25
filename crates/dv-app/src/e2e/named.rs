@@ -192,8 +192,8 @@ fn a_commit_of_another_branch_keeps_its_comments(cx: &mut TestAppContext) {
     let tab = active(&ws, cx);
     assert!(tab != review);
     assert_eq!(shown(&tab, cx), its);
-    let kept = tab.read_with(cx, |r, cx| r.tab_state(cx));
-    ws.update_in(cx, |w, window, cx| w.open(crate::review::TabSpec::from_state(&kept), None, true, false, window, cx));
+    let kept = tab.read_with(cx, |r, cx| r.tab_spec(cx));
+    ws.update_in(cx, |w, window, cx| w.open(kept, None, true, false, window, cx));
     cx.run_until_parked();
     let again = active(&ws, cx);
     assert!(again != tab);

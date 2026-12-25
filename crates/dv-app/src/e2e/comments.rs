@@ -236,7 +236,7 @@ fn a_comment_saved_after_its_tab_closed_is_shown_in_the_others(cx: &mut TestAppC
     let (ws, cx) = open(cx, &repo.path);
     let first = active(&ws, cx);
     let second = ws.update_in(cx, |w, window, cx| {
-        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state(cx)), true, window, cx);
+        let tab = w.make_review(first.read(cx).tab_spec(cx), true, window, cx);
         w.tabs.push(tab.clone());
         w.activate(1, window, cx);
         tab
@@ -1224,7 +1224,7 @@ fn an_edit_that_couldnt_be_saved_once_its_tab_closed_is_back_in_another(cx: &mut
     let (ws, cx) = open(cx, &repo.path);
     let first = active(&ws, cx);
     let second = ws.update_in(cx, |w, window, cx| {
-        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state(cx)), true, window, cx);
+        let tab = w.make_review(first.read(cx).tab_spec(cx), true, window, cx);
         w.tabs.push(tab.clone());
         w.activate(1, window, cx);
         tab
@@ -1407,7 +1407,7 @@ fn text_being_written_is_in_one_tab_at_a_time(cx: &mut TestAppContext) {
     comment_on(&first, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("mine");
     let second = ws.update_in(cx, |w, window, cx| {
-        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state(cx)), true, window, cx);
+        let tab = w.make_review(first.read(cx).tab_spec(cx), true, window, cx);
         w.tabs.push(tab.clone());
         w.activate(1, window, cx);
         tab
@@ -2431,7 +2431,7 @@ fn text_put_away_in_a_tab_closed_since_is_in_the_others(cx: &mut TestAppContext)
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     let second = ws.update_in(cx, |w, window, cx| {
-        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state(cx)), true, window, cx);
+        let tab = w.make_review(first.read(cx).tab_spec(cx), true, window, cx);
         w.tabs.push(tab.clone());
         w.activate(1, window, cx);
         tab

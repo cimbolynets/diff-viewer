@@ -1,7 +1,8 @@
 //! Search across every commit of the comparison (Commits tab, "All commits"): each
 //! commit's own patch, results grouped by commit, then file.
 
-use crate::commits_view::{CommitsState, Panel, Selection, short};
+use crate::commits_view::{CommitsState, Panel, Selection};
+use dv_core::commits::short;
 use dv_core::when::short as age;
 use crate::diff_pane::eid;
 use crate::file_filter::FileFilter;

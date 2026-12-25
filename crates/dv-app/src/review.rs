@@ -24,7 +24,7 @@ use dv_core::doc::{Layout as DocLayout, NO_ROW};
 use dv_core::highlight::Work;
 use crate::commits_view::{CommitsState, Panel, Selection};
 use dv_core::{DiffDocument, DiffSpec, Match, Repo, RowKind, Target};
-use crate::persist::{Explicit, Folders, TabState, TabTitle};
+use crate::persist::{Folders, TabSpec, TabTitle};
 use crate::selection::SelSide;
 use crate::workspace::FeatureKey;
 use futures::FutureExt;
@@ -60,58 +60,6 @@ pub enum MenuTarget {
     Commit(usize),
     /// A comment in the list, and the message of it under the pointer, if one is.
     Comment { id: u32, message: Option<u32> },
-}
-
-/// What a tab opens: where, and optionally which branch and comparison.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct TabSpec {
-    /// A directory in the worktree to review (or to read a branch from).
-    pub path: PathBuf,
-    /// Review this branch instead of the worktree's checked-out one.
-    pub branch: Option<String>,
-    /// Start with this comparison (if its preset is available).
-    pub comparison: Option<Comparison>,
-    /// Explicit refs instead of a preset.
-    pub explicit: Option<DiffSpec>,
-    /// The branch whose comments go with those, where they don't say.
-    pub comments_of: Option<String>,
-    /// Label to show until the repository is read.
-    pub title: Option<TabTitle>,
-    /// The diff the tab showed last time (see [`TabState::last`]).
-    pub last: Option<DiffSpec>,
-    /// Show this file instead of a comparison.
-    pub file: Option<FileRef>,
-    /// The next file gone to takes the tab.
-    pub temporary: bool,
-    /// The folders of its tree closed and opened by hand.
-    pub folders: Folders,
-    /// What was read in it, and where its tree was.
-    pub look: Option<crate::history::Look>,
-    pub tree: Option<TreeAt>,
-}
-
-impl TabSpec {
-    pub fn from_state(t: &TabState) -> TabSpec {
-        TabSpec {
-            path: t.path.clone(),
-            branch: t.branch.clone(),
-            comparison: t.comparison,
-            explicit: t.explicit.as_ref().map(Explicit::spec),
-            comments_of: t.comments_of.clone(),
-            title: t.title.clone(),
-            last: t.last.as_ref().map(Explicit::spec),
-            file: t.file.clone(),
-            temporary: t.temporary,
-            folders: t.folders.clone(),
-            look: t.look.clone(),
-            tree: t.tree.clone(),
-        }
-    }
-
-    /// A tab that shows `file`, gone to from the tab `from`.
-    pub fn of_file(file: FileRef, temporary: bool, from: &TabState) -> TabSpec {
-        TabSpec { file: Some(file), temporary, last: None, folders: Folders::default(), look: None, tree: None, ..TabSpec::from_state(from) }
-    }
 }
 
 pub enum ReviewEvent {
@@ -1066,7 +1014,7 @@ impl Review {
         let subject = self.subject.as_ref()?;
         Some(if subject.checked_out {
             let branch = match &info.head {
-                dv_core::Head::Detached(sha) => format!("HEAD@{}", &sha[..sha.len().min(7)]),
+                dv_core::Head::Detached(sha) => format!("HEAD@{}", dv_core::commits::short(sha)),
                 _ => subject.branch.clone(),
             };
             FeatureKey { repo: info.common_dir.clone(), worktree: Some(info.root.clone()), branch }
@@ -1075,18 +1023,18 @@ impl Review {
         })
     }
 
-    pub fn tab_state(&self, cx: &gpui::App) -> TabState {
-        TabState {
+    /// What opens this tab again, as it is.
+    pub fn tab_spec(&self, cx: &gpui::App) -> TabSpec {
+        TabSpec {
             path: self.root(),
             branch: self.branch_override.clone(),
             comparison: if self.subject.is_some() { Some(self.cmp) } else { self.initial },
-            explicit: self.explicit.as_ref().map(Explicit::from_spec),
+            explicit: self.explicit.clone(),
             comments_of: self.comments_of().map(str::to_owned),
             last: match self.state {
-                LoadState::Ready => self.loaded_spec.as_ref(),
-                _ => self.last_spec.as_ref(),
-            }
-            .map(Explicit::from_spec),
+                LoadState::Ready => self.loaded_spec.clone(),
+                _ => self.last_spec.clone(),
+            },
             title: match (&self.info, &self.subject) {
                 (Some(info), Some(subject)) => Some(TabTitle {
                     repo: info.main_root.clone(),
@@ -1755,7 +1703,7 @@ impl Review {
 
     /// Takes which commits the sides of the whole comparison are.
     fn sides_read(&mut self, read: &Read) {
-        self.merge_base = read.merge_base.as_ref().map(|s| s[..s.len().min(7)].to_owned().into());
+        self.merge_base = read.merge_base.as_deref().map(|s| dv_core::commits::short(s).to_owned().into());
         self.old_side = Some(read.old_side.clone());
         self.new_side = Some(read.new_side.clone());
         self.target_commit = Some(read.ends.1.clone());

@@ -4,7 +4,8 @@ use crate::commits_view::{CommitsState, Selection};
 use crate::file_tab::FileRef;
 use crate::hold::On;
 use crate::navigation::{Locations, Name, Spot, spot_of};
-use crate::review::{LoadState, Review, TabSpec};
+use crate::persist::TabSpec;
+use crate::review::{LoadState, Review};
 use crate::selection::SelSide;
 use crate::workspace::{KEPT_RING, Workspace};
 use dv_core::compare::{Comparison, Preset};
@@ -338,7 +339,7 @@ impl Workspace {
         let r = review.read(cx);
         let file = r.file.is_some().then(|| FileStop {
             // The tree beside it goes on from where it is.
-            spec: TabSpec { temporary: true, look: None, tree: None, ..TabSpec::from_state(&r.tab_state(cx)) },
+            spec: TabSpec { temporary: true, look: None, tree: None, ..r.tab_spec(cx) },
             opener: r.opener.clone(),
             has_panel: r.has_panel,
             lists: if r.owns_locations() { Some(review.clone()) } else { r.lists.clone() },
@@ -412,7 +413,7 @@ impl Workspace {
     /// the panel of that one.
     fn file_tab(&mut self, from: &Entity<Review>, file: FileRef, rev: Option<String>, list: Option<&Entity<Review>>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
         let r = from.read(cx);
-        let spec = TabSpec::of_file(file, true, &r.tab_state(cx));
+        let spec = TabSpec::of_file(file, true, r.tab_spec(cx));
         // A language server needs the repository's identity before the tab has read it itself.
         let (info, left_out, its_opener) = (r.info.clone(), r.left_out.clone(), r.opener.clone());
         let opener = if self.tabs.contains(from) { Some(from.downgrade()) } else { its_opener };
@@ -574,7 +575,7 @@ impl Workspace {
     /// Remembers tab `ix`, which is being closed.
     pub fn remember_closed(&mut self, ix: usize, cx: &gpui::App) {
         let r = self.tabs[ix].read(cx);
-        let spec = TabSpec::from_state(&r.tab_state(cx));
+        let spec = r.tab_spec(cx);
         // What is being written in it is back when its branch is shown again.
         r.put_away_texts(cx);
         self.closed.push(Closed { at: ix, spec, opener: r.opener.clone(), has_panel: r.has_panel, lists: r.lists.clone() });

@@ -381,7 +381,7 @@ fn a_repository_is_listed_once_whichever_worktree_it_was_opened_in(cx: &mut Test
     git(&dir.join("linked"), &["commit", "-q", "-am", "b"]);
     let (ws, cx) = open(cx, &repo.path);
     for path in [dir.join("linked"), home] {
-        let spec = crate::review::TabSpec { path, ..Default::default() };
+        let spec = crate::persist::TabSpec { path, ..Default::default() };
         ws.update_in(cx, |w, window, cx| w.open(spec, None, true, false, window, cx));
         cx.run_until_parked();
     }

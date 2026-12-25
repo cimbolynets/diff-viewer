@@ -1148,5 +1148,5 @@ fn has_head(s: &Shown) -> bool {
 }
 
 fn on_commit(sha: &str) -> String {
-    format!("written on {}", crate::commits_view::short(sha))
+    format!("written on {}", dv_core::commits::short(sha))
 }

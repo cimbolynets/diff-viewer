@@ -11,7 +11,7 @@ use dv_core::model::{Diff, FileDiff, FileStatus, LineKind};
 use dv_core::repo::{self, Head};
 use dv_core::search::{self, SearchOptions};
 use dv_core::tree::FileTree;
-use dv_core::{Card, DiffDocument, GitError, Repo, RepoInfo, Target};
+use dv_core::{Card, GitError, Repo, RepoInfo, Target};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -573,7 +573,7 @@ pub(crate) fn log(a: &LogArgs, env: &Env, out: Out) -> Result<(), Failure> {
     for (c, (adds, dels)) in commits.iter().zip(&counts) {
         let tag = if c.unpushed == Some(true) { format!("  {}", ink.dim("[unpushed]")) } else { String::new() };
         let (adds, dels) = (ink.green(format!("{adds:>wa$}")), ink.red(format!("{dels:>wd$}")));
-        writeln!(out, "{}  {adds} {dels}  {}{tag}", ink.yellow(&c.sha[..c.sha.len().min(7)]), c.subject)?;
+        writeln!(out, "{}  {adds} {dels}  {}{tag}", ink.yellow(dv_core::commits::short(&c.sha)), c.subject)?;
     }
     let n = commits.len();
     writeln!(out, "{n} {}  {}", if n == 1 { "commit" } else { "commits" }, ink.dim(format!("({})", q.resolved.label)))?;
@@ -583,15 +583,11 @@ pub(crate) fn log(a: &LogArgs, env: &Env, out: Out) -> Result<(), Failure> {
 pub(crate) fn search(a: &SearchArgs, env: &Env, out: Out) -> Result<(), Failure> {
     let opts = SearchOptions { case_sensitive: a.case_sensitive, regex: a.regex, ..SearchOptions::default() };
     // A bad pattern is reported before anything is loaded.
-    if let Err(e) = search::search(&DiffDocument::new(Diff::default()), &a.query, opts) {
-        return Err(Failure::Usage(format!("invalid regex: {e}"), Name::Search));
-    }
+    let re = search::matcher(&a.query, opts).map_err(|e| Failure::Usage(format!("invalid regex: {e}"), Name::Search))?;
     let q = Query::new(a.path.as_deref(), &a.compare, env)?;
-    let (_, diff) = q.load()?;
-    let doc = DiffDocument::new(diff);
-    let found = search::search(&doc, &a.query, opts)
-        .map_err(|e| Failure::Usage(format!("invalid regex: {e}"), Name::Search))?;
-    let d = &doc.diff;
+    let (_, d) = q.load()?;
+    let order: Vec<u32> = tree_order(&d).into_iter().map(|f| f as u32).collect();
+    let found = re.map(|re| search::search_diff(&d, &order, &re, opts, || true)).unwrap_or_default();
     let mut matches = Vec::with_capacity(found.matches.len());
     for fm in &found.files {
         let f = &d.files[fm.file as usize];

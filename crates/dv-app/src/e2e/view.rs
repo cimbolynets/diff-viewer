@@ -207,7 +207,7 @@ fn a_tab_out_of_sight_is_laid_out_when_shown_again(cx: &mut TestAppContext) {
     let top = |r: &Entity<Review>, cx: &mut VisualTestContext| r.read_with(cx, |r, _| r.doc.as_ref().unwrap().rows[r.top_row()].line());
     let at = top(&first, cx);
     let second = ws.update_in(cx, |w, window, cx| {
-        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state(cx)), true, window, cx);
+        let tab = w.make_review(first.read(cx).tab_spec(cx), true, window, cx);
         w.tabs.push(tab.clone());
         w.activate(1, window, cx);
         tab

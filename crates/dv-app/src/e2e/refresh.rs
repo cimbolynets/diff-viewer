@@ -978,7 +978,7 @@ fn a_fetch_in_one_tab_is_known_in_the_others(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let first = active(&ws, cx);
     let second = ws.update_in(cx, |w, window, cx| {
-        let tab = w.make_review(TabSpec::from_state(&first.read(cx).tab_state(cx)), true, window, cx);
+        let tab = w.make_review(first.read(cx).tab_spec(cx), true, window, cx);
         w.tabs.push(tab.clone());
         w.activate(1, window, cx);
         tab
@@ -1136,23 +1136,9 @@ fn the_repositories_are_listed_when_the_first_tab_is_gone(cx: &mut TestAppContex
         crate::settings::init(cx);
         crate::actions::bind(cx);
     });
-    let last = crate::persist::Explicit { base: "main".into(), target: Some("feature".into()), merge_base: true };
     let state = State {
         repos: vec![crate::persist::RepoState { path: repo.path.clone(), color: 1, collapsed: false }],
-        tabs: vec![crate::persist::TabState {
-            path: repo.path.join("gone"),
-            branch: None,
-            comparison: None,
-            explicit: None,
-            comments_of: None,
-            title: None,
-            last: Some(last),
-            file: None,
-            temporary: false,
-            folders: Default::default(),
-            look: None,
-            tree: None,
-        }],
+        tabs: vec![TabSpec { path: repo.path.join("gone"), last: Some(DiffSpec::merge_base("main", "feature")), ..TabSpec::default() }],
         ..State::default()
     };
     let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(state, None, window, cx));

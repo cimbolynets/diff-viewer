@@ -3,8 +3,8 @@
 
 use crate::actions::*;
 use crate::file_tab::{FileRef, Version};
-use crate::persist::{self, Recent, RepoState, State, WindowState};
-use crate::review::{FetchState, Review, ReviewEvent, TabSpec, app_icon};
+use crate::persist::{self, Recent, RepoState, State, TabSpec, WindowState};
+use crate::review::{FetchState, Review, ReviewEvent, app_icon};
 use crate::sidebar::Sidebar;
 use crate::switcher::{SwitchEntry, Switcher, SwitcherEvent};
 use crate::glass::{self, Glass};
@@ -116,7 +116,7 @@ impl RepoEntry {
         for w in info.worktrees.iter().filter(|w| !w.prunable) {
             let (name, detached) = match &w.head {
                 Head::Branch(b) | Head::Unborn(b) => (b.clone(), false),
-                Head::Detached(sha) => (format!("HEAD@{}", &sha[..sha.len().min(7)]), true),
+                Head::Detached(sha) => (format!("HEAD@{}", dv_core::commits::short(sha)), true),
             };
             let b = if detached { None } else { branch(&name) };
             out.push((
@@ -327,8 +327,7 @@ impl Workspace {
             _subscriptions: vec![activation, visible, bounds, quit, layout, gone, written, cx.observe_global::<crate::marks::Marks>(|_, cx| cx.notify())],
         };
         for t in &state.tabs {
-            let spec = TabSpec::from_state(t);
-            let review = ws.make_review(spec, false, window, cx);
+            let review = ws.make_review(t.clone(), false, window, cx);
             ws.tabs.push(review);
         }
         ws.active = state.active.min(ws.tabs.len().saturating_sub(1));
@@ -648,7 +647,7 @@ impl Workspace {
         // As the diff read it: its branch may have moved on since.
         let rev = from.read(cx).read_rev(&file.version);
         let tab = own.clone().unwrap_or_else(|| {
-            let spec = TabSpec::of_file(file.clone(), !keep, &from.read(cx).tab_state(cx));
+            let spec = TabSpec::of_file(file.clone(), !keep, from.read(cx).tab_spec(cx));
             let tab = self.make_review(spec, false, window, cx);
             tab.update(cx, |r, cx| {
                 if let Some(on) = preview {
@@ -882,18 +881,17 @@ impl Workspace {
             return;
         }
         let preset = if r.explicit.is_some() { Preset::Custom } else { r.cmp.preset };
-        let state = r.tab_state(cx);
-        let (comparison, explicit) = (state.comparison, state.explicit.clone());
+        let tab = r.tab_spec(cx);
         State::push_recent(
             &mut self.recents,
             Recent {
                 repo: info.main_root.clone(),
-                path: state.path,
-                branch: state.branch,
+                path: tab.path,
+                branch: tab.branch,
                 label: format!("{} › {}", info.name, subject.branch),
                 preset,
-                comparison,
-                explicit,
+                comparison: tab.comparison,
+                explicit: tab.explicit,
                 at: persist::now(),
             },
         );
@@ -1192,7 +1190,7 @@ impl Workspace {
                 .iter()
                 .map(|r| RepoState { path: r.path.clone(), color: r.color, collapsed: r.collapsed })
                 .collect(),
-            tabs: self.tabs.iter().map(|t| t.read(cx).tab_state(cx)).collect(),
+            tabs: self.tabs.iter().map(|t| t.read(cx).tab_spec(cx)).collect(),
             active: self.active,
             sidebar: crate::ui::panels(cx).sidebar_open,
             one_file: self.one_file,
@@ -1702,7 +1700,7 @@ pub fn recent_spec(rc: &Recent) -> TabSpec {
         path: rc.path.clone(),
         branch: rc.branch.clone(),
         comparison: if rc.explicit.is_some() { None } else { comparison },
-        explicit: rc.explicit.as_ref().map(persist::Explicit::spec),
+        explicit: rc.explicit.clone(),
         ..TabSpec::default()
     }
 }

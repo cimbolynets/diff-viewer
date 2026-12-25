@@ -4,12 +4,13 @@
 
 use crate::backdrop::Background;
 use crate::file_mark::Kind;
+use crate::file_tab::FileRef;
 use crate::fonts::CodeFont;
 use crate::history::Look;
 use crate::side_panel::TreeAt;
 use crate::themes::ColorTheme;
 use dv_core::compare::{Comparison, Preset};
-use dv_core::{DiffSpec, Target};
+use dv_core::DiffSpec;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -54,7 +55,7 @@ pub fn caches() -> PathBuf {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub repos: Vec<RepoState>,
-    pub tabs: Vec<TabState>,
+    pub tabs: Vec<TabSpec>,
     pub active: usize,
     pub sidebar: bool,
     /// One file at a time instead of all files in one scroll.
@@ -105,15 +106,18 @@ pub struct RepoState {
     pub collapsed: bool,
 }
 
-/// One tab: what it reviews and how.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TabState {
+/// One tab: what it reviews and how. It can be opened with no more than a path.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TabSpec {
     /// The worktree (or any directory in it) the review runs in.
     pub path: PathBuf,
-    /// A branch reviewed without its own worktree.
+    /// Review this branch instead of the worktree's checked-out one.
     pub branch: Option<String>,
+    /// What to compare, if that preset is available.
     pub comparison: Option<Comparison>,
-    pub explicit: Option<Explicit>,
+    /// Explicit refs instead of a preset.
+    #[serde(default, with = "refs")]
+    pub explicit: Option<DiffSpec>,
     /// The branch whose comments go with those refs, where they don't say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comments_of: Option<String>,
@@ -121,9 +125,10 @@ pub struct TabState {
     pub title: Option<TabTitle>,
     /// The diff the tab showed last time: loading starts on it while the repository is
     /// read, and is redone only if the comparison now resolves differently.
-    pub last: Option<Explicit>,
+    #[serde(default, with = "refs")]
+    pub last: Option<DiffSpec>,
     /// The tab shows this file rather than a comparison.
-    pub file: Option<crate::file_tab::FileRef>,
+    pub file: Option<FileRef>,
     /// The next file gone to takes this tab.
     pub temporary: bool,
     /// Written only if there are any.
@@ -134,6 +139,13 @@ pub struct TabState {
     pub look: Option<Look>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tree: Option<TreeAt>,
+}
+
+impl TabSpec {
+    /// A tab that shows `file`, gone to from the tab `from`.
+    pub fn of_file(file: FileRef, temporary: bool, from: TabSpec) -> TabSpec {
+        TabSpec { file: Some(file), temporary, last: None, folders: Folders::default(), look: None, tree: None, ..from }
+    }
 }
 
 /// The folders of a tab's file tree that aren't as they are at first.
@@ -161,32 +173,30 @@ pub struct TabTitle {
     pub branch: String,
 }
 
-/// Refs given explicitly instead of a preset.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Explicit {
-    pub base: String,
-    /// None: the working tree.
-    pub target: Option<String>,
-    pub merge_base: bool,
-}
+/// How refs compared are stored: every diff here has the usual lines of context.
+mod refs {
+    use dv_core::{DiffSpec, Target};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-impl Explicit {
-    pub fn from_spec(s: &DiffSpec) -> Explicit {
-        Explicit {
-            base: s.base.clone(),
-            target: match &s.target {
-                Target::Rev(t) => Some(t.clone()),
-                Target::WorkingTree => None,
-            },
-            merge_base: s.merge_base,
-        }
+    #[derive(Serialize, Deserialize)]
+    struct Refs {
+        base: String,
+        /// None: the working tree.
+        target: Option<String>,
+        merge_base: bool,
     }
 
-    pub fn spec(&self) -> DiffSpec {
-        match &self.target {
-            Some(t) => DiffSpec { base: self.base.clone(), target: Target::Rev(t.clone()), merge_base: self.merge_base, context: 3 },
-            None => DiffSpec::working_tree(&self.base, self.merge_base),
-        }
+    pub fn serialize<S: Serializer>(spec: &Option<DiffSpec>, to: S) -> Result<S::Ok, S::Error> {
+        let refs = spec.clone().map(|DiffSpec { base, target, merge_base, .. }| {
+            let target = if let Target::Rev(rev) = target { Some(rev) } else { None };
+            Refs { base, target, merge_base }
+        });
+        refs.serialize(to)
+    }
+
+    pub fn deserialize<'d, D: Deserializer<'d>>(from: D) -> Result<Option<DiffSpec>, D::Error> {
+        let refs = Option::<Refs>::deserialize(from)?;
+        Ok(refs.map(|Refs { base, target, merge_base }| DiffSpec { target: target.map_or(Target::WorkingTree, Target::Rev), ..DiffSpec::working_tree(&base, merge_base) }))
     }
 }
 
@@ -200,7 +210,8 @@ pub struct Recent {
     /// The comparison with its options (direct, swapped, working tree), for a preset.
     pub comparison: Option<Comparison>,
     /// The refs, for explicit ones.
-    pub explicit: Option<Explicit>,
+    #[serde(default, with = "refs")]
+    pub explicit: Option<DiffSpec>,
     /// Unix seconds.
     pub at: u64,
 }
@@ -708,7 +719,7 @@ mod tests {
             label: "r › feat".into(),
             preset: Preset::Custom,
             comparison: None,
-            explicit: Some(Explicit { base: "abc123".into(), target: Some("def456".into()), merge_base: false }),
+            explicit: Some(DiffSpec::direct("abc123", "def456")),
             at: 1,
         };
         let back: Recent = serde_json::from_str(&serde_json::to_string(&recent).unwrap()).unwrap();
@@ -722,14 +733,14 @@ mod tests {
         assert_eq!(State::load(&path), State::default(), "missing file");
         let state = State {
             repos: vec![RepoState { path: "/r".into(), color: 0x5aa9ff, collapsed: true }],
-            tabs: vec![TabState {
+            tabs: vec![TabSpec {
                 path: "/r".into(),
                 branch: Some("feat".into()),
                 comparison: Some(Comparison::new(Preset::RemotePr)),
                 explicit: None,
                 comments_of: None,
                 title: None,
-                last: Some(Explicit { base: "origin/main".into(), target: Some("feat".into()), merge_base: true }),
+                last: Some(DiffSpec::merge_base("origin/main", "feat")),
                 file: Some(crate::file_tab::FileRef {
                     path: "src/a.rs".into(),
                     version: crate::file_tab::Version { rev: Some("feat".into()), label: "feat".into(), base: false, made_from: None },

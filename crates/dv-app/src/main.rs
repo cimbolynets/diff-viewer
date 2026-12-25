@@ -86,7 +86,7 @@ use e2e::pause;
 
 use gpui::{App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::Root;
-use review::TabSpec;
+use persist::TabSpec;
 use workspace::Workspace;
 
 fn main() {

@@ -1,7 +1,7 @@
 //! Requests from the `dv` command line (`dv`, `dv open`): this process's own at start-up,
 //! and later ones over the socket ([`dv_cli::ipc`]).
 
-use crate::review::TabSpec;
+use crate::persist::TabSpec;
 use crate::workspace::Workspace;
 use dv_cli::{Compare, OpenRequest};
 use dv_core::compare::{Comparison, Preset};

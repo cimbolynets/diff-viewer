@@ -2,7 +2,7 @@
 //! the ends of the comparison and its commits, newest first, or whatever is typed.
 
 use crate::actions::*;
-use crate::commits_view::short;
+use dv_core::commits::short;
 use crate::file_tab::{FileRef, Version};
 use crate::glass;
 use crate::popup;

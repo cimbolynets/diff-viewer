@@ -29,6 +29,11 @@ pub struct Commit {
     pub files: Vec<CommitFile>,
 }
 
+/// The start of a sha, as it is shown.
+pub fn short(sha: &str) -> &str {
+    &sha[..sha.len().min(7)]
+}
+
 /// A file changed by a commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitFile {

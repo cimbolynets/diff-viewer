@@ -11,6 +11,7 @@ use crate::popup;
 use crate::theme::*;
 use crate::vlist::Layout;
 use crate::workspace::{Feature, display_path};
+use dv_core::Target;
 use crate::ui::uncommitted;
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
@@ -204,7 +205,10 @@ impl Switcher {
 /// What a recent comparison is of: its refs as git has them, if they were picked.
 fn compared(recent: &Recent) -> String {
     match &recent.explicit {
-        Some(e) => format!("{}{}{}", e.base, if e.merge_base { "..." } else { ".." }, e.target.as_deref().unwrap_or("working tree")),
+        Some(e) => {
+            let target = if let Target::Rev(rev) = &e.target { rev } else { "working tree" };
+            format!("{}{}{target}", e.base, if e.merge_base { "..." } else { ".." })
+        }
         None => recent.preset.label().to_owned(),
     }
 }

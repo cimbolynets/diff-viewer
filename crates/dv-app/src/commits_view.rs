@@ -122,10 +122,7 @@ pub enum CommitsState {
     Failed(SharedString),
 }
 
-pub fn short(sha: &str) -> &str {
-    &sha[..sha.len().min(7)]
-}
-
+use dv_core::commits::short;
 use dv_core::when::short as age;
 
 pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {

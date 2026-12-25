@@ -537,7 +537,7 @@ fn the_folders_are_as_they_were_when_the_app_is_started_again(cx: &mut TestAppCo
     let mut state = quit(&repo, &ws, cx);
     assert_eq!(state.tabs[0].folders, saved);
     // Behind another tab, which has its own.
-    state.tabs.push(crate::persist::TabState { folders: Default::default(), ..state.tabs[0].clone() });
+    state.tabs.push(crate::persist::TabSpec { folders: Default::default(), ..state.tabs[0].clone() });
     state.active = 1;
     drop((review, ws));
     let (ws, cx) = start_again(state, cx);
