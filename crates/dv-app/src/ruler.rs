@@ -4,7 +4,7 @@
 
 use crate::comments::{CardId, Comments};
 use crate::review::Review;
-use crate::previews::Previews;
+use crate::previews::OfDiff;
 use crate::selection::SelSide;
 use crate::glass;
 use crate::theme::*;
@@ -67,7 +67,7 @@ impl Ruler {
         &mut self,
         doc: &DiffDocument,
         layout: &Layout,
-        previews: &Previews,
+        previews: &OfDiff,
         end: f32,
         height: f32,
         search: &SearchResult,
@@ -181,7 +181,7 @@ impl Review {
         let mut ruler = std::mem::take(&mut self.ruler);
         if let Some(doc) = &self.shown.doc {
             let results = (self.results_serial << 1) | u64::from(self.finding());
-            ruler.update(doc, &self.shown.layout, &self.previews, self.end_height(), height, self.highlights().0, results, &self.comments, (self.unseen_serial, || self.pins()));
+            ruler.update(doc, &self.shown.layout, &self.shown.previews, self.end_height(), height, self.highlights().0, results, &self.comments, (self.unseen_serial, || self.pins()));
         }
         self.ruler = ruler;
         let (buckets, pins) = (self.ruler.buckets.clone(), self.ruler.pins.clone());

@@ -209,3 +209,74 @@ fn a_refresh_that_ends_late(cx: &mut TestAppContext) {
 fn a_commit_that_comes_late(cx: &mut TestAppContext) {
     ends_late(cx, Read::Part);
 }
+
+/// The uncommitted changes are picked while another comparison is on its way, and are there first. Gone
+/// back to before that is, or after, it is that one, not the one before.
+#[gpui::test]
+fn a_comparison_that_comes_after_a_part_of_it(cx: &mut TestAppContext) {
+    for back_first in [false, true] {
+        let repo = commits_repo();
+        std::fs::write(repo.path.join("a.ts"), "not committed\n").unwrap();
+        git(&repo.path, &["branch", "other", "feature~1"]);
+        let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::direct("main", "other"));
+        let review = active(&ws, cx);
+        assert_eq!(review.read_with(cx, |r, _| r.shown.branch.clone()).as_deref(), Some("other"));
+        let held = hold("diff");
+        review.update(cx, |r, cx| {
+            r.set_explicit(DiffSpec::working_tree("feature~1", false), cx);
+            r.select(Selection::Wip, cx);
+        });
+        cx.run_until_parked();
+        let back = |cx: &mut VisualTestContext| {
+            review.update(cx, |r, cx| {
+                check(r, false);
+                assert_eq!((&r.shown.sel, r.shown.branch.as_deref()), (&Selection::Wip, Some("feature")));
+                r.select(Selection::All, cx);
+            });
+            cx.run_until_parked();
+        };
+        if back_first {
+            back(cx);
+            assert_eq!(review.read_with(cx, |r, _| r.shown.sel.clone()), Selection::Wip, "there is nothing else of it yet");
+        }
+        release(held, cx);
+        if !back_first {
+            back(cx);
+        }
+        review.read_with(cx, |r, _| {
+            check(r, true);
+            assert_eq!((&r.shown.sel, r.version(true).unwrap().label), (&Selection::All, "feature~1".into()), "back first: {back_first}");
+        });
+        cx.update(|window, _| window.remove_window());
+    }
+}
+
+/// The uncommitted changes are on screen, and picked again in another comparison before that is there:
+/// they are what is shown of the new one, and it is what is gone back to.
+#[gpui::test]
+fn what_is_on_screen_is_picked_again_in_a_comparison_on_its_way(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    std::fs::write(repo.path.join("a.ts"), "not committed\n").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(Selection::Wip, cx));
+    cx.run_until_parked();
+    let held = hold("diff");
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::working_tree("feature~1", false), cx));
+    cx.run_until_parked();
+    let shown = |r: &Review| (r.shown.sel.clone(), r.in_commit(), r.shown.source.as_ref().unwrap().spec.as_ref().unwrap().base.clone());
+    review.update(cx, |r, cx| {
+        assert_eq!(shown(r), (Selection::Wip, false, "main".into()), "of the one before");
+        r.select(Selection::Wip, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(review.read_with(cx, |r, _| shown(r)), (Selection::Wip, true, "feature~1".into()));
+    release(held, cx);
+    assert_eq!(review.read_with(cx, |r, _| shown(r)), (Selection::Wip, true, "feature~1".into()));
+    review.update(cx, |r, cx| r.select(Selection::All, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        check(r, true);
+        assert_eq!((shown(r), r.version(true).unwrap().label), ((Selection::All, false, "feature~1".into()), "feature~1".into()));
+    });
+}

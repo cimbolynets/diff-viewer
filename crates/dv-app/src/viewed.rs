@@ -32,18 +32,16 @@ impl Review {
         if self.file.is_some() {
             return None;
         }
-        if let Some(before) = self.before() {
-            return before.viewed.clone();
-        }
+        let source = self.shown.source.as_ref()?;
         let worktree = || self.info.as_ref().map(|i| i.root.display().to_string());
         let uncommitted = |on: &str| Some(format!("uncommitted on {on} in {}", worktree()?));
         match &self.shown.sel {
             Selection::All => {
-                let spec = self.shown_spec.as_ref()?;
-                let base = if moves(&spec.base) { self.old_side.clone()? } else { spec.base.clone() };
+                let spec = source.spec.as_ref()?;
+                let base = if moves(&spec.base) { source.old.clone()? } else { spec.base.clone() };
                 Some(match &spec.target {
                     Target::Rev(t) => {
-                        let target = if moves(t) { self.target_commit.clone()? } else { t.clone() };
+                        let target = if moves(t) { source.tip.clone()? } else { t.clone() };
                         DiffSpec { base, target: Target::Rev(target), ..spec.clone() }.range()
                     }
                     Target::WorkingTree if matches!(spec.base.as_str(), "HEAD" | "@") => uncommitted(&base)?,
@@ -51,11 +49,10 @@ impl Review {
                 })
             }
             Selection::Commit(sha) => Some(format!("commit {sha}")),
-            Selection::Wip => uncommitted(&self.part(&Selection::Wip)?.old),
+            Selection::Wip => uncommitted(source.old.as_ref()?),
             Selection::Since => {
-                let part = self.part(&Selection::Since)?;
-                let on = format!("since {} on {}", part.from, self.branch_shown.as_ref()?);
-                Some(if part.new.is_some() { on } else { format!("{on} in {}", worktree()?) })
+                let on = format!("since {} on {}", source.from.as_ref()?, self.shown.branch.as_ref()?);
+                Some(if source.new.is_some() { on } else { format!("{on} in {}", worktree()?) })
             }
         }
     }
@@ -168,14 +165,14 @@ impl Review {
     /// Looks into what is new in the files that changed since they were marked viewed, where that
     /// isn't known: the diff was read before the marks, say.
     fn look_for_news(&mut self, views: &[View], cx: &mut Context<Self>) {
-        let asked = self.news_asked == self.shown.serial;
+        let asked = self.shown.news_asked;
         let open = |n: Option<News>| n.is_none() || n == Some(News::Asked) && !asked;
         let files: Vec<(usize, Mark)> = self.changed_marks(views, cx).into_iter().filter(|(f, m)| m.sides.is_some() && open(self.news_of(*f, m))).map(|(f, m)| (f, m.clone())).collect();
         let store = self.repository().and_then(|id| crate::marks::of(&id, cx)?.store.clone());
         let (Some(store), Some(doc), false) = (store, self.shown.doc.as_mut(), files.is_empty()) else { return };
         doc.news.extend(files.iter().map(|(f, m)| (*f, New::asked(m.change.clone()))));
         let (diff, serial) = (doc.diff.clone(), self.shown.serial);
-        self.news_asked = serial;
+        self.shown.news_asked = true;
         let (repo, base) = (self.repo.clone(), self.old_rev_shown());
         let marked = Marked { store, files: files.into_iter().map(|(_, m)| (m, false)).collect(), known: Vec::new() };
         cx.spawn(async move |this, cx| {
@@ -314,16 +311,13 @@ impl Review {
 
     /// The revision the old side of what is shown is of.
     fn old_rev_shown(&self) -> Option<String> {
-        match self.on_screen() {
-            sel @ (Selection::Since | Selection::Wip) => self.part(sel).map(|p| p.old.clone()),
-            _ => self.old_side.clone(),
-        }
+        self.shown.source.as_ref()?.old.clone()
     }
 
     /// Keeps what `files` are, just marked viewed: as the diff shows them, whatever they are by now.
     fn keep_viewed(&self, id: &RepositoryId, key: &str, files: &[usize], cx: &mut Context<Self>) {
         // A commit's never change.
-        if matches!(self.on_screen(), Selection::Commit(_)) {
+        if matches!(self.shown.sel, Selection::Commit(_)) {
             return;
         }
         let (Some(doc), Some(store)) = (&self.shown.doc, crate::marks::of(id, cx).and_then(|k| k.store.clone())) else { return };
@@ -341,7 +335,7 @@ impl Review {
     /// Keeps what the files are that were marked viewed as they are, if that wasn't kept then: the app
     /// was quit, say. Once for a diff.
     fn keep_what_wasnt(&mut self, views: &[View], cx: &mut Context<Self>) {
-        if views.is_empty() || std::mem::replace(&mut self.kept_for, self.shown.serial) == self.shown.serial {
+        if views.is_empty() || std::mem::replace(&mut self.shown.viewed_kept, true) {
             return;
         }
         let (Some(id), Some(key), Some(doc)) = (self.repository(), self.viewed_key(), self.shown.doc.as_ref()) else { return };

@@ -592,5 +592,5 @@ fn a_side_that_isnt_on_the_remote_doesnt_change_to_it(cx: &mut TestAppContext) {
     git(&repo.path, &["update-ref", "refs/remotes/origin/feature", "feature"]);
     refresh(&review, cx);
     toggle(cx, true);
-    review.read_with(cx, |r, _| assert_eq!(r.shown_spec.as_ref().map(|s| s.base.clone()).as_deref(), Some("origin/feature")));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.source.as_ref().and_then(|s| Some(s.spec.as_ref()?.base.as_str())), Some("origin/feature")));
 }

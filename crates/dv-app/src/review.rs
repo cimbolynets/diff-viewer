@@ -7,9 +7,10 @@ use crate::diff_pane;
 use crate::entrance::Arrival;
 use crate::file_tab::FileRef;
 use crate::hold::{Anchor, On, Why};
-use crate::palette::{Mode, Palette, PaletteEvent, Source};
+use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::searching::{Place, Searching, What};
-use crate::shown::ShownDiff;
+use crate::shown::{Aside, ShownDiff, Source};
+use crate::previews::Previewed;
 use crate::side_panel::{TreeAt, TreePlace};
 use crate::glass::Glass;
 use crate::theme::*;
@@ -115,7 +116,7 @@ pub struct Review {
     /// The diff on screen.
     pub shown: ShownDiff,
     /// Diffs shown so far: each has another number ([`ShownDiff::serial`]).
-    serials: u64,
+    pub(crate) serials: u64,
     /// The directory the review was opened in.
     pub repo: Repo,
     branch_override: Option<String>,
@@ -123,12 +124,6 @@ pub struct Review {
     last_spec: Option<DiffSpec>,
     /// The diff being loaded or shown (the comparison's, not a single commit's).
     pub loaded_spec: Option<DiffSpec>,
-    /// The comparison the document shown is of (or the one kept for All changes): `loaded_spec`
-    /// is ahead of it while another loads.
-    pub shown_spec: Option<DiffSpec>,
-    /// What the diff shown is while another comparison loads in its place: the list it was
-    /// picked from is gone by then.
-    pub(crate) shown_before: Option<crate::file_tab::ShownBefore>,
     /// Repository of the saved title, until the repository is read.
     pub title_repo: Option<PathBuf>,
     /// Comparison asked for when the tab was opened, applied once the repository is read.
@@ -190,8 +185,8 @@ pub struct Review {
     /// What the user picked in the commits panel, and what the diff shows (they differ
     /// while a commit loads).
     pub selection: Selection,
-    /// The whole comparison while a commit is shown.
-    pub stash: Option<Stash>,
+    /// The whole comparison while a part of it is shown.
+    pub aside: Option<Aside>,
     pub select_generation: u64,
     /// Search in the Commits tab: the selected commit or all of them.
     pub commit_scope: crate::commit_search::CommitScope,
@@ -205,9 +200,6 @@ pub struct Review {
     pub patches_loading: Option<(crate::commit_search::Range, crate::commit_search::PatchRead)>,
     /// Match to show once the commit being loaded, whose document it is in, is shown.
     pub pending_match: Option<(Selection, Match)>,
-    /// Bumped whenever what is shown was read from others than before, also when it is the same
-    /// document: what is read of its files by then isn't of them any more.
-    pub(crate) source_serial: u64,
     /// The branches whose comments go with refs compared that don't say: with commits gone to from one.
     pub(crate) comments_of: Vec<(DiffSpec, String)>,
     pub leads: crate::mentions::Leads,
@@ -222,7 +214,7 @@ pub struct Review {
     /// Answers just seen, by comment and message, with when they were: their marks fade out.
     pub fading: HashMap<(u32, u32), std::time::Instant>,
     /// Bumped whenever highlighting restarts: an older job stops taking work.
-    hl_job: u64,
+    pub(crate) hl_job: u64,
     /// The folders of the tree that the reader closed.
     pub collapsed_dirs: HashSet<String>,
     /// Those whose files are all viewed, which are closed too, but for the ones opened again: by
@@ -314,18 +306,8 @@ pub struct Review {
     pub stale: bool,
     /// A refresh came while a commit was shown: "All changes" reads again when shown.
     pub refresh_all: bool,
-    /// Where the comparison's new side is read from (for unchanged lines): the commit its
-    /// target named when the diff was read (a branch can move on), or `None` for the working
-    /// tree; unset until a diff came in.
-    pub new_side: Option<Option<String>>,
-    /// What the old side of the whole comparison is read from: the merge base, or the commit
-    /// its base named.
-    pub old_side: Option<String>,
     /// The whole file this tab shows, instead of a comparison.
     pub file: Option<FileRef>,
-    /// The file the document shown was read as: `file` is ahead of it while another revision
-    /// of it is read.
-    pub(crate) shown_file: Option<FileRef>,
     /// The tab a file was opened from: shown again when this one closes.
     pub opener: Option<gpui::WeakEntity<Review>>,
     /// A file gone to from a list in another's side panel: that list shows beside it.
@@ -364,21 +346,9 @@ pub struct Review {
     pub(crate) text_system: Option<std::rc::Rc<gpui::WindowTextSystem>>,
     /// A whole file's tab is reading it.
     pub(crate) reading_file: bool,
-    /// What the uncommitted changes, or those since the user's comments, were read as.
-    pub(crate) part: Option<crate::commits_view::Part>,
-    /// The comparison's target, or the last commit under the working tree, when it was read.
-    pub(crate) target_commit: Option<String>,
-    /// The branch that was compared when what is shown was read ([`Review::branch_compared`]).
-    pub(crate) branch_shown: Option<String>,
-    /// What the working tree was on when all of the changes were read ([`Read::checkout`]).
-    pub(crate) read_on: Option<dv_core::repo::Head>,
     /// The branch a working tree read found checked out that the repository was read again
     /// for ([`Review::catch_up_checkout`]).
     caught_up_to: Option<String>,
-    /// The diff ([`ShownDiff::serial`]) that what the files viewed are was last kept for.
-    pub(crate) kept_for: u64,
-    /// The diff ([`ShownDiff::serial`]) that what is new in was asked for last.
-    pub(crate) news_asked: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -405,33 +375,21 @@ pub(crate) struct Read {
 }
 
 impl Read {
+    /// Short sha of its merge base.
+    fn merge_base_shown(&self) -> Option<SharedString> {
+        self.merge_base.as_deref().map(|s| dv_core::commits::short(s).to_owned().into())
+    }
+
+    /// What it was read from, as `spec`, the comparison, or a part of that ([`Source::from`]).
+    pub(crate) fn source(&self, spec: Option<DiffSpec>, from: Option<String>) -> Source {
+        let old = Some(self.old_side.clone());
+        Source { spec, file: None, from: from.or_else(|| old.clone()), old, new: self.new_side.clone(), tip: Some(self.ends.1.clone()), checkout: self.checkout.clone() }
+    }
+
     /// Where its files are read from.
     pub(crate) fn sides(&self) -> crate::previews::Sides {
         crate::previews::Sides { old: Some(self.old_side.clone()), new: self.new_side.clone(), whole: false }
     }
-}
-
-/// The whole comparison while one of its commits is shown, and where the reader was in it.
-pub struct Stash {
-    pub doc: DiffDocument,
-    pub place: Option<crate::place::Place>,
-    /// The file last gone to, if the view was where that left it.
-    pub held: Option<usize>,
-    pub cards: Option<crate::comments::Cards>,
-    /// The file shown in one-file mode.
-    pub view_file: Option<usize>,
-    /// What the lines shown around the hunks are from.
-    pub texts: HashMap<usize, crate::context::FileText>,
-    /// The side panel's tab, and its list's scroll offset.
-    pub side: (Panel, f32),
-    /// Where its files' tree was.
-    pub tree: Option<TreePlace>,
-    /// How its files were marked viewed ([`ShownDiff::views`]).
-    pub views: Vec<dv_core::marks::View>,
-    /// [`ShownDiff::since_viewed`].
-    pub since_viewed: HashSet<Which>,
-    /// Its files that were shown as they read.
-    pub previews: crate::previews::Previewed,
 }
 
 /// Loads a document with `load`, its first screen highlighted: each hunk from where it is in its
@@ -552,8 +510,6 @@ impl Review {
             title_repo: title.as_ref().map(|t| t.repo.clone()),
             last_spec: spec.last.clone(),
             loaded_spec: None,
-            shown_spec: None,
-            shown_before: None,
             repo: Repo::new(spec.path.clone()),
             branch_override: spec.branch.clone(),
             initial: spec.comparison,
@@ -567,7 +523,7 @@ impl Review {
             commits: CommitsState::Loading,
             comments: Default::default(),
             selection: Selection::All,
-            stash: None,
+            aside: None,
             select_generation: 0,
             commit_scope: Default::default(),
             all_hits: None,
@@ -576,7 +532,6 @@ impl Review {
             patches: None,
             patches_loading: None,
             pending_match: None,
-            source_serial: 0,
             leads: Default::default(),
             named: Default::default(),
             comments_of: spec.explicit.clone().zip(spec.comments_of.clone()).into_iter().collect(),
@@ -661,10 +616,7 @@ impl Review {
             results_serial: 0,
             stale: false,
             refresh_all: false,
-            new_side: None,
-            old_side: None,
             file: spec.file.clone(),
-            shown_file: None,
             opener: None,
             has_panel: false,
             explorer: spec.file.as_ref().map(|f| crate::explorer::Beside::of(&spec.path, f, &spec.folders.listed, cx)),
@@ -686,13 +638,7 @@ impl Review {
             previews: crate::previews::Previews::new(crate::settings::settings(cx).markdown_preview),
             text_system: None,
             reading_file: false,
-            part: None,
-            target_commit: None,
-            branch_shown: None,
-            read_on: None,
             caught_up_to: None,
-            kept_for: 0,
-            news_asked: 0,
             _subscriptions: subs,
         };
         if load {
@@ -964,7 +910,8 @@ impl Review {
             file: self.file.clone(),
             temporary: self.temporary,
             folders: self.folders(cx),
-            look: self.look(),
+            // What is on screen while another comparison is on its way isn't of that one.
+            look: self.look().filter(|_| self.file.is_some() || self.pending_look.is_some() || self.shown.of == self.generation),
             tree: self.tree_at(cx),
         }
     }
@@ -1086,7 +1033,8 @@ impl Review {
                             if first {
                                 // Already loading (or showing) this diff; the dirty count is new.
                                 read = false;
-                                this.branch_shown = this.branch_compared();
+                                this.shown.branch = this.branch_compared();
+                                this.shown.asked = Some((this.cmp, this.explicit.clone()));
                                 this.commit_rows_changed();
                                 this.branch_known(cx);
                                 // The uncommitted changes looked at can be listed by now.
@@ -1142,7 +1090,7 @@ impl Review {
 
     /// Whether something is being read, which reading again would begin anew.
     pub(crate) fn is_reading(&self) -> bool {
-        let on_its_way = self.selection != self.shown.sel || matches!(self.state, LoadState::Loading);
+        let on_its_way = self.selection != *self.part_shown() || matches!(self.state, LoadState::Loading);
         self.reading_repo || self.diff_reading || self.reading_file || self.commits_reading || self.comments.reading || on_its_way
     }
 
@@ -1289,25 +1237,17 @@ impl Review {
                         this.read_again(again, from, cx);
                         break 'read;
                     }
-                    this.branch_shown = this.branch_compared();
-                    if shown == Selection::All {
-                        this.read_on = read.checkout.clone();
-                    }
+                    this.shown.branch = this.branch_compared();
                     this.catch_up_checkout(read.checkout.clone(), cx);
-                    let moved = if shown == Selection::All {
-                        let was = (this.old_side.take(), this.new_side.take());
-                        this.sides_read(&read);
-                        this.shown_spec = Some(whole.clone());
-                        was != (this.old_side.clone(), this.new_side.clone())
-                    } else {
-                        this.part_read(shown.clone(), &read, from)
-                    };
+                    if shown == Selection::All {
+                        this.merge_base = read.merge_base_shown();
+                    }
+                    let moved = this.shown.read_from(read.source(Some(whole.clone()), from));
                     if !same || moved {
                         this.finder.refreshed();
                     }
                     if !same {
-                        this.previews.coming = previewed;
-                        this.replace_doc(read.doc, &around, &carried, cx);
+                        this.replace_doc(read.doc, previewed, &around, &carried, cx);
                         this.follow_views(cx);
                     } else {
                         this.update_previews(previewed);
@@ -1363,7 +1303,7 @@ impl Review {
     /// cards open, the same file alone (one-file mode), current and in the find bar, also where it
     /// has another name now; the same text selected, and the same match of a search. Lines revealed
     /// around the hunks are from the files' `texts` now.
-    pub fn replace_doc(&mut self, doc: DiffDocument, texts: &HashMap<String, (Option<String>, bool)>, carried: &Carried, cx: &mut Context<Self>) {
+    pub fn replace_doc(&mut self, doc: DiffDocument, mut previewed: Previewed, texts: &HashMap<String, (Option<String>, bool)>, carried: &Carried, cx: &mut Context<Self>) {
         self.settle_scroll();
         let (places, held, tree) = (self.places(), self.held_file(), self.tree_place());
         // A part of a file shown as it reads can be none of the diff's lines. Not at the file's start,
@@ -1381,20 +1321,21 @@ impl Review {
             Some((f, (at == here).then_some(top - here.0)))
         });
         self.keep_for_palette();
-        #[rustfmt::skip]
         let ShownDiff {
-            sel, doc: old, view_file, mut left_at, scroll_x, text_sel: selected, selecting, views, since_viewed,
+            doc: old, view_file, mut left_at, scroll_x, text_sel: selected, selecting, views, since_viewed, previews,
+            // It is of the same comparison, and read from these by now.
+            sel, source, branch, of: _, asked: _,
             // Asked for above.
             nav_file: _, hold: _, header_kept: _,
             // Of its rows, which are others.
-            serial: _, layout: _, laid_out_for: _, wrapped_w: _, file_cols: _, widths: _, tree: _, tree_rows: _, tree_layout: _,
-            hl_after_frame: _, hl_running: _, flash: _, glide: _,
+            serial: _, source_serial: _, layout: _, laid_out_for: _, wrapped_w: _, file_cols: _, widths: _, tree: _, tree_rows: _, tree_layout: _,
+            hl_after_frame: _, hl_running: _, flash: _, glide: _, viewed_kept: _, news_asked: _,
             // Its files were read again, with the lines shown of them: `texts`.
             file_texts: _, texts_reading: _, pending_reveals: _, pending_line: _, doubted: _, again_once_read: _,
             trailing: _, trailing_done: _, trailing_idle: _,
         } = std::mem::take(&mut self.shown);
-        self.shown.sel = sel;
-        let Some(mut old) = old else { return self.set_doc(doc, cx) };
+        let shows = |doc, previewed| ShownDiff { since_viewed, ..ShownDiff::new(doc, previewed, sel, source.unwrap_or_default(), branch) };
+        let Some(mut old) = old else { return self.show(shows(doc, previewed), cx) };
         // Unless they went on from there.
         let left = left_at.take_if(|l| l.2 == here.0);
         let states: Vec<Option<(bool, bool)>> = (0..doc.diff.files.len()).map(|f| carried.was(f).map(|w| (old.is_folded(w), old.is_card_open(w)))).collect();
@@ -1408,11 +1349,10 @@ impl Review {
         let (view_file, find_file) = (view_file, self.find.as_ref().and_then(|f| carried.file(f.file)));
         let side = self.side_scroll.offset();
         let tree = tree.and_then(|t| Some(TreePlace { file: next(t.file)?, ..t }));
-        let mut previewed = self.previews.put_aside();
-        let kept = self.keep_previews(&mut previewed, |f| carried.file(f));
+        let mut read_before = previews.read;
+        let kept = Review::keep_previews(&mut read_before, &mut previewed, |f| carried.file(f));
         let (found, found_in_file) = (self.current(), self.find.as_ref().and_then(crate::find::Find::current_match));
-        self.set_doc(doc, cx);
-        self.shown.since_viewed = since_viewed;
+        self.show(shows(doc, previewed), cx);
         self.doc_came = came;
         // The panel lists nearly the same.
         self.side_scroll.set_offset(side);
@@ -1435,7 +1375,7 @@ impl Review {
             Some((carried.number(&old.diff, &doc.diff, f, base, no)?, of(&doc.diff.files[f])?))
         });
         doc.set_displays(|f| states[f]);
-        let passages = self.carry_previews(previewed, kept, |f| carried.file(f));
+        let passages = self.carry_previews(read_before, kept, |f| carried.file(f));
         let Some(doc) = self.shown.doc.as_mut() else { return };
         // What is asked for of a file is to be seen.
         let header = header.and_then(|(f, y)| Some((carried.file(f).filter(|&f| doc.is_shown(f))?, y)));
@@ -1457,7 +1397,7 @@ impl Review {
         self.shown.selecting = selecting && self.shown.text_sel.is_some();
         self.run_find(cx);
         self.once_found(Place::FindBar, cx, move |r, _| r.stay_at_found(found_in_file));
-        self.once_found(Place::Panel, cx, move |r, _| r.current_match = found.and_then(|m| r.search.matches.iter().position(|x| *x == m)));
+        self.once_found(Place::Panel, cx, move |r, _| r.stay_at_match(found));
         self.lay_out_previews();
         self.rows_changed();
         self.keep_marks(self.pending_target.is_some());
@@ -1528,9 +1468,9 @@ impl Review {
         self.generation += 1;
         self.drop_refresh();
         self.select_generation += 1;
-        self.selection = Selection::All;
-        (self.loaded_spec, self.shown_spec) = (None, None);
-        self.no_doc(cx);
+        (self.selection, self.loaded_spec) = (Selection::All, None);
+        self.drop_aside();
+        self.show(ShownDiff::default(), cx);
         self.commits = CommitsState::Failed("".into());
         cx.emit(ReviewEvent::DiffLoaded);
         cx.notify();
@@ -1544,19 +1484,15 @@ impl Review {
 
     /// Loads `spec`'s diff on a background thread, then the commits in its range.
     pub fn load_doc(&mut self, spec: DiffSpec, cx: &mut Context<Self>) {
-        self.hold_what_is_shown();
         self.loaded_spec = Some(spec.clone());
-        self.shown.since_viewed.clear();
         self.generation += 1;
         self.drop_refresh();
         let generation = self.generation;
         self.state = LoadState::Loading;
         self.selection = Selection::All;
-        self.shown.sel = Selection::All;
         self.pending_match = None;
-        if let Some(stash) = self.stash.take() {
-            self.previews.drop_pictures(stash.previews);
-        }
+        // What is on screen stays until it is read.
+        self.drop_aside();
         (self.comments.going, self.comments.answer_going, self.comments.placed_in) = (None, None, None);
         self.comments.ways.clear();
         self.select_generation += 1;
@@ -1590,18 +1526,16 @@ impl Review {
                     Ok((read, previewed)) => {
                         #[cfg(feature = "bench")]
                         crate::bench_hook::loaded(read.timings, read.doc.rows.len());
-                        this.sides_read(&read);
-                        this.read_on = read.checkout.clone();
                         this.catch_up_checkout(read.checkout.clone(), cx);
-                        this.shown_spec = Some(commits_spec.clone());
-                        this.branch_shown = branch.or_else(|| this.branch_compared());
-                        if this.shown.sel == Selection::All {
-                            this.previews.coming = previewed;
-                            this.set_doc(read.doc, cx);
+                        this.merge_base = read.merge_base_shown();
+                        let source = read.source(Some(commits_spec.clone()), None);
+                        let shown = ShownDiff::new(read.doc, previewed, Selection::All, source, branch.or_else(|| this.branch_compared()));
+                        if *this.part_shown() == Selection::All || this.selection == Selection::All {
+                            this.show(shown, cx);
                             this.follow_views(cx);
                         } else {
-                            // A commit was picked and loaded first: keep this for "All changes".
-                            this.stash = Some(Stash { doc: read.doc, place: None, held: None, cards: None, view_file: None, texts: HashMap::new(), tree: None, side: (Panel::default(), 0.), views: Vec::new(), since_viewed: HashSet::new(), previews: previewed });
+                            // A part of it was picked and read first: kept for "All changes".
+                            this.aside = Some(Aside { shown, left: None });
                         }
                         // Listed again meanwhile: by what the refs are now.
                         let ends = (!this.refresh_all).then_some(read.ends);
@@ -1620,8 +1554,7 @@ impl Review {
                     }
                     Err(e) => {
                         this.state = LoadState::Failed(load_reason(e).into());
-                        this.shown_spec = None;
-                        this.no_doc(cx);
+                        this.show(ShownDiff::default(), cx);
                         this.commits = CommitsState::Failed("".into());
                     }
                 }
@@ -1641,81 +1574,12 @@ impl Review {
         (self.state_read, self.state_next) = (None, None);
     }
 
-    /// Takes which commits the sides of the whole comparison are.
-    fn sides_read(&mut self, read: &Read) {
-        self.merge_base = read.merge_base.as_deref().map(|s| dv_core::commits::short(s).to_owned().into());
-        self.old_side = Some(read.old_side.clone());
-        self.new_side = Some(read.new_side.clone());
-        self.target_commit = Some(read.ends.1.clone());
-    }
-
     /// Keeps the diff shown, on its way out, for an open palette that lists its files. Kept
     /// from the start, it would be copied when lines are shown meanwhile.
     pub(crate) fn keep_for_palette(&mut self) {
         if self.palette.is_some() && self.palette_diff.is_none() {
             self.palette_diff = self.shown.doc.as_ref().map(|d| (self.shown.serial, d.diff.clone()));
         }
-    }
-
-    /// Shows `doc`, with nothing done in it yet.
-    pub(crate) fn set_doc(&mut self, mut doc: DiffDocument, cx: &mut Context<Self>) {
-        self.keep_for_palette();
-        doc.set_layout(if self.split { DocLayout::Split } else { DocLayout::Unified });
-        let keep = crate::file_filter::apply(&self.filter, &mut doc);
-        let tree = FileTree::build_with(&doc.diff, |f| keep[f]);
-        let tree_rows = tree.rows(&doc.diff, &self.closed_dirs());
-        self.tree_scroll.set_offset(Default::default());
-        if self.shown.doc.is_none() {
-            self.doc_came = Arrival::now();
-        }
-        self.source_serial += 1;
-        self.serials += 1;
-        self.shown = ShownDiff {
-            sel: self.shown.sel.clone(),
-            serial: self.serials,
-            tree_layout: crate::side_panel::tree_layout(tree_rows.len()),
-            tree_rows,
-            tree: Some(tree),
-            view_file: doc.order.first().map_or(0, |&f| f as usize),
-            // The first screen came highlighted; the rest waits for it to be drawn.
-            hl_after_frame: true,
-            doc: Some(doc),
-            ..ShownDiff::default()
-        };
-        self.hl_job += 1;
-        (self.comments.placed, self.comments.stale) = (false, true);
-        self.mark_preview();
-        self.take_previews();
-        self.rows_changed();
-        self.state = LoadState::Ready;
-        self.diff_scroll.set_offset(point(px(0.), px(0.)));
-        // It was that of the part of the changes that is to be shown. (The files beside a file are read
-        // by themselves.)
-        let of_this = self.file.is_none() && self.pending_look.as_ref().is_none_or(|l| l.shown == self.shown.sel);
-        if of_this && let Some(at) = self.pending_tree.take() {
-            self.put_tree_at(&at);
-        }
-        self.rerun_search(cx);
-        // A new diff: find in its first file.
-        if let Some(f) = self.find.as_mut() {
-            f.file = self.shown.view_file;
-        }
-        self.run_find(cx);
-    }
-
-    /// Shows no diff: there is none to be read.
-    pub(crate) fn no_doc(&mut self, cx: &mut Context<Self>) {
-        self.keep_for_palette();
-        self.shown = ShownDiff::default();
-        for of in [Some(self.previews.put_aside()), self.stash.take().map(|s| s.previews)].into_iter().flatten() {
-            self.previews.drop_pictures(of);
-        }
-        self.diff_scroll.set_offset(point(px(0.), px(0.)));
-        self.comments.placed = false;
-        self.comments.clear_cards();
-        self.nav.landed = None;
-        self.rerun_search(cx);
-        self.run_find(cx);
     }
 
     /// Highlights what has come to show since the last lines were: a file unfolded, say. Its frame
@@ -2001,7 +1865,7 @@ impl Review {
         self.shown.wrapped_w = if cols.is_some() { self.area_w } else { 0. };
         self.shown.file_cols.clear();
         if let Some(doc) = &self.shown.doc {
-            self.comments.place(doc, &self.shown.sel, self.stash.as_ref());
+            self.comments.place(doc, &self.shown.sel, self.aside.as_ref());
         }
         self.measure_previews();
         self.ruler.invalidate();
@@ -2011,7 +1875,7 @@ impl Review {
                 self.shown.widths.measure(doc);
             }
             let wrap = cols.map(|(full, split)| diff_pane::Wrap { split, full, widths: &self.shown.widths });
-            self.shown.layout = diff_pane::layout(doc, self.one_file.then_some(self.shown.view_file), &self.shown.trailing, &self.comments.slots, wrap, self.file.is_some(), |file, ix| self.previews.height(file, ix));
+            self.shown.layout = diff_pane::layout(doc, self.one_file.then_some(self.shown.view_file), &self.shown.trailing, &self.comments.slots, wrap, self.file.is_some(), |file, ix| self.shown.previews.height(file, ix));
             self.shown.laid_out_for = Some((self.wrap, crate::theme::metrics()));
         }
         self.remap_selection();
@@ -2467,7 +2331,7 @@ impl Review {
             Some(r) => subject.checked_out && (r == subject.revs.branch && !info.rebasing || r == "HEAD"),
         };
         // A single commit's lines needn't match the file on disk.
-        let on_disk = !matches!(self.on_screen(), Selection::Commit(_));
+        let on_disk = !matches!(self.shown.sel, Selection::Commit(_));
         (on_disk && target_is_checkout).then_some(info.root.as_path())
     }
 
@@ -2879,7 +2743,7 @@ impl Review {
             return;
         }
         let version = self.version(false);
-        let source = Source {
+        let source = crate::palette::Source {
             repo: self.repo.clone(),
             rev: version.as_ref().map(|v| self.read_rev(v)),
             // In a file's own tab no file is a changed one.

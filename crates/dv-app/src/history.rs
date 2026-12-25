@@ -121,14 +121,15 @@ impl History {
 
 impl Review {
     pub fn look(&self) -> Option<Look> {
-        // On its way still: what is on screen is of before.
-        let coming = self.shown.doc.is_none() || matches!(self.state, LoadState::Loading) || matches!(self.commits, CommitsState::Loading) || self.selection != self.shown.sel;
+        // On its way still: what is on screen is of before, or of another comparison.
+        let coming = self.shown.doc.is_none() || matches!(self.state, LoadState::Loading) || matches!(self.commits, CommitsState::Loading) || self.selection != *self.part_shown();
         // Read out of sight, it is scrolled there only once it is drawn.
         if let Some(look) = self.pending_look.as_ref().filter(|l| coming || l.shown == self.shown.sel) {
             return Some(look.clone());
         }
         self.shown.doc.as_ref()?;
-        Some(Look { compared: self.cmp, explicit: self.explicit.clone(), shown: self.shown.sel.clone(), at: self.look_at(), landed: self.nav.landed.clone() })
+        let (compared, explicit) = self.shown.asked.clone()?;
+        Some(Look { compared, explicit, shown: self.shown.sel.clone(), at: self.look_at(), landed: self.nav.landed.clone() })
     }
 
     /// The first row in view that can be found again: rather a line of the diff than one shown around
@@ -243,8 +244,8 @@ impl Review {
 
     /// Stays with what is shown, giving up what is on its way: what that was, if there was any.
     fn stay(&mut self, cx: &mut Context<Self>) -> Option<Look> {
-        let coming = Some(&self.selection).filter(|&s| *s != self.shown.sel)?.clone();
-        self.select(self.shown.sel.clone(), cx);
+        let coming = Some(&self.selection).filter(|&s| s != self.part_shown())?.clone();
+        self.select(self.part_shown().clone(), cx);
         Some(Look { compared: self.cmp, explicit: self.explicit.clone(), shown: coming, at: None, landed: None })
     }
 
@@ -265,7 +266,7 @@ impl Review {
         if !matches!(self.commits, CommitsState::Ready(_)) {
             return;
         }
-        let Some(part) = self.pending_look.as_ref().map(|l| l.shown.clone()).filter(|s| *s != self.shown.sel) else { return };
+        let Some(part) = self.pending_look.as_ref().map(|l| l.shown.clone()).filter(|s| s != self.part_shown()) else { return };
         // Whether there is one is known: those of later aren't what was looked at. (What changed since
         // the comments is found last.)
         let known = match part {
@@ -556,7 +557,7 @@ impl Workspace {
                     r.stale = false;
                     if !r.started() {
                         r.start_at(rev, cx);
-                    } else if r.new_side.as_ref() != Some(&rev) {
+                    } else if r.shown.source.as_ref().is_none_or(|s| s.new != rev) {
                         r.load_file(rev, cx);
                     }
                 }

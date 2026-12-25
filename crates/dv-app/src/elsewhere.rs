@@ -309,7 +309,7 @@ impl Review {
         let opened: HashSet<u32> = self.comments.away.iter().copied().filter(|&id| self.is_opened_here(id)).collect();
         self.comments.ways.retain(|id, _| opened.contains(id));
         let Some(subject) = self.subject.as_ref().filter(|_| !opened.is_empty()) else { return };
-        let whole = self.stash.as_ref().filter(|_| self.shown.sel != Selection::All);
+        let whole = self.aside.as_ref();
         let (here, others): (Vec<&Shown>, Vec<&Shown>) =
             self.comments.shown.iter().filter(|s| opened.contains(&s.thread.id)).partition(|s| whole.is_some() && in_whole(s, whole));
         let here: Vec<u32> = here.iter().map(|s| s.thread.id).collect();

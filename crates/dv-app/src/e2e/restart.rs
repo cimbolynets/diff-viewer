@@ -566,3 +566,25 @@ fn what_is_picked_before_the_commit_is_there_is_shown(cx: &mut TestAppContext) {
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!((&r.shown.sel, &r.selection), (&Selection::Wip, &Selection::Wip)));
 }
+
+/// Another comparison was on its way as the app quit, in place of a commit read far down: it is opened
+/// from its top.
+#[gpui::test]
+fn a_comparison_on_its_way_is_opened_from_its_top(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
+    cx.run_until_parked();
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "b.ts", 90)));
+    let held = hold("diff");
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "feature"), cx));
+    cx.run_until_parked();
+    drop(review);
+    let state = quit(&repo, &ws, cx);
+    drop((ws, held));
+    let (ws, cx) = start_again(state, cx);
+    active(&ws, cx).read_with(cx, |r, _| {
+        assert_eq!((r.explicit.as_ref(), &r.shown.sel, r.scroll_y()), (Some(&DiffSpec::direct("main", "feature")), &Selection::All, 0.));
+    });
+}

@@ -340,7 +340,7 @@ impl Review {
             self.comments.measured = Some(key(self));
         }
         // Nor do files fold any more for being viewed, or passages turn out higher than guessed.
-        let settled = (self.file.is_some() || self.views_known()) && self.previews.are_laid();
+        let settled = (self.file.is_some() || self.views_known()) && self.shown.previews.are_laid();
         if self.area_w > 0. && self.comments.placed && !self.comments.stale && settled {
             self.settle_hold();
         }

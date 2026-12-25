@@ -4,6 +4,7 @@
 use crate::commits_view::{Panel, Selection};
 use crate::entrance::Arrival;
 use crate::review::{LoadState, Review, ReviewEvent, app_icon};
+use crate::shown::{ShownDiff, Source};
 use crate::theme::*;
 use crate::ui::{TipExt, icon_button_if};
 use dv_core::carried::Carried;
@@ -86,76 +87,38 @@ pub fn tab_glyph(path: &str) -> AnyElement {
     }
 }
 
-/// [`Review::shown_before`]: of the doc with this serial.
-#[derive(Clone)]
-pub(crate) struct ShownBefore {
-    serial: u64,
-    sel: Selection,
-    sides: [Option<Version>; 2],
-    new_read: Option<Option<String>>,
-    /// What its files are marked viewed in.
-    pub(crate) viewed: Option<String>,
-}
-
-impl ShownBefore {
-    pub(crate) fn new_read(&self) -> Option<Option<String>> {
-        self.new_read.clone()
-    }
-}
-
 impl Review {
     /// The version on the new (or, `base`, the old) side of what is shown.
     pub fn version(&self, base: bool) -> Option<Version> {
         if let Some(f) = &self.file {
             // Of the text shown, while the next one is read.
-            return Some(self.shown_file.as_ref().unwrap_or(f).version.clone());
+            return Some(self.shown.source.as_ref().and_then(|s| s.file.as_ref()).unwrap_or(f).version.clone());
         }
-        match self.before() {
-            Some(b) => b.sides[base as usize].clone(),
-            None => self.version_of(&self.shown.sel, base),
-        }
+        self.version_of(&self.shown.sel, base)
     }
 
-    /// Which of its comparison the diff on screen is, while another one is on its way too: all of it,
-    /// a commit, or the uncommitted changes.
-    pub(crate) fn on_screen(&self) -> &Selection {
-        self.before().map_or(&self.shown.sel, |b| &b.sel)
-    }
-
-    /// Keeps what the diff shown is, as another comparison is loaded in its place.
-    pub(crate) fn hold_what_is_shown(&mut self) {
-        if self.shown.doc.is_some() && self.before().is_none() {
-            let sides = [self.version_of(&self.shown.sel, false), self.version_of(&self.shown.sel, true)];
-            let new_read = self.new_side_of_shown();
-            let viewed = self.viewed_key();
-            self.shown_before = Some(ShownBefore { serial: self.shown.serial, sel: self.shown.sel.clone(), sides, new_read, viewed });
-        }
-    }
-
-    /// Held for the diff still shown.
-    pub(crate) fn before(&self) -> Option<&ShownBefore> {
-        self.shown_before.as_ref().filter(|b| self.shown.doc.is_some() && b.serial == self.shown.serial)
-    }
-
-    /// The version of what `sel` shows of the diff: of all changes, a commit, or the uncommitted ones.
+    /// The version of what `sel` shows of the diff: of all changes, a commit, or the uncommitted ones. The
+    /// old side is known of what is shown, and of all changes.
     pub fn version_of(&self, sel: &Selection, base: bool) -> Option<Version> {
-        let named = |rev: String, label: &str| Version::of(rev, label, base);
-        let working_tree = || Version::working_tree(base);
+        let named = |rev: &str, label: &str| Version::of(rev.to_owned(), label, base);
+        let own = self.shown.source.as_ref().filter(|_| *sel == self.shown.sel);
+        let whole = || self.whole()?.source.as_ref();
         Some(match sel {
-            Selection::Commit(sha) if base => named(format!("{sha}^"), &format!("{}^", dv_core::commits::short(sha))),
-            Selection::Commit(sha) => named(sha.to_string(), sha),
-            Selection::Wip if base => named(self.part(sel)?.old.clone(), "HEAD"),
-            Selection::Wip => working_tree(),
+            Selection::Commit(sha) if base => named(&format!("{sha}^"), &format!("{}^", dv_core::commits::short(sha))),
+            Selection::Commit(sha) => named(sha, sha),
+            Selection::Wip if base => named(own?.old.as_ref()?, "HEAD"),
+            Selection::Wip => Version::working_tree(base),
             Selection::Since if base => {
-                let part = self.part(sel)?;
-                Version { made_from: Some(part.from.clone()).filter(|f| *f != part.old), ..named(part.old.clone(), &part.from) }
+                let (old, from) = (own?.old.as_ref()?, own?.from.as_ref()?);
+                Version { made_from: Some(from.clone()).filter(|f| f != old), ..named(old, from) }
             }
             Selection::All | Selection::Since => {
-                let spec = self.shown_spec.as_ref()?;
+                let source = own.or_else(whole)?;
+                let spec = source.spec.as_ref()?;
                 match &spec.target {
-                    _ if base => named(self.old_side.clone()?, &spec.base),
-                    Target::Rev(t) => named(t.clone(), t),
-                    Target::WorkingTree => working_tree(),
+                    _ if base => named(source.old.as_ref()?, &spec.base),
+                    Target::Rev(t) => named(t, t),
+                    Target::WorkingTree => Version::working_tree(base),
                 }
             }
         })
@@ -163,10 +126,8 @@ impl Review {
 
     /// What to read `version` from: the commit it was when it was read, if known.
     pub fn read_rev(&self, version: &Version) -> Option<String> {
-        let side = match self.on_screen() {
-            _ if self.file.is_some() => self.new_side.clone(),
-            Selection::All => self.new_side.clone(),
-            Selection::Since => self.part(&Selection::Since).map(|p| p.new.clone()),
+        let side = match self.shown.sel {
+            Selection::All | Selection::Since => self.shown.source.as_ref().map(|s| s.new.clone()),
             _ => None,
         };
         match side {
@@ -274,36 +235,39 @@ impl Review {
                     return;
                 }
                 this.reading_file = false;
-                let again = this.shown_file.as_ref() == Some(&read_as);
-                this.shown_file = Some(read_as);
+                let before = this.shown.source.as_ref().and_then(|s| s.file.clone());
                 match loaded {
                     Ok((doc, rev, previewed)) => {
-                        let as_it_was = rev.is_some() && this.shown_file.as_ref().is_some_and(|f| f.version.made_from == rev);
+                        let as_it_was = rev.is_some() && read_as.version.made_from == rev;
                         if !listed || as_it_was {
                             this.list_version(rev.clone(), cx);
                         }
-                        if this.new_side.replace(rev).is_some() && again {
+                        if before.as_ref() == Some(&read_as) {
                             this.finder.refreshed();
                         }
+                        let source = Source { file: Some(read_as), new: rev, ..Source::default() };
                         match doc {
                             Some(doc) if this.shown.doc.as_ref().is_none_or(|d| !d.same_patch(&doc)) => {
                                 // Only a tab's first file fades in, not one of another revision.
                                 let shown = matches!(this.state, LoadState::Ready);
                                 let carried = this.shown.doc.as_ref().map(|d| Carried::of(&d.diff, &doc.diff, vec![Some(0)])).unwrap_or_default();
-                                this.previews.coming = previewed;
-                                this.replace_doc(doc, &Default::default(), &carried, cx);
+                                this.shown.read_from(source);
+                                this.replace_doc(doc, previewed, &Default::default(), &carried, cx);
                                 if shown {
                                     this.doc_came = Arrival::default();
                                 }
                             }
-                            Some(_) => this.update_previews(previewed),
+                            Some(_) => {
+                                this.shown.read_from(source);
+                                this.update_previews(previewed);
+                            }
                             // None is chosen, or there is no such file.
                             None => {
                                 if matches!(this.state, LoadState::Loading) {
                                     this.doc_came = Arrival::now();
                                 }
                                 this.state = LoadState::Ready;
-                                this.no_doc(cx);
+                                this.show(ShownDiff { source: Some(source), ..ShownDiff::default() }, cx);
                             }
                         }
                         this.apply_pending_target(cx);
@@ -313,8 +277,7 @@ impl Review {
                             this.list_version(this.file.as_ref().and_then(|f| f.version.known_as().map(str::to_owned)), cx);
                         }
                         this.state = LoadState::Failed(e.into());
-                        this.new_side = None;
-                        this.no_doc(cx);
+                        this.show(ShownDiff::default(), cx);
                     }
                 }
                 cx.emit(ReviewEvent::DiffLoaded);

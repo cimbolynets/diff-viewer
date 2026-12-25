@@ -98,7 +98,17 @@ pub(super) fn check(r: &Review, settled: bool) {
     if matches!((&r.shown.sel, &r.commits), (Selection::Commit(_), CommitsState::Ready(_))) {
         assert!(r.is_listed(&r.shown.sel), "the commit shown is listed");
     }
-    assert!(r.stash.is_none() || r.shown.sel != Selection::All, "all of the changes are kept once");
+    assert!(r.aside.is_none() || r.shown.sel != Selection::All, "all of the changes are kept once");
+    if r.shown.doc.is_some() {
+        let source = r.shown.source.as_ref().expect("it is known what a diff was read from");
+        assert_eq!((source.file.is_some(), source.spec.is_some()), (r.file.is_some(), r.file.is_none()), "a file's tab shows a file, another one a diff");
+        if let Selection::Commit(sha) = &r.shown.sel {
+            assert_eq!(source.new.as_deref(), Some(&**sha), "a commit's diff is up to it");
+        }
+        if r.file.is_none() && matches!(r.state, crate::review::LoadState::Ready) {
+            assert_eq!((r.shown.of, &r.shown.asked), (r.generation, &Some((r.cmp, r.explicit.clone()))), "it is of what is asked for");
+        }
+    }
     let Some(doc) = &r.shown.doc else {
         let of_files = (r.shown.views.len(), r.shown.file_texts.len(), r.shown.texts_reading.len(), r.shown.pending_reveals.len(), r.shown.trailing_done.len(), r.shown.trailing_idle.len(), r.shown.scroll_x.len());
         assert_eq!(of_files, Default::default(), "nothing is known of files that aren't there");

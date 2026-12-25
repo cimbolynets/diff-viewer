@@ -86,7 +86,7 @@ impl Preview {
     }
 }
 
-impl Previews {
+impl OfDiff {
     pub(crate) fn cell(&self, row: &dv_core::doc::Row, side: SelSide) -> Option<(f32, f32)> {
         if row.kind != RowKind::Read {
             return None;
@@ -110,7 +110,7 @@ struct Cell {
 
 impl Review {
     pub(crate) fn cell_bounds(&self, row: usize, side: SelSide) -> Option<(f32, f32)> {
-        self.previews.cell(self.shown.doc.as_ref()?.rows.get(row)?, side)
+        self.shown.previews.cell(self.shown.doc.as_ref()?.rows.get(row)?, side)
     }
 
     pub(crate) fn block_offset(&self, row: usize, base: bool) -> f32 {
@@ -122,11 +122,11 @@ impl Review {
     /// may continue through blank space, clamped to the last block.
     pub(crate) fn row_on_side(&self, row: usize, side: SelSide, y: f32) -> Option<usize> {
         let r = self.shown.doc.as_ref()?.rows.get(row)?;
-        if !self.previews.flowing(r) {
+        if !self.shown.previews.flowing(r) {
             return Some(row);
         }
         let i = r.index as usize;
-        let run = self.previews.read.get(&(r.file as usize))?.run(i)?;
+        let run = self.shown.previews.read.get(&(r.file as usize))?.run(i)?;
         let first = row - (i - run.items.start);
         let column = &run.sides[usize::from(side == SelSide::New)];
         let local = y - self.shown.layout.top(first);
@@ -153,12 +153,12 @@ impl Review {
     }
 
     fn preview_range(&self, y: f32, h: f32, overdraw: usize) -> Range<usize> {
-        let Some(doc) = self.shown.doc.as_ref().filter(|_| !self.previews.read.is_empty()) else { return 0..0 };
+        let Some(doc) = self.shown.doc.as_ref().filter(|_| !self.shown.previews.read.is_empty()) else { return 0..0 };
         let visible = self.shown.layout.visible(y, h, overdraw);
         if !self.one_file {
             return visible;
         }
-        if !doc.is_shown(self.shown.view_file) || !self.previews.read.contains_key(&self.shown.view_file) {
+        if !doc.is_shown(self.shown.view_file) || !self.shown.previews.read.contains_key(&self.shown.view_file) {
             return 0..0;
         }
         let span = crate::diff_pane::file_span(doc, self.shown.view_file);
@@ -176,7 +176,7 @@ impl Review {
         while index < end {
             let row = &doc.rows[index];
             let i = row.index as usize;
-            let Some(run) = (row.kind == RowKind::Read).then(|| self.previews.read.get(&(row.file as usize))?.run(i)).flatten() else {
+            let Some(run) = (row.kind == RowKind::Read).then(|| self.shown.previews.read.get(&(row.file as usize))?.run(i)).flatten() else {
                 index += 1;
                 continue;
             };
@@ -204,7 +204,7 @@ impl Review {
     /// card edges and centre rule, and clips the cells at the sticky header.
     /// `typed_in`: the row and side of the field typed in, drawn wherever the view is.
     pub(crate) fn render_columns(&self, clip: f32, bottom: f32, typed_in: Option<(usize, Side)>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if self.previews.read.is_empty() {
+        if self.shown.previews.read.is_empty() {
             return Vec::new();
         }
         let width = (self.row_w() - 1.) / 2.;

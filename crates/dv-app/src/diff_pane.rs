@@ -924,7 +924,7 @@ impl Review {
                 let trailing = self.shown.trailing.binary_search(&(ix as u32)).is_ok();
                 let idle = self.shown.trailing_idle.contains(&file);
                 let foot = ends_card(doc, ix);
-                let slot = self.comments.slot(ix).filter(|_| !self.previews.flowing(&doc.rows[ix]));
+                let slot = self.comments.slot(ix).filter(|_| !self.shown.previews.flowing(&doc.rows[ix]));
                 let notes_h = slot.map_or(0., |s| s.h);
                 let content_h = h - notes_h - if trailing { H_EXPAND } else { 0. } - if foot { CARD_FOOT } else { 0. };
                 let gap = doc.diff.files[file].hunks.len();

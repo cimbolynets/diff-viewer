@@ -1,7 +1,6 @@
 //! More context around hunks: the lines between hunks and after the last one, read from
 //! the reviewed (new) side of each file.
 
-use crate::commits_view::Selection;
 use crate::hold::On;
 use crate::review::Review;
 use dv_core::carried::Carried;
@@ -128,14 +127,7 @@ impl Review {
     /// Where the new side of what is shown is read from: a revision, or `None` for the working
     /// tree; not known (yet) when `None` itself.
     pub(crate) fn new_side_of_shown(&self) -> Option<Option<String>> {
-        if let Some(b) = self.before() {
-            return b.new_read();
-        }
-        Some(match &self.shown.sel {
-            Selection::Commit(sha) => Some(sha.to_string()),
-            sel @ (Selection::Since | Selection::Wip) => self.part(sel)?.new.clone(),
-            Selection::All => self.new_side.clone()?,
-        })
+        Some(self.shown.source.as_ref()?.new.clone())
     }
 
     /// The files whose hidden lines are shown, as they were read: path and mark. Those of a file that
@@ -182,7 +174,7 @@ impl Review {
     /// The files are another version now, though the diff is the same: those not shown around
     /// the hunks yet are read again when they are.
     pub(crate) fn drop_texts(&mut self) {
-        self.source_serial += 1;
+        self.shown.source_serial = self.next_serial();
         self.shown.texts_reading.clear();
         let Some(doc) = &self.shown.doc else { return };
         self.shown.file_texts.retain(|&f, t| doc.has_revealed(f) && matches!(t, FileText::Read { .. }));
@@ -191,7 +183,7 @@ impl Review {
         self.heights_changed();
     }
 
-    /// Back on a document that was put aside: what is known of its files.
+    /// What is known of the shown document's files.
     pub(crate) fn put_texts_back(&mut self, texts: HashMap<usize, FileText>) {
         for (f, text) in texts {
             if let FileText::Read { lines, .. } = text {
@@ -209,11 +201,7 @@ impl Review {
     /// The old side of `file` as it is in git, if the new one is on disk: files can change
     /// there after the diff was read.
     fn old_source(&self, file: usize) -> Option<(String, String)> {
-        // Of the diff shown: another comparison may be on its way.
-        let rev = match self.on_screen() {
-            sel @ (Selection::Since | Selection::Wip) => self.part(sel)?.old.clone(),
-            _ => self.old_side.clone()?,
-        };
+        let rev = self.shown.source.as_ref()?.old.clone()?;
         Some((rev, self.shown.doc.as_ref()?.diff.files[file].old_path.clone()?))
     }
 
@@ -238,7 +226,7 @@ impl Review {
         // One that only what is new is shown of came with the diff.
         let known = self.shown.doc.as_ref().and_then(|d| Some(d.diff.files[file].since_viewed.as_ref()?.now.to_string()));
         let old = if rev.is_none() && known.is_none() { self.old_source(file) } else { None };
-        let source = self.source_serial;
+        let source = self.shown.source_serial;
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
             let (read, old) = cx
@@ -247,7 +235,7 @@ impl Review {
                 .await;
             crate::pause("text").await;
             this.update(cx, |this, cx| {
-                if this.source_serial != source {
+                if this.shown.source_serial != source {
                     return;
                 }
                 this.text_read(file, read, old, cx);

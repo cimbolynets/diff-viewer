@@ -50,7 +50,7 @@ impl Workspace {
         }
         let of = |t: &Entity<Review>| {
             let r = t.read(cx);
-            let unread = r.branch_shown.is_none().then(|| (r.branch_override().map(str::to_owned), r.explicit.clone(), r.comments_of().map(str::to_owned)));
+            let unread = r.shown.branch.is_none().then(|| (r.branch_override().map(str::to_owned), r.explicit.clone(), r.comments_of().map(str::to_owned)));
             r.file.is_none().then(|| (t.entity_id(), r.repo.clone(), unread))
         };
         let tabs: Vec<_> = self.tabs.iter().filter_map(of).collect();
@@ -101,7 +101,7 @@ impl Workspace {
     pub(crate) fn waiting_in(&self, id: EntityId, tab: &Review, cx: &App) -> (usize, usize) {
         let repository = self.behind.repositories.get(tab.spec_path()).filter(|_| tab.file.is_none());
         let Some((threads, kept)) = repository.and_then(|id| Some((self.behind.threads.get(id)?, crate::marks::of(id, cx)?))) else { return (0, 0) };
-        let branch = tab.branch_shown.as_ref().or_else(|| self.behind.branches.get(&id));
+        let branch = tab.shown.branch.as_ref().or_else(|| self.behind.branches.get(&id));
         let own = threads.iter().filter(|t| branch == Some(&t.branch) || tab.comments.thread(t.id).is_some());
         own.map(|t| kept.seen.unseen(t).count()).filter(|&n| n > 0).fold((0, 0), |(comments, answers), n| (comments + 1, answers + n))
     }

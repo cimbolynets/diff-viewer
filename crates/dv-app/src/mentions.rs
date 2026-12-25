@@ -190,7 +190,7 @@ impl<'a> Named<'a> {
 /// What the places in messages lead to, for the diff shown.
 #[derive(Default)]
 pub struct Leads {
-    /// What they were looked up in ([`Review::source_serial`]).
+    /// What they were looked up in ([`ShownDiff::source_serial`](crate::shown::ShownDiff::source_serial)).
     source: u64,
     /// The comments looked through for places ([`crate::comments::Comments::list_serial`]).
     comments: Option<u64>,
@@ -253,8 +253,8 @@ impl Review {
         match (listed, spec) {
             (_, Some(spec)) if own_tab => cx.emit(ReviewEvent::Compare(spec)),
             // There already.
-            (Some(commit), _) if self.shown.sel == commit && self.selection == self.shown.sel => {}
-            (None, Some(spec)) if self.explicit.as_ref() == Some(&spec) && self.shown.sel == Selection::All && self.selection == self.shown.sel => {}
+            (Some(commit), _) if *self.part_shown() == commit && self.selection == commit => {}
+            (None, Some(spec)) if self.explicit.as_ref() == Some(&spec) && *self.part_shown() == Selection::All && self.selection == Selection::All => {}
             (Some(commit), _) => {
                 cx.emit(ReviewEvent::Jump(self.look()));
                 self.select(commit, cx);
@@ -311,7 +311,7 @@ impl Review {
     /// The file a message means by `path`: the one that is its path, else the only changed one it
     /// is the end of, or the only other one of the version shown.
     pub fn mentioned(&self, path: &str) -> Option<String> {
-        if self.leads.source != self.source_serial {
+        if self.leads.source != self.shown.source_serial {
             return None;
         }
         if let Some(found) = self.leads.found.borrow().get(path) {
@@ -346,8 +346,8 @@ impl Review {
     /// its path.
     pub(crate) fn follow_mentions(&mut self, cx: &mut Context<Self>) {
         self.follow_named(cx);
-        if self.leads.source != self.source_serial {
-            self.leads = Leads { source: self.source_serial, ..Leads::default() };
+        if self.leads.source != self.shown.source_serial {
+            self.leads = Leads { source: self.shown.source_serial, ..Leads::default() };
         }
         let comments = Some(self.comments.list_serial());
         if self.leads.asked || self.leads.comments == comments {
@@ -361,7 +361,7 @@ impl Review {
             return;
         }
         self.leads.asked = true;
-        let (repo, rev, source) = (self.repo.clone(), self.read_rev(&version), self.source_serial);
+        let (repo, rev, source) = (self.repo.clone(), self.read_rev(&version), self.shown.source_serial);
         cx.spawn(async move |this, cx| {
             let files = cx.background_executor().spawn(async move { repo.list_files(rev.as_deref()) }).await;
             crate::pause("mentions").await;

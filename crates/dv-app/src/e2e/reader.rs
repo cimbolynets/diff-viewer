@@ -167,13 +167,14 @@ fn everything_stays_on_its_lines_when_others_change(cx: &mut TestAppContext) {
     });
 }
 
-/// To each part of the changes, from one to the next, and back.
+/// To each part of the changes, from one to the next, and back. The last of them has none of the
+/// lines commented.
 #[gpui::test]
 fn everything_stays_while_a_part_is_shown(cx: &mut TestAppContext) {
     in_every_layout(cx, |_, ws, cx, was, layout| {
         let review = active(&ws, cx);
-        let parts = [nth_of(&review, cx, 1), nth_of(&review, cx, 2), Selection::Wip, nth_of(&review, cx, 0)];
-        for (sel, path) in parts.into_iter().zip(["src/a.ts", "src/b.ts", "src/c.ts", "src/a.ts"]) {
+        let parts = [nth_of(&review, cx, 1), nth_of(&review, cx, 2), Selection::Wip, nth_of(&review, cx, 0), nth_of(&review, cx, 1)];
+        for (sel, path) in parts.into_iter().zip(["src/a.ts", "src/b.ts", "src/c.ts", "src/a.ts", "src/a.ts"]) {
             review.update(cx, |r, cx| r.select(sel.clone(), cx));
             cx.run_until_parked();
             review.read_with(cx, |r, _| {
@@ -198,13 +199,165 @@ fn everything_stays_while_a_part_is_shown(cx: &mut TestAppContext) {
         for _ in 0..2 {
             review.read_with(cx, |r, _| {
                 check(r, false);
-                let now = reading(r);
-                let was = Reading { selected: now.selected.clone(), sideways: now.sideways.clone(), found: now.found.clone(), finding: now.finding.clone(), ..was.clone() };
-                assert_eq!(now, was, "{layout}");
+                assert_eq!(reading(r), was, "{layout}");
             });
             cx.run_until_parked();
         }
         review.read_with(cx, |r, _| check(r, true));
+    });
+}
+
+/// A comment begun on a line that a commit doesn't have yet is on it again at once, before it is looked
+/// for where the comments are.
+#[gpui::test]
+fn a_new_comment_is_where_it_was_begun_after_a_commit_without_its_line(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "b.ts", Side::New, (60, 60));
+    cx.simulate_input("not sent");
+    // After the diff, which has none of its lines.
+    back_at_the_new_comment(&review, cx, 1);
+}
+
+/// So is one begun on a line not committed, on another branch by now: it is only where the line is as it
+/// was.
+#[gpui::test]
+fn a_new_comment_of_another_branch_is_where_it_was_after_a_commit(cx: &mut TestAppContext) {
+    let text = |line: &str| lines(100, |i| if i == 60 { line.into() } else { format!("b{i}") });
+    let repo = Fixture::new(&[("a.ts", "1\n".into(), "2\n".into()), ("b.ts", text("b60"), text("b60") + "last\n")]);
+    git(&repo.path, &["checkout", "-q", "main"]);
+    std::fs::write(repo.path.join("b.ts"), text("not committed")).unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    comment_on(&review, cx, "b.ts", Side::New, (60, 60));
+    cx.simulate_input("not sent");
+    git(&repo.path, &["checkout", "-q", "-b", "next"]);
+    std::fs::write(repo.path.join("a.ts"), "3\n").unwrap();
+    git(&repo.path, &["commit", "-q", "-m", "next", "a.ts"]);
+    refresh(&review, cx);
+    back_at_the_new_comment(&review, cx, 0);
+}
+
+/// There are `in_commit` cards after the first commit's diff, and none in it.
+fn back_at_the_new_comment(review: &Entity<Review>, cx: &mut VisualTestContext, in_commit: usize) {
+    let was = review.read_with(cx, |r, _| reading(r));
+    assert_eq!((&was.cards[0].1[..], was.cards[0].2, was.cards.len(), was.end.len()), ("b.ts", 60, 1, 0));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
+    cx.run_until_parked();
+    review.update(cx, |r, cx| {
+        assert_eq!((r.comments.slots.len(), r.comments.end.len()), (0, in_commit));
+        r.select(Selection::All, cx);
+        assert_eq!((reading(r).cards, reading(r).end), (was.cards, was.end));
+    });
+}
+
+/// What was being done with the pointer is over: the button can be let go of elsewhere.
+#[gpui::test]
+fn a_selection_being_drawn_ends_with_the_commit_opened(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| {
+        let pos = |no: u32| TextPos { row: row_of(r, "b.ts", no) as u32, offset: 1 };
+        r.shown.text_sel = Some(TextSelection::new(r.shown.doc.as_ref().unwrap(), pos(10), pos(12), SelSide::Unified));
+        r.shown.selecting = true;
+        r.select(nth(r, 0), cx);
+    });
+    cx.run_until_parked();
+    review.update(cx, |r, cx| {
+        assert!(!r.shown.selecting);
+        r.select(Selection::All, cx);
+        assert!(!r.shown.selecting && r.shown.text_sel.is_some());
+    });
+}
+
+/// What was being read for it isn't waited for: nothing is gone to by itself later on, and what didn't come
+/// is asked for again.
+#[gpui::test]
+fn what_was_on_its_way_ends_with_the_commit_opened(cx: &mut TestAppContext) {
+    let repo = context_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let to_commit_and_back = |cx: &mut VisualTestContext, meanwhile: &mut dyn FnMut(&mut VisualTestContext)| {
+        review.update(cx, |r, cx| r.select(nth(r, 0), cx));
+        cx.run_until_parked();
+        meanwhile(cx);
+        review.update(cx, |r, cx| r.select(Selection::All, cx));
+        cx.run_until_parked();
+    };
+    let mut held = Some(hold("text"));
+    review.update(cx, |r, cx| r.go_to_line(file_index(r, "b.ts"), 20, cx));
+    cx.run_until_parked();
+    to_commit_and_back(cx, &mut |cx| release(held.take().unwrap(), cx));
+    scroll_to(&review, cx, |_| 100.);
+    review.update(cx, |r, cx| r.look_below(file_index(r, "b.ts"), cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!((r.scroll_y(), shown_line(r, 20)), (100., None)));
+    // Nor is it known for good that a file couldn't be read.
+    review.update(cx, |r, _| r.shown.file_texts.insert(file_index(r, "b.ts"), crate::context::FileText::Failed));
+    to_commit_and_back(cx, &mut |_| {});
+    review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 1, true, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(shown_line(r, 20).as_deref(), Some("// line 20")));
+}
+
+/// A file too short for its header to be at the top, with another below it, is the current one still,
+/// though the rows are laid out otherwise by then.
+#[gpui::test]
+fn the_file_gone_to_is_the_current_one_after_a_commit(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.ts", lines(80, |i| format!("a{i}")), lines(80, |i| format!("b{i}"))), ("y.ts", "1\n".into(), "2\n".into()), ("z.ts", "1\n".into(), "2\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.go_to_file(1, cx));
+    cx.run_until_parked();
+    let current = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.current_file(), r.top_row() < r.shown.doc.as_ref().unwrap().file_rows[1] as usize));
+    assert_eq!(current(cx), (Some(1), true));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
+    cx.run_until_parked();
+    ws.update(cx, |w, cx| w.set_split(true, cx));
+    review.update(cx, |r, cx| r.select(Selection::All, cx));
+    cx.run_until_parked();
+    assert_eq!(current(cx), (Some(1), true));
+}
+
+/// The uncommitted changes read far down in a file that all of the changes didn't have yet are
+/// committed: once those are read again, it is read on there.
+#[gpui::test]
+fn a_file_committed_as_it_is_read_is_read_on_in_all_of_the_changes(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    std::fs::write(repo.path.join("a.ts"), "not committed\n").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(Selection::Wip, cx));
+    cx.run_until_parked();
+    std::fs::write(repo.path.join("new.ts"), lines(150, |i| format!("new{i}"))).unwrap();
+    git(&repo.path, &["add", "-A"]);
+    refresh(&review, cx);
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "new.ts", 90)));
+    let was = review.read_with(cx, |r, _| super::state::rows(r));
+    assert!(was[0].0.starts_with("new.ts"));
+    git(&repo.path, &["commit", "-q", "-m", "all of it"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!((&r.shown.sel, super::state::rows(r)), (&Selection::All, was)));
+}
+
+/// Nor is anything said of a comparison that there is none of.
+#[gpui::test]
+fn nothing_is_said_of_a_comparison_that_isnt_there(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::merge_base("main", "feature"));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| {
+        assert!(r.merge_base.is_some());
+        let version = r.version(false).unwrap();
+        r.nav.landed = Some(crate::navigation::Spot { version, path: "a.ts".into(), line: 1, range: 0..4, text: "base".into() });
+        r.set_explicit(DiffSpec::merge_base("main", "nowhere"), cx);
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        check(r, true);
+        assert!(r.shown.doc.is_none() && r.merge_base.is_none() && r.nav.landed.is_none());
     });
 }
 
@@ -279,4 +432,34 @@ fn another_comparison_has_nothing_of_the_one_before(cx: &mut TestAppContext) {
         assert_eq!(now, active(&new, cx).read_with(cx, |r, _| reading(r)), "{layout}");
         cx.update(|window, _| window.remove_window());
     });
+}
+
+/// It is of the diff on screen, with the comparison that is of. What is kept to open the tab again is
+/// the one asked for, which nothing was read in yet.
+#[gpui::test]
+fn where_the_reader_is_while_another_comparison_comes(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for of in [Selection::All, nth_of(&review, cx, 1)] {
+        review.update(cx, |r, cx| r.set_explicit(DiffSpec::merge_base("main", "feature"), cx));
+        cx.run_until_parked();
+        review.update(cx, |r, cx| r.select(of.clone(), cx));
+        cx.run_until_parked();
+        scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "b.ts", 60)));
+        let was = review.read_with(cx, |r, _| r.look());
+        assert!(was.as_ref().is_some_and(|l| l.line().is_some()));
+        let held = hold("diff");
+        review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "feature~1"), cx));
+        cx.run_until_parked();
+        review.read_with(cx, |r, cx| {
+            assert_eq!(r.look(), was);
+            assert_eq!(r.tab_spec(cx).look, None);
+        });
+        release(held, cx);
+        review.read_with(cx, |r, cx| {
+            assert_ne!(r.look(), was);
+            assert_eq!(r.tab_spec(cx).look, r.look());
+        });
+    }
 }

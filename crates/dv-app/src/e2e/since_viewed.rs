@@ -63,6 +63,32 @@ fn only_new<'a>(cx: &'a mut TestAppContext, repo: &Fixture) -> (Entity<Workspace
     (ws, review, a, cx)
 }
 
+/// A commit is opened while it is found out, in a diff that was read before the marks were.
+#[gpui::test]
+fn what_is_new_is_found_out_after_a_commit(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let a = mark(&review, cx, "a.ts");
+    commit(&repo, "a.ts", &text(NEW));
+    drop(review);
+    let state = super::comments::quit(&repo, &ws, cx);
+    drop(ws);
+    let held = hold("news");
+    let (ws, cx) = super::comments::start_again(state, cx);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| {
+        assert!(r.view(a) == View::Changed && !r.has_since_viewed(a));
+        r.select(nth(r, 1), cx);
+    });
+    cx.run_until_parked();
+    held.send(()).unwrap();
+    cx.run_until_parked();
+    review.update(cx, |r, cx| r.select(Selection::All, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(r.has_since_viewed(a)));
+}
+
 fn bounds(cx: &mut VisualTestContext, name: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
     cx.debug_bounds(Box::leak(name.to_owned().into_boxed_str()))
 }

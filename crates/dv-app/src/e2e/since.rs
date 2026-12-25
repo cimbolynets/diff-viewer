@@ -106,7 +106,7 @@ fn the_next_round_begins_with_what_changes_after_the_last_comment(cx: &mut TestA
     refresh(&review, cx);
     review.read_with(cx, |r, _| {
         assert_eq!((r.shown.sel.clone(), added(r)), (Selection::Since, one("src/b.ts", "better")));
-        assert_eq!(r.part(&Selection::Since).unwrap().old, read);
+        assert_eq!(r.shown.source.as_ref().unwrap().old.as_ref(), Some(&read));
     });
     // More of the same round.
     change(&repo, "src/a.ts", 1, "again", Some("again"));
@@ -238,9 +238,9 @@ fn a_rebased_round_leaves_out_what_the_base_changed(cx: &mut TestAppContext) {
         }
         review.read_with(cx, |r, _| {
             assert_eq!((r.shown.sel.clone(), added(r), r.view(0)), (Selection::Since, one("src/b.ts", "fixed"), View::Yes));
-            let (part, version) = (r.part(&Selection::Since).unwrap(), r.version(true).unwrap());
-            assert_eq!((&part.from, &*version.label), (&start, &start[..7]));
-            assert!(part.old != start && version.rev.as_ref() == Some(&part.old));
+            let (part, version) = (r.shown.source.as_ref().unwrap(), r.version(true).unwrap());
+            assert_eq!((part.from.as_ref(), &*version.label), (Some(&start), &start[..7]));
+            assert!(part.old.as_ref() != Some(&start) && version.rev == part.old);
         });
     }
     // Its old side can be opened, and commented on.
@@ -281,7 +281,7 @@ fn a_round_from_another_commit_has_marks_of_its_own_at_once(cx: &mut TestAppCont
     cx.simulate_keystrokes("v");
     let old = review.read_with(cx, |r, _| {
         assert_eq!(r.view(0), View::Yes);
-        r.part(&Selection::Since).unwrap().old.clone()
+        r.shown.source.as_ref().unwrap().old.clone()
     });
     review.update(cx, |r, cx| {
         r.delete_message(id, 1, cx);
@@ -289,8 +289,8 @@ fn a_round_from_another_commit_has_marks_of_its_own_at_once(cx: &mut TestAppCont
     });
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        let part = r.part(&Selection::Since).unwrap();
-        assert_eq!((&part.from, &part.old), (&first, &old));
+        let part = r.shown.source.as_ref().unwrap();
+        assert_eq!((part.from.as_ref(), &part.old), (Some(&first), &old));
         assert_eq!((r.view(0), r.shown.doc.as_ref().unwrap().is_folded(0)), (View::No, false));
     });
 }
@@ -544,7 +544,7 @@ fn a_round_shown_follows_its_branch_renamed(cx: &mut TestAppContext) {
     show_since(&review, cx);
     git(&repo.path, &["branch", "-m", "feature", "better"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), r.branch_shown.as_deref()), (Selection::Since, Some("better"))));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), r.shown.branch.as_deref()), (Selection::Since, Some("better"))));
     comment_on(&review, cx, "src/b.ts", Side::New, (5, 5));
     send(cx, "Hm");
     let found = threads(&repo);

@@ -286,7 +286,7 @@ impl Review {
         // Another commit may be on its way.
         self.select(commit.clone(), cx);
         // The commit's document has the same lines as its patch.
-        if self.shown.sel == commit {
+        if *self.part_shown() == commit {
             self.go_to_match(target, cx);
         } else {
             self.pending_match = Some((commit, target));

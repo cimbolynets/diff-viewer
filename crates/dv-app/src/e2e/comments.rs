@@ -746,6 +746,31 @@ fn a_commits_diff_has_the_comments_on_its_lines(cx: &mut TestAppContext) {
     assert_eq!(threads(&repo)[2].commit, first);
 }
 
+/// On a line it removes, it is of the commit before.
+#[gpui::test]
+fn a_line_that_a_commit_removes_can_be_commented_on(cx: &mut TestAppContext) {
+    let repo = repo();
+    let before = read(&repo, "src/b.ts");
+    write(&repo, "src/b.ts", &read(&repo, "src/b.ts").replace("b30\n", "b30 second\n"));
+    git(&repo.path, &["commit", "-q", "-am", "second"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
+    cx.run_until_parked();
+    comment_on(&review, cx, "src/b.ts", Side::Old, (30, 30));
+    cx.simulate_input("why?");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let t = threads(&repo).remove(0);
+    assert_eq!((t.side, store(&repo).saved(&t).unwrap()), (Side::Old, before));
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| {
+        let doc = r.shown.doc.as_ref().unwrap();
+        let on = under(r, CardId::Thread(1)).expect("a card in the diff");
+        assert_eq!((doc.row_text(&doc.rows[on]), crate::comments::numbers(doc, on)), ("b30", (30, 0)));
+    });
+}
+
 #[gpui::test]
 fn the_search_replaces_the_comments_list(cx: &mut TestAppContext) {
     let repo = repo();

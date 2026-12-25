@@ -166,7 +166,7 @@ fn only_what_matches_is_level_side_by_side(cx: &mut TestAppContext) {
         assert!((at("Granite", SelSide::Old) - at("Coral", SelSide::New)).abs() > 5.);
         assert_eq!(at("Shared", SelSide::Old), at("Shared", SelSide::New));
         // Nothing is left clear between blocks that go on by themselves.
-        let clear = |text: &str| r.previews.clear(0, r.shown.doc.as_ref().unwrap().rows[passage(r, "a.md", text)].index as usize);
+        let clear = |text: &str| r.shown.previews.clear(0, r.shown.doc.as_ref().unwrap().rows[passage(r, "a.md", text)].index as usize);
         assert!(clear("Ocean") > 0. && clear("Wheat") > 0.);
         assert_eq!((clear("Coral"), clear("Pluto"), clear("Venus")), (0., 0., 0.));
     });
@@ -186,7 +186,7 @@ fn what_matches_has_clear_space_over_it(cx: &mut TestAppContext) {
     focus_diff(&review, cx);
     for _ in ["unified", "split"] {
         review.read_with(cx, |r, _| {
-            let clear = |text: &str| r.previews.clear(0, r.shown.doc.as_ref().unwrap().rows[passage(r, "a.md", text)].index as usize);
+            let clear = |text: &str| r.shown.previews.clear(0, r.shown.doc.as_ref().unwrap().rows[passage(r, "a.md", text)].index as usize);
             assert!(clear("Retries") > 0. && clear("Errors") > 0. && clear("first") > 0.);
             assert_eq!(clear("second"), 0., "no blank line is over it");
         });
@@ -703,7 +703,7 @@ fn pictures_are_those_of_each_version(cx: &mut TestAppContext) {
     assert!(two.len() == 2 && (200. ..230.).contains(&two[1]), "that before, and that after: {two:?}");
 
     // Read again with the file, they are the ones that are shown already.
-    let shown = |r: &Review| r.previews.pictures_shown();
+    let shown = |r: &Review| r.shown.previews.pictures_shown();
     let before = review.read_with(cx, |r, _| shown(r));
     assert_eq!(before.len(), 2);
     write(&repo, "docs/a.md", &text("Three."));
@@ -1161,7 +1161,7 @@ fn in_view(r: &Review) -> (String, f32, bool) {
     let text = |row: usize| doc.said(row, true).or(doc.said(row, false)).map(|s| s.text.to_string());
     let top = r.top_row();
     let rows = r.shown.layout.visible(r.scroll_y(), r.viewport_height(), 0);
-    (text(top).unwrap_or_default(), r.shown.layout.top(top) - r.scroll_y(), rows.into_iter().filter(|&row| doc.rows[row].kind == RowKind::Read).all(|row| r.previews.is_as_high_as_shown(doc.rows[row].file as usize, doc.rows[row].index as usize)))
+    (text(top).unwrap_or_default(), r.shown.layout.top(top) - r.scroll_y(), rows.into_iter().filter(|&row| doc.rows[row].kind == RowKind::Read).all(|row| r.shown.previews.is_as_high_as_shown(doc.rows[row].file as usize, doc.rows[row].index as usize)))
 }
 
 #[gpui::test]
@@ -1175,7 +1175,7 @@ fn what_is_out_of_view_is_measured_later_and_moves_nothing(cx: &mut TestAppConte
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     let held_at = |cx: &mut VisualTestContext| {
-        let (guesses, seen) = review.read_with(cx, |r, _| (r.previews.guesses(), in_view(r)));
+        let (guesses, seen) = review.read_with(cx, |r, _| (r.shown.previews.guesses(), in_view(r)));
         assert!(guesses > 100, "{guesses}");
         assert!(seen.2, "what is in view is as high as it is: {seen:?}");
         (seen.0, seen.1)
@@ -1185,7 +1185,7 @@ fn what_is_out_of_view_is_measured_later_and_moves_nothing(cx: &mut TestAppConte
     let was = held_at(cx);
     let before = review.read_with(cx, |r, _| r.shown.layout.total());
     release(laying, cx);
-    let after = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.previews.guesses(), in_view(r)));
+    let after = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.previews.guesses(), in_view(r)));
     let (guesses, seen) = after(cx);
     assert_eq!((guesses, (seen.0, seen.1)), (0, was));
     assert_ne!(review.read_with(cx, |r, _| r.shown.layout.total()), before, "the guesses weren't right");
@@ -1212,7 +1212,7 @@ fn a_picture_is_drawn_once_it_is_near_the_view(cx: &mut TestAppContext) {
     saved_by_default(&repo);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let drawn = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.previews.pictures_shown().len(), r.shown.layout.total()));
+    let drawn = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.previews.pictures_shown().len(), r.shown.layout.total()));
     let (n, total) = drawn(cx);
     assert_eq!(n, 1);
     scroll_to(&review, cx, |r| r.max_scroll());
@@ -1225,7 +1225,7 @@ fn a_file_that_stays_the_same_is_not_read_anew(cx: &mut TestAppContext) {
     saved_by_default(&repo);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let reading = |r: &Review, path: &str| r.previews.reading_of(file_index(r, path)).unwrap();
+    let reading = |r: &Review, path: &str| r.shown.previews.reading_of(file_index(r, path)).unwrap();
     let gap = review.read_with(cx, |r, _| {
         let doc = r.shown.doc.as_ref().unwrap();
         crate::diff_pane::file_span(doc, file_index(r, "docs/long.md")).find(|&row| doc.read_row(row).is_some_and(|r| r.says.iter().all(Option::is_none))).unwrap()
@@ -1374,7 +1374,7 @@ fn a_list_whose_numbers_grow_is_as_high_as_it_reads(cx: &mut TestAppContext) {
             review.read_with(cx, |r, _| {
                 let doc = r.shown.doc.as_ref().unwrap();
                 let shown = |row: &usize| doc.rows[*row].kind == RowKind::Read;
-                wrong.extend((0..doc.rows.len()).filter(shown).filter(|&row| !r.previews.is_as_high_as_shown(0, doc.rows[row].index as usize)).map(|row| (width, n, row)));
+                wrong.extend((0..doc.rows.len()).filter(shown).filter(|&row| !r.shown.previews.is_as_high_as_shown(0, doc.rows[row].index as usize)).map(|row| (width, n, row)));
             });
         }
     }
@@ -1506,7 +1506,7 @@ fn large_rewrites_load_pictures_near_their_actual_position(cx: &mut TestAppConte
     focus_diff(&review, cx);
     cx.simulate_keystrokes("s");
     cx.run_until_parked();
-    let drawn = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.previews.pictures_shown().len());
+    let drawn = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.shown.previews.pictures_shown().len());
     assert_eq!(drawn(cx), 0);
     let laying = hold("laying");
     cx.simulate_resize(size(px(1000.), px(900.)));

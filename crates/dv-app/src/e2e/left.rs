@@ -170,7 +170,7 @@ fn a_diff_read_again_doesnt_come_in_anew(cx: &mut TestAppContext) {
         let then = r.shown.doc.as_ref().unwrap().diff.clone();
         let mut read = crate::review::read_diff(&r.repo, &spec, Some(&then), None).unwrap();
         let carried = read.carried.take().unwrap();
-        r.replace_doc(read.doc, &HashMap::new(), &carried, cx);
+        r.replace_doc(read.doc, HashMap::new(), &HashMap::new(), &carried, cx);
         assert!(contents(r).contains("const other = 1;") && !r.doc_came.fading());
     });
 }

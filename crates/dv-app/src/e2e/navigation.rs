@@ -1085,7 +1085,7 @@ fn the_base_of_uncommitted_changes_stays_put(cx: &mut TestAppContext) {
     diff.read_with(cx, |r, _| {
         let base = r.version(true).unwrap();
         assert_eq!(base.label, "HEAD");
-        assert_eq!(base.rev, r.part(&crate::commits_view::Selection::Wip).map(|p| p.old.clone()));
+        assert_eq!(base.rev, r.shown.source.as_ref().and_then(|s| s.old.clone()));
     });
 }
 
@@ -1281,11 +1281,16 @@ fn a_preview_only_needs_its_own_lines(cx: &mut TestAppContext) {
     let diff = active(&ws, cx);
     let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
     hover(cx, call, Modifiers::command());
-    diff.read_with(cx, |r, _| {
+    let added = |r: &Review| {
         let b = r.nav.beside.as_ref().unwrap();
         let Shows::Answer(a) = &b.shows else { panic!("no answer") };
-        assert_eq!(a.peek.as_ref().unwrap().added, [104, 105, 106, 107]);
-    });
+        a.peek.as_ref().unwrap().added.clone()
+    };
+    assert_eq!(diff.read_with(cx, |r, _| added(r)), [104, 105, 106, 107]);
+    // Another diff comes under it, which adds none.
+    diff.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("feature", "feature"), cx));
+    cx.run_until_parked();
+    assert_eq!(diff.read_with(cx, |r, _| added(r)), [0; 0]);
 }
 
 #[gpui::test]

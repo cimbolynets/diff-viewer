@@ -287,3 +287,22 @@ fn files_of_a_hidden_kind_arent_found_in_the_repository(cx: &mut TestAppContext)
     let paths = found(cx);
     assert!(!paths.is_empty() && paths.iter().all(|p| p.contains("checkout")), "{paths:?}");
 }
+
+/// One file at a time, the first is one of those that the filter shows, whatever is shown.
+#[gpui::test]
+fn the_first_file_is_one_that_the_filter_shows(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&["a.ts", "b.ts", "c.ts"].map(|p| (p, "1\n".to_owned(), "2\n".to_owned())));
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    ws.update(cx, |w, cx| w.set_one_file(true, cx));
+    set_filter(&review, cx, "b.ts");
+    let shown = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        review.read_with(cx, |r, _| r.shown.doc.as_ref().unwrap().diff.files[r.shown.view_file].path().to_owned())
+    };
+    assert_eq!(shown(cx), "b.ts");
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
+    assert_eq!(shown(cx), "b.ts");
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "feature"), cx));
+    assert_eq!(shown(cx), "b.ts");
+}

@@ -375,13 +375,18 @@ fn a_commit_shown_is_of_its_branch_as_that_is_called_by_now(cx: &mut TestAppCont
         let first = nth_of(&review, cx, 0);
         review.update(cx, |r, cx| r.select(first.clone(), cx));
         cx.run_until_parked();
-        assert_eq!(review.read_with(cx, |r, _| r.branch_shown.clone()).as_deref(), Some("feature"));
+        assert_eq!(review.read_with(cx, |r, _| r.shown.branch.clone()).as_deref(), Some("feature"));
         git(&repo.path, &["branch", "-m", "feature", "renamed"]);
         if more {
             git(&repo.path, &["commit", "-q", "--allow-empty", "-m", "more"]);
         }
         refresh(&review, cx);
-        review.read_with(cx, |r, _| assert_eq!((&r.shown.sel, r.branch_shown.as_deref()), (&first, Some("renamed")), "more: {more}"));
+        review.read_with(cx, |r, _| assert_eq!((&r.shown.sel, r.shown.branch.as_deref()), (&first, Some("renamed")), "more: {more}"));
+        // So are all of the changes, at once.
+        review.update(cx, |r, cx| {
+            r.select(Selection::All, cx);
+            assert_eq!((&r.shown.sel, r.shown.branch.as_deref()), (&Selection::All, Some("renamed")));
+        });
         cx.update(|window, _| window.remove_window());
     }
 }

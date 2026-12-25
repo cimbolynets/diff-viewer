@@ -42,11 +42,12 @@ impl Shown {
     }
 }
 
-/// Where the comments are in a diff, and how high their cards.
+/// Where the comments are in a diff.
 pub struct Cards {
     /// With what [`Shown::past`] and [`Shown::deleted`] say.
     at: HashMap<u32, (Located, bool, bool)>,
-    heights: HashMap<CardId, f32>,
+    /// Those of new ones, and whether each is of the diff ([`Draft::here`]).
+    drafts: HashMap<u32, (Option<Located>, bool)>,
 }
 
 /// The lines a new comment is on.
@@ -561,7 +562,8 @@ impl Comments {
     /// Where they are in the diff shown, for when it is shown again.
     pub fn cards(&self) -> Option<Cards> {
         let at = || self.shown.iter().map(|s| (s.thread.id, (s.at.clone(), s.past, s.deleted))).collect();
-        self.placed.then(|| Cards { at: at(), heights: self.heights.clone() })
+        let drafts = || self.drafts.iter().map(|d| (d.id, (if let DraftOn::New(on) = &d.about.on { Some(on.at.clone()) } else { None }, d.here))).collect();
+        self.placed.then(|| Cards { at: at(), drafts: drafts() })
     }
 
     /// No card is in the diff, until they are placed.
@@ -583,7 +585,14 @@ impl Comments {
                 (s.at, s.past, s.deleted) = (at, past, deleted);
             }
         }
-        self.heights = cards.heights;
+        for d in &mut self.drafts {
+            if let Some((at, here)) = cards.drafts.remove(&d.id) {
+                d.here = here;
+                if let (Some(on), Some(at)) = (d.about.on.new_mut(), at) {
+                    on.at = at;
+                }
+            }
+        }
         self.placed = true;
     }
 
@@ -608,7 +617,7 @@ impl Comments {
     /// Finds the rows the cards go under, and which comments have none for want of their file.
     /// Where a file is folded (or hidden by the filter) its cards aren't shown. `whole`: the
     /// comparison, while `doc` is a part of it.
-    pub fn place(&mut self, doc: &DiffDocument, view: &Selection, whole: Option<&crate::review::Stash>) {
+    pub fn place(&mut self, doc: &DiffDocument, view: &Selection, whole: Option<&crate::shown::Aside>) {
         self.clear_cards();
         if !self.placed {
             return;
@@ -731,10 +740,10 @@ fn file_in(doc: &DiffDocument, side: Side, path: &str) -> Option<usize> {
 
 /// Whether the comparison, `whole` while a part of it is shown, has comment `s`. It does until it is
 /// known: a part can be read first.
-pub(crate) fn in_whole(s: &Shown, whole: Option<&crate::review::Stash>) -> bool {
+pub(crate) fn in_whole(s: &Shown, whole: Option<&crate::shown::Aside>) -> bool {
     let Some(whole) = whole else { return true };
-    let at = whole.cards.as_ref().and_then(|c| c.at.get(&s.thread.id)).map_or(&s.at, |(at, ..)| at);
-    at.place.is_some() && file_in(&whole.doc, s.thread.side, &at.path).is_some()
+    let at = whole.left.as_ref().and_then(|l| l.cards.as_ref()?.at.get(&s.thread.id)).map_or(&s.at, |(at, ..)| at);
+    at.place.is_some() && whole.shown.doc.as_ref().is_some_and(|d| file_in(d, s.thread.side, &at.path).is_some())
 }
 
 /// The line numbers a row shows on the old and the new side (0: none, as for a row that isn't of lines).
@@ -800,17 +809,8 @@ impl Review {
         if !matches!(self.state, LoadState::Ready) {
             return None;
         }
-        Some(match &self.shown.sel {
-            Selection::All => Versions { old: self.old_side.clone(), new: self.new_side.clone()? },
-            sel @ (Selection::Since | Selection::Wip) => {
-                let part = self.part(sel)?;
-                Versions { old: Some(part.old.clone()), new: part.new.clone() }
-            }
-            Selection::Commit(sha) => {
-                let CommitsState::Ready(c) = &self.commits else { return None };
-                Versions { old: c.commit(sha)?.parents.first().cloned(), new: Some(sha.to_string()) }
-            }
-        })
+        let source = self.shown.source.as_ref()?;
+        Some(Versions { old: source.old.clone(), new: source.new.clone() })
     }
 
     /// The branch reviewed as it is now: the working tree (none), or its last commit.
@@ -822,31 +822,25 @@ impl Review {
         }
         // One that only a remote has is as it was fetched, or as it is shown.
         let known = |b: &dv_core::repo::Branch| b.name == branch;
-        info.branches.iter().find(|b| known(b)).map(|b| b.rev.clone()).or_else(|| self.new_side.clone().flatten())
+        info.branches.iter().find(|b| known(b)).map(|b| b.rev.clone()).or_else(|| self.whole()?.source.as_ref()?.new.clone())
     }
 
     /// The branch new comments belong to: the one that was compared when what is shown was
     /// read. None for a working tree read while another branch was checked out (the repository
     /// not read again yet): its lines are none of this one's.
     fn comment_branch(&self) -> Option<String> {
-        let read_on = match &self.shown.sel {
-            Selection::All => self.read_on.as_ref(),
-            sel => self.part(sel).and_then(|p| p.checkout.as_ref()),
-        };
+        let read_on = self.shown.source.as_ref().and_then(|s| s.checkout.as_ref());
         let linked = self.info.as_ref().and_then(|i| i.linked.as_deref());
-        self.branch_shown.clone().filter(|b| read_on.is_none_or(|h| dv_core::comments::branch_on(h, linked) == *b))
+        self.shown.branch.clone().filter(|b| read_on.is_none_or(|h| dv_core::comments::branch_on(h, linked) == *b))
     }
 
     /// The last commit of what is reviewed, as it was read: that under the working tree, and all
     /// of them where one is shown.
     fn last_commit(&self) -> Option<String> {
-        match &self.shown.sel {
-            Selection::All => self.target_commit.clone(),
-            Selection::Commit(_) => match &self.commits {
-                CommitsState::Ready(c) => Some(c.target_sha.clone()),
-                _ => None,
-            },
-            sel => Some(self.part(sel)?.tip.clone()),
+        match (&self.shown.sel, &self.commits) {
+            (Selection::Commit(_), CommitsState::Ready(c)) => Some(c.target_sha.clone()),
+            (Selection::Commit(_), _) => None,
+            _ => self.shown.source.as_ref()?.tip.clone(),
         }
     }
 
@@ -962,7 +956,7 @@ impl Review {
             CommitsState::Ready(c) => c.list.iter().map(|c| c.sha.to_string()).collect(),
             _ => HashSet::new(),
         };
-        let base = self.old_side.clone();
+        let base = self.whole().and_then(|w| w.source.as_ref()?.old.clone());
         let latest = Versions { old: None, new: self.latest() };
         // Kept texts' files are on disk: read for where their lines are, and let go.
         let drafts: Vec<(u32, Code, Option<Option<String>>)> = self
@@ -1940,7 +1934,7 @@ impl Review {
         }
         // Among the earlier ones, which the card hides.
         let earlier = s.thread.messages.iter().take(self.comments.first_shown(&s.thread)).any(|m| m.id == message);
-        self.select(self.shown.sel.clone(), cx);
+        self.select(self.part_shown().clone(), cx);
         if earlier {
             self.comments.whole.insert(id);
         }
@@ -1949,9 +1943,9 @@ impl Review {
         self.comments.held = Some((id, None));
         self.show_card(id, Reveal::Go(message), cx);
         let missing = self.card_top(CardId::Thread(id)).is_none();
-        if missing && self.shown.sel != Selection::All {
+        if missing && *self.part_shown() != Selection::All {
             self.select(Selection::All, cx);
-            if self.shown.sel == Selection::All {
+            if *self.part_shown() == Selection::All {
                 return self.go_to_message(id, message, cx);
             }
         }
