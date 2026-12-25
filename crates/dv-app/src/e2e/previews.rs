@@ -995,10 +995,10 @@ fn nothing_is_said_of_an_empty_file_that_wasnt_asked_for(cx: &mut TestAppContext
     review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("Nothing to preview")));
 }
 
-/// The settings as saved before the app starts: previews by default.
+/// Settings saved before the app starts that say nothing of previews: they are on.
 fn saved_by_default(repo: &Fixture) {
     std::fs::create_dir_all(repo.path.join(".git/dv-state")).unwrap();
-    std::fs::write(repo.path.join(".git/dv-state/settings.json"), r#"{"markdown_preview":true}"#).unwrap();
+    std::fs::write(repo.path.join(".git/dv-state/settings.json"), "{}").unwrap();
 }
 
 /// What is at the top of the view and where, and whether all that is in view is as high as what it says.

@@ -135,7 +135,13 @@ fn open_spec<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (En
 /// [`open_spec`], whatever has loaded by then.
 fn start<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     // Settings and the workspace are kept in the repository's `.git`.
-    crate::persist::TEST_DIR.set(Some(repo.join(".git/dv-state")));
+    let state = repo.join(".git/dv-state");
+    // Markdown is by its lines, as other files are, unless a test saves settings of its own.
+    if !state.join("settings.json").exists() {
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("settings.json"), r#"{"markdown_preview":false}"#).unwrap();
+    }
+    crate::persist::TEST_DIR.set(Some(state));
     dv_core::git::keep_objects_in(std::env::temp_dir().join(format!("dv-objects-{}", std::process::id())));
     cx.update(|cx| {
         gpui_component::init(cx);

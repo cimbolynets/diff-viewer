@@ -358,7 +358,7 @@ impl Default for Settings {
             code_font_size: 12.,
             ui_font_size: 13.,
             word_wrap: false,
-            markdown_preview: false,
+            markdown_preview: true,
             scroll_speed: 1.5,
             smooth_scroll: false,
             hidden_files: Vec::new(),

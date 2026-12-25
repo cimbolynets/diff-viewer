@@ -88,8 +88,9 @@ double-click the edge to reset its width.
 
 ## Markdown preview
 
-Press P, or click the book icon in the header of a Markdown file, to see it rendered with its changes
-marked. To open all Markdown files this way, turn on **Preview by default** in the settings.
+Markdown files are shown rendered, with their changes marked. Press P, or click the book icon in the
+header of a file, to switch between the preview and the source. To open Markdown files as source, turn
+off **Preview by default** in the settings.
 
 - In unified view, removed words are struck through and added words are highlighted. A paragraph that
   was mostly rewritten is shown twice, with the old version above the new one.
