@@ -35,7 +35,12 @@ cargo test -p dv-app --features dev-tools  # the app, including end-to-end tests
 ```
 
 The end-to-end tests in `crates/dv-app/src/e2e` run the whole app without opening a window, using
-GPUI's test platform and temporary repositories.
+GPUI's test platform and temporary repositories. Those in `walks.rs` take random steps in a tab and
+its repository and check what the tab knows after each. To take more of them:
+
+```sh
+DV_WALKS=200 cargo test -p dv-app --features dev-tools e2e::walks
+```
 
 ## Building the installer
 
@@ -59,6 +64,9 @@ To measure how long frames take with hundreds of branches and a thousand comment
 ```sh
 cargo test --release -p dv-app --features dev-tools e2e::frames::frames -- --ignored --nocapture
 ```
+
+`e2e::frames::transitions` measures how long it takes to open a commit, go back to all changes and
+refresh in a diff of 200,000 lines.
 
 `bench-run` opens the app with a large diff, scrolls and searches through it, and reports the time to
 the first frame, the frame rate and the memory use. It accepts several `NAME=BINARY` pairs to compare

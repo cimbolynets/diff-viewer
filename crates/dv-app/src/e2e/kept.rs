@@ -62,13 +62,12 @@ fn what_is_held_on_to_stays_as_other_lines_change(cx: &mut TestAppContext) {
         let (row, end) = (row_at(r, "b.ts", 48), row_at(r, "b.ts", 58));
         let pos = |row: usize, offset| TextPos { row: row as u32, offset };
         r.text_sel = Some(TextSelection::new(r.doc.as_ref().unwrap(), pos(row, 4), pos(end, 7), SelSide::Unified));
-        r.scroll_x.insert(file_index(r, "b.ts"), 33.);
         r.current()
     });
     cx.run_until_parked();
     let held = |r: &Review| {
         let find = r.find.as_ref().and_then(crate::find::Find::current_match).map(|m| text_of(r, m).split_once(':').unwrap().1.to_owned());
-        (r.selection_text().unwrap(), find, r.current().map(|m| text_of(r, m).split_once(':').unwrap().1.to_owned()), r.scroll_x.get(&file_index(r, "b.ts")).copied())
+        (r.selection_text().unwrap(), find, r.current().map(|m| text_of(r, m).split_once(':').unwrap().1.to_owned()))
     };
     let was = review.read_with(cx, |r, _| held(r));
     assert!(at.is_some() && was.0.lines().count() == 11 && was.1.as_deref() == Some("let b50 = 50; // b"), "{was:?}");

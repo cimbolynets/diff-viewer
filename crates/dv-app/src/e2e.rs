@@ -27,20 +27,26 @@ mod fits;
 mod frames;
 mod kept;
 mod keys;
+mod late;
+mod left;
 mod live;
 mod named;
 mod navigation;
 mod previews;
+mod reader;
 mod refresh;
+mod relisted;
 mod restart;
 mod revisions;
 mod searching;
 mod settings;
 mod since;
 mod since_viewed;
+mod state;
 mod unseen;
 mod view;
 mod viewed;
+mod walks;
 
 /// Runs git in `dir` with a neutral config; panics on failure.
 fn git(dir: &Path, args: &[&str]) {

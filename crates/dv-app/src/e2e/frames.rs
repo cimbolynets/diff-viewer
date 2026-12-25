@@ -4,9 +4,12 @@
 //! after changing what is drawn, with nothing else running, and compare:
 //!
 //! `cargo test --release -p dv-app --features dev-tools e2e::frames::frames -- --ignored --nocapture`
+//!
+//! [`transitions`] says the same of what takes the place of a diff of 200,000 lines: a commit of it, all
+//! of it again, and a later read.
 
 use super::*;
-use crate::commits_view::Panel;
+use crate::commits_view::{Panel, Selection};
 use dv_core::comments::{NewThread, Side, Store};
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -118,6 +121,130 @@ fn frames(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     time("scrolling the list of comments (1,000)", cx, list_scroll);
+}
+
+/// Milliseconds that `what` takes, the median and the longest of ten times; `ready` comes before each.
+fn time_each<T>(what: &str, cx: &mut VisualTestContext, mut ready: impl FnMut(usize, &mut VisualTestContext) -> T, mut then: impl FnMut(T, &mut VisualTestContext)) {
+    let mut took: Vec<f64> = (0..10)
+        .map(|i| {
+            let ready = ready(i, cx);
+            let start = Instant::now();
+            then(ready, cx);
+            start.elapsed().as_secs_f64() * 1000.
+        })
+        .collect();
+    took.sort_by(f64::total_cmp);
+    println!("{what:<62} {:>8.1} {:>8.1}", took[5], took[9]);
+}
+
+#[gpui::test]
+#[ignore = "timing, by hand"]
+fn transitions(cx: &mut TestAppContext) {
+    let text = |f: usize, to: &str| lines(1000, |i| format!("    {to} value_{i} = compute(state, {f}, {i});"));
+    let names: Vec<String> = (0..100).map(|f| format!("src/part_{}/module_{f}.ts", f / 10)).collect();
+    let files: Vec<(&str, String, String)> = names.iter().enumerate().map(|(f, n)| (n.as_str(), text(f, "let"), text(f, "const"))).collect();
+    let repo = Fixture::new(&files);
+    for (f, name) in names.iter().enumerate().take(20) {
+        std::fs::write(repo.path.join(name), text(f, "var")).unwrap();
+    }
+    git(&repo.path, &["commit", "-q", "-am", "second"]);
+    add_comments(&repo.path, &names, 1000);
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.highlight(cx));
+    cx.run_until_parked();
+    assert!(review.read_with(cx, |r, _| r.doc.as_ref().unwrap().diff.lines.len() >= 200_000 && r.comments.shown.len() == 1000));
+    let show = |cx: &mut VisualTestContext, sel: Selection| review.update(cx, |r, cx| r.select(sel, cx));
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+    };
+    let settle = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        review.update(cx, |r, cx| r.highlight(cx));
+        cx.run_until_parked();
+    };
+    let edit = |i: usize| std::fs::write(repo.path.join(&names[50]), text(50, "const") + &format!("// {i}\n")).unwrap();
+    println!("\n{:<62} {:>8} {:>8}", "ms", "median", "longest");
+    let all = |_: usize, cx: &mut VisualTestContext| {
+        show(cx, Selection::All);
+        settle(cx);
+    };
+    let part = |_: usize, cx: &mut VisualTestContext| {
+        show(cx, Selection::Commit(1));
+        settle(cx);
+    };
+    time_each("a commit, until it is all there", cx, all, |(), cx| {
+        show(cx, Selection::Commit(1));
+        cx.run_until_parked();
+    });
+    let read = |i: usize, cx: &mut VisualTestContext| {
+        all(i, cx);
+        let held = hold("select");
+        show(cx, Selection::Commit(1));
+        cx.run_until_parked();
+        held
+    };
+    time_each("… from when it is read", cx, read, release);
+    time_each("all of the changes again, until they are drawn", cx, part, |(), cx| {
+        show(cx, Selection::All);
+        draw(cx);
+    });
+    time_each("… until all is there", cx, part, |(), cx| {
+        show(cx, Selection::All);
+        cx.run_until_parked();
+    });
+    all(0, cx);
+    time_each("read again, with nothing changed", cx, |_, _| (), |(), cx| {
+        review.update(cx, |r, cx| r.refresh_diff(cx));
+        cx.run_until_parked();
+    });
+    let changed = |i: usize, cx: &mut VisualTestContext| {
+        settle(cx);
+        edit(i);
+        let held = hold("refresh");
+        review.update(cx, |r, cx| r.refresh_diff(cx));
+        cx.run_until_parked();
+        held
+    };
+    time_each("read again, with a file changed, from when it is read", cx, changed, release);
+    // SAFETY: it only fills the struct it is given.
+    let most = unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_SELF, &mut usage);
+        usage.ru_maxrss
+    };
+    println!("{:<62} {:>8}", "MB of memory, at most", most / 1024 / 1024);
+}
+
+/// All of the changes are put aside while a commit is shown, and taken back, as they are.
+#[gpui::test]
+fn a_diff_is_never_copied(cx: &mut TestAppContext) {
+    let repo = long_diff();
+    std::fs::write(repo.path.join("src/b.ts"), "b\n").unwrap();
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "second"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let at = |cx: &mut VisualTestContext| {
+        review.read_with(cx, |r, _| {
+            let d = &r.doc.as_ref().unwrap().diff;
+            (std::sync::Arc::as_ptr(d) as usize, d.text.as_ptr() as usize, std::sync::Arc::strong_count(d))
+        })
+    };
+    let was = at(cx);
+    assert_eq!(was.2, 1, "nothing else has it");
+    for sel in [Selection::Commit(1), Selection::Commit(0), Selection::All] {
+        review.update(cx, |r, cx| r.select(sel, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(at(cx), was);
+    // Read again, it is the same one.
+    review.update(cx, |r, cx| r.refresh_diff(cx));
+    cx.run_until_parked();
+    assert_eq!(at(cx), was);
 }
 
 /// One file long enough to scroll through.

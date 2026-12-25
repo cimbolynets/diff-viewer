@@ -1844,7 +1844,11 @@ impl Review {
             };
             let mut texts = match first {
                 Ok(texts) => Some(texts),
-                Err(rest) => apply(rest.await, cx),
+                Err(rest) => {
+                    let first = rest.await;
+                    crate::pause("colours").await;
+                    apply(first, cx)
+                }
             };
             while let Some(reader) = texts {
                 let batch = this.update(cx, |this, _| {

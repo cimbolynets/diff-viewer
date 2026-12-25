@@ -200,7 +200,12 @@ fn it_stays_while_the_reader_goes_elsewhere(cx: &mut TestAppContext) {
         review.update(cx, |r, cx| r.load_doc(spec, cx));
         cx.run_until_parked();
     }
-    review.read_with(cx, |r, _| assert_eq!(state(r, "a.ts"), ALL, "another comparison"));
+    // Also once it is read again.
+    for _ in 0..2 {
+        review.read_with(cx, |r, _| assert_eq!(state(r, "a.ts"), ALL, "another comparison"));
+        review.update(cx, |r, cx| r.refresh_diff(cx));
+        cx.run_until_parked();
+    }
     assert!(bounds(cx, &format!("since-viewed-{a}")).is_some(), "it can be shown there");
 }
 
@@ -623,6 +628,46 @@ fn what_is_asked_for_isnt_of_another_part(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.select(Selection::All, cx));
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(r.wants_since_viewed(z), state(r, "z.ts").2, "the button says what is shown"));
+}
+
+/// Nor is a file of the other diff brought into view, or unfolded, for having the same number.
+#[gpui::test]
+fn what_is_asked_for_moves_nothing_of_another_part(cx: &mut TestAppContext) {
+    let (repo, _ws, review, _, cx) = many(cx);
+    let first = review.read_with(cx, |r, _| r.doc.as_ref().unwrap().order[0] as usize);
+    assert_eq!(first, 0);
+    let refreshing = hold("refresh");
+    press_key(&review, cx, first);
+    review.update(cx, |r, cx| r.select(Selection::Wip, cx));
+    cx.run_until_parked();
+    review.update(cx, |r, cx| r.set_all_folded(true, cx));
+    write(&repo, "m00.ts", &text(&[(5, "m"), (6, "uncommitted"), (7, "more")]));
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert_eq!((shown(r, "m00.ts").len(), r.doc.as_ref().unwrap().is_folded(0)), (4, true)));
+    release(refreshing, cx);
+}
+
+/// It is for as long as they are shown.
+#[gpui::test]
+fn a_part_shown_again_shows_all_of_its_files(cx: &mut TestAppContext) {
+    let (repo, _ws, review, _, cx) = many(cx);
+    let show = |cx: &mut VisualTestContext, sel: Selection| {
+        review.update(cx, |r, cx| r.select(sel, cx));
+        cx.run_until_parked();
+    };
+    show(cx, Selection::Wip);
+    mark(&review, cx, "m00.ts");
+    write(&repo, "m00.ts", &text(&[(5, "m"), (6, "uncommitted"), (7, "more")]));
+    refresh(&review, cx);
+    press_key(&review, cx, 0);
+    review.read_with(cx, |r, _| assert_eq!(state(r, "m00.ts"), ALONE));
+    show(cx, Selection::Commit(0));
+    show(cx, Selection::Wip);
+    for _ in 0..2 {
+        review.read_with(cx, |r, _| assert_eq!(state(r, "m00.ts"), ALL));
+        review.update(cx, |r, cx| r.refresh_diff(cx));
+        cx.run_until_parked();
+    }
 }
 
 /// A press there doesn't lose what is still being read of the whole comparison.

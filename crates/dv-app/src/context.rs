@@ -244,6 +244,7 @@ impl Review {
                 .background_executor()
                 .spawn(async move { (known.or_else(|| text_at(&repo, rev.as_deref(), &path)), old.and_then(|(rev, path)| text_at(&repo, Some(&rev), &path))) })
                 .await;
+            crate::pause("text").await;
             this.update(cx, |this, cx| {
                 if this.doc_serial == serial {
                     this.text_read(file, read, old, cx);

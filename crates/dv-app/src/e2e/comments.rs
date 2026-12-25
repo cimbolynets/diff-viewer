@@ -2547,7 +2547,7 @@ fn move_to(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
     cx.run_until_parked();
 }
 
-fn on_line(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str, no: u32) -> gpui::Point<gpui::Pixels> {
+pub(super) fn on_line(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str, no: u32) -> gpui::Point<gpui::Pixels> {
     review.read_with(cx, |r, _| {
         let y = r.layout.top(row_of(r, path, no)) - r.scroll_y() + 5.;
         r.diff_scroll.bounds().origin + gpui::point(px(r.code_x0(SelSide::Unified) + 40.), px(y))

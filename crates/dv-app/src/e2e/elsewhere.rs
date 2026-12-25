@@ -81,6 +81,24 @@ fn a_comment_the_diff_doesnt_have_opens_in_the_list(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert_eq!((r.comments.current, r.held_comment()), (None, None)));
 }
 
+/// Which diffs have it is looked for anew in another comparison: until then no way is offered.
+#[gpui::test]
+fn the_way_to_a_comment_goes_with_the_comparison(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/long.ts", Side::New, (70, 70), "and this?");
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    pick(&review, cx, Preset::Uncommitted);
+    click(cx, "panel-comments");
+    click(cx, "comment-row-1");
+    assert!(bounds(cx, "comment-way-1").is_some());
+    let held = hold("diff");
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "main"), cx));
+    cx.run_until_parked();
+    assert!(review.read_with(cx, |r, _| r.comments.ways.is_empty()) && bounds(cx, "comment-way-1").is_none());
+    release(held, cx);
+}
+
 /// The arrow goes to the first comparison of the bar that has the comment, with the list as it was;
 /// back is the comparison that was shown, with the comment opened.
 #[gpui::test]
