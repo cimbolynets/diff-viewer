@@ -135,10 +135,16 @@ pub struct TabSpec {
     #[serde(default, skip_serializing_if = "Folders::is_empty")]
     pub folders: Folders,
     /// What was read in it, and where the tree beside that was: it opens there.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "if_readable", skip_serializing_if = "Option::is_none")]
     pub look: Option<Look>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "if_readable", skip_serializing_if = "Option::is_none")]
     pub tree: Option<TreeAt>,
+}
+
+/// A saved value, or none if it can't be read: what was saved with it is of use without it.
+fn if_readable<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(from: D) -> Result<Option<T>, D::Error> {
+    let saved = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(saved).ok())
 }
 
 impl TabSpec {
@@ -838,6 +844,20 @@ mod tests {
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The tab opens at the start of what it showed, and the others as they were.
+    #[test]
+    fn a_place_that_cant_be_read_is_left_out() {
+        let tab = |b: &str| TabSpec { path: "/r".into(), branch: Some(b.into()), ..TabSpec::default() };
+        let state = State { tabs: vec![tab("a"), tab("b")], ..State::default() };
+        for place in [serde_json::json!({ "shown": { "Commit": [] } }), serde_json::json!(7), serde_json::Value::Null] {
+            let mut saved = serde_json::to_value(&state).unwrap();
+            for of in ["look", "tree"] {
+                saved["tabs"][0][of] = place.clone();
+            }
+            assert_eq!(serde_json::from_value::<State>(saved).unwrap(), state, "{place}");
+        }
     }
 
     #[test]
