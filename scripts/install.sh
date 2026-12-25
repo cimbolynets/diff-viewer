@@ -43,16 +43,23 @@ clean_up() {
   rm -f "$lock"
 }
 
-# Takes the lock, which has the number of the process that holds it: one that was killed holds none.
+# Takes the lock, a link to the number of the process that holds it: one that was killed holds none.
 take_lock() {
-  if (set -C; echo $$ >"$lock") 2>/dev/null; then
+  if ln -sn $$ "$lock" 2>/dev/null; then
     return 0
   fi
-  if ps -p "$(cat "$lock" 2>/dev/null || echo 0)" >/dev/null 2>&1; then
-    return 1
+  # Only one at a time deletes a lock left behind: another could delete the one that was taken since.
+  ln -sn $$ "$lock.check" 2>/dev/null || return 1
+  taken=1
+  holder=$(readlink "$lock" || true)
+  if [ -n "$holder" ] && ! ps -p "$holder" >/dev/null 2>&1; then
+    rm -f "$lock"
+    if ln -sn $$ "$lock" 2>/dev/null; then
+      taken=0
+    fi
   fi
-  rm -f "$lock"
-  (set -C; echo $$ >"$lock") 2>/dev/null
+  rm -f "$lock.check"
+  return $taken
 }
 
 # One installation at a time.
