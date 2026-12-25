@@ -11,8 +11,8 @@ cd diff-viewer
 scripts/bundle.sh --install
 ```
 
-`scripts/bundle.sh` builds `target/bundle/Diff Viewer.app`. With `--install`, it also copies the app to
-`/Applications` and links the `dv` command.
+`scripts/bundle.sh` builds `target/bundle/Diff Viewer.app`. With `--install`, it puts the app into
+`/Applications` instead and links the `dv` command.
 
 To run a development build:
 
@@ -44,7 +44,7 @@ cargo install --locked cargo-about --features cli
 scripts/package.sh
 ```
 
-This builds `target/bundle/Diff-Viewer-<version>-arm64.pkg`, the installer that is attached to
+This builds `target/bundle/Diff-Viewer-<version>-arm64.zip`, the installer that is attached to
 releases. The app in it includes the licenses of everything it contains, which `scripts/licenses.py`
 collects.
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds `Diff Viewer.app` (release) into target/bundle/.
 #   scripts/bundle.sh            build the bundle
-#   scripts/bundle.sh --install  also copy it to /Applications and link `dv` into
+#   scripts/bundle.sh --install  put it into /Applications instead, and link `dv` into
 #                                the first writable of /opt/homebrew/bin, /usr/local/bin
 #                                (another program called dv there is left alone)
 set -eu
@@ -41,6 +41,11 @@ install_app() {
     id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$to/Contents/Info.plist" 2>/dev/null || true)
     if [ "$id" != "app.diff-viewer" ]; then
       echo "not installed: $to is another app" >&2
+      return 1
+    fi
+    # The installer's copy belongs to root, and could only be moved aside, not deleted.
+    if [ ! -O "$to" ]; then
+      echo "not installed: $to belongs to another user; move it to the Trash first" >&2
       return 1
     fi
   fi
@@ -121,6 +126,8 @@ echo "built $out"
 
 if [ "${1:-}" = "--install" ]; then
   install_app "$out" /Applications
+  # Spotlight would find it as a second Diff Viewer.
+  rm -rf "$out"
   # Tell Launch Services now, so the Dock and Finder pick up the new icon.
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/$name.app" || true
   echo "installed /Applications/$name.app"
