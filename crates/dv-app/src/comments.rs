@@ -1734,6 +1734,7 @@ impl Review {
             self.keep_on_disk(key, None, cx);
             crate::drafts::let_go(key, cx);
         }
+        self.named = Default::default();
         // Nor are any of its numbers. What is still being read is of that one: a later reading counts.
         let c = std::mem::take(&mut self.comments);
         self.comments = Comments {

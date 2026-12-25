@@ -212,6 +212,9 @@ pub struct Review {
     pub pending_match: Option<(u64, Match)>,
     /// Bumped whenever another document is shown (file indices change meaning).
     pub doc_serial: u64,
+    /// Bumped whenever what is shown was read from others than before, also when it is the same
+    /// document: what is read of its files by then isn't of them any more.
+    pub(crate) source_serial: u64,
     /// The branches whose comments go with refs compared that don't say: with commits gone to from one.
     pub(crate) comments_of: Vec<(DiffSpec, String)>,
     pub leads: crate::mentions::Leads,
@@ -362,6 +365,8 @@ pub struct Review {
     pub stale: bool,
     /// A refresh came while a commit was shown: "All changes" reads again when shown.
     pub refresh_all: bool,
+    /// What is shown is to be read again once the files being read for lines asked for are there.
+    pub(crate) again_once_read: bool,
     /// Where the comparison's new side is read from (for unchanged lines): the commit its
     /// target named when the diff was read (a branch can move on), or `None` for the working
     /// tree; unset until a diff came in.
@@ -635,6 +640,7 @@ impl Review {
             patches_loading: None,
             pending_match: None,
             doc_serial: 0,
+            source_serial: 0,
             leads: Default::default(),
             named: Default::default(),
             comments_of: spec.explicit.clone().zip(spec.comments_of.clone()).into_iter().collect(),
@@ -745,6 +751,7 @@ impl Review {
             results_serial: 0,
             stale: false,
             refresh_all: false,
+            again_once_read: false,
             new_side: None,
             old_side: None,
             file: spec.file.clone(),
@@ -873,7 +880,9 @@ impl Review {
     pub fn apply(&mut self, spec: &TabSpec, cx: &mut Context<Self>) {
         // Asked for after it: a file asked for before goes.
         (self.pending_target, self.pending_default) = (None, false);
-        self.pending_look.take_if(|l| !l.is_of(spec.explicit.as_ref(), spec.comparison));
+        if self.pending_look.as_ref().is_some_and(|l| !l.is_of(spec.explicit.as_ref(), spec.comparison)) {
+            self.give_up_look();
+        }
         if let Some(e) = &spec.explicit {
             if let Some(branch) = &spec.comments_of {
                 self.keep_comments_of(e, branch.clone());
@@ -913,7 +922,7 @@ impl Review {
 
     fn want_file(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
         // Not where the tab was read before.
-        self.pending_look = None;
+        self.give_up_look();
         self.pending_target = Some((path, line));
         self.apply_pending_target(cx);
     }
@@ -1235,7 +1244,7 @@ impl Review {
     /// Whether all there is to read of what is shown was read.
     fn is_whole(&self) -> bool {
         let shown = matches!(self.state, LoadState::Ready) && matches!(self.commits, CommitsState::Ready(_)) && self.selection == self.shown;
-        shown && !(self.diff_reading || self.commits_reading || self.refresh_all || self.read_again)
+        shown && !(self.diff_reading || self.commits_reading || self.refresh_all || self.read_again || self.again_once_read)
     }
 
     /// [`Review::refresh`], once it is known that the files are others than those shown.
@@ -1365,9 +1374,13 @@ impl Review {
                     let carried = read.carried.take().unwrap_or_default();
                     let same = carried.all_same() && this.doc.as_ref().is_some_and(|d| d.changes == read.doc.changes);
                     let same = same && around.values().all(|(_, same)| *same);
-                    // Lines asked for meanwhile aren't in what was read: once more, with them.
-                    let more = this.texts_shown().iter().any(|(path, _)| !around.contains_key(path));
-                    if !same && (more || !this.pending_reveals.is_empty() || this.pending_line.is_some()) {
+                    // Lines asked for meanwhile aren't in what was read: once more, with them, after
+                    // their files are read.
+                    if this.waits_for_text() {
+                        this.again_once_read = true;
+                        break 'read;
+                    }
+                    if this.texts_shown().iter().any(|(path, _)| !around.contains_key(path)) {
                         this.read_again(again, from, cx);
                         break 'read;
                     }
@@ -1707,6 +1720,7 @@ impl Review {
     fn drop_refresh(&mut self) {
         self.diff_reads += 1;
         self.diff_reading = false;
+        self.again_once_read = false;
         (self.state_read, self.state_next) = (None, None);
     }
 
@@ -1740,6 +1754,8 @@ impl Review {
         self.header_kept = None;
         self.flash = None;
         self.doc_serial += 1;
+        self.source_serial += 1;
+        self.again_once_read = false;
         self.views.clear();
         self.comments.placed = false;
         self.comments.stale = true;
@@ -1870,7 +1886,8 @@ impl Review {
     /// Compares `cmp`, as picked: what was asked for before (a file from the command line, or a
     /// comparison waiting for the repository to be read) goes.
     pub fn set_comparison(&mut self, cmp: Comparison, cx: &mut Context<Self>) {
-        (self.pending_target, self.pending_default, self.initial, self.pending_look) = (None, false, None, None);
+        (self.pending_target, self.pending_default, self.initial) = (None, false, None);
+        self.give_up_look();
         self.compare(cmp, cx);
     }
 
@@ -2677,8 +2694,8 @@ impl Review {
     /// first) and the diff stays where it is.
     pub fn rerun_search(&mut self, cx: &mut Context<Self>) {
         self.current_match = None;
-        // The files beside a file stay where they are.
-        if self.file.is_none() || self.showing_results() {
+        // The files beside a file stay where they are, and so do the results of all commits.
+        if (self.file.is_none() || self.showing_results()) && !self.searching_all_commits() {
             self.side_scroll.set_offset(point(px(0.), px(0.)));
         }
         let re = matcher(&self.query, self.search_opts);
@@ -2767,6 +2784,9 @@ impl Review {
 
     /// Scrolls the results list so match `ix` is visible.
     fn reveal_result(&mut self, ix: usize) {
+        if self.searching_all_commits() {
+            return;
+        }
         let slot = self.search.files.partition_point(|f| (f.start + f.count) as usize <= ix);
         let row = ix + slot + 1;
         if row >= self.results_layout.len() {

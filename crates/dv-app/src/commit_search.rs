@@ -284,11 +284,7 @@ impl Review {
         self.commit_scope = CommitScope::All;
         if self.shown == Selection::Commit(commit) {
             // Another commit may be on its way: this one stays.
-            if self.selection != self.shown {
-                self.selection = self.shown;
-                self.select_generation += 1;
-                self.pending_match = None;
-            }
+            self.select(self.shown, cx);
             self.go_to_match(target, cx);
         } else {
             // The commit's document has the same lines as its patch.

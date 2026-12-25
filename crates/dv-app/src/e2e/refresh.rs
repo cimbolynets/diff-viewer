@@ -1527,3 +1527,99 @@ fn what_has_not_changed_is_not_read_again(cx: &mut TestAppContext) {
     assert_eq!(diffs(cx), (first + 3, true, false));
     review.read_with(cx, |r, _| assert!(contents(r).contains("second")));
 }
+
+/// The base changes a line that the branch doesn't, and the branch is moved onto it: the patch is the
+/// same one, the lines around it aren't.
+fn rebase(repo: &Fixture) {
+    let now = std::fs::read_to_string(repo.path.join("b.ts")).unwrap();
+    git(&repo.path, &["checkout", "-q", "main"]);
+    let base = String::from_utf8(std::process::Command::new("git").arg("-C").arg(&repo.path).args(["show", "main:b.ts"]).output().unwrap().stdout).unwrap();
+    assert!(now.contains("// line 20\n"));
+    write(repo, "b.ts", &base.replace("// line 20\n", "// the base's\n"));
+    git(&repo.path, &["commit", "-q", "-am", "the base's"]);
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    git(&repo.path, &["rebase", "-q", "main"]);
+}
+
+#[gpui::test]
+fn lines_asked_for_while_the_same_patch_is_read_are_of_the_files_now(cx: &mut TestAppContext) {
+    let repo = context_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    rebase(&repo);
+    let held = hold("refresh");
+    refresh(&review, cx);
+    review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 1, true, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!(shown_line(r, 20).as_deref(), Some("// line 20")));
+    release(held, cx);
+    review.read_with(cx, |r, _| assert_eq!(shown_line(r, 20).as_deref(), Some("// the base's")));
+}
+
+/// A file is still being read for the lines asked for: what changed is read again once it is there, not
+/// again and again until then.
+#[gpui::test]
+fn a_changed_diff_waits_for_the_lines_asked_for(cx: &mut TestAppContext) {
+    for moved in [false, true] {
+        let repo = context_repo();
+        let (ws, cx) = open(cx, &repo.path);
+        let review = active(&ws, cx);
+        let text = hold("text");
+        review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 1, true, cx));
+        cx.run_until_parked();
+        if moved {
+            rebase(&repo);
+        } else {
+            write(&repo, "c.ts", "one more\n");
+            git(&repo.path, &["add", "-A"]);
+            git(&repo.path, &["commit", "-q", "-m", "more"]);
+        }
+        let reads = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.diff_reads);
+        let before = reads(cx);
+        review.update(cx, |r, cx| r.refresh(cx));
+        // Not until nothing is left to do: that may never be.
+        for _ in 0..2000 {
+            if !cx.executor().tick() {
+                break;
+            }
+        }
+        assert!(reads(cx) <= before + 1, "read {} times", reads(cx) - before);
+        release(text, cx);
+        assert!(reads(cx) <= before + 2, "read {} times", reads(cx) - before);
+        review.read_with(cx, |r, _| {
+            assert!(!r.is_reading() && r.pending_reveals.is_empty());
+            assert_eq!(shown_line(r, 20).as_deref(), Some(if moved { "// the base's" } else { "// line 20" }));
+            assert_eq!(contents(r).contains("one more"), !moved);
+        });
+    }
+}
+
+/// How many lines a file has isn't what it had in the version before.
+#[gpui::test]
+fn a_file_read_late_is_of_the_version_shown_by_then(cx: &mut TestAppContext) {
+    let repo = context_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let lines_known = |cx: &mut VisualTestContext| {
+        review.read_with(cx, |r, _| match r.file_texts.get(&file_index(r, "b.ts")) {
+            Some(&crate::context::FileText::Read { lines, .. }) => Some(lines),
+            _ => None,
+        })
+    };
+    let held = hold("text");
+    review.update(cx, |r, cx| r.look_below(file_index(r, "b.ts"), cx));
+    cx.run_until_parked();
+    git(&repo.path, &["checkout", "-q", "main"]);
+    write(&repo, "b.ts", &(lines(40, |i| format!("// line {i}")) + "more\nlines\n"));
+    git(&repo.path, &["commit", "-q", "-am", "the base's"]);
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    git(&repo.path, &["rebase", "-q", "main"]);
+    let serial = review.read_with(cx, |r, _| r.doc_serial);
+    refresh(&review, cx);
+    release(held, cx);
+    assert_eq!(review.read_with(cx, |r, _| r.doc_serial), serial, "the same patch");
+    assert_ne!(lines_known(cx), Some(40));
+    review.update(cx, |r, cx| r.look_below(file_index(r, "b.ts"), cx));
+    cx.run_until_parked();
+    assert_eq!(lines_known(cx), Some(42));
+}

@@ -2953,3 +2953,55 @@ fn a_comment_on_a_passage_removed_since_viewed_is_on_its_lines(cx: &mut TestAppC
     let under = review.read_with(cx, |r, _| r.comments.slots.iter().find(|s| s.cards.contains(&CardId::Thread(t.id))).map(|s| s.row as usize));
     assert_eq!(under, Some(review.read_with(cx, |r, _| row(r, "Remove me"))));
 }
+
+/// Which files there are is asked again as the version shown becomes another one, its patch being the
+/// same.
+#[gpui::test]
+fn a_place_in_a_file_the_base_adds_is_a_link(cx: &mut TestAppContext) {
+    for late in [false, true] {
+        let repo = repo();
+        leave(&repo, "src/a.ts", Side::New, (22, 22), "as in src/new.ts:1");
+        let held = late.then(|| hold("mentions"));
+        let (ws, cx) = open(cx, &repo.path);
+        let review = active(&ws, cx);
+        let known = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.mentioned("src/new.ts"));
+        assert_eq!(known(cx), None);
+        git(&repo.path, &["checkout", "-q", "main"]);
+        write(&repo, "src/new.ts", "new\n");
+        git(&repo.path, &["add", "-A"]);
+        git(&repo.path, &["commit", "-q", "-m", "the base's"]);
+        git(&repo.path, &["checkout", "-q", "feature"]);
+        git(&repo.path, &["rebase", "-q", "main"]);
+        refresh(&review, cx);
+        if let Some(held) = held {
+            release(held, cx);
+        }
+        assert_eq!(known(cx).as_deref(), Some("src/new.ts"), "late: {late}");
+    }
+}
+
+/// Nor are the commits that its messages name this one's, also those found late.
+#[gpui::test]
+fn commits_named_in_another_repository_arent_known_in_this_one(cx: &mut TestAppContext) {
+    for late in [false, true] {
+        let repo = repo();
+        let other = Fixture::new(&[("src/a.ts", "old\n".into(), "new\n".into())]);
+        let sha = dv_core::repo::resolve(&dv_core::Repo::new(&repo.path), "feature").unwrap().unwrap();
+        leave(&repo, "src/a.ts", Side::New, (22, 22), &format!("as in {sha}"));
+        let held = late.then(|| hold("named"));
+        let (ws, cx) = open(cx, &repo.path);
+        let review = active(&ws, cx);
+        let known = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.revision_named(&sha).is_some());
+        assert_eq!(known(cx), !late);
+        let (here, aside) = (repo.path.join(".git"), repo.path.join("aside.git"));
+        std::fs::rename(&here, &aside).unwrap();
+        std::fs::rename(other.path.join(".git"), &here).unwrap();
+        std::fs::rename(aside.join("dv-state"), here.join("dv-state")).unwrap();
+        write(&repo, "src/a.ts", "new\n");
+        refresh(&review, cx);
+        if let Some(held) = held {
+            release(held, cx);
+        }
+        assert!(!known(cx), "late: {late}");
+    }
+}

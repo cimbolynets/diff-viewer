@@ -346,7 +346,8 @@ impl Review {
     fn follow_round(&mut self, was: Option<Round>, cx: &mut Context<Self>) {
         let same = self.round() == was;
         if self.selection == Selection::Since && self.shown != Selection::Since {
-            if !same {
+            // The files can be others under the same commit.
+            if !same || self.since_spec().is_some_and(|(spec, _)| spec.target == Target::WorkingTree) {
                 self.select_generation += 1;
                 self.selection = self.shown;
                 self.select(Selection::Since, cx);
@@ -357,7 +358,6 @@ impl Review {
             return;
         }
         match self.since_spec() {
-            // The files can be others under the same commit.
             Some((spec, from)) if !same || spec.target == Target::WorkingTree => self.read_again(spec, Some(from), cx),
             // Its branch can be called otherwise by now.
             Some(_) => {
@@ -490,7 +490,9 @@ impl Review {
     pub fn select(&mut self, sel: Selection, cx: &mut Context<Self>) {
         // Asked for after what was to be looked at again (gone back to, or in a tab opened
         // again): that goes.
-        self.pending_look.take_if(|l| l.shown != sel);
+        if self.pending_look.as_ref().is_some_and(|l| l.shown != sel) {
+            self.give_up_look();
+        }
         if sel == self.selection {
             return;
         }
@@ -505,6 +507,10 @@ impl Review {
             self.rerun_commit_search(cx);
         }
         self.select_generation += 1;
+        // Shown still: what was on its way is given up. (All of the changes may have to be read again.)
+        if sel == self.shown && sel != Selection::All {
+            return cx.notify();
+        }
         let token = self.select_generation;
         enum Loaded {
             Commit(Box<DiffDocument>, crate::previews::Previewed),
@@ -593,6 +599,7 @@ impl Review {
                 match loaded {
                     Ok(loaded) => {
                         if this.shown == Selection::All {
+                            this.refresh_all |= this.again_once_read;
                             let (place, held, cards, view_file) = (this.place(), this.held_file(), this.comments.cards(), Some(this.view_file));
                             let texts = std::mem::take(&mut this.file_texts);
                             let side = (this.panel, if this.lists_shown() { f32::from(this.side_scroll.offset().y) } else { 0. });

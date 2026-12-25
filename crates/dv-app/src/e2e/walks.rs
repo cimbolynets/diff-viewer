@@ -17,7 +17,7 @@ const WALKS: u64 = 5;
 const STEPS: usize = 24;
 
 /// Where a read can be held up.
-const READS: [&str; 9] = ["select", "refresh", "commits", "read-comments", "preview", "laying", "colours", "news", "search"];
+const READS: [&str; 10] = ["text", "select", "refresh", "commits", "read-comments", "preview", "laying", "colours", "news", "search"];
 
 /// Numbers that look random, the same from the same start (xorshift).
 struct Dice(u64);
@@ -254,6 +254,10 @@ fn walk(cx: &mut TestAppContext, start: u64) {
     let mut dice = Dice(start.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut steps = Steps(start, Vec::new());
     let repo = repo();
+    // What changes from here on is since that.
+    if start.is_multiple_of(2) {
+        super::since::leave(&repo, "src/a.ts", Side::New, (1, 1), "Why?");
+    }
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
     let mut held: Option<(oneshot::Sender<()>, usize)> = None;
     for _ in 0..STEPS {

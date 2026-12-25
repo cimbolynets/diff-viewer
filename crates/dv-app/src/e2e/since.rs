@@ -1,6 +1,6 @@
 //! "Since your comments": what was changed after the user's comments, as one entry of the commits.
 
-use super::comments::{comment_on, repo, store, tell, threads};
+use super::comments::{comment_on, quit, repo, start_again, store, tell, threads};
 use super::*;
 use crate::commits_view::Selection;
 use dv_core::comments::{NewThread, Reviewed, Side, now};
@@ -22,7 +22,7 @@ fn tip(repo: &Fixture) -> String {
 }
 
 /// What the user wrote on feature, as it was then.
-fn leave(repo: &Fixture, path: &str, side: Side, (start, end): (u32, u32), text: &str) -> u32 {
+pub(super) fn leave(repo: &Fixture, path: &str, side: Side, (start, end): (u32, u32), text: &str) -> u32 {
     let content = dv_core::Repo::new(&repo.path).read_file(Some("feature"), path).unwrap().unwrap();
     let commit = tip(repo);
     let new = NewThread { branch: "feature", commit: &commit, uncommitted: false, path, side, start, end, text, content: &content };
@@ -600,4 +600,44 @@ fn commits_are_listed_before_what_changed_is_found(cx: &mut TestAppContext) {
     change(&repo, "src/b.ts", 6, "more", Some("more"));
     refresh(&review, cx);
     assert_eq!(last(cx), (vec![Selection::All, Selection::Since, Selection::Commit(2), Selection::Commit(1), Selection::Commit(0)], Some((1, 1))));
+}
+
+/// Not committed, it is of what is on disk by the time it is shown.
+#[gpui::test]
+fn a_round_on_its_way_has_what_is_on_disk_by_then(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "Why?");
+    change(&repo, "src/b.ts", 5, "fixed", Some("fix"));
+    change(&repo, "src/b.ts", 9, "at work", None);
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", true));
+    let review = active(&ws, cx);
+    let held = hold("select");
+    review.update(cx, |r, cx| r.select(Selection::Since, cx));
+    cx.run_until_parked();
+    change(&repo, "src/b.ts", 9, "still at work", None);
+    refresh(&review, cx);
+    held.send(()).ok();
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert_eq!((r.shown, r.selection), (Selection::Since, Selection::Since));
+        assert!(contents(r).contains("still at work"));
+    });
+}
+
+/// Which changes it has is known only after the commits are listed.
+#[gpui::test]
+fn a_round_is_shown_again_by_the_app_started_again(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "Why?");
+    change(&repo, "src/b.ts", 5, "fixed", Some("fix"));
+    let (ws, cx) = open(cx, &repo.path);
+    show_since(&active(&ws, cx), cx);
+    let state = quit(&repo, &ws, cx);
+    let (first, all) = (hold("commits"), hold("commits-found"));
+    let (ws, cx) = start_again(state, cx);
+    let review = active(&ws, cx);
+    release(first, cx);
+    review.read_with(cx, |r, _| assert_eq!((r.shown, rows(r).contains(&Selection::Since)), (Selection::All, false)));
+    release(all, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::Since));
 }

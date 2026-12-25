@@ -144,10 +144,8 @@ fn after(cx: &mut TestAppContext, read: Option<Read>, held: bool, next: Next) ->
     now
 }
 
-const ALL: [Next; 4] = [Next::Commit, Next::CommitAndBack, Next::Changed, Next::Comparison];
-
-fn ends_late(cx: &mut TestAppContext, read: Read, before: &[Next]) {
-    for &next in before {
+fn ends_late(cx: &mut TestAppContext, read: Read) {
+    for next in [Next::Commit, Next::CommitAndBack, Next::Changed, Next::Comparison] {
         let (now, in_turn) = (after(cx, Some(read), true, next), after(cx, Some(read), false, next));
         if read.stays() {
             assert_eq!(now, in_turn, "{read:?}, then {next:?}");
@@ -159,22 +157,22 @@ fn ends_late(cx: &mut TestAppContext, read: Read, before: &[Next]) {
 
 #[gpui::test]
 fn lines_around_the_hunks_that_come_late(cx: &mut TestAppContext) {
-    ends_late(cx, Read::Text, &[Next::Commit, Next::CommitAndBack, Next::Comparison]);
+    ends_late(cx, Read::Text);
 }
 
 #[gpui::test]
 fn a_preview_that_comes_late(cx: &mut TestAppContext) {
-    ends_late(cx, Read::Preview, &ALL);
+    ends_late(cx, Read::Preview);
 }
 
 #[gpui::test]
 fn a_preview_laid_out_late(cx: &mut TestAppContext) {
-    ends_late(cx, Read::Laying, &ALL);
+    ends_late(cx, Read::Laying);
 }
 
 #[gpui::test]
 fn colours_that_come_late(cx: &mut TestAppContext) {
-    ends_late(cx, Read::Colours, &ALL);
+    ends_late(cx, Read::Colours);
 }
 
 /// Those of the next diff begin after its first frame, whenever the others end.
@@ -194,20 +192,20 @@ fn colours_that_come_late_leave_those_of_the_next_diff_to_it(cx: &mut TestAppCon
 
 #[gpui::test]
 fn a_search_that_ends_late(cx: &mut TestAppContext) {
-    ends_late(cx, Read::Search, &ALL);
+    ends_late(cx, Read::Search);
 }
 
 #[gpui::test]
 fn comments_that_come_late(cx: &mut TestAppContext) {
-    ends_late(cx, Read::Comments, &ALL);
+    ends_late(cx, Read::Comments);
 }
 
 #[gpui::test]
 fn a_refresh_that_ends_late(cx: &mut TestAppContext) {
-    ends_late(cx, Read::Refresh, &ALL);
+    ends_late(cx, Read::Refresh);
 }
 
 #[gpui::test]
 fn a_commit_that_comes_late(cx: &mut TestAppContext) {
-    ends_late(cx, Read::Part, &ALL);
+    ends_late(cx, Read::Part);
 }

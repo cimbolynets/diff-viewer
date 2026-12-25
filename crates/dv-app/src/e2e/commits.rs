@@ -257,3 +257,90 @@ fn a_file_asked_for_in_a_tab_opened_again_on_a_commit_is_shown_in_all_of_the_cha
         assert!(r.pending_target.is_none());
     });
 }
+
+/// Picking what is shown gives up what is on its way: the reader stays where they are.
+#[gpui::test]
+fn the_commit_shown_picked_again_stays_as_it_is(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    cx.run_until_parked();
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "b.ts", 90)) - 60.);
+    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown, r.selection, r.scroll_y(), r.doc_serial));
+    let was = at(cx);
+    let held = hold("select");
+    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    cx.run_until_parked();
+    assert_eq!(at(cx).1, Selection::Commit(0));
+    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    cx.run_until_parked();
+    assert_eq!(at(cx), was);
+    release(held, cx);
+    assert_eq!(at(cx), was);
+}
+
+#[gpui::test]
+fn back_gives_up_the_commit_on_its_way(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown, r.selection));
+    cx.simulate_keystrokes("ctrl-2");
+    let held = hold("select");
+    click(cx, "commit-row-1");
+    assert_eq!(at(cx), (Selection::All, Selection::Commit(1)));
+    cx.simulate_keystrokes("cmd-[");
+    assert_eq!(at(cx), (Selection::All, Selection::All));
+    release(held, cx);
+    assert_eq!(at(cx), (Selection::All, Selection::All));
+    // Forward is that commit.
+    cx.simulate_keystrokes("cmd-]");
+    cx.run_until_parked();
+    assert_eq!(at(cx), (Selection::Commit(1), Selection::Commit(1)));
+}
+
+/// On its way because of Back, it is given up by Forward.
+#[gpui::test]
+fn forward_gives_up_the_commit_gone_back_to(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown, r.selection));
+    cx.simulate_keystrokes("ctrl-2");
+    click(cx, "commit-row-1");
+    // As the list's own row does.
+    ws.update(cx, |w, cx| w.leave(cx));
+    review.update(cx, |r, cx| r.select(Selection::All, cx));
+    cx.run_until_parked();
+    assert_eq!(at(cx), (Selection::All, Selection::All));
+    let held = hold("select");
+    cx.simulate_keystrokes("cmd-[");
+    assert_eq!(at(cx), (Selection::All, Selection::Commit(1)));
+    cx.simulate_keystrokes("cmd-]");
+    assert_eq!(at(cx), (Selection::All, Selection::All));
+    release(held, cx);
+    assert_eq!(at(cx), (Selection::All, Selection::All));
+}
+
+/// The results are of all commits, whichever one is shown.
+#[gpui::test]
+fn the_results_stay_where_they_are_as_a_hits_commit_is_shown(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    std::fs::write(repo.path.join("c.ts"), lines(120, |i| format!("b later {i}"))).unwrap();
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "newer"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    search_commits(&review, cx, "b");
+    cx.run_until_parked();
+    let held = hold("select");
+    review.update(cx, |r, cx| r.open_hit(1, 0, cx));
+    cx.run_until_parked();
+    let list = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.side_scroll.offset().y);
+    let was = list(cx);
+    assert!(was < gpui::px(-500.), "{was:?}");
+    release(held, cx);
+    review.read_with(cx, |r, _| assert!(r.shown == Selection::Commit(1) && r.current_match.is_some()));
+    assert_eq!(list(cx), was);
+}

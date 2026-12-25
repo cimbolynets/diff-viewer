@@ -190,8 +190,8 @@ impl<'a> Named<'a> {
 /// What the places in messages lead to, for the diff shown.
 #[derive(Default)]
 pub struct Leads {
-    /// The diff they are for ([`Review::doc_serial`]).
-    diff: u64,
+    /// What they were looked up in ([`Review::source_serial`]).
+    source: u64,
     /// The comments looked through for places ([`crate::comments::Comments::list_serial`]).
     comments: Option<u64>,
     /// All files of the version it shows, once one was named that isn't just a changed one's path.
@@ -295,6 +295,10 @@ impl Review {
             let found = cx.background_executor().spawn(async move { dv_core::commits::named(&repo, &names) }).await;
             crate::pause("named").await;
             this.update(cx, |this, cx| {
+                // Looked for again since, or in another repository.
+                if this.named.looked != looked {
+                    return;
+                }
                 // Without them the names are just text.
                 this.named.known.extend(found.unwrap_or_default());
                 cx.notify();
@@ -307,7 +311,7 @@ impl Review {
     /// The file a message means by `path`: the one that is its path, else the only changed one it
     /// is the end of, or the only other one of the version shown.
     pub fn mentioned(&self, path: &str) -> Option<String> {
-        if self.leads.diff != self.doc_serial {
+        if self.leads.source != self.source_serial {
             return None;
         }
         if let Some(found) = self.leads.found.borrow().get(path) {
@@ -342,8 +346,8 @@ impl Review {
     /// its path.
     pub(crate) fn follow_mentions(&mut self, cx: &mut Context<Self>) {
         self.follow_named(cx);
-        if self.leads.diff != self.doc_serial {
-            self.leads = Leads { diff: self.doc_serial, ..Leads::default() };
+        if self.leads.source != self.source_serial {
+            self.leads = Leads { source: self.source_serial, ..Leads::default() };
         }
         let comments = Some(self.comments.list_serial());
         if self.leads.asked || self.leads.comments == comments {
@@ -357,12 +361,12 @@ impl Review {
             return;
         }
         self.leads.asked = true;
-        let (repo, rev, diff) = (self.repo.clone(), self.read_rev(&version), self.doc_serial);
+        let (repo, rev, source) = (self.repo.clone(), self.read_rev(&version), self.source_serial);
         cx.spawn(async move |this, cx| {
             let files = cx.background_executor().spawn(async move { repo.list_files(rev.as_deref()) }).await;
             crate::pause("mentions").await;
             this.update(cx, |this, cx| {
-                if this.leads.diff == diff {
+                if this.leads.source == source {
                     // Not listed, there are still the changed ones.
                     this.leads.files = Some(Rc::new(files.unwrap_or_default()));
                     this.leads.found.borrow_mut().clear();

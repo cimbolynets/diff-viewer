@@ -494,3 +494,50 @@ fn the_files_beside_a_file_are_where_they_were(cx: &mut TestAppContext) {
     scroll_tree(&active(&ws, cx), cx, 0.);
     assert!(bounds(cx, "explorer:src/part3/added.ts").is_some());
 }
+
+/// The commit that was shown is gone: where its tree was is of no other one.
+#[gpui::test]
+fn the_tree_of_a_commit_that_is_gone_is_forgotten(cx: &mut TestAppContext) {
+    let repo = many(40);
+    for f in 10..50 {
+        let path = repo.path.join(format!("src/part{}/f{f}.ts", f / 10));
+        std::fs::write(&path, std::fs::read_to_string(&path).unwrap() + "more\n").unwrap();
+    }
+    git(&repo.path, &["commit", "-q", "-am", "second"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    cx.run_until_parked();
+    scroll_tree(&review, cx, 300.);
+    drop(review);
+    let state = quit(&repo, &ws, cx);
+    drop(ws);
+    git(&repo.path, &["commit", "-q", "--amend", "-m", "another"]);
+    let (ws, cx) = start_again(state, cx);
+    let review = active(&ws, cx);
+    let tree = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown, f32::from(r.tree_scroll.offset().y)));
+    assert_eq!(tree(cx), (Selection::All, 0.));
+    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    cx.run_until_parked();
+    assert_eq!(tree(cx), (Selection::Commit(0), 0.));
+}
+
+/// So is that of a comparison another one was picked in place of before it was there.
+#[gpui::test]
+fn the_tree_of_a_comparison_never_shown_is_forgotten(cx: &mut TestAppContext) {
+    let repo = many(40);
+    git(&repo.path, &["commit", "-q", "--allow-empty", "-m", "second"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    scroll_tree(&review, cx, 300.);
+    drop(review);
+    let state = quit(&repo, &ws, cx);
+    drop(ws);
+    let held = hold("diff");
+    let (ws, cx) = start_again(state, cx);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "feature~1"), cx));
+    held.send(()).ok();
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(r.tree_rows.len() > 40 && r.tree_scroll.offset().y == px(0.), "{:?}", r.tree_scroll.offset()));
+}

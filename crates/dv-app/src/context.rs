@@ -185,6 +185,8 @@ impl Review {
     /// The files are another version now, though the diff is the same: those not shown around
     /// the hunks yet are read again when they are.
     pub(crate) fn drop_texts(&mut self) {
+        self.source_serial += 1;
+        self.texts_reading.clear();
         let Some(doc) = &self.doc else { return };
         self.file_texts.retain(|&f, t| doc.has_revealed(f) && matches!(t, FileText::Read { .. }));
         self.trailing_done.clear();
@@ -229,6 +231,8 @@ impl Review {
     fn read_text(&mut self, file: usize, cx: &mut Context<Self>) {
         let Some((rev, path)) = self.text_source(file) else {
             self.file_texts.insert(file, FileText::Failed);
+            self.pending_reveals.retain(|p| p.0 != file);
+            self.pending_line.take_if(|p| p.0 == file);
             return;
         };
         if !self.texts_reading.insert(file) {
@@ -237,7 +241,7 @@ impl Review {
         // One that only what is new is shown of came with the diff.
         let known = self.doc.as_ref().and_then(|d| Some(d.diff.files[file].since_viewed.as_ref()?.now.to_string()));
         let old = if rev.is_none() && known.is_none() { self.old_source(file) } else { None };
-        let serial = self.doc_serial;
+        let source = self.source_serial;
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
             let (read, old) = cx
@@ -246,13 +250,23 @@ impl Review {
                 .await;
             crate::pause("text").await;
             this.update(cx, |this, cx| {
-                if this.doc_serial == serial {
-                    this.text_read(file, read, old, cx);
+                if this.source_serial != source {
+                    return;
+                }
+                this.text_read(file, read, old, cx);
+                if this.again_once_read && !this.waits_for_text() {
+                    this.again_once_read = false;
+                    this.refresh_diff(cx);
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Whether lines asked for are shown only once their file is read.
+    pub(crate) fn waits_for_text(&self) -> bool {
+        !self.pending_reveals.is_empty() || self.pending_line.is_some()
     }
 
     /// `file`'s text was read, and (if that was from disk) its old side.

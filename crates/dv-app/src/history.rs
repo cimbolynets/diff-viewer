@@ -242,6 +242,23 @@ impl Review {
         self.pending_look = Some(look);
     }
 
+    /// Nothing is to be looked at again any more, nor is its tree. (The files beside a file are of
+    /// the repository, whatever is looked at.)
+    pub(crate) fn give_up_look(&mut self) {
+        self.pending_look = None;
+        if self.file.is_none() {
+            self.pending_tree = None;
+        }
+    }
+
+    /// Stays with what is shown, giving up what is on its way: what that was, if there was any.
+    fn stay(&mut self, cx: &mut Context<Self>) -> Option<Look> {
+        let coming = Some(self.selection).filter(|&s| s != self.shown)?;
+        let look = Look { compared: self.cmp, explicit: self.explicit.clone(), shown: coming, commit: self.commit_of(coming), at: None, landed: None };
+        self.select(self.shown, cx);
+        Some(look)
+    }
+
     /// [`Review::look_again`], in the comparison shown.
     fn look_at_part(&mut self, mut look: Look, cx: &mut Context<Self>) {
         if look.commit.is_some() && look.commit != self.commit_of(look.shown) {
@@ -249,17 +266,15 @@ impl Review {
                 CommitsState::Ready(c) => c,
                 // Once they are read.
                 CommitsState::Loading => return self.pending_look = Some(look),
-                CommitsState::Failed(_) => return,
+                CommitsState::Failed(_) => return self.give_up_look(),
             };
-            let Some(i) = c.list.iter().position(|c| Some(&c.sha) == look.commit.as_ref()) else { return };
+            let Some(i) = c.list.iter().position(|c| Some(&c.sha) == look.commit.as_ref()) else { return self.give_up_look() };
             look.shown = Selection::Commit(i);
         }
-        if look.shown != self.shown {
-            self.select(look.shown, cx);
-            // There is no such thing to show now, as the commits read say.
-            if self.selection != look.shown && matches!(self.commits, CommitsState::Ready(_)) {
-                return;
-            }
+        self.select(look.shown, cx);
+        // There is no such thing to show now, as the commits read say.
+        if self.selection != look.shown && matches!(self.commits, CommitsState::Ready(_)) {
+            return self.give_up_look();
         }
         self.pending_look = Some(look);
         self.apply_pending_look(cx);
@@ -275,9 +290,10 @@ impl Review {
         let part = self.pending_look.as_ref().map(|l| l.shown).filter(|s| matches!(s, Selection::Since | Selection::Wip));
         let there = part.is_some_and(|part| self.is_listed(part));
         // Changes there are none of, once that is known: not those of later.
-        let known = self.subject.is_some() && (part != Some(Selection::Since) || self.branch_listed());
+        // (What changed since the comments is found last.)
+        let known = self.subject.is_some() && (part != Some(Selection::Since) || self.branch_listed() && !self.commits_reading);
         if part.is_some_and(|part| part != shown) && known && !there {
-            self.pending_look = None;
+            self.give_up_look();
         }
         if let Some(look) = self.pending_look.take_if(|l| l.shown != shown && (l.commit.is_some() || there)) {
             self.look_at_part(look, cx);
@@ -615,9 +631,13 @@ impl Workspace {
         loop {
             let from = if forward { &mut self.history.forward } else { &mut self.history.back };
             let Some(stop) = from.pop() else { return cx.notify() };
-            // Nothing moved since.
+            // Nothing moved since, but for what is on its way: that is given up.
             if here.as_ref().is_some_and(|h| h.is(&stop)) {
-                continue;
+                let Some(coming) = stop.review.update(cx, |r, cx| r.stay(cx)).ok().flatten() else { continue };
+                let to = if forward { &mut self.history.back } else { &mut self.history.forward };
+                to.push(Stop { look: Some(coming), ..stop });
+                self.save(cx);
+                return cx.notify();
             }
             let open = stop.review.upgrade().filter(|r| self.tabs.contains(r));
             let review = match (open, stop.file) {
