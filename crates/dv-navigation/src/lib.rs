@@ -86,8 +86,8 @@ pub struct Results {
     pub definitions: Vec<Hit>,
     /// Every other place that means the same, imports included.
     pub references: Vec<Hit>,
-    /// Why there is no definition, in a few words.
-    pub note: Option<String>,
+    /// Why there is no definition.
+    pub note: Option<Note>,
     /// There are more than [`LIMIT`].
     pub more: bool,
     /// Some sources couldn't be searched for uses: they are too large.
@@ -95,9 +95,29 @@ pub struct Results {
     pub incomplete: bool,
 }
 
+/// Why a name has no definition that can be shown.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Note {
+    /// It is in what this is, which isn't in the repository: a library, say.
+    Outside(String),
+    /// In a few words.
+    Because(String),
+}
+
+impl std::fmt::Display for Note {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Note::Outside(owner) => write!(f, "Defined in {owner}"),
+            Note::Because(why) => f.write_str(why),
+        }
+    }
+}
+
 impl Results {
-    fn none(note: &str) -> Results {
-        Results { note: Some(note.to_owned()), ..Results::default() }
+    /// Nothing was found, and why.
+    pub fn none(why: &str) -> Results {
+        Results { note: Some(Note::Because(why.to_owned())), ..Results::default() }
     }
 
     fn changed() -> Results {

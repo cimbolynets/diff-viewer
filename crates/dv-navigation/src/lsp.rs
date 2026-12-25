@@ -134,7 +134,7 @@ impl Provider for Lsp {
         let mut places = Places::new(&tree, &source, session.encoding, deadline);
         let mut results = Results::default();
         results.definitions = places.read(&session.navigate(req, Action::Definition, &source, deadline)?)?;
-        results.note = results.definitions.is_empty().then(|| places.outside.take()).flatten();
+        results.note = results.definitions.is_empty().then(|| places.note.take()).flatten();
         if req.action == Action::References {
             results.references = places.read(&session.navigate(req, Action::References, &source, deadline)?)?;
         }
@@ -144,7 +144,7 @@ impl Provider for Lsp {
             return Ok(Results::changed());
         }
         if results.definitions.is_empty() && results.note.is_none() {
-            results.note = Some("No definition found".into());
+            results.note = Results::none("No definition found").note;
         }
         Ok(results)
     }

@@ -274,16 +274,10 @@ function snapshot(p) {
   return text;
 }
 
-/** The declarations of `own` that nothing has to import. */
+/** The declarations of `own` that nothing has to import, as its files are now. */
 function ambient(own) {
-  const roots = own.ambient.slice();
-  // A module can augment the global scope without being imported or named .d.ts.
-  if (own.file) {
-    for (const p of candidates(["global"], own)) {
-      if (own.files.has(p) && !roots.includes(p) && /\bdeclare\s+global\s*\{/.test(fs.readFile(p))) roots.push(p);
-    }
-  }
-  return roots;
+  if (!own.file) return own.ambient;
+  return own.ambient.concat(listed(host("globals", "")).filter(p => own.files.has(p)));
 }
 
 /** Has `own` answer from here on: where names are defined, or all their `uses`. */
@@ -294,10 +288,11 @@ function open(own, uses) {
   if (at >= 0) recent.splice(at, 1);
   recent.push(own);
   if (recent.length > MOST_PROJECTS) retire(recent[0]);
+  current.roots = [...new Set([...current.roots, ...ambient(own)])];
 }
 
 function serve(own) {
-  const made = { roots: ambient(own), program: undefined, answers: new Map() };
+  const made = { roots: [], program: undefined, answers: new Map() };
   made.service = ts.createLanguageService({
     getProjectVersion: () => String(projectVersion),
     ...fs,
@@ -474,7 +469,11 @@ function dvQuery(json) {
 }
 
 function candidates(words, own) {
-  return JSON.parse(host("find", JSON.stringify(words)) ?? "[]").map(p => ROOT + p).filter(p => isCandidate(p, own));
+  return listed(host("find", JSON.stringify(words))).filter(p => isCandidate(p, own));
+}
+
+function listed(json) {
+  return JSON.parse(json ?? "[]").map(p => ROOT + p);
 }
 
 /** Declarations count in their own project only. */
@@ -489,12 +488,12 @@ function declaredGlobally(now, path, at) {
 function lookup(q, path, own, now) {
   const answer = { definitions: [], references: [], note: undefined, more: false };
   const source = now.getSourceFile(path);
-  if (!source) return JSON.stringify({ ...answer, note: "Not a readable source" });
+  if (!source) return JSON.stringify({ ...answer, note: { because: "Not a readable source" } });
   const places = collector(now, q.limit);
   const at = places.lines(source)[q.line - 1] + q.column, token = tokenAt(source, at);
   const said = token?.getText(source);
   if (!token || token.getStart(source) > at || !isName(token) || (ts.isStringLiteralLike(token) ? !said.includes(q.symbol) : said.replace(/^#/, "") !== q.symbol.replace(/^#/, "")))
-    return JSON.stringify({ ...answer, note: "Not a name" });
+    return JSON.stringify({ ...answer, note: { because: "Not a name" } });
 
   let missing, outside, foreign = false;
   const global = new Set();
@@ -515,7 +514,7 @@ function lookup(q, path, own, now) {
   }
   if (isModule(token)) missing ??= token.text;
   if (!answer.definitions.length)
-    answer.note = outside ? `Defined in ${outside}` : missing ? `Can't find ${missing}` : "No definition found";
+    answer.note = outside ? { outside } : { because: missing ? `Can't find ${missing}` : "No definition found" };
   answer.more = places.more;
   if (!q.references || isModule(token) || foreign && !answer.definitions.length) return JSON.stringify(answer);
 

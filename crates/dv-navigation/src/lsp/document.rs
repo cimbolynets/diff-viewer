@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
-use crate::{Hit, LIMIT};
+use crate::{Hit, LIMIT, Note};
 
 const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -193,13 +193,13 @@ pub(super) struct Places<'a> {
     deadline: Instant,
     seen: HashSet<(String, u32, usize)>,
     /// Where what isn't in the repository is.
-    pub outside: Option<String>,
+    pub note: Option<Note>,
     pub more: bool,
 }
 
 impl<'a> Places<'a> {
     pub fn new(tree: &'a Worktree, source: &'a Document, encoding: Encoding, deadline: Instant) -> Self {
-        Places { tree, source, encoding, deadline, seen: HashSet::new(), outside: None, more: false }
+        Places { tree, source, encoding, deadline, seen: HashSet::new(), note: None, more: false }
     }
 
     pub fn read(&mut self, reply: &Value) -> Result<Vec<Hit>> {
@@ -227,11 +227,11 @@ impl<'a> Places<'a> {
                 last.as_ref().and_then(|(_, doc)| doc.as_ref())
             };
             let Some(doc) = doc else {
-                self.outside = Some(format!("Defined in {}", owner(uri)));
+                self.note = Some(Note::Outside(owner(uri)));
                 continue;
             };
             if doc.lone_cr {
-                self.outside = Some("Unusual line ends".into());
+                self.note = Some(Note::Because("Unusual line ends".into()));
                 continue;
             }
             if let Some(hit) = doc.hit(range, self.encoding)

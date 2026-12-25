@@ -1,7 +1,7 @@
 use super::{Lsp, executable};
 use crate::servers::Known;
 use crate::testing::{Sandbox, ask, git, places, write};
-use crate::{Action, Provider, Results, Server};
+use crate::{Action, Note, Provider, Results, Server};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -97,7 +97,7 @@ fn places_are_translated_both_ways() {
 fn the_server_is_told_what_changed_on_disk() {
     let mut f = Fake::new("fake", "utf-8", &[("a.py", "a\n"), ("b.py", "b\n"), ("c.py", "c\n"), ("notes.txt", "n\n")]);
     f.answers(json!({"textDocument/definition": null}));
-    assert_eq!(f.ask("a.py", "‸a", Action::Definition).unwrap().note.as_deref(), Some("No definition found"));
+    assert_eq!(f.ask("a.py", "‸a", Action::Definition).unwrap().note, Some(Note::Because("No definition found".into())));
     assert!(f.told("workspace/didChangeWatchedFiles").is_empty());
     write(&f.root, "a.py", b"a\na2\n");
     write(&f.root, "b.py", b"b2\n");
@@ -207,14 +207,14 @@ fn programs_are_found_where_tools_are_installed_not_in_projects() {
 fn a_lone_carriage_return_is_not_a_server_line() {
     let mut f = Fake::new("fake", "utf-8", &[("a.py", "# hi\rother()\nwanted()\n")]);
     f.answers(json!({"textDocument/definition": null}));
-    assert_eq!(f.ask("a.py", "‸wanted", Action::Definition).unwrap().note.as_deref(), Some("Unusual line ends"));
+    assert_eq!(f.ask("a.py", "‸wanted", Action::Definition).unwrap().note, Some(Note::Because("Unusual line ends".into())));
     assert!(!f.sandbox.join("log").exists());
     write(&f.root, "b.py", b"wanted()\n");
     let there = json!({"uri": f.uri("a.py"), "range": range(2, 0, 6)});
     f.answers(json!({"textDocument/definition": there, "textDocument/references": [there]}));
     let found = f.ask("b.py", "‸wanted", Action::References).unwrap();
     assert!(found.definitions.is_empty() && found.references.is_empty(), "{found:?}");
-    assert_eq!(found.note.as_deref(), Some("Unusual line ends"));
+    assert_eq!(found.note, Some(Note::Because("Unusual line ends".into())));
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn real_python() {
     assert_eq!((places(&r.definitions), places(&r.references)), (vec!["svc/jobs.py:2 run".into()], vec!["svc/main.py:5 run".to_owned()]));
     let outside = look(&mut lsp, &root, "svc/main.py", "os.‸getcwd()");
     assert!(outside.definitions.is_empty(), "{outside:?}");
-    assert!(outside.note.is_some_and(|n| n.starts_with("Defined in")));
+    assert!(outside.note.is_some_and(|n| matches!(n, Note::Outside(_))));
     // Another file, changed behind its back.
     write(&root, "svc/jobs.py", b"\n\nclass Job:\n    def run(self): ...\n");
     let r = look(&mut lsp, &root, "svc/main.py", "job.‸run()");
@@ -309,7 +309,7 @@ fn real_rust() {
     let r = look(&mut lsp, &root, "tool/src/main.rs", "job.‸run()");
     assert_eq!((places(&r.definitions), places(&r.references)), (vec!["tool/src/jobs.rs:2 run".into()], vec!["tool/src/main.rs:4 run".to_owned()]));
     let outside = look(&mut lsp, &root, "tool/src/main.rs", "‸String::new");
-    assert_eq!(outside.note.as_deref(), Some("Defined in alloc"));
+    assert_eq!(outside.note, Some(Note::Outside("alloc".into())));
     write(&root, "tool/src/jobs.rs", b"\n\npub struct Job;\nimpl Job { pub fn run(&self) {} }\npub struct Timer;\nimpl Timer { pub fn run(&self) {} }\n");
     let r = look(&mut lsp, &root, "tool/src/main.rs", "job.‸run()");
     assert_eq!(places(&r.definitions), ["tool/src/jobs.rs:4 run"]);
@@ -328,7 +328,7 @@ fn real_go() {
     let r = look(&mut lsp, &root, "svc/main.go", "job.‸Run()");
     assert_eq!((places(&r.definitions), places(&r.references)), (vec!["svc/jobs/jobs.go:5 Run".into()], vec!["svc/main.go:11 Run".to_owned()]));
     let outside = look(&mut lsp, &root, "svc/main.go", "fmt.‸Println()");
-    assert!(outside.note.is_some_and(|n| n.starts_with("Defined in")));
+    assert!(outside.note.is_some_and(|n| matches!(n, Note::Outside(_))));
     write(&root, "svc/jobs/jobs.go", b"package jobs\n\n\n\ntype Job struct{}\n\nfunc (Job) Run() {}\n\ntype Timer struct{}\n\nfunc (Timer) Run() {}\n");
     let r = look(&mut lsp, &root, "svc/main.go", "job.‸Run()");
     assert_eq!(places(&r.definitions), ["svc/jobs/jobs.go:7 Run"]);

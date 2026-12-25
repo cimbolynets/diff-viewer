@@ -10,12 +10,14 @@ use anyhow::{Context, Result};
 use dv_core::snapshot::{self, Tree};
 use dv_core::{Repo, repo};
 use flate2::read::GzDecoder;
+use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 
 const COMPILER: &[u8] = include_bytes!("../vendor/typescript.js.gz");
 const LIBRARIES: &[u8] = include_bytes!("../vendor/typescript-libs.json.gz");
@@ -41,8 +43,14 @@ struct Version {
     candidates: HashMap<Vec<String>, String>,
     /// A source couldn't be searched for them: it is too large, or gone.
     incomplete: bool,
+    /// The sources that declare something for all others.
+    globals: Option<String>,
+    declaring: Declaring,
     installed: Installed,
 }
+
+/// Whether a source declares something for all others, by the stamp of its text.
+type Declaring = HashMap<String, bool>;
 
 /// What was read of the installed files: their state on disk then, and what their text hashes to.
 type Installed = HashMap<PathBuf, (String, String)>;
@@ -58,7 +66,7 @@ impl Version {
         let mut layout: Vec<_> = tree.paths().map(|p| (p.to_owned(), config(p).then(|| tree.stamp(p)).flatten())).collect();
         // Package managers leave a note there of what they installed.
         layout.push((String::new(), snapshot::stamp(&root.join("node_modules"))));
-        Ok(Version { root: root.canonicalize()?, repo, commit, tree, layout, candidates: HashMap::new(), incomplete: false, installed: HashMap::new() })
+        Ok(Version { root: root.canonicalize()?, repo, commit, tree, layout, candidates: HashMap::new(), incomplete: false, globals: None, declaring: HashMap::new(), installed: HashMap::new() })
     }
 
     /// `path` in a `node_modules`, on disk.
@@ -80,6 +88,31 @@ impl Version {
         let hash: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
         self.installed.insert(path, (on_disk, hash.clone()));
         Some(hash)
+    }
+
+    /// The sources that declare something for all others: it isn't said in their names, and a module
+    /// can do it without being imported.
+    fn globals(&mut self) -> Option<String> {
+        static GLOBAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bdeclare\s+global\s*\{").expect("valid pattern"));
+        if self.globals.is_none() {
+            let stamps: Vec<(&str, String)> = self.tree.paths().filter(|p| bundled(p)).filter_map(|p| Some((p, self.tree.stamp(p)?))).collect();
+            let unread: HashSet<&str> = stamps.iter().filter(|s| !self.declaring.contains_key(&s.1)).map(|s| s.0).collect();
+            let mut found = HashSet::new();
+            if !unread.is_empty() {
+                snapshot::visit(&self.repo, self.commit.as_deref(), |p| unread.contains(p), |path, text| {
+                    if GLOBAL.is_match(text) {
+                        found.insert(path.to_owned());
+                    }
+                    true
+                })
+                .ok()?;
+            }
+            let read = stamps.iter().filter(|s| unread.contains(s.0)).map(|(p, stamp)| (stamp.clone(), found.contains(*p)));
+            self.declaring.extend(read.collect::<Vec<_>>());
+            let paths: Vec<&str> = stamps.iter().filter(|s| self.declaring[&s.1]).map(|s| s.0).collect();
+            self.globals = Some(serde_json::to_string(&paths).ok()?);
+        }
+        self.globals.clone()
     }
 
     /// The sources that have one of `words`, whole.
@@ -118,6 +151,9 @@ fn host(what: &str, argument: &str) -> Option<String> {
         let shown = shown.as_mut()?;
         if what == "find" {
             return shown.find(&serde_json::from_str::<Vec<String>>(argument).ok()?);
+        }
+        if what == "globals" {
+            return shown.globals();
         }
         if what == "read" {
             return shown.tree.read(argument);
@@ -224,7 +260,7 @@ impl TypeScript {
         let mut new = Version::open(root, commit)?;
         let known = match SHOWN.take() {
             Some(old) if old.root == new.root => {
-                new.installed = old.installed;
+                (new.installed, new.declaring) = (old.installed, old.declaring);
                 self.engine.is_some() && old.layout == new.layout
             }
             _ => false,

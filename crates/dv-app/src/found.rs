@@ -473,7 +473,7 @@ impl Review {
                 list.hits = results.definitions.into_iter().chain(results.references).collect();
                 (list.more, list.incomplete) = (results.more, results.incomplete);
                 if list.hits.is_empty() {
-                    list.progress = Progress::Note(results.note.unwrap_or_else(|| "No matches".to_owned()).into());
+                    list.progress = Progress::Note(results.note.map_or_else(|| "No matches".to_owned(), |n| n.to_string()).into());
                 }
             }
             Err(e) => list.progress = Progress::Note(e),

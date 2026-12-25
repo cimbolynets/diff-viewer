@@ -11,7 +11,7 @@ use dv_core::doc::NO_ROW;
 use dv_core::highlight::Style;
 use dv_core::{DiffDocument, Repo, RowKind};
 use dv_navigation::servers::Known;
-use dv_navigation::{Action, Backend, Hit, Request, Results};
+use dv_navigation::{Action, Backend, Hit, Note, Request, Results};
 use gpui::{Context, Pixels, Point, SharedString, Window, px};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -303,7 +303,7 @@ fn answer(generation: dv_navigation::Generation, backend: Backend, mut req: Requ
     if let (Backend::Local(server), Some(rev)) = (&backend, &req.rev) {
         let commit = dv_core::repo::resolve(&repo, rev).map_err(|e| e.to_string())?;
         let Some(commit) = commit.filter(|c| server.sees(&req.root, c).unwrap_or(false)) else {
-            let results = Results { note: Some(ONLY_HERE.into()), ..Results::default() };
+            let results = Results::none(ONLY_HERE);
             return Ok(Answer { results, peek: None });
         };
         verify = Some((commit, req.path.clone(), req.line, req.text.clone()));
@@ -321,7 +321,7 @@ fn answer(generation: dv_navigation::Generation, backend: Backend, mut req: Requ
     if let Some((commit, path, line, text)) = &verify
         && !same_files(&repo, commit, (path, *line, text), &results)
     {
-        let results = Results { note: Some(ONLY_HERE.into()), ..Results::default() };
+        let results = Results::none(ONLY_HERE);
         return Ok(Answer { results, peek: None });
     }
     let first = results.definitions.first().filter(|_| preview && results.definitions.len() == 1);
@@ -902,7 +902,7 @@ impl Review {
             }
             beside.shows = match found {
                 Ok(a) if a.results.definitions.is_empty() => match a.results.note {
-                    Some(note) if note.starts_with("Defined in") => Shows::Note(note.into(), false),
+                    Some(note @ Note::Outside(_)) => Shows::Note(note.to_string().into(), false),
                     // A click says why; there is no need to while passing by.
                     _ => {
                         this.nav.beside = None;
@@ -1070,8 +1070,8 @@ impl Review {
         }
         match &definitions[..] {
             [] => {
-                let note = found.results.note.clone().unwrap_or_else(|| "No definition found".into());
-                let search = !note.starts_with("Defined in");
+                let search = !matches!(found.results.note, Some(Note::Outside(_)));
+                let note = found.results.note.map_or_else(|| "No definition found".to_owned(), |n| n.to_string());
                 self.show_beside(&name, Shows::Note(note.into(), search), cx);
             }
             [one] => {

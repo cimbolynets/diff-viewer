@@ -1,6 +1,6 @@
 use super::TypeScript;
 use crate::testing::{Sandbox, ask, commit_all, git, places, write};
-use crate::{Action, Preparation, Provider, Results};
+use crate::{Action, Note, Preparation, Provider, Results};
 use std::path::{Path, PathBuf};
 
 struct Project {
@@ -296,7 +296,7 @@ fn installed_dependencies_give_types_but_no_places() {
         assert_eq!(places(&p.at(rev, "user.ts", "class User { ‸name", Action::References).references), ["main.ts:3 name"]);
         let outside = p.at(rev, "main.ts", "‸box(new", Action::Definition);
         assert!(outside.definitions.is_empty());
-        assert_eq!(outside.note.as_deref(), Some("Defined in box"));
+        assert_eq!(outside.note, Some(Note::Outside("box".into())));
     }
 }
 
@@ -313,7 +313,7 @@ fn dependencies_linked_from_another_worktree_give_types() {
     assert_eq!(p.definition("main.ts", "open().‸name"), ["user.ts:1 name"]);
     let outside = p.at(None, "main.ts", "‸box(new", Action::Definition);
     assert!(outside.definitions.is_empty());
-    assert_eq!(outside.note.as_deref(), Some("Defined in box"));
+    assert_eq!(outside.note, Some(Note::Outside("box".into())));
 }
 
 #[test]
@@ -353,7 +353,7 @@ fn what_is_not_a_name_has_no_answer() {
     // A part of a name is another name.
     let mut part = ask(&p.root, None, "a.ts", "const greeting = 'hello';\n", "const gree‸ting", Action::Definition);
     part.symbol = "greet".into();
-    assert_eq!(p.provider.query(&part).unwrap().note.as_deref(), Some("Not a name"));
+    assert_eq!(p.provider.query(&part).unwrap().note, Some(Note::Because("Not a name".into())));
 }
 
 #[test]
@@ -407,8 +407,8 @@ fn the_module_of_an_import_is_a_place_too() {
     let mut p = Project::new(&[("lib/math.ts", "export const add = 1;\n"), ("a.ts", "import { add } from './lib/math';\nimport './gone';\nimport { x } from 'left-pad';\nx;\n")]);
     assert_eq!(p.definition("a.ts", "'./lib/ma‸th'"), ["lib/math.ts:1 "]);
     let note = |p: &mut Project, line: &str| p.at(None, "a.ts", line, Action::Definition).note;
-    assert_eq!(note(&mut p, "'./go‸ne'").as_deref(), Some("Can't find ./gone"));
-    assert_eq!(note(&mut p, "‸x;").as_deref(), Some("Can't find left-pad"));
+    assert_eq!(note(&mut p, "'./go‸ne'"), Some(Note::Because("Can't find ./gone".into())));
+    assert_eq!(note(&mut p, "‸x;"), Some(Note::Because("Can't find left-pad".into())));
 }
 
 #[test]
@@ -548,4 +548,35 @@ fn repeated_references_pick_up_new_uses_and_changes_in_other_files() {
     write(&p.root, "c.ts", b"import { run } from './a';\nrun();\n");
     assert_eq!(at(&mut p, None).len(), 4);
     assert_eq!(at(&mut p, Some(&first)), old);
+}
+
+/// Whether a file declares anything for all others is in what it says, not in its name.
+#[test]
+fn globals_that_a_file_comes_to_declare_are_found() {
+    let mut p = Project::new(&[("tsconfig.json", "{}"), ("augment.ts", "export {};\n"), ("caller.ts", "client();\n")]);
+    assert!(p.definition("caller.ts", "‸client();").is_empty());
+    write(&p.root, "augment.ts", b"export {};\ndeclare global { function client(): void }\n");
+    assert_eq!(p.definition("caller.ts", "‸client();"), ["augment.ts:2 client"]);
+    write(&p.root, "augment.ts", b"export {};\n");
+    assert!(p.definition("caller.ts", "‸client();").is_empty());
+}
+
+#[test]
+fn globals_that_a_file_declares_in_another_commit_are_found() {
+    let mut p = Project::new(&[("tsconfig.json", "{}"), ("caller.ts", "client();\n"), ("augment.ts", "export {};\n")]);
+    let first = commit_all(&p.root, "first", 1_700_000_000);
+    write(&p.root, "augment.ts", b"export {};\ndeclare global { function client(): void }\n");
+    let second = commit_all(&p.root, "second", 1_700_000_050);
+    let mut look = |rev: &str| {
+        let what = Preparation { root: p.root.clone(), rev: Some(rev.to_owned()), paths: vec!["caller.ts".into()] };
+        for part in 0..10 {
+            if !p.provider.prepare(&what, part).unwrap() {
+                break;
+            }
+        }
+        places(&p.at(Some(rev), "caller.ts", "‸client();", Action::Definition).definitions)
+    };
+    assert!(look(&first).is_empty());
+    assert_eq!(look(&second), ["augment.ts:2 client"]);
+    assert!(look(&first).is_empty());
 }
