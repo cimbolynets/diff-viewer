@@ -20,12 +20,17 @@ macOS 13 or later on Apple silicon.
 
 ## Install
 
-Download the `.zip` from the [latest release](https://github.com/cimbolynets/diff-viewer/releases/latest)
-and open the installer in it. It installs Diff Viewer in `/Applications` and adds the `dv` command.
-Run `dv` in a repository to open it.
+```sh
+curl -fsSL https://raw.githubusercontent.com/cimbolynets/diff-viewer/main/scripts/install.sh | sh
+```
 
-The installer is not notarized by Apple, so macOS blocks it at first. To allow it, open **System
-Settings › Privacy & Security** and click **Open Anyway**.
+This [script](scripts/install.sh) installs the latest release in `/Applications` and adds the `dv`
+command. Run `dv` in a repository to open it. To update, run the script again.
+
+There is also an installer: download the `.zip` from the
+[latest release](https://github.com/cimbolynets/diff-viewer/releases/latest) and open the package in
+it. It is not notarized by Apple, so macOS blocks it at first. To allow it, open **System Settings ›
+Privacy & Security** and click **Open Anyway**.
 
 You can also [build it from source](docs/development.md#building-and-running).
 

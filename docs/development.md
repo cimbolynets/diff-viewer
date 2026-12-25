@@ -48,6 +48,9 @@ This builds `target/bundle/Diff-Viewer-<version>-arm64.zip`, the installer that 
 releases. The app in it includes the licenses of everything it contains, which `scripts/licenses.py`
 collects.
 
+`scripts/install.sh`, which the README's install command runs from the `main` branch, takes the app out
+of the latest release's installer. It relies on the names of the release's tag (`v<version>`) and file.
+
 ## Performance
 
 To measure how long frames take with hundreds of branches and a thousand comments:
