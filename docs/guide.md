@@ -224,6 +224,9 @@ to jump to it: `queue.ts:104`, or `:104` for the current file.
 Files open in a temporary tab with a slanted title, which the next file replaces. Double-click the tab
 to keep it.
 
+Tabs are kept when you quit the app. The next time, each one opens at the same place in the code and in
+the file tree.
+
 When a whole file is open, ⌥↑ and ⌥↓ switch between its versions in the comparison. ⌘L opens it at any
 other branch, tag or commit.
 

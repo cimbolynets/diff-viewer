@@ -13,6 +13,7 @@ use dv_core::{DiffDocument, Repo, RowKind};
 use dv_navigation::servers::Known;
 use dv_navigation::{Action, Backend, Hit, Request, Results};
 use gpui::{Context, Pixels, Point, SharedString, Window, px};
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,7 +37,7 @@ const PEEK_COMMENT: u32 = 4;
 const PEEK_HIGHLIGHT: u32 = 20_000;
 
 /// A place in a version of the repository: some characters of a line.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spot {
     pub version: Version,
     pub path: String,

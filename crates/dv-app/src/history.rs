@@ -7,9 +7,10 @@ use crate::review::{LoadState, Review, TabSpec};
 use crate::selection::SelSide;
 use crate::workspace::{KEPT_RING, Workspace};
 use dv_core::compare::{Comparison, Preset};
-use dv_core::{DiffSpec, Target};
+use dv_core::{DiffSpec, RowKind, Target};
 use gpui::{Context, Entity, Focusable, WeakEntity, Window};
 use gpui_component::input::InputState;
+use serde::{Deserialize, Serialize};
 
 /// Places remembered.
 const MOST: usize = 200;
@@ -17,34 +18,60 @@ const MOST: usize = 200;
 const MOST_CLOSED: usize = 20;
 
 /// What was read in a tab: which comparison, what of it, and the line at the top of the view.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Look {
     compared: Comparison,
     explicit: Option<DiffSpec>,
     pub(crate) shown: Selection,
     /// The commit shown: the list may be another one by then.
     commit: Option<String>,
-    /// The line at the top, if one was in view.
+    /// What was at the top, if anything was.
     at: Option<LookAt>,
     landed: Option<Spot>,
 }
 
-/// A line read, and where it was on screen.
-#[derive(Clone, Debug, PartialEq)]
+/// A line read, or the header of a file, and where it was on screen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct LookAt {
     path: String,
     base: bool,
-    line: u32,
-    /// Where the line starts, from the top of the view.
+    /// `None`: the header.
+    line: Option<LineAt>,
+    /// Where it starts, from the top of the view.
     y: f32,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct LineAt {
+    no: u32,
+    /// Tells it from the one that has its number by then.
+    text: String,
+}
+
+impl Look {
+    /// Whether a tab asked to compare these is to show what was read in it: they say nothing else.
+    pub(crate) fn is_of(&self, explicit: Option<&DiffSpec>, compared: Option<Comparison>) -> bool {
+        match (explicit, compared) {
+            (None, None) => true,
+            (None, Some(c)) => self.explicit.is_none() && self.compared == c,
+            (explicit, _) => self.explicit.as_ref() == explicit,
+        }
+    }
+
+    /// The number of the line at the top.
+    pub(crate) fn line(&self) -> Option<u32> {
+        Some(self.at.as_ref()?.line.as_ref()?.no)
+    }
+}
+
 /// Where a line gone back to is to be on screen: its comments, and those above it, make room only once
-/// they are read.
+/// they are read, and files viewed are folded only once that is known.
 pub(crate) struct BackAt {
     /// The diff it is in ([`Review::doc_serial`]).
     diff: u64,
-    line: u32,
+    file: usize,
+    /// `None`: the file's header.
+    line: Option<u32>,
     /// Where it starts, from the top of the view.
     y: f32,
     /// Where the view was left: scrolled since, it isn't held any more.
@@ -89,7 +116,6 @@ impl Stop {
 pub struct Closed {
     at: usize,
     spec: TabSpec,
-    look: Option<Look>,
     opener: Option<WeakEntity<Review>>,
     has_panel: bool,
     lists: Option<Entity<Review>>,
@@ -117,25 +143,60 @@ impl Review {
 
     pub fn look(&self) -> Option<Look> {
         // On its way still: what is on screen is of before.
-        let coming = matches!(self.state, LoadState::Loading) || matches!(self.commits, CommitsState::Loading) || self.selection != self.shown;
+        let coming = self.doc.is_none() || matches!(self.state, LoadState::Loading) || matches!(self.commits, CommitsState::Loading) || self.selection != self.shown;
         if let Some(look) = self.pending_look.as_ref().filter(|_| coming) {
             return Some(look.clone());
         }
+        self.doc.as_ref()?;
+        Some(Look { compared: self.cmp, explicit: self.explicit.clone(), shown: self.shown, commit: self.commit_of(self.shown), at: self.look_at(), landed: self.nav.landed.clone() })
+    }
+
+    /// The first row in view that can be found again: rather a line of the diff than one shown around
+    /// its hunks, which isn't shown at first.
+    fn look_at(&self) -> Option<LookAt> {
         let doc = self.doc.as_ref()?;
-        let at = || {
-            let top = self.top_row();
-            // One that is on neither side can't be found again.
-            let (row, (old, new)) = (top..doc.rows.len()).map(|r| (r, crate::comments::numbers(doc, r))).find(|(_, no)| no.0.max(no.1) > 0)?;
-            let base = new == 0;
-            let file = &doc.diff.files[doc.rows[row].file as usize];
-            Some(LookAt {
-                path: if base { file.old_path.clone() } else { file.new_path.clone() }?,
-                base,
-                line: if base { old } else { new },
-                y: self.layout.top(row) - self.nav_y(),
-            })
+        let (top, end) = (self.top_row(), self.nav_y() + self.viewport_height());
+        let found = |row: &usize| {
+            let there = match doc.rows[*row].kind {
+                RowKind::FileHeader => true,
+                // Not what stands for the lines left out.
+                RowKind::Read => doc.read_row(*row).is_some_and(|p| p.says.iter().any(Option::is_some)),
+                _ => crate::comments::numbers(doc, *row) != (0, 0),
+            };
+            // Rows of files not shown one at a time take no room.
+            there && self.layout.height(*row) > 0.
         };
-        Some(Look { compared: self.cmp, explicit: self.explicit.clone(), shown: self.shown, commit: self.commit_of(self.shown), at: at(), landed: self.nav.landed.clone() })
+        let shown_first = |row: &usize| doc.first_line(*row).is_none_or(|l| !doc.is_revealed(l));
+        let in_view = (top..doc.rows.len()).take_while(|&r| self.layout.top(r) < end).filter(found);
+        let row = in_view.clone().find(shown_first).or_else(|| in_view.clone().next()).or_else(|| (top..doc.rows.len()).find(found))?;
+        let index = doc.rows[row].file as usize;
+        let file = &doc.diff.files[index];
+        let header = doc.rows[row].kind == RowKind::FileHeader;
+        let (old, new) = crate::comments::numbers(doc, row);
+        let base = if header { file.new_path.is_none() } else { new == 0 };
+        let no = if base { old } else { new };
+        let text = || doc.line_numbered(index, base, no).map(|l| doc.diff.line_text(&doc.diff.lines[l as usize]).to_owned()).unwrap_or_default();
+        Some(LookAt {
+            path: if base { file.old_path.clone() } else { file.new_path.clone() }?,
+            base,
+            line: (!header).then(|| LineAt { no, text: text() }),
+            y: self.layout.top(row) - self.nav_y(),
+        })
+    }
+
+    /// The line of `file` that `at` was: lines can have come and gone above it since.
+    fn line_then(&self, file: usize, base: bool, at: &LineAt) -> Option<u32> {
+        let doc = self.doc.as_ref()?;
+        let numbered = doc.line_numbered(file, base, at.no);
+        let same = |&l: &u32| doc.diff.line_text(&doc.diff.lines[l as usize]) == at.text;
+        if numbered.as_ref().is_some_and(same) || !crate::place::is_telling(&at.text) {
+            return numbered;
+        }
+        let on_side = |l: &u32| {
+            let l = &doc.diff.lines[*l as usize];
+            (if base { l.old_no } else { l.new_no }) > 0
+        };
+        crate::review::only(doc.lines_of(file).filter(on_side).filter(same).map(|l| l as usize)).map(|l| l as u32).or(numbered)
     }
 
     /// Shows what was read then, once it is there: in the comparison it was read in, if there is
@@ -237,30 +298,70 @@ impl Review {
         let Some(look) = self.pending_look.take_if(|l| ready && l.shown == self.shown && (l.commit.is_none() || l.commit == commit)) else { return };
         self.point_away(cx);
         self.nav.landed = look.landed.filter(|spot| self.row_of_spot(spot).is_some());
-        let Some(look) = look.at else { return cx.notify() };
-        let Some(file) = self.file_of(&look.path, look.base) else { return };
-        self.show_hidden(&[file], cx);
-        match self.line_numbered(file, look.base, look.line) {
-            Some(line) => {
-                let Some(row) = self.doc.as_mut().and_then(|doc| doc.reveal_line(line)) else { return cx.notify() };
-                let row = row as usize;
-                self.rows_changed();
-                self.show_file_of_row(row);
-                self.set_scroll_y(self.layout.top(row) - look.y);
-                self.back_at = Some(BackAt { diff: self.doc_serial, line, y: look.y, left: self.scroll_y() });
-            }
-            // It was around the hunks, and isn't shown any more.
-            None => self.go_to_line(file, look.line, cx),
-        }
         cx.notify();
+        let Some(at) = look.at else { return };
+        let Some(file) = self.file_of(&at.path, at.base) else { return };
+        self.show_hidden(&[file], cx);
+        let line = match &at.line {
+            Some(l) => match self.line_then(file, at.base, l) {
+                Some(line) => Some(line),
+                None => match self.doc.as_ref().and_then(|d| d.passage_at(file, at.base, l.no)) {
+                    // Shown as it reads, a file has more than the diff's lines.
+                    Some(row) => {
+                        self.show_file_of_row(row);
+                        return self.set_scroll_y(self.layout.top(row) - at.y);
+                    }
+                    // It was around the hunks, and isn't shown any more.
+                    None => {
+                        self.go_to_line(file, l.no, cx);
+                        if let Some(p) = &mut self.pending_line {
+                            p.2 = Some(at.y);
+                        }
+                        return;
+                    }
+                },
+            },
+            None => None,
+        };
+        if let Some(line) = line {
+            self.doc.as_mut().and_then(|doc| doc.reveal_line(line));
+            self.rows_changed();
+        }
+        self.put_back(file, line, at.y);
+    }
+
+    /// Scrolls to have `line` of `file`, or its header, `y` from the top of the view, where it stays
+    /// until the reader scrolls.
+    pub(crate) fn put_back(&mut self, file: usize, line: Option<u32>, y: f32) {
+        let Some(row) = self.row_back(file, line) else { return };
+        self.show_file_of_row(row);
+        self.set_scroll_y(self.layout.top(row) - y);
+        self.back_at = Some(BackAt { diff: self.doc_serial, file, line, y, left: self.scroll_y() });
+    }
+
+    /// The row of `line` of `file`, or of its header.
+    fn row_back(&self, file: usize, line: Option<u32>) -> Option<usize> {
+        let doc = self.doc.as_ref().filter(|d| d.is_shown(file))?;
+        Some(line.map_or(Some(doc.file_rows[file]), |l| doc.line_row(l))? as usize)
     }
 
     /// Where the view goes as the heights change, scrolled to `now` before: to the line gone back to,
     /// while it is still there.
     pub(crate) fn back_to(&self, now: f32) -> Option<f32> {
         let back = self.back_at.as_ref().filter(|b| b.diff == self.doc_serial && b.left == now)?;
-        let row = self.doc.as_ref()?.line_row(back.line)?;
-        Some(self.layout.top(row as usize) - back.y)
+        Some(self.layout.top(self.row_back(back.file, back.line)?) - back.y)
+    }
+
+    /// Rows came or went, with the view scrolled to `now` before: what was gone back to is where it
+    /// was, if the view is still there. Whether it is.
+    pub(crate) fn stay_back(&mut self, now: f32) -> bool {
+        let Some(y) = self.back_to(now) else { return false };
+        self.set_scroll_y(y);
+        let left = self.scroll_y();
+        if let Some(b) = &mut self.back_at {
+            b.left = left;
+        }
+        true
     }
 }
 
@@ -269,7 +370,8 @@ impl Workspace {
         let review = self.active_review()?;
         let r = review.read(cx);
         let file = r.file.is_some().then(|| FileStop {
-            spec: TabSpec { temporary: true, ..TabSpec::from_state(&r.tab_state(cx)) },
+            // The tree beside it goes on from where it is.
+            spec: TabSpec { temporary: true, look: None, tree: None, ..TabSpec::from_state(&r.tab_state(cx)) },
             opener: r.opener.clone(),
             has_panel: r.has_panel,
             lists: if r.owns_locations() { Some(review.clone()) } else { r.lists.clone() },
@@ -343,7 +445,7 @@ impl Workspace {
     /// the panel of that one.
     fn file_tab(&mut self, from: &Entity<Review>, file: FileRef, rev: Option<String>, list: Option<&Entity<Review>>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
         let r = from.read(cx);
-        let spec = TabSpec { file: Some(file), temporary: true, last: None, folders: Default::default(), ..TabSpec::from_state(&r.tab_state(cx)) };
+        let spec = TabSpec::of_file(file, true, &r.tab_state(cx));
         // A language server needs the repository's identity before the tab has read it itself.
         let (info, left_out, its_opener) = (r.info.clone(), r.left_out.clone(), r.opener.clone());
         let opener = if self.tabs.contains(from) { Some(from.downgrade()) } else { its_opener };
@@ -508,7 +610,7 @@ impl Workspace {
         let spec = TabSpec::from_state(&r.tab_state(cx));
         // What is being written in it is back when its branch is shown again.
         r.put_away_texts(cx);
-        self.closed.push(Closed { at: ix, spec, look: r.look(), opener: r.opener.clone(), has_panel: r.has_panel, lists: r.lists.clone() });
+        self.closed.push(Closed { at: ix, spec, opener: r.opener.clone(), has_panel: r.has_panel, lists: r.lists.clone() });
         if self.closed.len() > MOST_CLOSED {
             self.closed.remove(0);
         }
@@ -516,7 +618,7 @@ impl Workspace {
 
     /// ⇧⌘T: opens the tab closed last, where it was, with what was read in it.
     pub fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Closed { at, mut spec, look, opener, has_panel, lists }) = self.closed.pop() else { return };
+        let Some(Closed { at, mut spec, opener, has_panel, lists }) = self.closed.pop() else { return };
         self.leave(cx);
         let open = |t: &Entity<Review>| spec.file.as_ref().is_some_and(|f| t.read(cx).is_tab_of(f, &spec.path, cx));
         if let Some(ix) = self.tabs.iter().position(open) {
@@ -526,7 +628,7 @@ impl Workspace {
         spec.temporary &= !self.tabs.iter().any(|t| t.read(cx).temporary);
         let tab = self.make_review(spec, false, window, cx);
         tab.update(cx, |r, cx| {
-            (r.opener, r.has_panel, r.lists, r.pending_look) = (opener, has_panel, lists, look);
+            (r.opener, r.has_panel, r.lists) = (opener, has_panel, lists);
             r.ensure_loaded(cx);
         });
         let at = at.min(self.tabs.len());

@@ -771,6 +771,11 @@ impl DiffDocument {
         i.checked_sub(1).map_or(0, |i| self.file_starts[i].1 as usize)
     }
 
+    /// Whether `line` is revealed context rather than a line of the patch.
+    pub fn is_revealed(&self, line: u32) -> bool {
+        self.reveal_of(line).is_some()
+    }
+
     /// The reveal `line` came with, if it is revealed context rather than a line of the patch.
     fn reveal_of(&self, line: u32) -> Option<&Reveal> {
         if line < self.patch_lines {

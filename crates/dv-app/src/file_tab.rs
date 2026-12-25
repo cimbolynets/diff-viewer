@@ -238,7 +238,7 @@ impl Review {
         let generation = self.generation;
         let repo = self.repo.clone();
         // The lines that will be in view, for them to be coloured when they are shown.
-        let there = self.pending_target.as_ref().and_then(|t| t.1).or_else(|| self.current_line(0)).unwrap_or(0);
+        let there = self.pending_target.as_ref().and_then(|t| t.1).or_else(|| self.pending_look.as_ref()?.line()).or_else(|| self.current_line(0)).unwrap_or(0);
         let seen = there + crate::review::FIRST_SCREEN_LINES;
         let previews = self.preview_reader(cx);
         cx.spawn(async move |this, cx| {

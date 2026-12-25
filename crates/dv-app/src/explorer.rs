@@ -5,7 +5,7 @@ use crate::diff_pane::eid;
 use crate::file_tab::{FileRef, Version};
 use crate::glass::Glass;
 use crate::review::{MenuTarget, Review, ReviewEvent, app_icon};
-use crate::side_panel::{dir_row, tree_layout};
+use crate::side_panel::{TreeAt, dir_row, first_seen, tree_layout};
 use crate::theme::*;
 use crate::ui::{PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, ROW_END, TipExt, heading, icon_button_if, list_line};
 use crate::vlist::Layout;
@@ -47,6 +47,12 @@ pub struct Explorer {
 struct Shown(Vec<WeakEntity<Explorer>>);
 
 impl Global for Shown {}
+
+/// None is shown, as when the app starts.
+#[cfg(all(test, feature = "dev-tools"))]
+pub fn forget_shown(cx: &mut App) {
+    cx.set_global(Shown::default());
+}
 
 /// The files of `version` in the worktree `root`: those another tab shows, if one does, else with the
 /// folders `open`.
@@ -157,6 +163,14 @@ impl Explorer {
     fn row_of(&self, path: &str) -> Option<usize> {
         let files = self.files.as_ref()?;
         self.rows.iter().position(|r| matches!(r.kind, TreeRowKind::File { file } if files.path(file) == path))
+    }
+
+    /// The path of row `ix`, a folder's with a slash at its end.
+    fn path_of(&self, ix: usize) -> Option<String> {
+        Some(match &self.rows.get(ix)?.kind {
+            TreeRowKind::Dir { path, .. } => format!("{path}/"),
+            TreeRowKind::File { file } => self.files.as_ref()?.path(*file).to_owned(),
+        })
     }
 
     /// Opens the folders `path` is in; its row.
@@ -287,7 +301,15 @@ impl Review {
         }
     }
 
-    /// Scrolls to the file's row, if it is out of view where the explorer was left.
+    /// Where the explorer is, if the file was shown in it.
+    pub(crate) fn explorer_at(&self, cx: &App) -> Option<TreeAt> {
+        let files = self.explorer.as_ref().filter(|e| e.placed)?.files.read(cx);
+        let (ix, top) = first_seen(&self.side_scroll, &files.rows, &files.layout)?;
+        Some(TreeAt { path: files.path_of(ix)?, top })
+    }
+
+    /// Scrolls to the file's row, if it is out of view where the explorer was left. In a tab opened
+    /// again it is where it was.
     fn place_explorer(&mut self, path: &str, window: &Window, cx: &mut Context<Self>) {
         let Some(e) = self.explorer.as_mut().filter(|e| !e.placed) else { return };
         let files = e.files.clone();
@@ -296,6 +318,13 @@ impl Review {
         }
         e.placed = true;
         let h = tree_layout(1).total();
+        if let Some(at) = self.pending_tree.take() {
+            let files = files.read(cx);
+            if let Some(row) = (0..files.rows.len()).find(|&ix| files.path_of(ix).as_ref() == Some(&at.path)) {
+                self.side_scroll.set_offset(point(px(0.), px((at.top - row as f32 * h).min(0.))));
+                return;
+            }
+        }
         if let Some(at) = e.turned.take() {
             if let Some((row, at)) = files.read(cx).row_of(path).zip(at) {
                 self.side_scroll.set_offset(point(px(0.), px((at - row as f32 * h).min(0.))));

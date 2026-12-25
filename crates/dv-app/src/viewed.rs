@@ -157,12 +157,12 @@ impl Review {
                     states[f] = Some((fold, doc.is_card_open(f)));
                 }
                 self.settle_scroll();
-                let place = self.place();
+                let (now, place) = (self.scroll_y(), self.place());
                 if let Some(doc) = self.doc.as_mut() {
                     doc.set_displays(|f| states[f]);
                 }
                 self.rows_changed();
-                if let Some(place) = place {
+                if !self.stay_back(now) && let Some(place) = place {
                     self.go_back_to(&place, place.file);
                 }
             }

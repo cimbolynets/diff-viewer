@@ -1321,7 +1321,12 @@ pub(super) fn quit(repo: &Fixture, ws: &Entity<Workspace>, cx: &mut VisualTestCo
 
 /// The app started again on `state`.
 pub(super) fn start_again(state: State, cx: &mut VisualTestContext) -> (Entity<Workspace>, &mut VisualTestContext) {
-    let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(state, None, window, cx));
+    let (ws, cx) = cx.add_window_view(|window, cx| {
+        // Nothing is known from before.
+        crate::explorer::forget_shown(cx);
+        cx.set_global(crate::marks::Marks::default());
+        Workspace::new(state, None, window, cx)
+    });
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.run_until_parked();
     (ws, cx)

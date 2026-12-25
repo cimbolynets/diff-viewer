@@ -266,7 +266,7 @@ impl Review {
             }
             around && fits_diff(doc, file, t)
         });
-        let line = self.pending_line.take_if(|p| p.0 == file).map(|p| p.1);
+        let line = self.pending_line.take_if(|p| p.0 == file).map(|p| (p.1, p.2));
         let (asked, others) = std::mem::take(&mut self.pending_reveals).into_iter().partition::<Vec<_>, _>(|p| p.0 == file);
         self.pending_reveals = others;
         let Some(text) = text else {
@@ -285,8 +285,11 @@ impl Review {
             self.reveal(file, *gap, *count, &text, cx);
         }
         // The filter may hide the file by now.
-        if let Some(no) = line.filter(|_| self.doc.as_ref().is_some_and(|d| d.is_shown(file))) {
+        if let Some((no, y)) = line.filter(|_| self.doc.as_ref().is_some_and(|d| d.is_shown(file))) {
             self.reveal_line_no(file, no, &text, cx);
+            if let Some((line, y)) = self.line_numbered(file, false, no).zip(y) {
+                self.put_back(file, Some(line), y);
+            }
             self.check_landing(cx);
         }
         if let FileText::Read { lines, .. } = known {
@@ -340,7 +343,7 @@ impl Review {
         };
         self.go_to_file(file, cx);
         if hidden {
-            self.pending_line = Some((file, no));
+            self.pending_line = Some((file, no, None));
             self.read_text(file, cx);
         }
     }

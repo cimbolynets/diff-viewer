@@ -17,6 +17,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::{Icon, IconName};
+use serde::{Deserialize, Serialize};
 
 const H_TREE: f32 = 24.;
 /// How much of a viewed file's row shows.
@@ -246,6 +247,13 @@ pub struct TreePlace {
     pub top: f32,
 }
 
+/// A row of a tree by its path, a folder's with a slash at its end, and where it is on screen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TreeAt {
+    pub path: String,
+    pub top: f32,
+}
+
 /// Where a list in the panel is scrolled to.
 pub(crate) fn scrolled_to(scroll: &ScrollHandle, layout: &Layout) -> f32 {
     crate::vlist::scroll_top(f32::from(scroll.offset().y), layout.total() + 10., f32::from(scroll.bounds().size.height))
@@ -255,6 +263,15 @@ pub(crate) fn scrolled_to(scroll: &ScrollHandle, layout: &Layout) -> f32 {
 fn pinned_dirs(scroll: &ScrollHandle, tree: &[TreeRow], layout: &Layout) -> (Vec<usize>, f32) {
     let (view, h) = (f32::from(scroll.bounds().size.height), ux(H_TREE));
     sticky_dirs(tree, scrolled_to(scroll, layout), h, ((view * 0.4) / h).floor().max(1.) as usize)
+}
+
+/// The first row seen of a tree in the panel, under the folders pinned over it, and where it is on
+/// screen.
+pub(crate) fn first_seen(scroll: &ScrollHandle, tree: &[TreeRow], layout: &Layout) -> Option<(usize, f32)> {
+    let y = scrolled_to(scroll, layout);
+    let under = pinned_dirs(scroll, tree, layout).0.len() as f32 * ux(H_TREE);
+    let at = layout.row_at(y + under);
+    (at < tree.len()).then(|| (at, layout.top(at) - y))
 }
 
 impl Review {
@@ -524,16 +541,39 @@ impl Review {
 
     /// Where the tree is, to be put back after its rows changed; none at its top, where it stays.
     pub(crate) fn tree_place(&self) -> Option<TreePlace> {
-        let y = Some(scrolled_to(&self.tree_scroll, &self.tree_layout)).filter(|&y| y > 0.)?;
-        let under = pinned_dirs(&self.tree_scroll, &self.tree_rows, &self.tree_layout).0.len() as f32 * ux(H_TREE);
-        let at = self.tree_layout.row_at(y + under);
-        let row = self.tree_rows.get(at)?;
+        if scrolled_to(&self.tree_scroll, &self.tree_layout) <= 0. {
+            return None;
+        }
+        let (at, top) = first_seen(&self.tree_scroll, &self.tree_rows, &self.tree_layout)?;
+        let row = &self.tree_rows[at];
         let dir = match &row.kind {
             TreeRowKind::Dir { path, .. } => Some(path.clone()),
             TreeRowKind::File { .. } => None,
         };
         let file = *self.doc.as_ref()?.order.get(row.first as usize)? as usize;
-        Some(TreePlace { dir, file, top: self.tree_layout.top(at) - y })
+        Some(TreePlace { dir, file, top })
+    }
+
+    /// Where the tree of the tab is, for one opened again to have it there.
+    pub(crate) fn tree_at(&self, cx: &App) -> Option<TreeAt> {
+        if self.pending_tree.is_some() {
+            return self.pending_tree.clone();
+        }
+        if self.file.is_some() {
+            return self.explorer_at(cx);
+        }
+        let TreePlace { dir, file, top } = self.tree_place()?;
+        let path = dir.map_or_else(|| self.doc.as_ref().map(|d| d.diff.files[file].path().to_owned()), |d| Some(d + "/"))?;
+        Some(TreeAt { path, top })
+    }
+
+    /// [`Review::put_tree_back`], in a tab opened again.
+    pub(crate) fn put_tree_at(&mut self, at: &TreeAt) {
+        let Some(doc) = &self.doc else { return };
+        let dir = at.path.strip_suffix('/').map(str::to_owned);
+        let is_it = |path: &str| if dir.is_some() { path.starts_with(&at.path) } else { path == at.path };
+        let file = doc.order.iter().map(|&f| f as usize).find(|&f| is_it(doc.diff.files[f].path()));
+        self.put_tree_back(file.map(|file| TreePlace { dir, file, top: at.top }));
     }
 
     pub(crate) fn put_tree_back(&mut self, was: Option<TreePlace>) {

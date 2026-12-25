@@ -44,6 +44,11 @@ impl Line {
     }
 }
 
+/// Whether a line that reads `text` is known by that, if no other reads the same.
+pub(crate) fn is_telling(text: &str) -> bool {
+    text.chars().filter(|c| c.is_alphanumeric()).count() >= 4
+}
+
 /// Lines of `file` that have a number, in the order they are read in.
 fn numbered(doc: &DiffDocument, file: usize) -> Vec<u32> {
     doc.lines_of(file).filter(|&l| doc.diff.lines[l as usize].kind != LineKind::NoNewline).collect()
@@ -73,7 +78,7 @@ impl Place {
                 reading.get(line.text.as_str()).into_iter().flatten().copied().filter(|&j| now[j].same(line)).collect();
             let best = there.iter().map(|&j| (alike_around(&self.lines, i, &now, j), j)).max_by_key(|&(alike, j)| (alike, std::cmp::Reverse(now[j].no.abs_diff(line.no))));
             let Some((alike, j)) = best else { continue };
-            let telling = there.len() == 1 && line.text.chars().filter(|c| c.is_alphanumeric()).count() >= 4;
+            let telling = there.len() == 1 && is_telling(&line.text);
             if (alike >= 2 || telling) && doc.line_row(order[j]).is_some() {
                 return (Some(order[j]), y);
             }

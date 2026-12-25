@@ -8,7 +8,7 @@ use crate::entrance::Arrival;
 use crate::file_tab::FileRef;
 use crate::palette::{Mode, Palette, PaletteEvent, Source};
 use crate::searching::{Place, Searching, What};
-use crate::side_panel::TreePlace;
+use crate::side_panel::{TreeAt, TreePlace};
 use crate::glass::Glass;
 use crate::theme::*;
 use crate::vlist::Layout;
@@ -84,6 +84,9 @@ pub struct TabSpec {
     pub temporary: bool,
     /// The folders of its tree closed and opened by hand.
     pub folders: Folders,
+    /// What was read in it, and where its tree was.
+    pub look: Option<crate::history::Look>,
+    pub tree: Option<TreeAt>,
 }
 
 impl TabSpec {
@@ -99,7 +102,14 @@ impl TabSpec {
             file: t.file.clone(),
             temporary: t.temporary,
             folders: t.folders.clone(),
+            look: t.look.clone(),
+            tree: t.tree.clone(),
         }
+    }
+
+    /// A tab that shows `file`, gone to from the tab `from`.
+    pub fn of_file(file: FileRef, temporary: bool, from: &TabState) -> TabSpec {
+        TabSpec { file: Some(file), temporary, last: None, folders: Folders::default(), look: None, tree: None, ..TabSpec::from_state(from) }
     }
 }
 
@@ -173,8 +183,9 @@ pub struct Review {
     /// The pending target was asked for without a comparison: not in this one, it is looked
     /// for in the default one.
     pub(crate) pending_default: bool,
-    /// A line to go to once its file is read: it is hidden around the hunks.
-    pub(crate) pending_line: Option<(usize, u32)>,
+    /// A line to go to once its file is read: it is hidden around the hunks. Where it is to be on
+    /// screen, if that is known.
+    pub(crate) pending_line: Option<(usize, u32, Option<f32>)>,
     started: bool,
     sidebar: AnyView,
     /// One file at a time instead of all files in one scroll.
@@ -428,6 +439,8 @@ pub struct Review {
     pub finder: crate::found::Finder,
     /// Where to go back to once it is there.
     pub pending_look: Option<crate::history::Look>,
+    /// Where its tree is to be, once that is there.
+    pub(crate) pending_tree: Option<TreeAt>,
     /// Gone back to, until its comments are there too.
     pub(crate) back_at: Option<crate::history::BackAt>,
     /// The filter was cleared without a window: the input still shows the old text.
@@ -806,7 +819,8 @@ impl Review {
             lists: None,
             nav: Default::default(),
             finder: crate::found::Finder::of(spec.file.is_some()),
-            pending_look: None,
+            pending_look: spec.look.clone(),
+            pending_tree: spec.tree.clone(),
             back_at: None,
             filter_input_stale: false,
             generation: 0,
@@ -922,6 +936,7 @@ impl Review {
     pub fn apply(&mut self, spec: &TabSpec, cx: &mut Context<Self>) {
         // Asked for after it: a file asked for before goes.
         (self.pending_target, self.pending_default) = (None, false);
+        self.pending_look.take_if(|l| !l.is_of(spec.explicit.as_ref(), spec.comparison));
         if let Some(e) = &spec.explicit {
             if let Some(branch) = &spec.comments_of {
                 self.keep_comments_of(e, branch.clone());
@@ -949,15 +964,20 @@ impl Review {
     /// if a comparison is on its way).
     pub fn show_file(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
         self.pending_default = false;
-        self.pending_target = Some((path, line));
-        self.apply_pending_target(cx);
+        self.want_file(path, line, cx);
     }
 
     /// [`Review::show_file`], asked for without a comparison: in the default one if it isn't in
     /// this one.
     pub fn show_file_anywhere(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
-        self.pending_target = Some((path, line));
         self.pending_default = true;
+        self.want_file(path, line, cx);
+    }
+
+    fn want_file(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
+        // Not where the tab was read before.
+        self.pending_look = None;
+        self.pending_target = Some((path, line));
         self.apply_pending_target(cx);
     }
 
@@ -1093,6 +1113,8 @@ impl Review {
             file: self.file.clone(),
             temporary: self.temporary,
             folders: self.folders(cx),
+            look: self.look(),
+            tree: self.tree_at(cx),
         }
     }
 
@@ -1794,6 +1816,12 @@ impl Review {
         self.text_sel = None;
         self.selecting = false;
         self.diff_scroll.set_offset(point(px(0.), px(0.)));
+        // It was that of the part of the changes that is to be shown. (The files beside a file are read
+        // by themselves.)
+        let of_this = self.file.is_none() && self.pending_look.as_ref().is_none_or(|l| l.shown == self.shown);
+        if of_this && let Some(at) = self.pending_tree.take() {
+            self.put_tree_at(&at);
+        }
         self.rerun_search(cx);
         // A new diff: find in its first file.
         if let Some(f) = self.find.as_mut() {

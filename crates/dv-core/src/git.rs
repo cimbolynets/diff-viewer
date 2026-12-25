@@ -141,7 +141,7 @@ fn entry(dir: &Path) -> OsString {
 }
 
 /// The new side of a diff.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Target {
     /// A revision: branch, remote-tracking ref, tag or sha.
     Rev(String),
@@ -150,7 +150,7 @@ pub enum Target {
 }
 
 /// What to compare: `base...target` (from their merge base) or `base..target` (direct).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiffSpec {
     /// Old side: a revision.
     pub base: String,

@@ -1,0 +1,312 @@
+//! The app started again: each tab is where it was read.
+
+use super::comments::{quit, restart, start_again};
+use super::explorer::{bounds, open_file, version};
+use super::*;
+use crate::commits_view::{CommitsState, Selection};
+
+/// What each row on screen says, and where it is.
+fn seen(r: &Review) -> Vec<(String, i32)> {
+    let (doc, y) = (r.doc.as_ref().unwrap(), r.scroll_y());
+    let rows = r.layout.visible(y, r.viewport_height(), 0).filter(|&row| r.layout.height(row) > 0.);
+    rows.map(|row| (doc.diff.files[doc.rows[row].file as usize].path().to_owned() + ": " + doc.row_text(&doc.rows[row]), (r.layout.top(row) - y).round() as i32)).collect()
+}
+
+fn seen_in(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<(String, i32)> {
+    active(ws, cx).read_with(cx, |r, _| seen(r))
+}
+
+/// Where the row of the tree called `label` is in the panel.
+fn row_in_tree(r: &Review, label: &str) -> Option<i32> {
+    let ix = r.tree_rows.iter().position(|t| t.label == label)?;
+    Some((r.tree_layout.top(ix) + f32::from(r.tree_scroll.offset().y)).round() as i32)
+}
+
+fn scroll_tree(review: &Entity<Review>, cx: &mut VisualTestContext, y: f32) {
+    review.update(cx, |r, cx| {
+        r.list_scroll().set_offset(gpui::point(px(0.), px(-y)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+/// `n` files in `src`, each with a changed line among 60.
+fn many(n: usize) -> Fixture {
+    let text = |f: usize, to: &str| lines(60, |i| if i == 30 { format!("let f{f}_{i} = {to};") } else { format!("let f{f}_{i} = {i};") });
+    let files: Vec<(String, String, String)> = (10..10 + n).map(|f| (format!("src/part{}/f{f}.ts", f / 10), text(f, "1"), text(f, "2"))).collect();
+    Fixture::new(&files.iter().map(|(p, a, b)| (p.as_str(), a.clone(), b.clone())).collect::<Vec<_>>())
+}
+
+#[gpui::test]
+fn a_diff_is_where_it_was_read_in_every_layout(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (mut ws, mut cx) = open(cx, &repo.path);
+    for (split, one_file) in [(false, false), (true, false), (true, true), (false, true)] {
+        ws.update(cx, |w, cx| {
+            w.set_split(split, cx);
+            w.set_one_file(one_file, cx);
+        });
+        let review = active(&ws, cx);
+        review.update(cx, |r, cx| r.go_to_file(file_index(r, "src/b.ts"), cx));
+        cx.run_until_parked();
+        scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/b.ts", 50)) - 77.);
+        let was = seen_in(&ws, cx);
+        assert!(was[0].1 <= 0 && was.iter().any(|(text, _)| text.contains("const b50")), "{was:?}");
+        drop(review);
+        (ws, cx) = restart(&repo, ws, cx);
+        assert_eq!(seen_in(&ws, cx), was, "split: {split}, one file: {one_file}");
+    }
+}
+
+/// One not shown since the app started keeps its place for the next start.
+#[gpui::test]
+fn every_tab_is_where_it_was_read(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    scroll_to(&active(&ws, cx), cx, |r| r.layout.top(row_of(r, "src/c.ts", 40)) - 50.);
+    let diff = seen_in(&ws, cx);
+    let file = open_file(&ws, cx, "src/b.ts", version(Some("feature")));
+    scroll_to(&file, cx, |r| r.layout.top(row_of(r, "src/b.ts", 70)) - 33.);
+    let whole = seen_in(&ws, cx);
+    assert!(whole[0].1 <= 0 && diff[0].1 <= 0);
+    drop(file);
+    let (ws, cx) = restart(&repo, ws, cx);
+    assert_eq!(seen_in(&ws, cx), whole);
+    let (ws, cx) = restart(&repo, ws, cx);
+    assert_eq!(seen_in(&ws, cx), whole);
+    cx.simulate_keystrokes("cmd-1");
+    cx.run_until_parked();
+    assert_eq!(seen_in(&ws, cx), diff);
+}
+
+/// [`restart`], the marks read only after the diff is shown.
+fn restart_marks_late<'a>(repo: &Fixture, ws: Entity<Workspace>, cx: &'a mut VisualTestContext) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let held = hold("marks");
+    let (ws, cx) = restart(repo, ws, cx);
+    assert!(active(&ws, cx).read_with(cx, |r, _| r.views.is_empty()));
+    release(held, cx);
+    (ws, cx)
+}
+
+/// Files marked viewed are folded only once their marks are read.
+#[gpui::test]
+fn a_diff_with_viewed_files_is_where_it_was_read(cx: &mut TestAppContext) {
+    let repo = many(40);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let view = |cx: &mut VisualTestContext, review: &Entity<Review>, files: std::ops::Range<usize>| {
+        review.update(cx, |r, cx| {
+            let files: Vec<usize> = files.map(|f| file_index(r, &format!("src/part{}/f{f}.ts", f / 10))).collect();
+            r.mark_viewed(&files, true, cx)
+        });
+        cx.run_until_parked();
+    };
+    view(cx, &review, 10..30);
+    // At a line, under headers of folded files.
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/part3/f30.ts", 30)) - 400.);
+    let was = seen_in(&ws, cx);
+    assert!(was.iter().any(|(text, _)| text.starts_with("src/part2/f29.ts")), "{was:?}");
+    drop(review);
+    let (ws, cx) = restart_marks_late(&repo, ws, cx);
+    assert_eq!(seen_in(&ws, cx), was);
+    // With no line in view.
+    let review = active(&ws, cx);
+    view(cx, &review, 30..50);
+    scroll_to(&review, cx, |r| r.max_scroll() / 2.);
+    let was = seen_in(&ws, cx);
+    assert!(was[0].1 < 0 || was[0].0 != "src/part1/f10.ts: ", "{was:?}");
+    drop(review);
+    let (ws, cx) = restart_marks_late(&repo, ws, cx);
+    assert_eq!(seen_in(&ws, cx), was);
+}
+
+#[gpui::test]
+fn a_commit_is_where_it_was_read(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    std::fs::write(repo.path.join("src/d.ts"), lines(200, |i| format!("d{i}"))).unwrap();
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "second"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| {
+        let CommitsState::Ready(c) = &r.commits else { panic!("commits") };
+        let second = c.list.iter().position(|c| c.subject == "second").unwrap();
+        r.select(Selection::Commit(second), cx)
+    });
+    cx.run_until_parked();
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/d.ts", 120)) - 60.);
+    let was = seen_in(&ws, cx);
+    drop(review);
+    let (ws, cx) = restart(&repo, ws, cx);
+    assert!(matches!(active(&ws, cx).read_with(cx, |r, _| r.shown), Selection::Commit(_)));
+    assert_eq!(seen_in(&ws, cx), was);
+}
+
+#[gpui::test]
+fn code_that_moved_while_the_app_was_closed_is_where_it_was_read(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let at = |r: &Review, no: u32| (r.layout.top(row_of(r, "src/b.ts", no)) - r.scroll_y()).round();
+    scroll_to(&active(&ws, cx), cx, |r| r.layout.top(row_of(r, "src/b.ts", 60)) - 90.);
+    let was = active(&ws, cx).read_with(cx, |r, _| at(r, 60));
+    let state = quit(&repo, &ws, cx);
+    drop(ws);
+    let b = std::fs::read_to_string(repo.path.join("src/b.ts")).unwrap();
+    std::fs::write(repo.path.join("src/b.ts"), lines(25, |i| format!("// more {i}")) + &b).unwrap();
+    let (ws, cx) = start_again(state, cx);
+    assert_eq!(active(&ws, cx).read_with(cx, |r, _| at(r, 85)), was);
+}
+
+/// The lines shown around the hunks aren't any more: the diff's own stay where they were.
+#[gpui::test]
+fn the_diffs_lines_stay_where_they_were_without_those_shown_around_them(cx: &mut TestAppContext) {
+    let repo = many(12);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| {
+        // Folded over them, once that is known.
+        r.mark_viewed(&["f10", "f11", "f12", "f13", "f14"].map(|f| file_index(r, &format!("src/part1/{f}.ts"))), true, cx);
+        r.expand(file_index(r, "src/part1/f15.ts"), 0, false, cx)
+    });
+    cx.run_until_parked();
+    let at = |r: &Review| (r.layout.top(row_of(r, "src/part1/f15.ts", 30)) - r.scroll_y()).round();
+    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/part1/f15.ts", 30)) - 300.);
+    let was = review.read_with(cx, |r, _| at(r));
+    assert!(review.read_with(cx, |r, _| seen(r)).iter().any(|(text, _)| text.contains("f15_20 ")), "shown around it");
+    drop(review);
+    let (ws, cx) = restart_marks_late(&repo, ws, cx);
+    active(&ws, cx).read_with(cx, |r, _| {
+        assert_eq!(at(r), was);
+        assert!(!seen(r).iter().any(|(text, _)| text.contains("f15_20 ")));
+    });
+}
+
+/// With nothing else in view, they are shown again.
+#[gpui::test]
+fn lines_shown_around_the_diffs_are_read_again(cx: &mut TestAppContext) {
+    let text = |to: &str| lines(400, |i| if i == 5 || i == 390 { format!("let a{i} = {to};") } else { format!("let a{i} = {i};") });
+    let repo = Fixture::new(&[("a.ts", text("1"), text("2"))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.expand(0, 1, true, cx));
+    cx.run_until_parked();
+    let row = |r: &Review, no: u32| r.doc.as_ref().unwrap().line_row(r.line_numbered(0, false, no).unwrap()).unwrap() as usize;
+    scroll_to(&review, cx, |r| r.layout.top(row(r, 200)) - 100.);
+    let was = seen_in(&ws, cx);
+    drop(review);
+    let (ws, cx) = restart(&repo, ws, cx);
+    assert_eq!(seen_in(&ws, cx), was);
+}
+
+#[gpui::test]
+fn a_file_shown_as_it_reads_is_where_it_was_read(cx: &mut TestAppContext) {
+    let guide = |changed: &str| (1..=60).map(|i| format!("## Part {i}\n\nWhat part {i} is about{}.\n\n", if i % 7 == 0 { changed } else { "" })).collect::<String>();
+    let repo = Fixture::new(&[("docs/guide.md", guide(""), guide(", in short"))]);
+    let state = repo.path.join(".git/dv-state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("settings.json"), r#"{"markdown_preview":true}"#).unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let scrolled = |cx: &mut VisualTestContext, ws: &Entity<Workspace>| active(ws, cx).read_with(cx, |r, _| r.scroll_y().round());
+    scroll_to(&active(&ws, cx), cx, |r| r.max_scroll() / 2.);
+    let diff = scrolled(cx, &ws);
+    let file = open_file(&ws, cx, "docs/guide.md", version(Some("feature")));
+    file.read_with(cx, |r, _| assert!(r.is_previewed(0)));
+    scroll_to(&file, cx, |r| r.max_scroll() / 2.);
+    let whole = scrolled(cx, &ws);
+    assert!(diff > 0. && whole > 0.);
+    drop(file);
+    let (ws, cx) = restart(&repo, ws, cx);
+    assert_eq!(scrolled(cx, &ws), whole);
+    cx.simulate_keystrokes("cmd-1");
+    cx.run_until_parked();
+    assert_eq!(scrolled(cx, &ws), diff);
+}
+
+/// What the app is asked to show is shown, not what was read last.
+#[gpui::test]
+fn what_is_asked_for_is_shown_instead(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let place = |r: &Review| r.layout.top(row_of(r, "src/a.ts", 60)) - 50.;
+    scroll_to(&review, cx, place);
+    let file = open_file(&ws, cx, "src/b.ts", version(Some("feature")));
+    scroll_to(&file, cx, |r| r.layout.top(row_of(r, "src/b.ts", 20)) - 50.);
+    drop((review, file));
+    let mut state = quit(&repo, &ws, cx);
+    state.active = 0;
+    let held = hold("diff");
+    drop(ws);
+    let (ws, cx) = start_again(state.clone(), cx);
+    let ask = |ws: &Entity<Workspace>, cx: &mut VisualTestContext, compare, file: Option<&str>| {
+        let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), file: file.map(Into::into), line: file.map(|_| 70), compare, ..Default::default() };
+        ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
+        cx.run_until_parked();
+    };
+    // While the diff is on its way.
+    ask(&ws, cx, Default::default(), Some("src/c.ts"));
+    release(held, cx);
+    active(&ws, cx).read_with(cx, |r, _| assert!(on_screen(r, row_of(r, "src/c.ts", 70))));
+    // In the tab of a file that isn't read yet.
+    active(&ws, cx).update(cx, |_, cx| {
+        let file = crate::file_tab::FileRef { path: "src/b.ts".into(), version: version(Some("feature")) };
+        cx.emit(crate::review::ReviewEvent::OpenFile { file, line: Some(110), keep: false, preview: None });
+    });
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(cx, |w, _| (w.tabs.len(), w.active)), (2, 1));
+    active(&ws, cx).read_with(cx, |r, _| assert!(on_screen(r, row_of(r, "src/b.ts", 110))));
+    // Another comparison is at its start; the same one, where it was.
+    drop(ws);
+    let range = |base: &str| dv_cli::Compare::Range { base: base.into(), target: Some("feature".into()), direct: false };
+    for (base, there) in [("main~0", false), ("main", true)] {
+        let held = hold("diff");
+        let (ws, cx) = start_again(state.clone(), cx);
+        ask(&ws, cx, range(base), None);
+        release(held, cx);
+        active(&ws, cx).read_with(cx, |r, _| assert_eq!(r.scroll_y(), if there { place(r) } else { 0. }, "{base}"));
+    }
+}
+
+#[gpui::test]
+fn the_files_of_a_diff_are_where_they_were(cx: &mut TestAppContext) {
+    let repo = many(80);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    // Folders that close once the marks are read, over what is in view.
+    review.update(cx, |r, cx| r.mark_viewed(&r.files_in("src/part2"), true, cx));
+    cx.run_until_parked();
+    let h = review.read_with(cx, |r, _| r.tree_layout.height(0));
+    scroll_tree(&review, cx, 20.4 * h);
+    let at = |r: &Review| ["f42.ts", "part5"].map(|label| row_in_tree(r, label));
+    let was = review.read_with(cx, |r, _| at(r));
+    assert!(was[0].is_some_and(|y| y > 0 && y < 600), "{was:?}");
+    drop(review);
+    let (ws, cx) = restart_marks_late(&repo, ws, cx);
+    assert_eq!(active(&ws, cx).read_with(cx, |r, _| at(r)), was);
+}
+
+/// Also where the file shown isn't in view, and with files added over what is.
+#[gpui::test]
+fn the_files_beside_a_file_are_where_they_were(cx: &mut TestAppContext) {
+    let repo = many(80);
+    let (ws, cx) = open(cx, &repo.path);
+    let file = open_file(&ws, cx, "src/part1/f12.ts", version(None));
+    for dir in ["part8", "part7", "part6", "part5", "part4", "part3"] {
+        click(cx, &format!("explorer:src/{dir}/"));
+    }
+    let h = file.read_with(cx, |r, _| r.tree_layout.height(0).max(crate::side_panel::tree_layout(1).total()));
+    scroll_tree(&file, cx, 24.6 * h);
+    let at = |cx: &mut VisualTestContext| bounds(cx, "explorer:src/part4/f45.ts").map(|b| b.top());
+    let was = at(cx);
+    assert!(was.is_some() && bounds(cx, "explorer:src/part1/f12.ts").is_none());
+    drop(file);
+    let (ws, cx) = restart(&repo, ws, cx);
+    assert_eq!(at(cx), was);
+    let state = quit(&repo, &ws, cx);
+    drop(ws);
+    std::fs::write(repo.path.join("src/part3/added.ts"), "added\n").unwrap();
+    let (ws, cx) = start_again(state, cx);
+    assert_eq!(at(cx), was);
+    scroll_tree(&active(&ws, cx), cx, 0.);
+    assert!(bounds(cx, "explorer:src/part3/added.ts").is_some());
+}

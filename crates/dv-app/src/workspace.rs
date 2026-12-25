@@ -648,7 +648,7 @@ impl Workspace {
         // As the diff read it: its branch may have moved on since.
         let rev = from.read(cx).read_rev(&file.version);
         let tab = own.clone().unwrap_or_else(|| {
-            let spec = TabSpec { file: Some(file.clone()), temporary: !keep, last: None, folders: Default::default(), ..TabSpec::from_state(&from.read(cx).tab_state(cx)) };
+            let spec = TabSpec::of_file(file.clone(), !keep, &from.read(cx).tab_state(cx));
             let tab = self.make_review(spec, false, window, cx);
             tab.update(cx, |r, cx| {
                 if let Some(on) = preview {

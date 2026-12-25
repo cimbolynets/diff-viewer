@@ -1150,6 +1150,8 @@ fn the_repositories_are_listed_when_the_first_tab_is_gone(cx: &mut TestAppContex
             file: None,
             temporary: false,
             folders: Default::default(),
+            look: None,
+            tree: None,
         }],
         ..State::default()
     };

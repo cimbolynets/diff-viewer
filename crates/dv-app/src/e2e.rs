@@ -31,6 +31,7 @@ mod named;
 mod navigation;
 mod previews;
 mod refresh;
+mod restart;
 mod revisions;
 mod searching;
 mod settings;

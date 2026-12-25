@@ -5,6 +5,8 @@
 use crate::backdrop::Background;
 use crate::file_mark::Kind;
 use crate::fonts::CodeFont;
+use crate::history::Look;
+use crate::side_panel::TreeAt;
 use crate::themes::ColorTheme;
 use dv_core::compare::{Comparison, Preset};
 use dv_core::{DiffSpec, Target};
@@ -127,6 +129,11 @@ pub struct TabState {
     /// Written only if there are any.
     #[serde(default, skip_serializing_if = "Folders::is_empty")]
     pub folders: Folders,
+    /// What was read in it, and where the tree beside that was: it opens there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree: Option<TreeAt>,
 }
 
 /// The folders of a tab's file tree that aren't as they are at first.
@@ -733,6 +740,8 @@ mod tests {
                     opened: [("main...feat".into(), ["src/b".into()].into())].into(),
                     listed: ["docs".into()].into(),
                 },
+                look: None,
+                tree: Some(TreeAt { path: "docs/".into(), top: -3.5 }),
             }],
             active: 0,
             sidebar: false,
