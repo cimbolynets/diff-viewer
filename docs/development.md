@@ -65,8 +65,9 @@ To measure how long frames take with hundreds of branches and a thousand comment
 cargo test --release -p dv-app --features dev-tools e2e::frames::frames -- --ignored --nocapture
 ```
 
-`e2e::frames::transitions` measures how long it takes to open a commit, go back to all changes and
-refresh in a diff of 200,000 lines.
+`e2e::frames::transitions` measures the time and the instructions it takes to open a commit, go back
+to all changes and refresh in a diff of 200,000 lines. The instructions are the ones to compare: they
+hardly depend on what else the computer is doing.
 
 `bench-run` opens the app with a large diff, scrolls and searches through it, and reports the time to
 the first frame, the frame rate and the memory use. It accepts several `NAME=BINARY` pairs to compare

@@ -123,18 +123,31 @@ fn frames(cx: &mut TestAppContext) {
     time("scrolling the list of comments (1,000)", cx, list_scroll);
 }
 
-/// Milliseconds that `what` takes, the median and the longest of ten times; `ready` comes before each.
+/// What macOS counts of this process.
+fn counted() -> libc::rusage_info_v4 {
+    // SAFETY: it only fills the struct it is given, which is that of this version.
+    unsafe {
+        let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
+        let to = (&raw mut usage).cast();
+        assert_eq!(libc::proc_pid_rusage(std::process::id().cast_signed(), libc::RUSAGE_INFO_V4, to), 0);
+        usage
+    }
+}
+
+/// How long `what` takes, the median and the longest of ten times, and the instructions of the app
+/// itself, which are the same however busy the computer is; `ready` comes before each.
 fn time_each<T>(what: &str, cx: &mut VisualTestContext, mut ready: impl FnMut(usize, &mut VisualTestContext) -> T, mut then: impl FnMut(T, &mut VisualTestContext)) {
-    let mut took: Vec<f64> = (0..10)
+    let (mut took, mut done): (Vec<f64>, Vec<u64>) = (0..10)
         .map(|i| {
             let ready = ready(i, cx);
-            let start = Instant::now();
+            let (start, before) = (Instant::now(), counted().ri_instructions);
             then(ready, cx);
-            start.elapsed().as_secs_f64() * 1000.
+            (start.elapsed().as_secs_f64() * 1000., counted().ri_instructions - before)
         })
-        .collect();
+        .unzip();
     took.sort_by(f64::total_cmp);
-    println!("{what:<62} {:>8.1} {:>8.1}", took[5], took[9]);
+    done.sort_unstable();
+    println!("{what:<62} {:>8.1} {:>8.1} {:>8.1}", took[5], took[9], done[5] as f64 / 1e6);
 }
 
 #[gpui::test]
@@ -167,7 +180,7 @@ fn transitions(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     let edit = |i: usize| std::fs::write(repo.path.join(&names[50]), text(50, "const") + &format!("// {i}\n")).unwrap();
-    println!("\n{:<62} {:>8} {:>8}", "ms", "median", "longest");
+    println!("\n{:<62} {:>8} {:>8} {:>8}", "", "ms", "longest", "M instr.");
     let all = |_: usize, cx: &mut VisualTestContext| {
         show(cx, Selection::All);
         settle(cx);
@@ -210,13 +223,7 @@ fn transitions(cx: &mut TestAppContext) {
         held
     };
     time_each("read again, with a file changed, from when it is read", cx, changed, release);
-    // SAFETY: it only fills the struct it is given.
-    let most = unsafe {
-        let mut usage: libc::rusage = std::mem::zeroed();
-        libc::getrusage(libc::RUSAGE_SELF, &mut usage);
-        usage.ru_maxrss
-    };
-    println!("{:<62} {:>8}", "MB of memory, at most", most / 1024 / 1024);
+    println!("{:<62} {:>8}", "MB of memory, at most", counted().ri_lifetime_max_phys_footprint / 1024 / 1024);
 }
 
 /// All of the changes are put aside while a commit is shown, and taken back, as they are.
