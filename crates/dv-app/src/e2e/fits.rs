@@ -601,3 +601,82 @@ fn another_branchs_uncommitted_files_are_not_counted(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("preset-uncommitted-count").is_none());
 }
+
+/// Three tabs of files with long names beside the diff's, in a window too narrow for all of them, of a
+/// repository with a remote.
+fn tabs_with_a_remote(cx: &mut TestAppContext) -> (Fixture, Entity<Workspace>, &mut VisualTestContext) {
+    let names = [1, 2, 3].map(|i| format!("src/file-{i}-with-quite-a-long-name-for-a-tab.ts"));
+    let repo = Fixture::new(&names.each_ref().map(|n| (&n[..], "old\n".to_owned(), "new\n".to_owned())));
+    git(&repo.path, &["remote", "add", "origin", "."]);
+    git(&repo.path, &["fetch", "-q", "origin"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    for i in 0..3 {
+        diff.update(cx, |r, cx| r.open_file(i, None, cx));
+        cx.run_until_parked();
+        ws.update(cx, |w, cx| w.keep_tab(w.active, cx));
+    }
+    (repo, ws, cx)
+}
+
+fn title_bar(cx: &mut VisualTestContext) -> Vec<Option<gpui::Bounds<gpui::Pixels>>> {
+    ["tab-0", "tab-1", "tab-2", "tab-3", "new-tab", "fetch", "layout-scroll"].map(|n| cx.debug_bounds(n)).to_vec()
+}
+
+/// Its repository is read then.
+#[gpui::test]
+fn nothing_in_the_title_bar_moves_as_a_tab_is_first_opened(cx: &mut TestAppContext) {
+    let (repo, ws, cx) = tabs_with_a_remote(cx);
+    let (ws, cx) = super::comments::restart(&repo, ws, cx);
+    sized(cx, 14., 1300., 300.);
+    let was = title_bar(cx);
+    assert!(was.iter().all(Option::is_some), "{was:?}");
+    let held = hold("info");
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    cx.run_until_parked();
+    assert_eq!(title_bar(cx), was, "until it is read");
+    held.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(title_bar(cx), was);
+}
+
+/// Whatever the button to fetch says, and where there is nothing to fetch from.
+#[gpui::test]
+fn the_fetch_button_is_as_wide_whatever_it_says(cx: &mut TestAppContext) {
+    use crate::review::FetchState;
+    use std::time::{Duration, SystemTime};
+    let (repo, ws, cx) = tabs_with_a_remote(cx);
+    let review = active(&ws, cx);
+    for font in [11., 14., 16.] {
+        sized(cx, font, 1300., 300.);
+        let was = title_bar(cx);
+        assert!(was.iter().all(Option::is_some), "{was:?}");
+        let ages = [Some(0), Some(59 * 60), Some(23 * 3600), Some(29 * 86_400), Some(400 * 86_400), None].map(|age| (FetchState::Idle, age));
+        let others = [FetchState::Running("origin".into()), FetchState::Failed("".into(), SystemTime::now())].map(|f| (f, None));
+        for (state, age) in ages.into_iter().chain(others) {
+            review.update(cx, |r, cx| {
+                r.fetch = state;
+                r.fetch_times.clear();
+                r.fetch_times.extend(age.map(|s| ("origin".to_owned(), SystemTime::now() - Duration::from_secs(s))));
+                cx.notify();
+            });
+            ws.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            assert_eq!(title_bar(cx), was, "{font} px, {age:?}");
+            let [button, label] = ["fetch", "fetch-label"].map(|n| cx.debug_bounds(n).unwrap());
+            let ends = cx.debug_bounds("fetch-note").map_or(label.right(), |note| {
+                assert!(note.left() >= label.right() + px(5.), "{font} px, {age:?}: {label:?} {note:?}");
+                note.right()
+            });
+            assert!(ends <= button.right() - px(12.), "{font} px, {age:?}: {ends:?} in {button:?}");
+        }
+        review.update(cx, |r, _| r.fetch = FetchState::Idle);
+    }
+    ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
+    cx.run_until_parked();
+    let (review, was) = (active(&ws, cx), title_bar(cx));
+    git(&repo.path, &["remote", "remove", "origin"]);
+    refresh(&review, cx);
+    assert!(review.read_with(cx, |r, _| r.info.as_ref().unwrap().remote.is_none()));
+    assert_eq!(title_bar(cx), was, "without a remote");
+}

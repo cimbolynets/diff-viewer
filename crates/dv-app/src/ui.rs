@@ -204,6 +204,11 @@ pub fn button(id: impl Into<ElementId>) -> Stateful<Div> {
     button_box(id).glass_button().text_color(c(FG)).cursor_pointer().hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)).border_color(ca(HOVER_EDGE)))
 }
 
+/// [`button`], or one that can't be used now.
+pub fn button_if(id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
+    if enabled { button(id) } else { button_box(id).glass_button().text_color(c(FG_DISABLED)) }
+}
+
 pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     button(id).child(label.into())
 }

@@ -16,7 +16,15 @@ pub fn ago(t: SystemTime) -> String {
 
 /// "3 h" since a unix time, where there is little room; its date once it is a month old.
 pub fn short(unix: i64) -> String {
-    let s = when(unix);
+    shortened(when(unix))
+}
+
+/// "3 h", and "45 d" once it is a month old: never longer than a few characters.
+pub fn age(t: SystemTime) -> String {
+    shortened(ago(t))
+}
+
+fn shortened(s: String) -> String {
     match s.strip_suffix(" ago") {
         Some(age) => age.replace(" days", " d").replace(" day", " d"),
         None if s == "just now" => "now".to_owned(),
@@ -64,6 +72,7 @@ mod tests {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
         assert_eq!([30, 90, 7200, 100_000, 200_000].map(|s| short(now - s)), ["now", "1 min", "2 h", "1 d", "2 d"]);
         assert_eq!(short(1_700_092_800), "2023-11-16");
+        assert_eq!([30, 7200, 400 * 86_400].map(|s| age(SystemTime::now() - Duration::from_secs(s))), ["now", "2 h", "400 d"]);
     }
 
     #[test]

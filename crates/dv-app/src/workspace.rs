@@ -9,7 +9,7 @@ use crate::sidebar::Sidebar;
 use crate::switcher::{SwitchEntry, Switcher, SwitcherEvent};
 use crate::glass::{self, Glass};
 use crate::theme::*;
-use crate::ui::{TipExt, button, icon_button, icon_button_if, inner_button, segment, segments};
+use crate::ui::{TipExt, button, button_if, icon_button, icon_button_if, inner_button, segment, segments};
 use dv_core::{DiffSpec, RepoInfo};
 use dv_core::compare::Preset;
 use dv_core::repo::{self, Head};
@@ -1301,8 +1301,8 @@ impl Workspace {
                         })),
                 ))).into_any_element()
         }).collect();
-        let fetch_state = self.active_review().map(|r| r.read(cx)).filter(|r| r.info.as_ref().is_some_and(|i| i.remote.is_some())).map(|r| (r.fetch.clone(), r.fetched()));
-        let fetch = fetch_state.map(|(f, at)| self.render_fetch_button(&f, at, cx));
+        let fetch = self.active_review().map(|r| r.read(cx)).map(|r| (r.fetch.clone(), r.fetched(), r.has_remote() != Some(false)));
+        let fetch = fetch.map(|(state, at, enabled)| self.render_fetch_button(&state, at, enabled, window, cx));
         div()
             .id("title-bar")
             .h(px(TITLE_BAR_H))
@@ -1432,26 +1432,29 @@ impl Workspace {
             )
     }
 
-    fn render_fetch_button(&self, fetch: &FetchState, at: Option<std::time::SystemTime>, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// Always there, and as wide whatever it says: the tabs have the room beside it.
+    fn render_fetch_button(&self, fetch: &FetchState, at: Option<std::time::SystemTime>, enabled: bool, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (label, note): (&str, String) = match (fetch, at) {
             (FetchState::Running(_), _) => ("Fetching", String::new()),
             (FetchState::Failed(..), _) => ("Fetch", "failed".to_owned()),
-            (FetchState::Idle, Some(t)) => ("Fetch", dv_core::when::short(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))),
+            (FetchState::Idle, Some(t)) => ("Fetch", dv_core::when::age(t)),
             (FetchState::Idle, None) => ("Fetch", String::new()),
         };
         let failed = matches!(fetch, FetchState::Failed(..));
-        glass::capsule(button("fetch")
-            .tip_keys("Fetch", Some("⌘R"))
+        glass::capsule(button_if("fetch", enabled)
+            .debug_selector(|| "fetch".into())
+            .w(fetch_width(window))
+            .map(|d| if enabled { d.tip_keys("Fetch", Some("⌘R")) } else { d.tip("No remote") })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(app_icon("download").size(px(14.)).text_color(c(FG_MUTED)))
-            .child(label)
-            .when(!note.is_empty(), |d| d.child(div().text_color(c(if failed { FG_DEL } else { FG_MUTED })).child(note)))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            .child(app_icon("download").size(px(14.)).text_color(c(if enabled { FG_MUTED } else { FG_DISABLED })))
+            .child(div().debug_selector(|| "fetch-label".into()).child(label))
+            .when(!note.is_empty(), |d| d.child(div().debug_selector(|| "fetch-note".into()).ml_auto().text_color(c(if failed { FG_DEL } else { FG_MUTED })).child(note)))
+            .when(enabled, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 if let Some(r) = this.active_review().cloned() {
                     r.update(cx, |r, cx| r.fetch(cx));
                 }
                 cx.notify();
-            }))).into_any_element()
+            })))).into_any_element()
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1623,6 +1626,14 @@ fn tab_min_width(file: bool, project: &SharedString, name: &SharedString, window
         .max(crate::ui::text_width(name.clone(), slanted, tx(TEXT), window));
     // The mark, the close button, the gaps and the edges.
     (text.ceil() + px(if file { 77. } else { 71. })).min(px(TAB_MIN_W))
+}
+
+/// The fetch button's, with the longest that it says.
+fn fetch_width(window: &Window) -> Pixels {
+    let width = |text: &'static str| crate::ui::text_width(text, gpui::font(UI_FONT), tx(TEXT), window);
+    let note = ["88 min", "888 d", "failed"].map(width).into_iter().fold(px(0.), Pixels::max);
+    // The icon, the gaps, the room at its ends and the edges.
+    (width("Fetch") + px(6.) + note).max(width("Fetching")).ceil() + px(14. + 6. + 2. * 12. + 2.)
 }
 
 /// How long the ring around a tab just kept takes to fade.

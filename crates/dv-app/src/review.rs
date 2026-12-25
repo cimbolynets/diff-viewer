@@ -172,7 +172,7 @@ pub struct Review {
     pub fetch: FetchState,
     /// When each remote was last fetched, the latest known ([`repo::fetch_times`], and the
     /// fetches made here).
-    fetch_times: HashMap<String, SystemTime>,
+    pub(crate) fetch_times: HashMap<String, SystemTime>,
     pub compare_open: bool,
     pub state: LoadState,
     /// The first diff came, and the repository: they fade in.
@@ -1808,6 +1808,14 @@ impl Review {
         self.fetch_times.get(&self.fetch_remote()?).copied()
     }
 
+    /// Whether there is a remote to fetch from; not known while the repository is first read.
+    pub(crate) fn has_remote(&self) -> Option<bool> {
+        match &self.info {
+            Some(info) => Some(info.remote.is_some()),
+            None => (!self.reading_repo).then_some(false),
+        }
+    }
+
     /// What the fetch control says.
     pub(crate) fn fetch_note(&self) -> String {
         match (&self.fetch, self.fetch_remote(), self.fetched()) {
@@ -1822,7 +1830,7 @@ impl Review {
     /// `git fetch` of the remote the branch reviewed is on, then a fresh look at the refs and
     /// the diff.
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
-        if !self.info.as_ref().is_some_and(|i| i.remote.is_some()) {
+        if self.has_remote() != Some(true) {
             return;
         }
         let Some(remote) = self.fetch_remote() else { return };
