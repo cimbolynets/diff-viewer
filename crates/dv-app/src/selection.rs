@@ -334,7 +334,7 @@ impl HeaderText {
 impl Review {
     /// The side of a line row under window x `x`.
     pub fn side_at(&self, x: f32) -> SelSide {
-        let split = self.doc.as_ref().is_some_and(|d| d.layout() == DocLayout::Split);
+        let split = self.shown.doc.as_ref().is_some_and(|d| d.layout() == DocLayout::Split);
         let b = self.diff_scroll.bounds();
         let local = x - f32::from(b.origin.x);
         match split {
@@ -367,7 +367,7 @@ impl Review {
     /// The text position under window point `p` on `side`, clamped to the rows (a point
     /// above or below the diff takes the first or last row in view).
     pub fn pos_at(&self, p: Point<Pixels>, side: SelSide, sticky: bool) -> Option<TextPos> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         if doc.rows.is_empty() {
             return None;
         }
@@ -382,10 +382,10 @@ impl Review {
                 return Some(TextPos { row, offset: offset as u32 });
             }
         }
-        let y = (ly.clamp(0., self.viewport_height() - 1.) + self.scroll_y()).clamp(0., self.layout.total() - 0.5);
-        let mut row = self.layout.row_at(y);
+        let y = (ly.clamp(0., self.viewport_height() - 1.) + self.scroll_y()).clamp(0., self.shown.layout.total() - 0.5);
+        let mut row = self.shown.layout.row_at(y);
         if self.one_file {
-            let span = crate::diff_pane::file_span(doc, self.view_file);
+            let span = crate::diff_pane::file_span(doc, self.shown.view_file);
             row = row.clamp(span.start, span.end - 1);
         }
         row = self.row_on_side(row, side, y)?;
@@ -410,7 +410,7 @@ impl Review {
                     let mut part = 0..shown.len();
                     if let Some(cols) = self.file_wrap_cols(file) {
                         let cuts = side_line(doc, row, side).map_or_else(Vec::new, |l| crate::diff_pane::line_breaks(doc, l as usize, cols));
-                        let k = (((y - self.layout.top(row)) / m.line_h).floor().max(0.) as usize).min(cuts.len());
+                        let k = (((y - self.shown.layout.top(row)) / m.line_h).floor().max(0.) as usize).min(cuts.len());
                         part = if k == 0 { 0 } else { cuts[k - 1] }..cuts.get(k).copied().unwrap_or(shown.len());
                         if k > 0 {
                             x = (x - crate::wrap::hang(&shown, cols) as f32 * m.char_w).max(0.);
@@ -435,7 +435,7 @@ impl Review {
             RowKind::Read => {
                 // From where its text begins, beside the numbers.
                 let x = lx - self.code_left(r.file as usize, side);
-                self.read_offset_at(row, side, x, y - self.layout.top(row))
+                self.read_offset_at(row, side, x, y - self.shown.layout.top(row))
             }
             _ => 0,
         };
@@ -446,13 +446,13 @@ impl Review {
     /// word, a triple click a line).
     pub fn select_press(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         self.clear_card_selection();
-        let keep_side = ev.modifiers.shift && self.text_sel.is_some();
-        let side = match self.text_sel {
+        let keep_side = ev.modifiers.shift && self.shown.text_sel.is_some();
+        let side = match self.shown.text_sel {
             Some(s) if keep_side => s.side,
             _ => self.side_at(f32::from(ev.position.x)),
         };
         let Some(pos) = self.pos_at(ev.position, side, true) else { return };
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = &self.shown.doc else { return };
         // A header folds where it isn't its path: a press there only clears the selection.
         if !keep_side && doc.rows[pos.row as usize].kind == RowKind::FileHeader && !self.on_header_text(ev.position) {
             if self.clear_selection() {
@@ -470,7 +470,7 @@ impl Review {
             n if n >= 3 => {
                 TextSelection::new(doc, TextPos { row: pos.row, offset: 0 }, TextPos { row: pos.row, offset: text.len() as u32 }, side)
             }
-            _ => match self.text_sel {
+            _ => match self.shown.text_sel {
                 Some(s) if keep_side => s.with_head(doc, pos),
                 _ => {
                     let at = f32::from(ev.position.x - self.diff_scroll.bounds().origin.x);
@@ -479,17 +479,17 @@ impl Review {
                 }
             },
         };
-        self.text_sel = Some(sel);
+        self.shown.text_sel = Some(sel);
         // The keys are about what is selected now.
         self.comments.held = None;
-        self.selecting = ev.click_count <= 1;
+        self.shown.selecting = ev.click_count <= 1;
         self.sel_pointer = ev.position;
         cx.notify();
     }
 
     /// The pointer moved with the button down: the selection's head follows it.
     pub fn select_drag(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
-        if !self.selecting {
+        if !self.shown.selecting {
             return;
         }
         self.sel_pointer = p;
@@ -498,22 +498,22 @@ impl Review {
     }
 
     fn update_head(&mut self) {
-        let Some(sel) = self.text_sel else { return };
+        let Some(sel) = self.shown.text_sel else { return };
         // Selecting in the pinned header's path stays there; otherwise a drag up past the top
         // selects the rows under it.
-        let in_header = self.doc.as_ref().is_some_and(|d| {
+        let in_header = self.shown.doc.as_ref().is_some_and(|d| {
             !d.rows.is_empty() && sel.anchor.row == d.file_rows[self.sticky_header().0]
         });
         let Some(pos) = self.pos_at(self.sel_pointer, sel.side, in_header) else { return };
-        if let Some(doc) = &self.doc {
-            self.text_sel = Some(sel.with_head(doc, pos));
+        if let Some(doc) = &self.shown.doc {
+            self.shown.text_sel = Some(sel.with_head(doc, pos));
         }
     }
 
     pub fn select_release(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.selecting) {
-            if self.text_sel.is_some_and(|s| s.is_empty()) {
-                self.text_sel = None;
+        if std::mem::take(&mut self.shown.selecting) {
+            if self.shown.text_sel.is_some_and(|s| s.is_empty()) {
+                self.shown.text_sel = None;
             }
             cx.notify();
         }
@@ -529,7 +529,7 @@ impl Review {
         let ly = f32::from(self.sel_pointer.y - b.origin.y);
         let h = self.viewport_height();
         let d = match ly {
-            _ if !self.selecting => 0.,
+            _ if !self.shown.selecting => 0.,
             ly if ly < 0. => ly,
             ly if ly > h => ly - h,
             _ => 0.,
@@ -548,19 +548,19 @@ impl Review {
     }
 
     pub fn clear_selection(&mut self) -> bool {
-        self.selecting = false;
-        self.text_sel.take().is_some()
+        self.shown.selecting = false;
+        self.shown.text_sel.take().is_some()
     }
 
     /// The selected text, if any.
     pub fn selection_text(&self) -> Option<String> {
-        let sel = self.text_sel.filter(|s| !s.is_empty())?;
-        Some(selected_text(self.doc.as_ref()?, &sel))
+        let sel = self.shown.text_sel.filter(|s| !s.is_empty())?;
+        Some(selected_text(self.shown.doc.as_ref()?, &sel))
     }
 
     /// The selection, if it is more than spaces and within one row.
     pub fn selected_in_line(&self) -> Option<Selected> {
-        let (doc, sel) = (self.doc.as_ref()?, self.text_sel?);
+        let (doc, sel) = (self.shown.doc.as_ref()?, self.shown.text_sel?);
         let ((s, e), row) = (sel.ordered(), sel.head.row as usize);
         let (start, end) = (s.offset, e.offset);
         let text = row_text(doc, row, sel.side).filter(|_| s.row == e.row)?;
@@ -585,7 +585,7 @@ impl Review {
 
     /// Selects `file`'s text: its new side in split view (the old side of a deleted file).
     pub fn select_file_at(&mut self, file: usize, cx: &mut Context<Self>) {
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = &self.shown.doc else { return };
         let span = crate::diff_pane::file_span(doc, file);
         let side = match doc.layout() {
             DocLayout::Unified => SelSide::Unified,
@@ -601,7 +601,7 @@ impl Review {
             self.clear_selection();
             return cx.notify();
         };
-        self.text_sel = Some(TextSelection::new(
+        self.shown.text_sel = Some(TextSelection::new(
             doc,
             TextPos { row: first as u32, offset: 0 },
             TextPos { row: last as u32, offset: len as u32 },
@@ -614,7 +614,7 @@ impl Review {
     /// The rows changed (folding, more lines shown, another layout): find the selection's
     /// ends again, or drop it.
     pub fn remap_selection(&mut self) {
-        let (Some(sel), Some(doc)) = (self.text_sel, self.doc.as_ref()) else { return };
+        let (Some(sel), Some(doc)) = (self.shown.text_sel, self.shown.doc.as_ref()) else { return };
         let unified = doc.layout() == DocLayout::Unified;
         let find = |key: RowKey| match key {
             RowKey::Line(l) => doc.line_row(l),
@@ -624,24 +624,24 @@ impl Review {
         };
         let same_kind = (sel.side == SelSide::Unified) == unified;
         // One file at a time, what was selected in another one can't be seen.
-        let seen = |r: u32| !self.one_file || doc.rows[r as usize].file as usize == self.view_file;
+        let seen = |r: u32| !self.one_file || doc.rows[r as usize].file as usize == self.shown.view_file;
         match (find(sel.keys[0]), find(sel.keys[1])) {
             (Some(a), Some(h)) if same_kind && seen(a) && seen(h) => {
-                self.text_sel = Some(TextSelection {
+                self.shown.text_sel = Some(TextSelection {
                     anchor: TextPos { row: a, ..sel.anchor },
                     head: TextPos { row: h, ..sel.head },
                     ..sel
                 });
             }
-            _ => self.text_sel = None,
+            _ => self.shown.text_sel = None,
         }
     }
 
     /// The selected part of `row` on `side` (byte range of its shown text), and whether the
     /// selection continues past its end.
     pub fn selected_in_row(&self, row: usize, side: SelSide) -> Option<(Range<usize>, bool)> {
-        let sel = self.text_sel.as_ref()?;
-        let doc = self.doc.as_ref()?;
+        let sel = self.shown.text_sel.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         let r = doc.rows.get(row)?;
         // Headers and one-column rows belong to both sides.
         let both = r.kind == RowKind::FileHeader || !doc.split_file(r.file as usize);

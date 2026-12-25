@@ -55,7 +55,7 @@ fn it_is_told_once_the_repository_is_known(cx: &mut TestAppContext) {
     let info = hold("info");
     let (ws, cx) = start(cx, &repo.path, DiffSpec::merge_base("main", "feature"));
     let review = active(&ws, cx);
-    review.read_with(cx, |r, _| assert!(r.doc.is_some() && r.base_behind().is_none()));
+    review.read_with(cx, |r, _| assert!(r.shown.doc.is_some() && r.base_behind().is_none()));
     release(info, cx);
     assert_eq!(behind(&review, cx), Some((1, 1)));
 }

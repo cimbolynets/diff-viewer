@@ -65,6 +65,7 @@ mod ruler;
 mod searching;
 mod selection;
 mod settings;
+mod shown;
 mod side_panel;
 mod sideways;
 mod sidebar;

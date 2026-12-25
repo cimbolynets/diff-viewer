@@ -864,7 +864,7 @@ impl Preview {
 
 impl Review {
     fn preview_path(&self, file: usize) -> Option<&str> {
-        self.doc.as_ref()?.diff.files.get(file).map(|f| f.path()).filter(|p| reads(p))
+        self.shown.doc.as_ref()?.diff.files.get(file).map(|f| f.path()).filter(|p| reads(p))
     }
 
     /// Whether file `file` is to be shown as it reads, and can be.
@@ -940,7 +940,7 @@ impl Review {
     /// The document is another one: what was read with it is shown of it.
     pub(crate) fn take_previews(&mut self) {
         let was = self.previews.put_aside();
-        (self.previews.serial, self.previews.w) = (self.doc_serial, 0.);
+        (self.previews.serial, self.previews.w) = (self.shown.serial, 0.);
         self.previews.reading.clear();
         self.previews.empty.clear();
         self.previews.behind = true;
@@ -1024,7 +1024,7 @@ impl Review {
         if !self.previews.behind {
             return;
         }
-        let Some(doc) = self.doc.as_ref().filter(|_| self.previews.serial == self.doc_serial) else { return };
+        let Some(doc) = self.shown.doc.as_ref().filter(|_| self.previews.serial == self.shown.serial) else { return };
         let is_missing = |f: &usize| self.is_previewed(*f) && !self.previews.read.contains_key(f) && !self.previews.reading.contains(f) && !doc.diff.files[*f].binary;
         let missing: Vec<usize> = (0..doc.diff.files.len()).filter(is_missing).collect();
         if missing.is_empty() {
@@ -1036,14 +1036,14 @@ impl Review {
             None => self.versions_shown().map(|v| Sides { old: v.old, new: v.new, whole: false }),
         };
         let Some((sides, reader)) = sides.zip(self.preview_reader(cx)) else { return };
-        let (repo, diff, serial) = (self.repo.clone(), doc.diff.clone(), self.doc_serial);
+        let (repo, diff, serial) = (self.repo.clone(), doc.diff.clone(), self.shown.serial);
         self.previews.behind = false;
         self.previews.reading.extend(&missing);
         cx.spawn(async move |this, cx| {
             let (mut read, missing) = cx.background_executor().spawn(async move { (reader.read_files(&repo, &diff, &missing, &sides), missing) }).await;
             crate::pause("preview").await;
             this.update(cx, |this, cx| {
-                if this.doc_serial != serial {
+                if this.shown.serial != serial {
                     return;
                 }
                 let one = missing.first().copied().filter(|_| missing.len() == 1);
@@ -1079,7 +1079,7 @@ impl Review {
     /// Lays the diff out for what files are shown as now: the header of `file` stays where it is, or
     /// else what is read of it (`place`: what was at the top of the view).
     fn show_previews(&mut self, file: Option<usize>, place: Option<Anchor>) {
-        let header = file.zip(self.doc.as_ref()).map(|(file, d)| (file, self.layout.top(d.file_rows[file] as usize) - self.scroll_y()));
+        let header = file.zip(self.shown.doc.as_ref()).map(|(file, d)| (file, self.shown.layout.top(d.file_rows[file] as usize) - self.scroll_y()));
         let header = header.filter(|&(_, y)| y >= 0.).map(|(file, y)| Anchor::new(file, On::Header, y));
         self.relayout_at(header.or(place), |_| {});
     }
@@ -1087,7 +1087,7 @@ impl Review {
     /// Gives the document the rows of the files shown as they read.
     pub(crate) fn lay_out_previews(&mut self) {
         let whole = self.file.is_some();
-        let Some(doc) = self.doc.as_mut().filter(|_| self.previews.serial == self.doc_serial) else { return };
+        let Some(doc) = self.shown.doc.as_mut().filter(|_| self.previews.serial == self.shown.serial) else { return };
         doc.set_readings(self.previews.read.iter_mut().map(|(&f, p)| (f, p.lay_rows(doc, f, whole))).collect());
     }
 
@@ -1105,7 +1105,7 @@ impl Review {
     pub(crate) fn measure_previews(&mut self) {
         self.previews.w = self.area_w;
         let w = [false, true].map(|split| self.preview_w(split));
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = &self.shown.doc else { return };
         let mut notes: HashMap<usize, Vec<columns::Notes>> = HashMap::new();
         for slot in &self.comments.slots {
             if let Some(row) = doc.rows.get(slot.row as usize).filter(|r| r.kind == RowKind::Read) {
@@ -1147,8 +1147,8 @@ impl Review {
         if self.previews.laying.is_some() || !self.previews.read.values().any(is_guess) {
             return;
         }
-        let Some(doc) = &self.doc else { return };
-        let (text, sizes, serial) = (cx.text_system().clone(), metrics(), self.doc_serial);
+        let Some(doc) = &self.shown.doc else { return };
+        let (text, sizes, serial) = (cx.text_system().clone(), metrics(), self.shown.serial);
         let left = |(&f, p): (&usize, &Preview)| -> Unlaid {
             let w = self.preview_w(doc.split_file(f));
             let mut parts: Vec<(usize, Which)> = p.guessed.iter().filter_map(|&ix| p.items.get(ix)).flat_map(Item::parts).collect();
@@ -1188,7 +1188,7 @@ impl Review {
             this.update(cx, |this, cx| {
                 this.previews.laying = None;
                 cx.notify();
-                if this.doc_serial != serial {
+                if this.shown.serial != serial {
                     return;
                 }
                 let mut any = false;
@@ -1225,7 +1225,7 @@ impl Review {
                 let Some(picture) = p.passages[i].block(which).and_then(Block::picture) else { continue };
                 let side = if which == Which::Old { SelSide::Old } else { SelSide::New };
                 if let Some((dy, height)) = self.cell_bounds(row, side) {
-                    let top = self.layout.top(row) + dy;
+                    let top = self.shown.layout.top(row) + dy;
                     if top + height < y - h || top > y + 2. * h {
                         continue;
                     }
@@ -1277,7 +1277,7 @@ impl Review {
 
     /// Lays out what is in a view `h` high: whether any of it has another height than guessed.
     fn lay_in_view(&self, h: f32) -> bool {
-        let Some((doc, text)) = self.doc.as_ref().zip(self.text_system.as_ref()) else { return false };
+        let Some((doc, text)) = self.shown.doc.as_ref().zip(self.text_system.as_ref()) else { return false };
         let lay = |row: usize| {
             let r = doc.rows.get(row).filter(|r| r.kind == RowKind::Read)?;
             let p = self.previews.read.get(&(r.file as usize))?;
@@ -1301,7 +1301,7 @@ impl Review {
 
     /// The preview that row `row` is of, and which row of it.
     fn preview_row(&self, row: usize) -> Option<(&Preview, &Item)> {
-        let r = self.doc.as_ref()?.rows.get(row).filter(|r| r.kind == RowKind::Read)?;
+        let r = self.shown.doc.as_ref()?.rows.get(row).filter(|r| r.kind == RowKind::Read)?;
         let p = self.previews.read.get(&(r.file as usize))?;
         Some((p, p.items.get(r.index as usize)?))
     }
@@ -1311,11 +1311,11 @@ impl Review {
     pub(crate) fn selected_source(&self, row: usize, side: SelSide, range: std::ops::Range<usize>) -> Option<(bool, (u32, u32))> {
         let (p, item) = self.preview_row(row)?;
         let (i, which) = p.shown(item, side)?;
-        let (passage, file) = (&p.passages[i], self.doc.as_ref()?.rows[row].file as usize);
+        let (passage, file) = (&p.passages[i], self.shown.doc.as_ref()?.rows[row].file as usize);
         let (gone, lines) = passage.block(which)?.source_lines(range)?;
         let base = which == Which::Old || gone || matches!(passage.shown, Shown::Removed(_));
         let span = if base { passage.old } else { passage.new };
-        let since = self.doc.as_ref()?.diff.files[file].since_viewed.as_ref().filter(|_| base);
+        let since = self.shown.doc.as_ref()?.diff.files[file].since_viewed.as_ref().filter(|_| base);
         let there = |lines: &(u32, u32)| lines.0 > 0;
         Some(lines).filter(|l| span.0 > 0 && span.0 <= l.0 && l.1 <= span.1).map(|l| since.map_or(l, |s| s.old_lines(l))).filter(there).map(|l| (base, l))
     }
@@ -1334,7 +1334,7 @@ impl Review {
 
     /// Where in row `row` match `m` is drawn: how far down, and how high it is there.
     pub(crate) fn read_match_at(&self, row: usize, m: Match) -> Option<(f32, f32)> {
-        let ((p, item), doc) = (self.preview_row(row)?, self.doc.as_ref()?);
+        let ((p, item), doc) = (self.preview_row(row)?, self.shown.doc.as_ref()?);
         let at = |side: SelSide| {
             let found = p.found(doc, p.shown(item, side)?, &m)?.into_iter().next()?;
             let b = self.read_boxes(row, side, &found).into_iter().next()?;
@@ -1362,9 +1362,9 @@ impl Review {
     /// Shows line `line` of the diff if it is one of those that differ only in the source, in a file
     /// shown as it reads.
     pub(crate) fn open_to_line(&mut self, line: u32) {
-        let Some(row) = self.doc.as_ref().and_then(|d| d.line_row(line)) else { return };
+        let Some(row) = self.shown.doc.as_ref().and_then(|d| d.line_row(line)) else { return };
         if let Some((_, &Item::Source(i, _))) = self.preview_row(row as usize) {
-            let file = self.doc.as_ref().map_or(0, |d| d.rows[row as usize].file as usize);
+            let file = self.shown.doc.as_ref().map_or(0, |d| d.rows[row as usize].file as usize);
             self.open_part(file, |p| p.sources.extend([i]));
         }
     }
@@ -1380,21 +1380,21 @@ impl Review {
     /// The row that line `no` of a side of `file` is in, if that is shown as it reads: there from now
     /// on, if it wasn't.
     pub(crate) fn passage_row(&mut self, file: usize, base: bool, no: u32) -> Option<usize> {
-        let since = self.doc.as_ref()?.diff.files[file].since_viewed.as_ref().filter(|_| base);
+        let since = self.shown.doc.as_ref()?.diff.files[file].since_viewed.as_ref().filter(|_| base);
         self.read_row_of(file, base, since.map_or(no, |s| s.was_at(no)))
     }
 
     /// [`Review::passage_row`] of line `no` of the old version (`base`) or the new one, as that was read.
     fn read_row_of(&mut self, file: usize, base: bool, no: u32) -> Option<usize> {
         self.previews.read.get(&file)?;
-        let doc = self.doc.as_mut()?;
+        let doc = self.shown.doc.as_mut()?;
         if doc.is_folded(file) || !doc.is_card_open(file) {
             doc.set_folded(file, false);
             doc.set_card_open(file, true);
             self.rows_changed();
         }
         let find = |r: &Review| {
-            let doc = r.doc.as_ref()?;
+            let doc = r.shown.doc.as_ref()?;
             let start = |row: &usize| doc.read_row(*row).map_or(0, |r| if base { r.was } else { r.new.0 });
             crate::diff_pane::file_span(doc, file).filter(|r| start(r) > 0).take_while(|r| start(r) <= no).last()
         };
@@ -1425,7 +1425,7 @@ impl Review {
             }
             return;
         }
-        let Some(f) = self.doc.as_ref().and_then(|d| d.diff.files.get(file)) else { return };
+        let Some(f) = self.shown.doc.as_ref().and_then(|d| d.diff.files.get(file)) else { return };
         let path = if base { f.old_path.as_deref() } else { f.new_path.as_deref() }.unwrap_or(f.path());
         // `guide/` and `guide/features` are how sites call the files.
         let near = files_at(path, to).into_iter().flat_map(|p| [p.clone(), format!("{p}.md"), format!("{p}/README.md"), format!("{p}/index.md")]);
@@ -1453,11 +1453,11 @@ impl Review {
 
     /// Whether row `row` begins with line `no` of the old version (`base`) or the new one.
     fn is_at(&self, row: usize, base: bool, no: u32) -> bool {
-        self.doc.as_ref().and_then(|d| d.read_row(row)).is_some_and(|r| (if base { r.was } else { r.new.0 }) == no)
+        self.shown.doc.as_ref().and_then(|d| d.read_row(row)).is_some_and(|r| (if base { r.was } else { r.new.0 }) == no)
     }
 
     fn go_to_passage(&mut self, row: usize, base: bool, cx: &mut Context<Self>) {
-        let y = self.layout.top(row) + self.block_offset(row, base) - self.head_h();
+        let y = self.shown.layout.top(row) + self.block_offset(row, base) - self.head_h();
         self.glide_to(y);
         cx.notify();
     }
@@ -1571,7 +1571,7 @@ impl Review {
     /// What is selected and found in what version `which` of passage `i` says, in row `row`; and whether
     /// the match gone to is in something of it that isn't shown (where a link leads).
     fn lit(&self, row: usize, p: &Preview, (i, which): (usize, Which), side: SelSide) -> (Vec<Lit>, bool) {
-        let Some(doc) = &self.doc else { return Default::default() };
+        let Some(doc) = &self.shown.doc else { return Default::default() };
         let (found, current) = self.highlights();
         let own = doc.line_ranges(doc.rows[row].file as usize).flat_map(|lines| found.in_lines(lines)).filter(|m| doc.line_row(m.line) == Some(row as u32));
         let mut lit = Vec::new();
@@ -1601,7 +1601,7 @@ impl Review {
         let split = side != SelSide::Unified;
         let w = self.preview_w(split);
         let Some(text) = &self.text_system else { return div().into_any_element() };
-        let clear = self.doc.as_ref().map_or(0., |d| p.clear(d.rows[row].index as usize));
+        let clear = self.shown.doc.as_ref().map_or(0., |d| p.clear(d.rows[row].index as usize));
         let Some((block, laid)) = passage.block(which).zip(p.laid(i, which, w, text)) else {
             return div().relative().size_full().child(nothing(clear)).into_any_element();
         };
@@ -1636,7 +1636,7 @@ impl Review {
                 .when(n > 0, |d| d.child(n.to_string()))
         };
         let removed = matches!(passage.shown, Shown::Removed(_));
-        let (old, new) = self.doc.as_ref().map_or((0, 0), |d| crate::comments::numbers(d, row));
+        let (old, new) = self.shown.doc.as_ref().map_or((0, 0), |d| crate::comments::numbers(d, row));
         let (old, new) = (if which == Which::New { 0 } else { old }, if which == Which::Old { 0 } else { new });
         let group = SharedString::from(format!("read-{row}-{}", side as u8));
         let whole = self.file.is_some();
@@ -1655,14 +1655,14 @@ impl Review {
         let source = hidden
             .then(|| {
                 let m = self.highlights().1?;
-                let doc = self.doc.as_ref()?;
+                let doc = self.shown.doc.as_ref()?;
                 let line = doc.display_text(m.line as usize);
                 let start = line.floor_char_boundary((m.start as usize).saturating_sub(100));
                 let end = line.ceil_char_boundary((m.end as usize + 100).min(start + 350));
                 Some(format!("Match in source · {}", &line[start..end]))
             })
             .flatten();
-        let file = self.doc.as_ref().map_or(0, |d| d.rows[row].file as usize);
+        let file = self.shown.doc.as_ref().map_or(0, |d| d.rows[row].file as usize);
         let base = which == Which::Old || removed;
         let review = cx.entity().downgrade();
         let follow = move |to: &str, keep: bool, cx: &mut gpui::App| drop(review.update(cx, |r, cx| r.follow_link(file, base, to, keep, cx)));

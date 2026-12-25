@@ -281,7 +281,7 @@ impl Peek {
             return;
         }
         let Some(file) = review.file_of(path, false) else { return };
-        let doc = review.doc.as_ref().unwrap();
+        let doc = review.shown.doc.as_ref().unwrap();
         for no in self.lines.clone().map(|l| l + 1) {
             if let Some(l) = doc.line_numbered(file, false, no)
                 && doc.diff.lines[l as usize].kind == dv_core::model::LineKind::Added
@@ -373,7 +373,7 @@ impl Review {
 
     /// The version and path that `side` of `row` is of, and its line there.
     fn line_version(&self, row: usize, side: SelSide) -> Option<(Version, String, u32, u32)> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         let r = doc.rows.get(row).filter(|r| r.kind == RowKind::Line)?;
         let file = &doc.diff.files[r.file as usize];
         let split = doc.split_file(r.file as usize);
@@ -386,7 +386,7 @@ impl Review {
 
     /// The name at `offset` of `row`'s text on `side`.
     pub fn name_in(&self, row: usize, side: SelSide, offset: usize) -> Option<Name> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         let shown = row_text(doc, row, side)?;
         let (version, path, line, index) = self.line_version(row, side)?;
         let range = identifier_at(shown, offset, dv_navigation::bundled(&path))?;
@@ -412,7 +412,7 @@ impl Review {
 
     /// The selected name, if that is what is selected.
     fn selected_name(&self) -> Option<Name> {
-        let sel = self.text_sel.filter(|s| !s.is_empty())?;
+        let sel = self.shown.text_sel.filter(|s| !s.is_empty())?;
         let (TextPos { row, offset: start }, end) = sel.ordered();
         let name = self.name_in(row as usize, sel.side, start as usize)?;
         (end.row == row && name.spot.range == (start as usize..end.offset as usize)).then_some(name)
@@ -432,7 +432,7 @@ impl Review {
     /// The row and side that show `spot`, if they do.
     pub fn row_of_spot(&self, spot: &Spot) -> Option<(usize, SelSide)> {
         let base = self.side_of(&spot.version)?;
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         let file = self.file_of(&spot.path, base)?;
         let line = doc.line_numbered(file, base, spot.line)?;
         if doc.diff.line_text(&doc.diff.lines[line as usize]) != spot.text.as_ref() {
@@ -456,7 +456,7 @@ impl Review {
 
     /// The document's line `no` of `file`, on its old (`base`) or new side.
     pub fn line_numbered(&self, file: usize, base: bool, no: u32) -> Option<u32> {
-        self.doc.as_ref()?.line_numbered(file, base, no)
+        self.shown.doc.as_ref()?.line_numbered(file, base, no)
     }
 
     /// Recompute the few preview colours when the answer or the diff changes.
@@ -479,14 +479,14 @@ impl Review {
     /// The file that is at `path` on the old (`base`) or new side.
     pub fn file_of(&self, path: &str, base: bool) -> Option<usize> {
         let on_side = |f: &dv_core::model::FileDiff| if base { f.old_path.as_deref() == Some(path) } else { f.new_path.as_deref() == Some(path) };
-        self.doc.as_ref()?.diff.files.iter().position(on_side)
+        self.shown.doc.as_ref()?.diff.files.iter().position(on_side)
     }
 
     /// Whether `spot` is in a file shown here.
     pub fn shows_spot(&self, spot: &Spot) -> bool {
         match &self.file {
             Some(f) => f.path == spot.path && f.version.rev == spot.version.rev,
-            None => self.side_of(&spot.version).and_then(|base| self.file_of(&spot.path, base)).is_some_and(|f| !self.doc.as_ref().is_some_and(|d| d.diff.files[f].binary)),
+            None => self.side_of(&spot.version).and_then(|base| self.file_of(&spot.path, base)).is_some_and(|f| !self.shown.doc.as_ref().is_some_and(|d| d.diff.files[f].binary)),
         }
     }
 
@@ -567,7 +567,7 @@ impl Review {
         if !crate::settings::settings(cx).navigation.is_on(crate::persist::Navigation::TYPESCRIPT) {
             return None;
         }
-        let (doc, version) = (self.doc.as_ref()?, self.version(false)?);
+        let (doc, version) = (self.shown.doc.as_ref()?, self.version(false)?);
         let files = self.current_file().into_iter().chain(doc.order.iter().map(|&f| f as usize));
         let sources = files.filter_map(|f| doc.diff.files[f].new_path.as_deref()).filter(|p| dv_navigation::bundled(p));
         let paths: Vec<_> = sources.take(500).map(str::to_owned).collect();
@@ -861,7 +861,7 @@ impl Review {
 
     /// Not a keyword, nor in a string or a comment; and something could know it.
     fn may_be_link(&self, name: &Name, cx: &gpui::App) -> bool {
-        let Some(doc) = &self.doc else { return false };
+        let Some(doc) = &self.shown.doc else { return false };
         let base = self.side_of(&name.spot.version).unwrap_or(false);
         let line = self.file_of(&name.spot.path, base).and_then(|f| self.line_numbered(f, base, name.spot.line));
         let at = name.spot.range.start as u32;
@@ -972,7 +972,7 @@ impl Review {
         match self.name_meant() {
             Some(name) => self.go_to_definition(name, window, cx),
             // With no file open there is nothing to point at.
-            None if self.doc.is_none() => {}
+            None if self.shown.doc.is_none() => {}
             None => self.say("Point at a name or select one".into(), cx),
         }
     }
@@ -987,7 +987,7 @@ impl Review {
         match self.name_meant() {
             Some(name) => self.find_references(name, cx),
             // With no file open there is nothing to point at.
-            None if self.doc.is_none() => {}
+            None if self.shown.doc.is_none() => {}
             None => self.say("Point at a name or select one".into(), cx),
         }
     }
@@ -1145,7 +1145,7 @@ impl Review {
 
     /// Also covers a line that was removed altogether, once any hidden context has arrived.
     pub fn check_landing(&mut self, cx: &mut Context<Self>) {
-        if self.pending_line.is_none() && self.nav.landed.as_ref().is_some_and(|s| self.row_of_spot(s).is_none()) {
+        if self.shown.pending_line.is_none() && self.nav.landed.as_ref().is_some_and(|s| self.row_of_spot(s).is_none()) {
             self.nav.landed = None;
             self.say("This line has changed".into(), cx);
         }
@@ -1155,17 +1155,17 @@ impl Review {
     fn go_to_numbered(&mut self, file: usize, base: bool, no: u32, cx: &mut Context<Self>) {
         let Some(line) = self.line_numbered(file, base, no) else {
             // An old line that isn't shown is around the hunks: it has a new number too.
-            let f = &self.doc.as_ref().expect("has the file").diff.files[file];
+            let f = &self.shown.doc.as_ref().expect("has the file").diff.files[file];
             let no = f.since_viewed.as_ref().filter(|_| base).map_or(no, |s| s.was_at(no));
             let hunks = &f.hunks;
             let before = hunks.iter().take_while(|h| h.old_start + h.old_count <= no);
             let moved: i64 = if base { before.map(|h| i64::from(h.new_count) - i64::from(h.old_count)).sum() } else { 0 };
             self.go_to_line(file, (i64::from(no) + moved).max(1) as u32, cx);
             // The name is outlined, not the file.
-            self.flash = None;
+            self.shown.flash = None;
             return;
         };
-        let Some(row) = self.doc.as_mut().and_then(|doc| doc.reveal_line(line)) else { return cx.notify() };
+        let Some(row) = self.shown.doc.as_mut().and_then(|doc| doc.reveal_line(line)) else { return cx.notify() };
         self.rows_changed();
         self.reveal_landed(line, row as usize);
         cx.notify();
@@ -1186,7 +1186,7 @@ impl Review {
     /// Where bytes `range` of `row`'s text on `side` are drawn: a box for each wrapped row of the
     /// line they are in, from the left of the scroll area and the top of everything in it.
     pub fn boxes(&self, row: usize, side: SelSide, range: &Range<usize>) -> Vec<Box> {
-        let Some((doc, text)) = self.doc.as_ref().and_then(|d| Some((d, row_text(d, row, side)?))) else { return Vec::new() };
+        let Some((doc, text)) = self.shown.doc.as_ref().and_then(|d| Some((d, row_text(d, row, side)?))) else { return Vec::new() };
         let m = metrics();
         let file = doc.rows[row].file as usize;
         let (shown, map) = crate::diff_pane::expand_tabs(text);
@@ -1211,7 +1211,7 @@ impl Review {
             let x = self.file_x(file);
             let into = if k > 0 { hang } else { 0. };
             let (left, right) = ((from - x).max(0.) + into, (to - x + into).min(self.code_width(file)));
-            out.push(Box { x: x0 + left, y: self.layout.top(row) + k as f32 * m.line_h, w: right - left });
+            out.push(Box { x: x0 + left, y: self.shown.layout.top(row) + k as f32 * m.line_h, w: right - left });
         }
         out.retain(|b| b.w > 0.);
         out

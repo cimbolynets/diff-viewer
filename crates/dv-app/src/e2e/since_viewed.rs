@@ -33,7 +33,7 @@ fn commit(repo: &Fixture, path: &str, to: &str) {
 
 /// The changed lines shown of `path`, each with its sign.
 fn shown(r: &Review, path: &str) -> Vec<String> {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     let lines = doc.diff.files[file_index(r, path)].line_range().map(|l| &doc.diff.lines[l as usize]);
     lines
         .filter_map(|l| match l.kind {
@@ -73,7 +73,7 @@ fn press(cx: &mut VisualTestContext, file: usize) {
 
 fn state(r: &Review, path: &str) -> (View, bool, bool) {
     let f = file_index(r, path);
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     (r.view(f), doc.is_folded(f), doc.diff.files[f].since_viewed.is_some())
 }
 
@@ -93,11 +93,11 @@ fn the_button_shows_only_what_is_new_and_all_of_it_again(cx: &mut TestAppContext
     refresh(&review, cx);
     let totals = |cx: &mut VisualTestContext| {
         review.read_with(cx, |r, _| {
-            let d = &r.doc.as_ref().unwrap().diff;
-            (d.additions(), d.deletions(), r.tree_rows.iter().map(|t| (t.additions, t.deletions)).collect::<Vec<_>>(), r.all_changes_counts())
+            let d = &r.shown.doc.as_ref().unwrap().diff;
+            (d.additions(), d.deletions(), r.shown.tree_rows.iter().map(|t| (t.additions, t.deletions)).collect::<Vec<_>>(), r.all_changes_counts())
         })
     };
-    let (at, counted, change) = (bounds(cx, &button).unwrap(), totals(cx), review.read_with(cx, |r, _| r.doc.as_ref().unwrap().changes[a].clone()));
+    let (at, counted, change) = (bounds(cx, &button).unwrap(), totals(cx), review.read_with(cx, |r, _| r.shown.doc.as_ref().unwrap().changes[a].clone()));
     review.read_with(cx, |r, _| assert_eq!((shown(r, "a.ts"), state(r, "a.ts")), (WHOLE.map(str::to_owned).to_vec(), ALL)));
     assert!(bounds(cx, &frame).is_none());
 
@@ -105,7 +105,7 @@ fn the_button_shows_only_what_is_new_and_all_of_it_again(cx: &mut TestAppContext
     review.read_with(cx, |r, _| {
         assert_eq!(shown(r, "a.ts"), ["-first", "+first, better", "-second", "+line 40", "-line 70", "+third"]);
         assert_eq!(state(r, "a.ts"), ALONE);
-        assert_eq!(r.doc.as_ref().unwrap().changes[a], change, "a mark is of all of it");
+        assert_eq!(r.shown.doc.as_ref().unwrap().changes[a], change, "a mark is of all of it");
         assert_eq!(shown(r, "z.ts"), ["-line 5", "+z"]);
     });
     assert_eq!((bounds(cx, &button).unwrap(), totals(cx)), (at, counted), "nothing else moves or counts otherwise");
@@ -126,7 +126,7 @@ fn the_button_shows_only_what_is_new_and_all_of_it_again(cx: &mut TestAppContext
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         assert_eq!((shown(r, "a.ts"), state(r, "a.ts")), (WHOLE.map(str::to_owned).to_vec(), (View::Yes, true, false)));
-        assert!(r.since_viewed.is_empty());
+        assert!(r.shown.since_viewed.is_empty());
     });
     // What comes after that is new.
     commit(&repo, "a.ts", &text(&[NEW, &[(75, "fourth")]].concat()));
@@ -224,7 +224,7 @@ fn updates_are_added_to_it(cx: &mut TestAppContext) {
         mark(&review, cx, "z.ts");
         put(cx, "a.ts", &[(10, "first"), (40, "second"), (70, "third")]);
         press(cx, a);
-        let at = |r: &Review| r.layout.top(row_of(r, "a.ts", 70)) - r.scroll_y();
+        let at = |r: &Review| r.shown.layout.top(row_of(r, "a.ts", 70)) - r.scroll_y();
         let before = review.read_with(cx, |r, _| at(r));
         put(cx, "a.ts", &[(10, "first"), (20, "above"), (40, "second"), (70, "third")]);
         review.read_with(cx, |r, _| {
@@ -238,7 +238,7 @@ fn updates_are_added_to_it(cx: &mut TestAppContext) {
         put(cx, "a.ts", VIEWED);
         review.read_with(cx, |r, _| {
             assert_eq!(state(r, "a.ts"), (View::Yes, true, false));
-            assert!(r.since_viewed.is_empty());
+            assert!(r.shown.since_viewed.is_empty());
         });
     }
 }
@@ -279,7 +279,7 @@ fn what_only_the_base_changed_stays_viewed(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     let a = mark(&review, cx, "a.ts");
-    let change = review.read_with(cx, |r, _| r.doc.as_ref().unwrap().changes[a].clone());
+    let change = review.read_with(cx, |r, _| r.shown.doc.as_ref().unwrap().changes[a].clone());
     let rebase = |changed: &[(usize, &str)]| {
         git(&repo.path, &["checkout", "-q", "main"]);
         commit(&repo, "a.ts", &text(changed));
@@ -289,7 +289,7 @@ fn what_only_the_base_changed_stays_viewed(cx: &mut TestAppContext) {
     rebase(&[(12, "the base's")]);
     refresh(&review, cx);
     review.read_with(cx, |r, _| {
-        assert_ne!(r.doc.as_ref().unwrap().changes[a], change);
+        assert_ne!(r.shown.doc.as_ref().unwrap().changes[a], change);
         assert_eq!(state(r, "a.ts"), (View::Yes, true, false));
     });
     // Started again after another one.
@@ -329,7 +329,7 @@ fn a_mark_made_in_another_tab_ends_it_or_moves_it_on(cx: &mut TestAppContext) {
     toggle(cx);
     review.read_with(cx, |r, _| {
         assert_eq!(state(r, "a.ts"), (View::Yes, true, false), "it was read again for it, as it is now");
-        assert!(r.since_viewed.is_empty());
+        assert!(r.shown.since_viewed.is_empty());
     });
     toggle(cx);
     review.read_with(cx, |r, _| assert_eq!(state(r, "a.ts"), (View::No, false, false)));
@@ -347,7 +347,7 @@ fn a_new_file_shows_what_is_new_with_its_lines_around(cx: &mut TestAppContext) {
         review.update(cx, |r, cx| r.set_split(split, cx));
         cx.run_until_parked();
         press(cx, f);
-        let hidden = |r: &Review| [0, 1].map(|gap| r.doc.as_ref().unwrap().hidden_lines(f, gap, Some(60)));
+        let hidden = |r: &Review| [0, 1].map(|gap| r.shown.doc.as_ref().unwrap().hidden_lines(f, gap, Some(60)));
         review.read_with(cx, |r, _| {
             assert_eq!(shown(r, "new.ts"), ["-n30", "+changed"], "split: {split}");
             assert_eq!(hidden(r), [Some(1..=26), Some(34..=60)]);
@@ -380,7 +380,7 @@ fn a_folded_file_and_a_card_open_for_it(cx: &mut TestAppContext) {
     for f in files {
         press(cx, f);
         review.read_with(cx, |r, _| {
-            let doc = r.doc.as_ref().unwrap();
+            let doc = r.shown.doc.as_ref().unwrap();
             assert_eq!(doc.display(f), dv_core::doc::FileDisplay::Lines);
             assert_eq!(doc.diff.files[f].additions, 3);
         });
@@ -410,7 +410,7 @@ fn comments_are_on_the_lines_of_the_comparison(cx: &mut TestAppContext) {
     press(cx, a);
     let under = |r: &Review, id: u32| {
         let slot = r.comments.slots.iter().find(|s| s.cards.contains(&crate::comments::CardId::Thread(id))).unwrap();
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         doc.row_text(&doc.rows[slot.row as usize]).to_owned()
     };
     review.read_with(cx, |r, _| {
@@ -421,7 +421,7 @@ fn comments_are_on_the_lines_of_the_comparison(cx: &mut TestAppContext) {
     });
     // A line that was viewed and is gone is on neither side; one of the base's is its line 70.
     let row = |r: &Review, says: &str| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         (0..doc.rows.len()).find(|&i| doc.rows[i].file as usize == a && doc.row_text(&doc.rows[i]) == says).unwrap()
     };
     let (gone, old) = review.read_with(cx, |r, _| {
@@ -473,7 +473,7 @@ fn it_is_of_the_part_shown(cx: &mut TestAppContext) {
     write(&repo, "a.ts", &text(&[VIEWED, &[(60, "uncommitted"), (70, "more")]].concat()));
     refresh(&review, cx);
     press(cx, a);
-    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), shown(r, "a.ts"), state(r, "a.ts")), (Selection::Wip, vec!["-line 70".into(), "+more".into()], ALONE)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), shown(r, "a.ts"), state(r, "a.ts")), (Selection::Wip, vec!["-line 70".into(), "+more".into()], ALONE)));
     refresh(&review, cx);
     review.read_with(cx, |r, _| assert_eq!(state(r, "a.ts"), ALONE));
     review.update(cx, |r, cx| r.select(Selection::All, cx));
@@ -501,13 +501,13 @@ fn pressed_while_something_else_is_read(cx: &mut TestAppContext) {
     press(cx, a);
     press(cx, a);
     release(refreshing, cx);
-    review.read_with(cx, |r, _| assert_eq!((state(r, "a.ts"), r.since_viewed.len()), (ALL, 0)));
+    review.read_with(cx, |r, _| assert_eq!((state(r, "a.ts"), r.shown.since_viewed.len()), (ALL, 0)));
     let loading = hold("diff");
     review.update(cx, |r, cx| r.load_doc(DiffSpec::merge_base("main", "feature~1"), cx));
     cx.run_until_parked();
     review.update(cx, |r, cx| r.toggle_since_viewed(a, cx));
     release(loading, cx);
-    review.read_with(cx, |r, _| assert_eq!((state(r, "a.ts").2, r.since_viewed.len()), (false, 0)));
+    review.read_with(cx, |r, _| assert_eq!((state(r, "a.ts").2, r.shown.since_viewed.len()), (false, 0)));
 }
 
 /// What is kept of files goes with their marks, once the app is started again.
@@ -547,14 +547,14 @@ fn the_header_stays_where_it_is(cx: &mut TestAppContext) {
     let b = mark(&review, cx, "b.ts");
     commit(&repo, "b.ts", &lines(80, |i| if i == 40 { "new".into() } else { format!("b{i}") }));
     refresh(&review, cx);
-    let at = |r: &Review| r.layout.top(r.doc.as_ref().unwrap().file_rows[b] as usize) - r.scroll_y();
-    scroll_to(&review, cx, |r| r.layout.top(r.doc.as_ref().unwrap().file_rows[b] as usize) - 60.);
+    let at = |r: &Review| r.shown.layout.top(r.shown.doc.as_ref().unwrap().file_rows[b] as usize) - r.scroll_y();
+    scroll_to(&review, cx, |r| r.shown.layout.top(r.shown.doc.as_ref().unwrap().file_rows[b] as usize) - 60.);
     for _ in 0..2 {
         press(cx, b);
         assert_eq!(review.read_with(cx, |r, _| at(r)), 60.);
     }
     // Read far into it.
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "b.ts", 60)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "b.ts", 60)));
     press(cx, b);
     review.read_with(cx, |r, _| assert_eq!((at(r), r.current_file()), (0., Some(b))));
     // The keys are about it, though what is in the middle of the view is another by now.
@@ -621,7 +621,7 @@ fn what_is_asked_for_isnt_of_another_part(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.select(Selection::Wip, cx));
     cx.run_until_parked();
     release(refreshing, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), r.doc.as_ref().unwrap().diff.files.len()), (Selection::Wip, 1)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), r.shown.doc.as_ref().unwrap().diff.files.len()), (Selection::Wip, 1)));
     write(&repo, "m00.ts", &text(&[(5, "m"), (6, "uncommitted"), (7, "more")]));
     refresh(&review, cx);
     review.read_with(cx, |r, _| assert_eq!(shown(r, "m00.ts").len(), 4));
@@ -634,7 +634,7 @@ fn what_is_asked_for_isnt_of_another_part(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_is_asked_for_moves_nothing_of_another_part(cx: &mut TestAppContext) {
     let (repo, _ws, review, _, cx) = many(cx);
-    let first = review.read_with(cx, |r, _| r.doc.as_ref().unwrap().order[0] as usize);
+    let first = review.read_with(cx, |r, _| r.shown.doc.as_ref().unwrap().order[0] as usize);
     assert_eq!(first, 0);
     let refreshing = hold("refresh");
     press_key(&review, cx, first);
@@ -643,7 +643,7 @@ fn what_is_asked_for_moves_nothing_of_another_part(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.set_all_folded(true, cx));
     write(&repo, "m00.ts", &text(&[(5, "m"), (6, "uncommitted"), (7, "more")]));
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!((shown(r, "m00.ts").len(), r.doc.as_ref().unwrap().is_folded(0)), (4, true)));
+    review.read_with(cx, |r, _| assert_eq!((shown(r, "m00.ts").len(), r.shown.doc.as_ref().unwrap().is_folded(0)), (4, true)));
     release(refreshing, cx);
 }
 
@@ -715,7 +715,7 @@ fn who_went_on_isnt_brought_back(cx: &mut TestAppContext) {
             let then = review.read_with(cx, |r, _| file_index(r, then));
             review.update(cx, |r, cx| r.go_to_file(then, cx));
             cx.run_until_parked();
-            let at = |r: &Review| r.layout.top(r.doc.as_ref().unwrap().file_rows[then] as usize) - r.scroll_y();
+            let at = |r: &Review| r.shown.layout.top(r.shown.doc.as_ref().unwrap().file_rows[then] as usize) - r.scroll_y();
             let before = review.read_with(cx, |r, _| at(r));
             release(refreshing, cx);
             review.read_with(cx, |r, _| assert_eq!((r.current_file(), at(r)), (Some(then), before), "one file: {one}"));
@@ -818,8 +818,8 @@ fn select_lines(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str,
     use crate::selection::{TextPos, TextSelection};
     review.update(cx, |r, cx| {
         let row = row_of(r, path, line) as u32;
-        let end = r.doc.as_ref().unwrap().row_text(&r.doc.as_ref().unwrap().rows[row as usize]).len() as u32;
-        r.text_sel = Some(TextSelection::new(r.doc.as_ref().unwrap(), TextPos { row, offset: 0 }, TextPos { row, offset: end }, SelSide::Unified));
+        let end = r.shown.doc.as_ref().unwrap().row_text(&r.shown.doc.as_ref().unwrap().rows[row as usize]).len() as u32;
+        r.shown.text_sel = Some(TextSelection::new(r.shown.doc.as_ref().unwrap(), TextPos { row, offset: 0 }, TextPos { row, offset: end }, SelSide::Unified));
         cx.notify();
     });
     cx.run_until_parked();

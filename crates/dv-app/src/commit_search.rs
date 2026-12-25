@@ -286,7 +286,7 @@ impl Review {
         // Another commit may be on its way.
         self.select(commit.clone(), cx);
         // The commit's document has the same lines as its patch.
-        if self.shown == commit {
+        if self.shown.sel == commit {
             self.go_to_match(target, cx);
         } else {
             self.pending_match = Some((commit, target));
@@ -422,7 +422,7 @@ impl Review {
                 HitRow::Commit(k) => {
                     let ch = &all.hits[k];
                     let Some(cm) = cs.commit(&ch.commit) else { return div().into_any_element() };
-                    let on = matches!(&self.shown, Selection::Commit(sha) if *sha == ch.commit);
+                    let on = matches!(&self.shown.sel, Selection::Commit(sha) if *sha == ch.commit);
                     div()
                         .id(eid("hit-commit", ix))
                         .size_full()

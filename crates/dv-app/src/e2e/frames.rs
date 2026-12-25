@@ -166,7 +166,7 @@ fn transitions(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     review.update(cx, |r, cx| r.highlight(cx));
     cx.run_until_parked();
-    assert!(review.read_with(cx, |r, _| r.doc.as_ref().unwrap().diff.lines.len() >= 200_000 && r.comments.shown.len() == 1000));
+    assert!(review.read_with(cx, |r, _| r.shown.doc.as_ref().unwrap().diff.lines.len() >= 200_000 && r.comments.shown.len() == 1000));
     let second = nth_of(&review, cx, 1);
     let show = |cx: &mut VisualTestContext, sel: Selection| review.update(cx, |r, cx| r.select(sel, cx));
     let draw = |cx: &mut VisualTestContext| {
@@ -238,7 +238,7 @@ fn a_diff_is_never_copied(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     let at = |cx: &mut VisualTestContext| {
         review.read_with(cx, |r, _| {
-            let d = &r.doc.as_ref().unwrap().diff;
+            let d = &r.shown.doc.as_ref().unwrap().diff;
             (std::sync::Arc::as_ptr(d) as usize, d.text.as_ptr() as usize, std::sync::Arc::strong_count(d))
         })
     };

@@ -26,12 +26,12 @@ fn edit(repo: &Fixture, path: &str, to: impl Fn(usize, String) -> String) {
 
 /// The row of line `no` of `path`, also one shown around the hunks.
 fn row_at(r: &Review, path: &str, no: u32) -> usize {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     doc.line_numbered(file_index(r, path), false, no).and_then(|l| doc.line_row(l)).unwrap() as usize
 }
 
 fn text_of(r: &Review, m: dv_core::Match) -> String {
-    let d = &r.doc.as_ref().unwrap().diff;
+    let d = &r.shown.doc.as_ref().unwrap().diff;
     let l = &d.lines[m.line as usize];
     format!("{}:{}", l.new_no, d.line_text(l))
 }
@@ -61,7 +61,7 @@ fn what_is_held_on_to_stays_as_other_lines_change(cx: &mut TestAppContext) {
         r.select_match(ix, cx);
         let (row, end) = (row_at(r, "b.ts", 48), row_at(r, "b.ts", 58));
         let pos = |row: usize, offset| TextPos { row: row as u32, offset };
-        r.text_sel = Some(TextSelection::new(r.doc.as_ref().unwrap(), pos(row, 4), pos(end, 7), SelSide::Unified));
+        r.shown.text_sel = Some(TextSelection::new(r.shown.doc.as_ref().unwrap(), pos(row, 4), pos(end, 7), SelSide::Unified));
         r.current()
     });
     cx.run_until_parked();
@@ -80,7 +80,7 @@ fn what_is_held_on_to_stays_as_other_lines_change(cx: &mut TestAppContext) {
         assert_eq!(held(r), was);
         assert!(r.results_summary().contains(" / "), "{}", r.results_summary());
         let lit = |no: u32| {
-            let d = r.doc.as_ref().unwrap();
+            let d = r.shown.doc.as_ref().unwrap();
             !d.highlights.line(d.line_numbered(file_index(r, "b.ts"), false, no).unwrap() as usize).is_empty()
         };
         assert!(lit(52) && lit(62));
@@ -88,7 +88,7 @@ fn what_is_held_on_to_stays_as_other_lines_change(cx: &mut TestAppContext) {
     // The line that is selected to, and found, is changed itself: both are let go.
     edit(&repo, "b.ts", |i, l| if i == 60 { "other\n".into() } else { l });
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert!(r.text_sel.is_none() && r.current().is_none()));
+    review.read_with(cx, |r, _| assert!(r.shown.text_sel.is_none() && r.current().is_none()));
 }
 
 /// What is written in stays where it is, whatever is added over it in view.
@@ -102,7 +102,7 @@ fn a_text_being_written_stays_in_place(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let composer = |cx: &mut VisualTestContext| cx.debug_bounds("composer").expect("the composer is drawn");
     let was = composer(cx);
-    let first = review.read_with(cx, |r, _| r.doc.as_ref().unwrap().rows[r.top_row()].file);
+    let first = review.read_with(cx, |r, _| r.shown.doc.as_ref().unwrap().rows[r.top_row()].file);
     assert_eq!(first, 0, "a.ts is at the top of the view");
     edit(&repo, "b.ts", |i, l| if i == 59 || i == 21 { format!("{l}let more{i} = 1;\nlet still{i} = 1;\n") } else { l });
     let held = hold("read-comments");
@@ -143,11 +143,11 @@ fn on_disk(cx: &mut TestAppContext) -> (Fixture, Entity<Workspace>, Entity<Revie
 
 /// How far down the view line `no` of `path` is.
 fn height_of(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str, no: u32) -> f32 {
-    review.read_with(cx, |r, _| r.layout.top(row_at(r, path, no)) - r.scroll_y())
+    review.read_with(cx, |r, _| r.shown.layout.top(row_at(r, path, no)) - r.scroll_y())
 }
 
 fn shows_line(r: &Review, path: &str, no: u32) -> bool {
-    r.doc.as_ref().unwrap().line_numbered(file_index(r, path), false, no).is_some()
+    r.shown.doc.as_ref().unwrap().line_numbered(file_index(r, path), false, no).is_some()
 }
 
 /// Once it was gone to, a place left is forgotten: a later read stays where the reader is by then.
@@ -164,8 +164,8 @@ fn a_place_left_is_gone_back_to_once(cx: &mut TestAppContext) {
     // The whole comparison is the same after it.
     git(&repo.path, &["commit", "-q", "-am", "second"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!(r.shown, crate::commits_view::Selection::All));
-    super::scroll_to(&review, cx, |r| r.layout.top(row_at(r, "a.ts", 4)));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.sel, crate::commits_view::Selection::All));
+    super::scroll_to(&review, cx, |r| r.shown.layout.top(row_at(r, "a.ts", 4)));
     let was = height_of(&review, cx, "a.ts", 4);
     edit(&repo, "b.ts", |i, l| if i == 60 { "let other = 1;\n".into() } else { l });
     refresh(&review, cx);
@@ -182,17 +182,17 @@ fn a_file_that_leaves_the_diff_takes_nothing_with_it(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1440.), px(400.)));
     refresh(&review, cx);
     // Its last line and a half.
-    super::scroll_to(&review, cx, |r| r.layout.top(row_at(r, "b.ts", 63)) - r.head_h() + 10.);
+    super::scroll_to(&review, cx, |r| r.shown.layout.top(row_at(r, "b.ts", 63)) - r.head_h() + 10.);
     let was = height_of(&review, cx, "c.ts", 4);
     git(&repo.path, &["commit", "-q", "-m", "b", "b.ts"]);
     refresh(&review, cx);
     assert_eq!(height_of(&review, cx, "c.ts", 4), was);
     // All in view leaves: the next is shown from its header on.
-    super::scroll_to(&review, cx, |r| r.layout.top(row_at(r, "d.ts", 10)));
+    super::scroll_to(&review, cx, |r| r.shown.layout.top(row_at(r, "d.ts", 10)));
     git(&repo.path, &["add", "d.ts"]);
     git(&repo.path, &["commit", "-q", "-m", "d"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!(r.scroll_y(), r.layout.top(r.doc.as_ref().unwrap().file_rows[file_index(r, "e.ts")] as usize)));
+    review.read_with(cx, |r, _| assert_eq!(r.scroll_y(), r.shown.layout.top(r.shown.doc.as_ref().unwrap().file_rows[file_index(r, "e.ts")] as usize)));
     // So it is where one file is shown at a time.
     review.update(cx, |r, cx| {
         r.set_one_file(true, cx);
@@ -201,7 +201,7 @@ fn a_file_that_leaves_the_diff_takes_nothing_with_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     git(&repo.path, &["commit", "-q", "-m", "c", "c.ts"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!(r.doc.as_ref().unwrap().diff.files[r.view_file].path(), "e.ts"));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.doc.as_ref().unwrap().diff.files[r.shown.view_file].path(), "e.ts"));
 }
 
 /// Lines shown around the hunks stay shown, whichever hunks there are by then.
@@ -216,7 +216,7 @@ fn lines_shown_around_stay_as_hunks_come(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let shown = |r: &Review, path: &str| (1..=90).filter(|&no| shows_line(r, path, no)).collect::<Vec<u32>>();
     review.read_with(cx, |r, _| assert_eq!((shown(r, "a.ts"), shown(r, "b.ts")), ((2..=28).collect(), (17..=63).collect())));
-    super::scroll_to(&review, cx, |r| r.layout.top(row_at(r, "a.ts", 20)));
+    super::scroll_to(&review, cx, |r| r.shown.layout.top(row_at(r, "a.ts", 20)));
     let was = height_of(&review, cx, "a.ts", 25);
     edit(&repo, "a.ts", |i, l| if i == 80 { "let more = 80;\n".into() } else { l });
     edit(&repo, "b.ts", |i, l| if i == 40 { "let more = 40;\n".into() } else { l });
@@ -273,7 +273,7 @@ fn a_selection_is_of_its_own_side(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let select = |r: &mut Review, side| {
         let row = row_at(r, "a.ts", 5) as u32;
-        r.text_sel = Some(TextSelection::new(r.doc.as_ref().unwrap(), TextPos { row, offset: 4 }, TextPos { row, offset: 6 }, side));
+        r.shown.text_sel = Some(TextSelection::new(r.shown.doc.as_ref().unwrap(), TextPos { row, offset: 4 }, TextPos { row, offset: 6 }, side));
     };
     review.update(cx, |r, _| select(r, SelSide::New));
     edit(&repo, "a.ts", |i, l| if i == 5 { "let \u{17e}\u{17e}\u{17e}anged = 6;\n".into() } else { l });
@@ -300,14 +300,14 @@ fn a_commit_leaves_the_only_file_shown(cx: &mut TestAppContext) {
         r.select(crate::commits_view::Selection::Wip, cx);
     });
     cx.run_until_parked();
-    let shown = |r: &Review| r.doc.as_ref().unwrap().diff.files[r.view_file].path().to_owned();
+    let shown = |r: &Review| r.shown.doc.as_ref().unwrap().diff.files[r.shown.view_file].path().to_owned();
     review.read_with(cx, |r, _| assert_eq!(shown(r), "c.ts"));
     cx.simulate_resize(size(px(1440.), px(300.)));
     cx.run_until_parked();
     let was = height_of(&review, cx, "c.ts", 60);
     git(&repo.path, &["commit", "-q", "-am", "second"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), shown(r)), (crate::commits_view::Selection::All, "c.ts".to_owned())));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), shown(r)), (crate::commits_view::Selection::All, "c.ts".to_owned())));
     assert_eq!(height_of(&review, cx, "c.ts", 60), was);
 }
 
@@ -320,10 +320,10 @@ fn a_card_at_the_top_stays(cx: &mut TestAppContext) {
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
     let review = active(&ws, cx);
     super::scroll_to(&review, cx, |r| {
-        let d = r.doc.as_ref().unwrap();
-        r.layout.top(d.file_rows[file_index(r, "a.png")] as usize + 1) - 10.
+        let d = r.shown.doc.as_ref().unwrap();
+        r.shown.layout.top(d.file_rows[file_index(r, "a.png")] as usize + 1) - 10.
     });
-    review.read_with(cx, |r, _| assert!(r.scroll_y() > 0. && r.doc.as_ref().unwrap().rows[r.top_row()].line().is_none()));
+    review.read_with(cx, |r, _| assert!(r.scroll_y() > 0. && r.shown.doc.as_ref().unwrap().rows[r.top_row()].line().is_none()));
     let was = height_of(&review, cx, "b.ts", 20);
     edit(&repo, "c.ts", |i, l| if i == 70 { "let more = 70;\n".into() } else { l });
     refresh(&review, cx);

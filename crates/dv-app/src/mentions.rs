@@ -253,8 +253,8 @@ impl Review {
         match (listed, spec) {
             (_, Some(spec)) if own_tab => cx.emit(ReviewEvent::Compare(spec)),
             // There already.
-            (Some(commit), _) if self.shown == commit && self.selection == self.shown => {}
-            (None, Some(spec)) if self.explicit.as_ref() == Some(&spec) && self.shown == Selection::All && self.selection == self.shown => {}
+            (Some(commit), _) if self.shown.sel == commit && self.selection == self.shown.sel => {}
+            (None, Some(spec)) if self.explicit.as_ref() == Some(&spec) && self.shown.sel == Selection::All && self.selection == self.shown.sel => {}
             (Some(commit), _) => {
                 cx.emit(ReviewEvent::Jump(self.look()));
                 self.select(commit, cx);
@@ -269,7 +269,7 @@ impl Review {
 
     /// Asks git for the commits that comments here name, and aren't known yet.
     fn follow_named(&mut self, cx: &mut Context<Self>) {
-        let looked = Some((self.comments.list_serial(), self.doc_serial));
+        let looked = Some((self.comments.list_serial(), self.shown.serial));
         if self.named.looked == looked {
             return;
         }
@@ -318,7 +318,7 @@ impl Review {
             return found.clone();
         }
         let from_root = self.inside(path);
-        let changed = || self.doc.iter().flat_map(|d| d.diff.files.iter().map(|f| f.path()));
+        let changed = || self.shown.doc.iter().flat_map(|d| d.diff.files.iter().map(|f| f.path()));
         let all = || self.leads.files.iter().flat_map(|f| f.iter().map(String::as_str));
         let found = if changed().chain(all()).any(|f| f == from_root) {
             Some(from_root)
@@ -355,7 +355,7 @@ impl Review {
         }
         let Some(version) = self.version(false) else { return };
         self.leads.comments = comments;
-        let changed: HashSet<&str> = self.doc.iter().flat_map(|d| d.diff.files.iter().map(|f| f.path())).collect();
+        let changed: HashSet<&str> = self.shown.doc.iter().flat_map(|d| d.diff.files.iter().map(|f| f.path())).collect();
         let elsewhere = |path: &String| !changed.contains(self.inside(path));
         if !self.comments.shown.iter().flat_map(|s| &s.thread.messages).any(|m| crate::markdown::read(&m.text).paths().any(elsewhere)) {
             return;

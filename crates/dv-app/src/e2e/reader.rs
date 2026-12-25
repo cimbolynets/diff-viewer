@@ -81,7 +81,7 @@ fn read_all_over(review: &Entity<Review>, cx: &mut VisualTestContext, one_file: 
     cx.run_until_parked();
     review.update_in(cx, |r, window, cx| {
         let on = r.search.matches.iter().position(|m| {
-            let l = &r.doc.as_ref().unwrap().diff.lines[m.line as usize];
+            let l = &r.shown.doc.as_ref().unwrap().diff.lines[m.line as usize];
             l.new_no == 130 && l.kind == dv_core::model::LineKind::Added
         });
         r.select_match(on.unwrap(), cx);
@@ -89,11 +89,11 @@ fn read_all_over(review: &Entity<Review>, cx: &mut VisualTestContext, one_file: 
         r.set_file_x(b, 210.);
         let side = if r.split { SelSide::New } else { SelSide::Unified };
         let pos = |no: u32, offset| TextPos { row: row_of(r, "src/b.ts", no) as u32, offset };
-        r.text_sel = Some(TextSelection::new(r.doc.as_ref().unwrap(), pos(128, 6), pos(131, 9), side));
+        r.shown.text_sel = Some(TextSelection::new(r.shown.doc.as_ref().unwrap(), pos(128, 6), pos(131, 9), side));
         r.tree_scroll.set_offset(gpui::point(px(0.), px(-130.)));
         window.focus(&r.diff_focus, cx);
     });
-    scroll_to(review, cx, |r| r.layout.top(row_of(r, "src/b.ts", 127)) - 71.);
+    scroll_to(review, cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 127)) - 71.);
     let was = review.read_with(cx, |r, _| {
         check(r, true);
         reading(r)
@@ -180,9 +180,9 @@ fn everything_stays_while_a_part_is_shown(cx: &mut TestAppContext) {
                 check(r, true);
                 let now = reading(r);
                 // Nothing done in all of the changes is done in it.
-                assert_eq!((r.shown.clone(), now.selected.as_ref(), now.sideways.len(), now.around.len(), now.viewed.len(), now.found.1.as_ref()), (sel, None, 0, 0, 0, None), "{layout}");
+                assert_eq!((r.shown.sel.clone(), now.selected.as_ref(), now.sideways.len(), now.around.len(), now.viewed.len(), now.found.1.as_ref()), (sel, None, 0, 0, 0, None), "{layout}");
                 assert_eq!(r.scroll_y(), 0., "{layout}");
-                assert!(r.doc.as_ref().unwrap().diff.files.iter().any(|f| f.path() == path));
+                assert!(r.shown.doc.as_ref().unwrap().diff.files.iter().any(|f| f.path() == path));
             });
             // What is done in a part is of that part.
             review.update(cx, |r, cx| {
@@ -224,6 +224,34 @@ fn everything_stays_while_another_tab_is_shown(cx: &mut TestAppContext) {
             check(r, true);
             assert_eq!(reading(r), was, "{layout}");
         });
+    });
+}
+
+/// Nothing of a diff is left where there is none, whatever was done in it: not found, or a file that
+/// isn't there any more.
+#[gpui::test]
+fn nothing_is_left_where_no_diff_is(cx: &mut TestAppContext) {
+    in_every_layout(cx, |repo, ws, cx, _, layout| {
+        let review = active(&ws, cx);
+        review.update(cx, |r, cx| r.open_file(file_index(r, "src/b.ts"), Some(130), cx));
+        cx.run_until_parked();
+        let file = active(&ws, cx);
+        assert_ne!(file, review);
+        file.update_in(cx, |r, window, cx| {
+            r.set_query_text("value1", window, cx);
+            r.shown.text_sel = Some(TextSelection::new(r.shown.doc.as_ref().unwrap(), TextPos { row: 3, offset: 0 }, TextPos { row: 6, offset: 4 }, SelSide::Unified));
+        });
+        cx.run_until_parked();
+        std::fs::remove_file(repo.path.join("src/b.ts")).unwrap();
+        file.update(cx, |r, cx| r.refresh(cx));
+        review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "nowhere"), cx));
+        cx.run_until_parked();
+        for tab in [&file, &review] {
+            tab.read_with(cx, |r, _| {
+                assert!(r.shown.doc.is_none(), "{layout}");
+                check(r, true);
+            });
+        }
     });
 }
 

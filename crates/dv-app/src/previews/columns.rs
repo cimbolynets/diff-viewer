@@ -110,7 +110,7 @@ struct Cell {
 
 impl Review {
     pub(crate) fn cell_bounds(&self, row: usize, side: SelSide) -> Option<(f32, f32)> {
-        self.previews.cell(self.doc.as_ref()?.rows.get(row)?, side)
+        self.previews.cell(self.shown.doc.as_ref()?.rows.get(row)?, side)
     }
 
     pub(crate) fn block_offset(&self, row: usize, base: bool) -> f32 {
@@ -121,7 +121,7 @@ impl Review {
     /// Resolve a pointer through the chosen side's prefix sums. Only a drag
     /// may continue through blank space, clamped to the last block.
     pub(crate) fn row_on_side(&self, row: usize, side: SelSide, y: f32) -> Option<usize> {
-        let r = self.doc.as_ref()?.rows.get(row)?;
+        let r = self.shown.doc.as_ref()?.rows.get(row)?;
         if !self.previews.flowing(r) {
             return Some(row);
         }
@@ -129,8 +129,8 @@ impl Review {
         let run = self.previews.read.get(&(r.file as usize))?.run(i)?;
         let first = row - (i - run.items.start);
         let column = &run.sides[usize::from(side == SelSide::New)];
-        let local = y - self.layout.top(first);
-        if local >= column.total() && !self.selecting {
+        let local = y - self.shown.layout.top(first);
+        if local >= column.total() && !self.shown.selecting {
             return None;
         }
         Some(first + column.row_at(local))
@@ -139,13 +139,13 @@ impl Review {
     /// When both columns have visible text, anchor on the block whose top
     /// is nearest the upper edge. Its logical strip may be far above it.
     pub(crate) fn visible_block(&self, y: f32) -> Option<(usize, bool, f32)> {
-        let row = self.layout.row_at(y);
+        let row = self.shown.layout.row_at(y);
         [SelSide::Old, SelSide::New]
             .into_iter()
             .filter_map(|side| {
                 let at = self.row_on_side(row, side, y)?;
                 let (dy, h) = self.cell_bounds(at, side)?;
-                let top = self.layout.top(at) + dy;
+                let top = self.shown.layout.top(at) + dy;
                 let notes = self.comments.slot(at).map_or(0., |s| s.sides[usize::from(side == SelSide::New)]);
                 (top + h + notes > y).then_some((at, side == SelSide::Old, top))
             })
@@ -153,15 +153,15 @@ impl Review {
     }
 
     fn preview_range(&self, y: f32, h: f32, overdraw: usize) -> Range<usize> {
-        let Some(doc) = self.doc.as_ref().filter(|_| !self.previews.read.is_empty()) else { return 0..0 };
-        let visible = self.layout.visible(y, h, overdraw);
+        let Some(doc) = self.shown.doc.as_ref().filter(|_| !self.previews.read.is_empty()) else { return 0..0 };
+        let visible = self.shown.layout.visible(y, h, overdraw);
         if !self.one_file {
             return visible;
         }
-        if !doc.is_shown(self.view_file) || !self.previews.read.contains_key(&self.view_file) {
+        if !doc.is_shown(self.shown.view_file) || !self.previews.read.contains_key(&self.shown.view_file) {
             return 0..0;
         }
-        let span = crate::diff_pane::file_span(doc, self.view_file);
+        let span = crate::diff_pane::file_span(doc, self.shown.view_file);
         visible.start.max(span.start)..visible.end.min(span.end)
     }
 
@@ -169,7 +169,7 @@ impl Review {
     /// viewport or the opposite column contains many short paragraphs.
     fn cells_in_view(&self, y: f32, h: f32) -> Vec<Cell> {
         let mut out = Vec::new();
-        let Some(doc) = &self.doc else { return out };
+        let Some(doc) = &self.shown.doc else { return out };
         let visible = self.preview_range(y, h, 0);
         let mut index = visible.start;
         let end = visible.end;
@@ -181,7 +181,7 @@ impl Review {
                 continue;
             };
             let first = index - (i - run.items.start);
-            let top = self.layout.top(first);
+            let top = self.shown.layout.top(first);
             for (s, (side, column)) in [SelSide::Old, SelSide::New].into_iter().zip(&run.sides).enumerate() {
                 if top + column.total() <= y {
                     continue;
@@ -214,7 +214,7 @@ impl Review {
             if let Some((dy, h)) = self.cell_bounds(row, side)
                 && !cells.iter().any(|c| c.row == row && c.side == side)
             {
-                cells.push(Cell { row, side, top: self.layout.top(row) + dy, h });
+                cells.push(Cell { row, side, top: self.shown.layout.top(row) + dy, h });
             }
         }
         cells
@@ -226,7 +226,7 @@ impl Review {
                 let half = || div().absolute().left(px(self.row_x0() + x)).w(px(width));
                 let block = half().top(px(cell.top - clip)).h(px(cell.h)).child(self.read_cell(cell.row, p, part, mark, cell.side, cx));
                 let notes = self.comments.slot(cell.row).filter(|s| s.sides[k] > 0.).map(|s| {
-                    let file = self.doc.as_ref().map_or(0, |d| d.rows[cell.row].file as usize);
+                    let file = self.shown.doc.as_ref().map_or(0, |d| d.rows[cell.row].file as usize);
                     let cards: Vec<_> = s.cards.iter().copied().filter(|&card| cell.side == self.comments.side(card).into()).collect();
                     // Cards are placed by the whole row.
                     let row = div().absolute().top_0().left(px(-x)).w(px(self.row_w())).children(self.render_slot(&cards, file, cx));

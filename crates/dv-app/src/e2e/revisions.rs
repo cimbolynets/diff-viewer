@@ -133,10 +133,10 @@ fn the_reader_and_the_tree_stay_where_they_are(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let at = |cx: &mut VisualTestContext| {
-        let line = tab.read_with(cx, |r, _| r.layout.top(row_of(r, "src/app.ts", 120)) - r.scroll_y());
+        let line = tab.read_with(cx, |r, _| r.shown.layout.top(row_of(r, "src/app.ts", 120)) - r.scroll_y());
         (line, bounds(cx, "explorer:src/app.ts"))
     };
-    scroll_to(&tab, cx, |r| r.layout.top(row_of(r, "src/app.ts", 110)));
+    scroll_to(&tab, cx, |r| r.shown.layout.top(row_of(r, "src/app.ts", 110)));
     let before = at(cx);
     assert!(before.1.is_some());
     for key in ["alt-down", "alt-down", "alt-up", "alt-up"] {
@@ -283,7 +283,7 @@ fn a_revision_without_the_file(cx: &mut TestAppContext) {
     cx.simulate_input("base");
     keys(cx, "enter");
     assert_eq!((shown(&ws, cx), steps(&ws, cx)), (("src/added.ts".into(), "main".into()), (false, true)));
-    tab.read_with(cx, |r, _| assert!(r.doc.is_none() && matches!(r.state, LoadState::Ready)));
+    tab.read_with(cx, |r, _| assert!(r.shown.doc.is_none() && matches!(r.state, LoadState::Ready)));
     // Where the file was, nothing moved.
     assert_eq!(bounds(cx, "no-lines"), Some(card));
     assert_eq!(listed(cx, &["src/app.ts", "src/added.ts"]), ["src/app.ts"]);
@@ -565,7 +565,7 @@ fn a_side_that_isnt_on_the_remote_doesnt_change_to_it(cx: &mut TestAppContext) {
     ws.update_in(cx, |w, window, cx| w.open(spec, None, true, true, window, cx));
     cx.run_until_parked();
     let review = active(&ws, cx);
-    let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.cmp.preset, r.cmp.swapped, r.doc.is_some(), matches!(r.state, crate::review::LoadState::Ready)));
+    let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.cmp.preset, r.cmp.swapped, r.shown.doc.is_some(), matches!(r.state, crate::review::LoadState::Ready)));
     use dv_core::compare::Preset;
     let toggle = |cx: &mut VisualTestContext, base: bool| {
         review.update(cx, |r, cx| r.toggle_loc(base, cx));

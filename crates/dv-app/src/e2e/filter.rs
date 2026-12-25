@@ -24,7 +24,7 @@ fn shop() -> Fixture {
 const NO_TESTS: [&str; 3] = ["src/cart.ts", "src/latest.ts", "yarn.lock"];
 
 fn shown(r: &Review) -> Vec<String> {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     let mut v: Vec<String> = doc.order.iter().map(|&f| doc.diff.files[f as usize].path().to_owned()).collect();
     v.sort_unstable();
     v
@@ -71,7 +71,7 @@ fn a_kind_is_hidden_everywhere_and_stays_so(cx: &mut TestAppContext) {
     cx.run_until_parked();
     second.read_with(cx, |r, _| {
         assert_eq!(r.search.matches.len(), 3);
-        assert_eq!(r.tree_rows.iter().filter(|row| matches!(row.kind, dv_core::tree::TreeRowKind::File { .. })).count(), 3);
+        assert_eq!(r.shown.tree_rows.iter().filter(|row| matches!(row.kind, dv_core::tree::TreeRowKind::File { .. })).count(), 3);
     });
     // Saved: a tab opened later is the same, and so is the app started again.
     assert_eq!(crate::persist::Settings::load(&repo.path.join(".git/dv-state/settings.json")).hidden_files, [Kind::Test]);

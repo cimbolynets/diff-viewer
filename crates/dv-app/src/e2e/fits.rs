@@ -167,7 +167,7 @@ fn the_buttons_that_fold_all_files_are_over_the_diffs_corner(cx: &mut TestAppCon
         let (area, end) = review.update(cx, |r, cx| {
             r.set_scroll_y(r.max_scroll());
             cx.notify();
-            (r.diff_scroll.bounds(), r.layout.total() - r.max_scroll())
+            (r.diff_scroll.bounds(), r.shown.layout.total() - r.max_scroll())
         });
         let card = area.right() - px(crate::diff_pane::CARD_INSET);
         assert!(area.left() < fold.left() && fold.right() <= unfold.left() && unfold.right() < card, "{at}: {fold:?} {unfold:?} {area:?}");
@@ -176,9 +176,9 @@ fn the_buttons_that_fold_all_files_are_over_the_diffs_corner(cx: &mut TestAppCon
         assert!(area.top() + px(end) < fold.top(), "{at}: the last file ends at {end} of {area:?}, they are at {fold:?}");
     }
     click(cx, "collapse-all");
-    review.read_with(cx, |r, _| assert_eq!(r.doc.as_ref().unwrap().folded_count(), r.doc.as_ref().unwrap().diff.files.len()));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.doc.as_ref().unwrap().folded_count(), r.shown.doc.as_ref().unwrap().diff.files.len()));
     click(cx, "expand-all");
-    review.read_with(cx, |r, _| assert_eq!(r.doc.as_ref().unwrap().folded_count(), 0));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.doc.as_ref().unwrap().folded_count(), 0));
     // A file's own tab has nothing to fold.
     review.update(cx, |r, cx| r.open_file(0, None, cx));
     cx.run_until_parked();

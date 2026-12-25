@@ -40,9 +40,9 @@ fn the_file_gone_to_is_the_current_one_only_there(cx: &mut TestAppContext) {
     show(&review, cx, "first");
     review.update(cx, |r, cx| r.go_to_file(2, cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert!(r.current_file() == Some(2) && r.flash.is_some()));
+    review.read_with(cx, |r, _| assert!(r.current_file() == Some(2) && r.shown.flash.is_some()));
     show(&review, cx, "second");
-    review.read_with(cx, |r, _| assert!(r.current_file() == Some(0) && r.flash.is_none()));
+    review.read_with(cx, |r, _| assert!(r.current_file() == Some(0) && r.shown.flash.is_none()));
 }
 
 #[gpui::test]
@@ -56,7 +56,7 @@ fn a_view_that_moves_stands_still_in_the_next(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.select(listed(r, "second"), cx));
     // Before its first frame.
     review.update(cx, |r, _| r.glide_to(900.));
-    assert!(review.read_with(cx, |r, _| r.glide.is_some()));
+    assert!(review.read_with(cx, |r, _| r.shown.glide.is_some()));
     release(held, cx);
     std::thread::sleep(crate::smooth::GLIDE);
     review.update(cx, |_, cx| cx.notify());
@@ -72,7 +72,7 @@ fn a_line_gone_to_isnt_gone_to_in_the_next(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     show(&review, cx, "second");
-    let was = review.read_with(cx, |r, _| (r.scroll_y(), r.layout.len(), r.current_file()));
+    let was = review.read_with(cx, |r, _| (r.scroll_y(), r.shown.layout.len(), r.current_file()));
     show(&review, cx, "first");
     let held = hold("text");
     review.update(cx, |r, cx| r.go_to_line(1, 150, cx));
@@ -84,7 +84,7 @@ fn a_line_gone_to_isnt_gone_to_in_the_next(cx: &mut TestAppContext) {
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         check(r, true);
-        assert_eq!((r.scroll_y(), r.layout.len(), r.current_file()), was);
+        assert_eq!((r.scroll_y(), r.shown.layout.len(), r.current_file()), was);
     });
 }
 
@@ -151,10 +151,10 @@ fn lines_under_a_file_can_be_shown_in_the_next(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     show(&review, cx, "first");
-    assert!(review.read_with(cx, |r, _| r.trailing_idle.contains(&0)), "its last line is under the change");
+    assert!(review.read_with(cx, |r, _| r.shown.trailing_idle.contains(&0)), "its last line is under the change");
     show(&review, cx, "second");
     review.read_with(cx, |r, _| {
-        assert!(r.trailing_idle.is_empty() && r.trailing_done.is_empty() && r.trailing.len() == 3);
+        assert!(r.shown.trailing_idle.is_empty() && r.shown.trailing_done.is_empty() && r.shown.trailing.len() == 3);
     });
 }
 
@@ -167,7 +167,7 @@ fn a_diff_read_again_doesnt_come_in_anew(cx: &mut TestAppContext) {
     change(&repo, "a.ts", 20, "const other = 1;");
     active(&ws, cx).update(cx, |r, cx| {
         r.doc_came = Arrival::default();
-        let then = r.doc.as_ref().unwrap().diff.clone();
+        let then = r.shown.doc.as_ref().unwrap().diff.clone();
         let mut read = crate::review::read_diff(&r.repo, &spec, Some(&then), None).unwrap();
         let carried = read.carried.take().unwrap();
         r.replace_doc(read.doc, &HashMap::new(), &carried, cx);
@@ -272,7 +272,7 @@ fn a_file_picked_once_another_comparison_is_shown_is_the_one_listed(cx: &mut Tes
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         assert_eq!((doc.diff.files.len(), r.current_file().map(|f| doc.diff.files[f].path())), (4, Some("c.ts")));
     });
 }

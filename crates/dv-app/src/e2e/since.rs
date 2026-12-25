@@ -31,7 +31,7 @@ pub(super) fn leave(repo: &Fixture, path: &str, side: Side, (start, end): (u32, 
 
 /// The lines the diff shown adds, by file.
 fn added(r: &Review) -> Vec<(String, Vec<String>)> {
-    let d = &r.doc.as_ref().unwrap().diff;
+    let d = &r.shown.doc.as_ref().unwrap().diff;
     let lines = |f: &dv_core::model::FileDiff| d.lines[f.line_range().start as usize..f.line_range().end as usize].iter().filter(|l| l.kind == dv_core::model::LineKind::Added).map(|l| d.line_text(l).to_owned()).collect();
     d.files.iter().map(|f| (f.path().to_owned(), lines(f))).collect()
 }
@@ -47,7 +47,7 @@ fn rows(r: &Review) -> Vec<Selection> {
 fn show_since(review: &Entity<Review>, cx: &mut VisualTestContext) {
     review.update(cx, |r, cx| r.select(Selection::Since, cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::Since));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.sel, Selection::Since));
 }
 
 /// Writes `text` in the composer that is open, and sends it.
@@ -73,7 +73,7 @@ fn what_an_agent_changed_after_the_comments_is_one_entry(cx: &mut TestAppContext
     cx.simulate_keystrokes("alt-down");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        assert_eq!(r.shown, Selection::Since);
+        assert_eq!(r.shown.sel, Selection::Since);
         assert_eq!(added(r), [("src/b.ts".to_owned(), vec!["fixed".to_owned(), "fixed more".to_owned()])]);
         assert_eq!(r.version(true).unwrap().rev.as_deref(), Some(&*start));
         assert_eq!(r.version(false).unwrap().rev.as_deref(), Some("feature"));
@@ -81,10 +81,10 @@ fn what_an_agent_changed_after_the_comments_is_one_entry(cx: &mut TestAppContext
     assert!(cx.debug_bounds("commit-bar").is_some());
     cx.simulate_keystrokes("alt-down");
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!(r.shown, nth(r, 2)));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.sel, nth(r, 2)));
     cx.simulate_keystrokes("alt-up alt-up");
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::All));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.sel, Selection::All));
 }
 
 /// What is written while reading a round leaves it; the next commit begins another one.
@@ -101,11 +101,11 @@ fn the_next_round_begins_with_what_changes_after_the_last_comment(cx: &mut TestA
     let read = tip(&repo);
     assert_eq!(threads(&repo)[1].commit, read);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), added(r)), (Selection::Since, one("src/b.ts", "fixed"))));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), added(r)), (Selection::Since, one("src/b.ts", "fixed"))));
     change(&repo, "src/b.ts", 9, "better", Some("better"));
     refresh(&review, cx);
     review.read_with(cx, |r, _| {
-        assert_eq!((r.shown.clone(), added(r)), (Selection::Since, one("src/b.ts", "better")));
+        assert_eq!((r.shown.sel.clone(), added(r)), (Selection::Since, one("src/b.ts", "better")));
         assert_eq!(r.part(&Selection::Since).unwrap().old, read);
     });
     // More of the same round.
@@ -165,7 +165,7 @@ fn a_round_that_is_undone_gives_way_to_the_whole(cx: &mut TestAppContext) {
     git(&repo.path, &["reset", "-q", "--hard", "HEAD~1"]);
     refresh(&review, cx);
     review.read_with(cx, |r, _| {
-        assert_eq!((r.shown.clone(), r.selection.clone()), (Selection::All, Selection::All));
+        assert_eq!((r.shown.sel.clone(), r.selection.clone()), (Selection::All, Selection::All));
         assert_eq!(rows(r), [Selection::All, nth(r, 0)]);
         assert!(!contents(r).contains("fixed"), "all changes are read again too");
     });
@@ -237,7 +237,7 @@ fn a_rebased_round_leaves_out_what_the_base_changed(cx: &mut TestAppContext) {
             refresh(&review, cx);
         }
         review.read_with(cx, |r, _| {
-            assert_eq!((r.shown.clone(), added(r), r.view(0)), (Selection::Since, one("src/b.ts", "fixed"), View::Yes));
+            assert_eq!((r.shown.sel.clone(), added(r), r.view(0)), (Selection::Since, one("src/b.ts", "fixed"), View::Yes));
             let (part, version) = (r.part(&Selection::Since).unwrap(), r.version(true).unwrap());
             assert_eq!((&part.from, &*version.label), (&start, &start[..7]));
             assert!(part.old != start && version.rev.as_ref() == Some(&part.old));
@@ -291,7 +291,7 @@ fn a_round_from_another_commit_has_marks_of_its_own_at_once(cx: &mut TestAppCont
     review.read_with(cx, |r, _| {
         let part = r.part(&Selection::Since).unwrap();
         assert_eq!((&part.from, &part.old), (&first, &old));
-        assert_eq!((r.view(0), r.doc.as_ref().unwrap().is_folded(0)), (View::No, false));
+        assert_eq!((r.view(0), r.shown.doc.as_ref().unwrap().is_folded(0)), (View::No, false));
     });
 }
 
@@ -337,7 +337,7 @@ fn a_round_has_viewed_marks_of_its_own(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     show_since(&review, cx);
     focus_diff(&review, cx);
-    let views = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (0..r.doc.as_ref().unwrap().diff.files.len()).map(|f| r.view(f)).collect::<Vec<_>>());
+    let views = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (0..r.shown.doc.as_ref().unwrap().diff.files.len()).map(|f| r.view(f)).collect::<Vec<_>>());
     cx.simulate_keystrokes("v");
     cx.run_until_parked();
     assert_eq!(views(cx), [View::Yes]);
@@ -350,7 +350,7 @@ fn a_round_has_viewed_marks_of_its_own(cx: &mut TestAppContext) {
     change(&repo, "src/b.ts", 9, "better", Some("better"));
     refresh(&review, cx);
     assert_eq!(views(cx), [View::No]);
-    review.read_with(cx, |r, _| assert!(!r.doc.as_ref().unwrap().is_folded(0), "there is something to read"));
+    review.read_with(cx, |r, _| assert!(!r.shown.doc.as_ref().unwrap().is_folded(0), "there is something to read"));
 }
 
 /// An answer that came with no change is read in the list, the round staying; and back returns to it
@@ -368,12 +368,12 @@ fn an_answer_without_a_change_is_in_the_round_too(cx: &mut TestAppContext) {
     tell(&ws, cx, &repo);
     cx.simulate_keystrokes("u");
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), r.is_opened_here(id)), (Selection::Since, true)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), r.is_opened_here(id)), (Selection::Since, true)));
     click(cx, &format!("comment-way-{id}"));
-    review.read_with(cx, |r, cx| assert_eq!((r.shown.clone(), r.comment_in_view(id, cx), r.is_opened_here(id)), (Selection::All, true, false)));
+    review.read_with(cx, |r, cx| assert_eq!((r.shown.sel.clone(), r.comment_in_view(id, cx), r.is_opened_here(id)), (Selection::All, true, false)));
     cx.simulate_keystrokes("cmd-[");
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), added(r)), (Selection::Since, one("src/b.ts", "fixed"))));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), added(r)), (Selection::Since, one("src/b.ts", "fixed"))));
 }
 
 /// Which branch is compared can be known only after its commits are.
@@ -386,7 +386,7 @@ fn a_round_is_found_once_the_branch_is_known(cx: &mut TestAppContext) {
     let (ws, cx) = start(cx, &repo.path, DiffSpec::merge_base("main", "feature"));
     let review = active(&ws, cx);
     review.read_with(cx, |r, _| {
-        assert!(r.subject.is_none() && r.doc.is_some());
+        assert!(r.subject.is_none() && r.shown.doc.is_some());
         assert!(!rows(r).contains(&Selection::Since));
     });
     release(held, cx);
@@ -451,7 +451,7 @@ fn a_round_on_its_way_is_the_latest(cx: &mut TestAppContext) {
     release(held, cx);
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        assert_eq!((r.shown.clone(), r.selection.clone()), (Selection::Since, Selection::Since));
+        assert_eq!((r.shown.sel.clone(), r.selection.clone()), (Selection::Since, Selection::Since));
         assert!(contents(r).contains("and more"));
     });
 }
@@ -544,7 +544,7 @@ fn a_round_shown_follows_its_branch_renamed(cx: &mut TestAppContext) {
     show_since(&review, cx);
     git(&repo.path, &["branch", "-m", "feature", "better"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), r.branch_shown.as_deref()), (Selection::Since, Some("better"))));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), r.branch_shown.as_deref()), (Selection::Since, Some("better"))));
     comment_on(&review, cx, "src/b.ts", Side::New, (5, 5));
     send(cx, "Hm");
     let found = threads(&repo);
@@ -619,7 +619,7 @@ fn a_round_on_its_way_has_what_is_on_disk_by_then(cx: &mut TestAppContext) {
     held.send(()).ok();
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        assert_eq!((r.shown.clone(), r.selection.clone()), (Selection::Since, Selection::Since));
+        assert_eq!((r.shown.sel.clone(), r.selection.clone()), (Selection::Since, Selection::Since));
         assert!(contents(r).contains("still at work"));
     });
 }
@@ -637,7 +637,7 @@ fn a_round_is_shown_again_by_the_app_started_again(cx: &mut TestAppContext) {
     let (ws, cx) = start_again(state, cx);
     let review = active(&ws, cx);
     release(first, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), rows(r).contains(&Selection::Since)), (Selection::All, false)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), rows(r).contains(&Selection::Since)), (Selection::All, false)));
     release(all, cx);
-    review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::Since));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.sel, Selection::Since));
 }

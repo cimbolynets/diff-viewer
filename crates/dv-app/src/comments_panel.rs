@@ -743,7 +743,7 @@ impl Review {
     /// The file of comment `id` in the diff and the line it is on there now, if that can be opened in
     /// the editor.
     pub(crate) fn commented_line(&self, id: u32) -> Option<(usize, u32)> {
-        let (doc, s) = (self.doc.as_ref()?, self.comments.thread(id)?);
+        let (doc, s) = (self.shown.doc.as_ref()?, self.comments.thread(id)?);
         let old = s.thread.side == Side::Old;
         let file = self.file_of(&s.at.path, old).filter(|&f| self.editor_path(f).is_some())?;
         let line = match s.at.place? {
@@ -849,8 +849,8 @@ impl Review {
     /// to, else from where the view is.
     pub fn next_comment(&mut self, forward: bool, cx: &mut Context<Self>) {
         use dv_core::follow::Place;
-        let Some(doc) = &self.doc else { return };
-        let in_commit = matches!(self.shown, crate::commits_view::Selection::Commit(_));
+        let Some(doc) = &self.shown.doc else { return };
+        let in_commit = matches!(self.shown.sel, crate::commits_view::Selection::Commit(_));
         let mut found: Vec<_> = self.comments.shown.iter().filter(|s| s.thread.is_open() && (!in_commit || s.at.unchanged())).filter_map(|s| {
             let file = self.file_of(&s.at.path, s.thread.side == dv_core::comments::Side::Old)?;
             let line = match s.at.place? {
@@ -865,7 +865,7 @@ impl Review {
         }
         found.sort_unstable();
         let top = |&((_, _, id), file, _): &((u32, u32, u32), usize, u32)| {
-            let header = || Some(self.layout.top(doc.file_rows[file] as usize));
+            let header = || Some(self.shown.layout.top(doc.file_rows[file] as usize));
             self.card_top(crate::comments::CardId::Thread(id)).map(|(y, _)| y).or_else(header).unwrap_or(f32::MAX)
         };
         let (n, y) = (found.len(), self.nav_y());

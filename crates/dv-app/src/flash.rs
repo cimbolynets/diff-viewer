@@ -77,13 +77,13 @@ impl Review {
     /// The outline as of this frame (asks for the next one while it changes): a file's. A
     /// message's is drawn with it.
     pub fn render_flash(&mut self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        let flash = self.flash.as_mut()?;
+        let flash = self.shown.flash.as_mut()?;
         let shown = match flash.on {
-            On::File(file) => self.doc.as_ref().is_some_and(|d| d.is_shown(file)) && (!self.one_file || file == self.view_file),
+            On::File(file) => self.shown.doc.as_ref().is_some_and(|d| d.is_shown(file)) && (!self.one_file || file == self.shown.view_file),
             On::Message(..) => true,
         };
         if !shown || self.file.is_some() {
-            self.flash = None;
+            self.shown.flash = None;
             return None;
         }
         // Nobody sees the window yet: it begins with it.
@@ -92,7 +92,7 @@ impl Review {
         }
         let t = flash.began.get_or_insert_with(Instant::now).elapsed();
         let Some((thick, opacity)) = at(t) else {
-            self.flash = None;
+            self.shown.flash = None;
             return None;
         };
         if flash.wakes.is_none() {
@@ -100,7 +100,7 @@ impl Review {
             flash.wakes = Some(cx.spawn(async move |this, cx| {
                 stays.await;
                 this.update(cx, |this, cx| {
-                    if let Some(flash) = &mut this.flash {
+                    if let Some(flash) = &mut this.shown.flash {
                         flash.fades = true;
                     }
                     cx.notify();
@@ -116,12 +116,12 @@ impl Review {
         let On::File(file) = flash.on else { return None };
         let (y, h) = (self.scroll_y(), self.viewport_height());
         let (pinned, push) = self.sticky_header();
-        let doc = self.doc.as_ref()?;
-        let mut top = self.layout.top(doc.file_rows[file] as usize) + CARD_GAP - y;
+        let doc = self.shown.doc.as_ref()?;
+        let mut top = self.shown.layout.top(doc.file_rows[file] as usize) + CARD_GAP - y;
         if pinned == file {
             top = top.max(push + CARD_GAP);
         }
-        let bottom = self.layout.top(file_span(doc, file).end) - y;
+        let bottom = self.shown.layout.top(file_span(doc, file).end) - y;
         if bottom < 0. || top > h {
             return None;
         }

@@ -85,7 +85,7 @@ fn loading(ws: &Entity<Workspace>, cx: &App) -> bool {
         r.started()
             && (matches!(r.state, LoadState::Loading)
                 || matches!(r.commits, crate::commits_view::CommitsState::Loading)
-                || r.selection != r.shown
+                || r.selection != r.shown.sel
                 || (r.searching_all_commits() && r.all_hits.is_none()))
     })
 }
@@ -189,7 +189,7 @@ fn parts(ws: &Entity<Workspace>, cx: &App) -> String {
             r.info.is_some(),
             !matches!(r.commits, crate::commits_view::CommitsState::Loading),
             r.comments.slots.len(),
-            r.doc.as_ref().is_some_and(|d| d.highlight_pending()),
+            r.shown.doc.as_ref().is_some_and(|d| d.highlight_pending()),
         )
     });
     let shown = if crate::entrance::opening(cx) { "" } else { "SHOWN " };
@@ -262,7 +262,7 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                     let start = std::time::Instant::now();
                     while start.elapsed() < Duration::from_secs(120) {
                         let busy = cx.update(|_, cx| {
-                            loading(&ws, cx) || ws.read(cx).active_review().is_some_and(|r| r.read(cx).doc.as_ref().is_some_and(|d| d.highlight_pending()))
+                            loading(&ws, cx) || ws.read(cx).active_review().is_some_and(|r| r.read(cx).shown.doc.as_ref().is_some_and(|d| d.highlight_pending()))
                         });
                         if !busy.unwrap_or(false) {
                             break;
@@ -288,7 +288,7 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                             review.update(cx, |r, cx| {
                                 r.set_scroll_y(y);
                                 cx.notify();
-                                Some(y > r.layout.total())
+                                Some(y > r.shown.layout.total())
                             })
                         });
                         if done.ok().flatten().unwrap_or(true) {
@@ -354,7 +354,7 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                             let Some(f) = r.current_file() else { return };
                             let mut parts = arg.split(':');
                             let gap = match parts.next() {
-                                Some("end") => r.doc.as_ref().map_or(0, |d| d.diff.files[f].hunks.len()),
+                                Some("end") => r.shown.doc.as_ref().map_or(0, |d| d.diff.files[f].hunks.len()),
                                 g => g.and_then(|g| g.parse().ok()).unwrap_or(0),
                             };
                             r.expand(f, gap, parts.next() == Some("all"), cx)
@@ -465,7 +465,7 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                                 "dv script: dump sel={:?} xs={:?} spec={:?} picker={:?} find={:?} focus={focus} query={:?} diff_y={:.0} side_y={:.0} tabs={:?} active={} panels={:?} mode={:?} filter={:?} shown={} matches={} x={:.0} total_h={:.0} area_w={:.0} wrap={:?} hl={:?} cur_top={:?}",
                                 r.selection_text().map(|t| t.chars().take(80).collect::<String>()),
                                 {
-                                    let mut xs: Vec<(usize, i64)> = r.scroll_x.iter().map(|(&f, &x)| (f, x.round() as i64)).collect();
+                                    let mut xs: Vec<(usize, i64)> = r.shown.scroll_x.iter().map(|(&f, &x)| (f, x.round() as i64)).collect();
                                     xs.sort_unstable();
                                     xs
                                 },
@@ -480,18 +480,18 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                                 crate::ui::panels(cx),
                                 r.filter_open,
                                 r.filter.text,
-                                r.doc.as_ref().map_or(0, |d| d.order.len()),
+                                r.shown.doc.as_ref().map_or(0, |d| d.order.len()),
                                 r.search.matches.len(),
                                 r.current_file().map_or(0., |f| r.file_x(f)),
-                                r.layout.total(),
+                                r.shown.layout.total(),
                                 r.area_w,
                                 r.current_file().and_then(|f| r.file_wrap_cols(f)),
                                 // Still highlighting, and the current file's spans.
-                                r.doc.as_ref().map(|d| (
+                                r.shown.doc.as_ref().map(|d| (
                                     d.highlight_pending(),
                                     r.current_file().and_then(|f| d.diff.files.get(f)).map_or(0, |f| f.line_range().map(|l| d.highlights.line(l as usize).len()).sum::<usize>()),
                                 )),
-                                r.current_file().and_then(|f| r.doc.as_ref().map(|d| (f, r.layout.top(d.file_rows[f] as usize)))),
+                                r.current_file().and_then(|f| r.shown.doc.as_ref().map(|d| (f, r.shown.layout.top(d.file_rows[f] as usize)))),
                             );
                         }
                         other => return Err(format!("unknown step {other}")),

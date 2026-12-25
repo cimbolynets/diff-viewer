@@ -236,7 +236,7 @@ fn the_files_of_what_is_shown_are_browsed_with_none_open(cx: &mut TestAppContext
     keys(cx, "cmd-shift-e");
     let tab = active(&ws, cx);
     assert_eq!((shown(&ws, cx), tabs(&ws, cx)), (none.clone(), 2));
-    tab.read_with(cx, |r, _| assert!(r.temporary && r.doc.is_none()));
+    tab.read_with(cx, |r, _| assert!(r.temporary && r.shown.doc.is_none()));
     assert_eq!(listed(cx, &ALL), ["docs/", "src/", "README.md"], "every folder is closed");
     let empty = bounds(cx, "no-file").expect("the viewer is there");
     // A file takes the tab, where the viewer was.

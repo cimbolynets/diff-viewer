@@ -103,10 +103,10 @@ impl Review {
     /// is what stays.
     pub(crate) fn places(&self) -> Vec<Place> {
         let mut places: Vec<Place> = self.place().into_iter().collect();
-        let (Some(doc), Some(first)) = (self.doc.as_ref().filter(|_| !self.one_file), places.first().map(|p| p.file)) else { return places };
+        let (Some(doc), Some(first)) = (self.shown.doc.as_ref().filter(|_| !self.one_file), places.first().map(|p| p.file)) else { return places };
         let (top, bottom) = (self.nav_y(), self.nav_y() + self.viewport_height());
         let under = doc.order.iter().map(|&f| f as usize).skip_while(|&f| f != first).skip(1);
-        let headers = under.map(|f| (f, self.layout.top(doc.file_rows[f] as usize))).take_while(|&(_, y)| y < bottom);
+        let headers = under.map(|f| (f, self.shown.layout.top(doc.file_rows[f] as usize))).take_while(|&(_, y)| y < bottom);
         places.extend(headers.map(|(f, y)| Place::header(f, y - top - self.head_h())));
         places
     }
@@ -117,11 +117,11 @@ impl Review {
     }
 
     pub(crate) fn place(&self) -> Option<Place> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         // What is written in stays where it is.
         let (top, under_header) = (self.top_row().max(self.written_at().map_or(0, |w| w.0)), self.nav_y() + self.head_h());
         let file = doc.rows.get(top)?.file as usize;
-        let start = |row: usize| self.layout.top(row) - under_header;
+        let start = |row: usize| self.shown.layout.top(row) - under_header;
         let mut place = Place { file, y: start(top), lines: Vec::new(), seen: Vec::new() };
         if doc.rows[top].kind == RowKind::FileHeader {
             return Some(place);
@@ -157,17 +157,17 @@ impl Review {
             let slot = c.slots.iter().find(|s| s.cards.contains(&card))?;
             let row = slot.row as usize;
             // Rows of files not shown one at a time take no room.
-            self.card_top(card).filter(|&(top, h)| self.layout.height(row) > 0. && top < to && top + h > from).map(|_| (row, c.side(card).into()))
+            self.card_top(card).filter(|&(top, h)| self.shown.layout.height(row) > 0. && top < to && top + h > from).map(|_| (row, c.side(card).into()))
         })
     }
 
     /// Scrolls to where `place` is in the document shown now, whose file `file` it is in.
     pub(crate) fn go_back_to(&mut self, place: &Place, file: usize) {
-        let Some(doc) = self.doc.as_ref().filter(|d| d.is_shown(file)) else { return };
+        let Some(doc) = self.shown.doc.as_ref().filter(|d| d.is_shown(file)) else { return };
         let (line, y) = place.find(doc, file);
         let at = line.and_then(|l| Some((l, doc.line_row(l)? as usize)));
         let row = at.map_or(doc.file_rows[file] as usize, |a| a.1);
-        let h = at.and_then(|(l, row)| self.cell_bounds(row, doc.diff.lines[l as usize].kind.into())).map_or(self.layout.height(row), |b| b.1);
+        let h = at.and_then(|(l, row)| self.cell_bounds(row, doc.diff.lines[l as usize].kind.into())).map_or(self.shown.layout.height(row), |b| b.1);
         // Into the row as far as before, but not past it.
         let y = if place.lines.is_empty() { y } else { y.max(-h) };
         self.hold_at(Anchor::new(file, at.map_or(On::Header, |(l, _)| On::Line(l)), y + self.head_h()), Why::Relaid);

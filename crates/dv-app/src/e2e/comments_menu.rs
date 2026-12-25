@@ -69,8 +69,8 @@ fn a_comment_is_resolved_from_the_list_without_going_to_it(cx: &mut TestAppConte
     let review = active(&ws, cx);
     click(cx, "panel-comments");
     focus_diff(&review, cx);
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/long.ts", 5)));
-    let seen = |r: &Review| (r.top_row(), r.layout.top(r.top_row()) - r.scroll_y());
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/long.ts", 5)));
+    let seen = |r: &Review| (r.top_row(), r.shown.layout.top(r.top_row()) - r.scroll_y());
     let at = review.read_with(cx, |r, cx| {
         assert!(!r.comment_in_view(above, cx) && !r.comment_in_view(below, cx));
         seen(r)
@@ -84,7 +84,7 @@ fn a_comment_is_resolved_from_the_list_without_going_to_it(cx: &mut TestAppConte
             assert_eq!(resolved.is_some_and(|r| bounds(cx, &row).unwrap().top() > r.top()), !now, "in its section");
             review.read_with(cx, |r, _| {
                 let card = r.comments.heights[&CardId::Thread(id)];
-                assert_eq!((seen(r), r.glide.is_none(), r.comments.current), (at, true, None), "{id} {now} {card}");
+                assert_eq!((seen(r), r.shown.glide.is_none(), r.comments.current), (at, true, None), "{id} {now} {card}");
             });
             assert!(in_diff(&review, cx), "the keys are where they were");
         }
@@ -197,9 +197,9 @@ fn a_comment_is_answered_from_the_list_where_it_is(cx: &mut TestAppContext) {
     cx.run_until_parked();
     review.update(cx, |r, cx| r.set_panel(Panel::Comments, cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert!(r.shown == nth(r, 1) && !r.comments.files.contains_key(&far)));
+    review.read_with(cx, |r, _| assert!(r.shown.sel == nth(r, 1) && !r.comments.files.contains_key(&far)));
     pick(cx, "comment-row-1", REPLY);
-    assert_eq!((answering(&review, cx), review.read_with(cx, |r, _| r.shown.clone())), (Some(far), Selection::All));
+    assert_eq!((answering(&review, cx), review.read_with(cx, |r, _| r.shown.sel.clone())), (Some(far), Selection::All));
     cx.simulate_keystrokes("escape");
     // Not in the diff, in the list.
     review.update(cx, |r, cx| r.pick_preset(Preset::Uncommitted, cx));
@@ -382,7 +382,7 @@ fn a_commented_file_opens_in_the_editor_at_its_line(cx: &mut TestAppContext) {
     // A commit's lines needn't be those on disk.
     review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), file_index(r, "src/a.ts")), (nth(r, 0), 0)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), file_index(r, "src/a.ts")), (nth(r, 0), 0)));
     assert_eq!(line(cx, new), None);
 }
 

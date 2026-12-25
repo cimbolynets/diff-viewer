@@ -118,7 +118,7 @@ fn an_answer_in_a_file_not_shown_is_not_seen(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     ws.update(cx, |w, cx| w.set_one_file(true, cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!(r.view_file, file_index(r, "src/a.ts")));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.view_file, file_index(r, "src/a.ts")));
     wait(cx, 2 * SEEN_AFTER.as_millis() as u64);
     assert_eq!(unseen(&review, cx), [id]);
 }
@@ -294,7 +294,7 @@ fn a_comment_not_in_a_commits_diff_has_no_pin(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        assert!(r.doc.as_ref().unwrap().diff.files.iter().any(|f| f.path() == "src/a.ts"), "its file is in the commit");
+        assert!(r.shown.doc.as_ref().unwrap().diff.files.iter().any(|f| f.path() == "src/a.ts"), "its file is in the commit");
         assert!(r.comments.slots.is_empty(), "its line isn't");
         assert_eq!(r.pins(), Vec::<f32>::new());
     });
@@ -420,12 +420,12 @@ fn a_folded_files_header_counts_its_comments_with_new_answers(cx: &mut TestAppCo
     assert!(cx.debug_bounds(header).is_none(), "its card shows them");
     review.read_with(cx, |r, _| {
         let line = r.comments.slots.iter().find(|s| s.cards.contains(&CardId::Thread(id))).unwrap().row as usize;
-        assert_eq!(r.pins(), [r.layout.top(line)], "at its line");
+        assert_eq!(r.pins(), [r.shown.layout.top(line)], "at its line");
     });
     review.update(cx, |r, cx| r.toggle_fold(a, cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds(header).is_some());
-    review.read_with(cx, |r, _| assert_eq!(r.pins(), [r.layout.top(r.doc.as_ref().unwrap().file_rows[a] as usize)], "at its file's header"));
+    review.read_with(cx, |r, _| assert_eq!(r.pins(), [r.shown.layout.top(r.shown.doc.as_ref().unwrap().file_rows[a] as usize)], "at its file's header"));
     review.update(cx, |r, cx| r.see_all(cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds(header).is_none());

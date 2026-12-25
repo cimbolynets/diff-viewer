@@ -32,7 +32,7 @@ fn tabs(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Vec<String>, usi
 /// The shown tab's lines.
 fn text(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
     active(ws, cx).read_with(cx, |r, _| {
-        let d = &r.doc.as_ref().expect("read").diff;
+        let d = &r.shown.doc.as_ref().expect("read").diff;
         d.lines.iter().map(|l| d.line_text(l).to_owned()).collect()
     })
 }
@@ -98,7 +98,7 @@ fn lines_shown_while_the_palette_is_open_dont_copy_the_diff(cx: &mut TestAppCont
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     let diff = |cx: &mut gpui::VisualTestContext| review.read_with(cx, |r, _| {
-        let d = &r.doc.as_ref().unwrap().diff;
+        let d = &r.shown.doc.as_ref().unwrap().diff;
         (std::sync::Arc::as_ptr(d) as usize, d.lines.len())
     });
     let (at, before) = diff(cx);
@@ -127,7 +127,7 @@ fn the_headers_icon_opens_the_whole_file_where_it_was_read(cx: &mut TestAppConte
     assert_eq!((all.len(), all[0].as_str(), all[81].as_str()), (82, "// prices", "total();"));
     active(&ws, cx).read_with(cx, |r, _| {
         assert!(r.scroll_y() > 0., "not at the top: the change is near the end");
-        let last = r.doc.as_ref().unwrap().line_row(81).unwrap() as usize;
+        let last = r.shown.doc.as_ref().unwrap().line_row(81).unwrap() as usize;
         assert!(on_screen(r, last));
     });
     // Again from the diff: the same tab. Closing it returns there.
@@ -238,9 +238,9 @@ fn a_double_click_takes_the_word_under_the_pointer(cx: &mut TestAppContext) {
         let review = active(&ws, cx);
         // The `n` of `number` in `  amount: number;`.
         let p = review.read_with(cx, |r, _| {
-            let row = r.doc.as_ref().unwrap().line_row(1).unwrap() as usize;
+            let row = r.shown.doc.as_ref().unwrap().line_row(1).unwrap() as usize;
             let (m, o) = (crate::theme::metrics(), r.diff_scroll.bounds().origin);
-            o + gpui::point(px(m.gutter_w + m.sign_w + 10.5 * m.char_w), px(r.layout.top(row) - r.scroll_y() + 5.))
+            o + gpui::point(px(m.gutter_w + m.sign_w + 10.5 * m.char_w), px(r.shown.layout.top(row) - r.scroll_y() + 5.))
         });
         for click_count in [1, 2] {
             cx.simulate_event(gpui::MouseDownEvent { position: p, click_count, button: MouseButton::Left, ..Default::default() });
@@ -300,7 +300,7 @@ fn a_file_that_cant_be_shown_says_why(cx: &mut TestAppContext) {
     active(&ws, cx).read_with(cx, |r, _| assert!(matches!(&r.state, LoadState::Failed(e) if e == "Binary file")));
     // Nothing is wrong with one that isn't there.
     open("src/gone.ts", cx);
-    active(&ws, cx).read_with(cx, |r, _| assert!(r.doc.is_none() && matches!(r.state, LoadState::Ready)));
+    active(&ws, cx).read_with(cx, |r, _| assert!(r.shown.doc.is_none() && matches!(r.state, LoadState::Ready)));
     assert!(cx.debug_bounds("no-lines").is_some());
 }
 
@@ -313,7 +313,7 @@ fn a_file_that_wasnt_there_is_read_again(cx: &mut TestAppContext) {
     std::fs::remove_file(repo.path.join("src/new.ts")).unwrap();
     open_path(&diff, cx, "src/new.ts", None);
     let tab = active(&ws, cx);
-    tab.read_with(cx, |r, _| assert!(r.file.is_some() && r.doc.is_none()));
+    tab.read_with(cx, |r, _| assert!(r.file.is_some() && r.shown.doc.is_none()));
     std::fs::write(repo.path.join("src/new.ts"), "there again\n").unwrap();
     refresh(&tab, cx);
     assert_eq!(text(&ws, cx), ["there again"]);
@@ -328,10 +328,10 @@ fn a_deleted_file_opens_where_it_was_read(cx: &mut TestAppContext) {
     let diff = active(&ws, cx);
     diff.update(cx, |r, cx| r.toggle_fold(0, cx));
     cx.run_until_parked();
-    scroll_to(&diff, cx, |r| r.layout.top(260));
+    scroll_to(&diff, cx, |r| r.shown.layout.top(260));
     open_path(&diff, cx, "a.ts", None);
     active(&ws, cx).read_with(cx, |r, _| {
-        let line = r.doc.as_ref().unwrap().line_row(258).unwrap() as usize;
+        let line = r.shown.doc.as_ref().unwrap().line_row(258).unwrap() as usize;
         assert!(on_screen(r, line), "line 259, at {}", r.top_row());
     });
 }
@@ -351,7 +351,7 @@ fn a_line_outside_the_hunks_is_shown_when_asked_for(cx: &mut TestAppContext) {
         cx.run_until_parked();
         review.update(cx, |r, _| r.settle_scroll());
         review.read_with(cx, |r, _| {
-            let doc = r.doc.as_ref().unwrap();
+            let doc = r.shown.doc.as_ref().unwrap();
             let want = format!("line {line}");
             let row = (0..doc.rows.len()).find(|&i| doc.row_text(&doc.rows[i]) == want).expect("it is shown");
             assert!(on_screen(r, row));
@@ -406,10 +406,10 @@ fn a_file_hidden_while_the_palette_lists_it_opens_whole(cx: &mut TestAppContext)
     cx.run_until_parked();
     cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_files = vec![crate::file_mark::Kind::Code]));
     cx.run_until_parked();
-    assert!(active(&ws, cx).read_with(cx, |r, _| r.palette.is_some() && r.doc.as_ref().unwrap().order.is_empty()));
+    assert!(active(&ws, cx).read_with(cx, |r, _| r.palette.is_some() && r.shown.doc.as_ref().unwrap().order.is_empty()));
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
-    let opened = active(&ws, cx).read_with(cx, |r, _| (r.file.as_ref().map(|f| f.path.clone()), r.doc.is_some()));
+    let opened = active(&ws, cx).read_with(cx, |r, _| (r.file.as_ref().map(|f| f.path.clone()), r.shown.doc.is_some()));
     assert_eq!(opened, (Some("a.ts".to_owned()), true));
 }
 
@@ -464,7 +464,7 @@ fn a_line_after_the_path_is_gone_to_from_the_palette(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
     let landed = |r: &Review, path: &str, no: u32| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let row = doc.line_numbered(file_index(r, path), false, no).and_then(|l| doc.line_row(l)).unwrap_or_else(|| panic!("{path}:{no} isn't shown"));
         assert!(on_screen(r, row as usize), "{path}:{no}");
     };

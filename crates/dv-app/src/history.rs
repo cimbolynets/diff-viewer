@@ -122,19 +122,19 @@ impl History {
 impl Review {
     pub fn look(&self) -> Option<Look> {
         // On its way still: what is on screen is of before.
-        let coming = self.doc.is_none() || matches!(self.state, LoadState::Loading) || matches!(self.commits, CommitsState::Loading) || self.selection != self.shown;
+        let coming = self.shown.doc.is_none() || matches!(self.state, LoadState::Loading) || matches!(self.commits, CommitsState::Loading) || self.selection != self.shown.sel;
         // Read out of sight, it is scrolled there only once it is drawn.
-        if let Some(look) = self.pending_look.as_ref().filter(|l| coming || l.shown == self.shown) {
+        if let Some(look) = self.pending_look.as_ref().filter(|l| coming || l.shown == self.shown.sel) {
             return Some(look.clone());
         }
-        self.doc.as_ref()?;
-        Some(Look { compared: self.cmp, explicit: self.explicit.clone(), shown: self.shown.clone(), at: self.look_at(), landed: self.nav.landed.clone() })
+        self.shown.doc.as_ref()?;
+        Some(Look { compared: self.cmp, explicit: self.explicit.clone(), shown: self.shown.sel.clone(), at: self.look_at(), landed: self.nav.landed.clone() })
     }
 
     /// The first row in view that can be found again: rather a line of the diff than one shown around
     /// its hunks, which isn't shown at first.
     fn look_at(&self) -> Option<LookAt> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         let (top, end) = (self.top_row(), self.nav_y() + self.viewport_height());
         let found = |row: &usize| {
             let (old, new) = crate::comments::numbers(doc, *row);
@@ -146,13 +146,13 @@ impl Review {
                 _ => no != 0,
             };
             // Rows of files not shown one at a time take no room.
-            there && self.layout.height(*row) > 0.
+            there && self.shown.layout.height(*row) > 0.
         };
         let shown_first = |row: &usize| doc.first_line(*row).is_none_or(|l| !doc.is_revealed(l));
-        let in_view = (top..doc.rows.len()).take_while(|&r| self.layout.top(r) < end).filter(found);
+        let in_view = (top..doc.rows.len()).take_while(|&r| self.shown.layout.top(r) < end).filter(found);
         let row = in_view.clone().find(shown_first).or_else(|| in_view.clone().next());
         // A file folded and shown by itself is no more than the header.
-        let row = row.or_else(|| (top..doc.rows.len()).find(found)).or_else(|| Some(self.layout.row_at(self.nav_y())).filter(|&r| r < doc.rows.len() && found(&r)))?;
+        let row = row.or_else(|| (top..doc.rows.len()).find(found)).or_else(|| Some(self.shown.layout.row_at(self.nav_y())).filter(|&r| r < doc.rows.len() && found(&r)))?;
         let index = doc.rows[row].file as usize;
         let file = &doc.diff.files[index];
         let header = doc.rows[row].kind == RowKind::FileHeader;
@@ -164,13 +164,13 @@ impl Review {
             path: if base { file.old_path.clone() } else { file.new_path.clone() }?,
             base,
             line: (!header).then(|| LineAt { no, text: text() }),
-            y: self.layout.top(row) + self.block_offset(row, base) - self.nav_y(),
+            y: self.shown.layout.top(row) + self.block_offset(row, base) - self.nav_y(),
         })
     }
 
     /// The line of `file` that `at` was: lines can have come and gone above it since.
     fn line_then(&self, file: usize, base: bool, at: &LineAt) -> Option<u32> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         let numbered = doc.line_numbered(file, base, at.no);
         let same = |&l: &u32| doc.diff.line_text(&doc.diff.lines[l as usize]) == at.text;
         if numbered.as_ref().is_some_and(same) || !crate::place::is_telling(&at.text) {
@@ -243,8 +243,8 @@ impl Review {
 
     /// Stays with what is shown, giving up what is on its way: what that was, if there was any.
     fn stay(&mut self, cx: &mut Context<Self>) -> Option<Look> {
-        let coming = Some(&self.selection).filter(|&s| *s != self.shown)?.clone();
-        self.select(self.shown.clone(), cx);
+        let coming = Some(&self.selection).filter(|&s| *s != self.shown.sel)?.clone();
+        self.select(self.shown.sel.clone(), cx);
         Some(Look { compared: self.cmp, explicit: self.explicit.clone(), shown: coming, at: None, landed: None })
     }
 
@@ -265,7 +265,7 @@ impl Review {
         if !matches!(self.commits, CommitsState::Ready(_)) {
             return;
         }
-        let Some(part) = self.pending_look.as_ref().map(|l| l.shown.clone()).filter(|s| *s != self.shown) else { return };
+        let Some(part) = self.pending_look.as_ref().map(|l| l.shown.clone()).filter(|s| *s != self.shown.sel) else { return };
         // Whether there is one is known: those of later aren't what was looked at. (What changed since
         // the comments is found last.)
         let known = match part {
@@ -284,8 +284,8 @@ impl Review {
 
     pub fn apply_pending_look(&mut self, cx: &mut Context<Self>) {
         let drawn = f32::from(self.diff_scroll.bounds().size.height) > 0.;
-        let ready = self.doc.is_some() && drawn && !self.reading_file && matches!(self.state, LoadState::Ready);
-        let Some(look) = self.pending_look.take_if(|l| ready && l.shown == self.shown) else { return };
+        let ready = self.shown.doc.is_some() && drawn && !self.reading_file && matches!(self.state, LoadState::Ready);
+        let Some(look) = self.pending_look.take_if(|l| ready && l.shown == self.shown.sel) else { return };
         self.point_away(cx);
         self.nav.landed = look.landed.filter(|spot| self.row_of_spot(spot).is_some());
         cx.notify();
@@ -296,20 +296,20 @@ impl Review {
             None => On::Header,
             Some(l) => {
                 let line = self.line_then(file, at.base, l);
-                let no = line.zip(self.doc.as_ref()).map_or(l.no, |(line, doc)| {
+                let no = line.zip(self.shown.doc.as_ref()).map_or(l.no, |(line, doc)| {
                     let l = &doc.diff.lines[line as usize];
                     if at.base { l.old_no } else { l.new_no }
                 });
                 if let Some(block) = self.block_read_at(file, at.base, no) {
                     block
                 } else if let Some(line) = line {
-                    self.doc.as_mut().and_then(|doc| doc.reveal_line(line));
+                    self.shown.doc.as_mut().and_then(|doc| doc.reveal_line(line));
                     self.rows_changed();
                     On::Line(line)
                 } else {
                     // It was around the hunks, and isn't shown any more.
                     self.go_to_line(file, l.no, cx);
-                    if let Some(p) = &mut self.pending_line {
+                    if let Some(p) = &mut self.shown.pending_line {
                         p.2 = Some(at.y);
                     }
                     return;
@@ -322,9 +322,9 @@ impl Review {
     /// The passage of `file`, shown as it reads, that was read at line `no` of a side: shown now, if it
     /// was left out.
     fn block_read_at(&mut self, file: usize, base: bool, no: u32) -> Option<On> {
-        let there = self.doc.as_ref()?.passage_at(file, base, no);
+        let there = self.shown.doc.as_ref()?.passage_at(file, base, no);
         let row = there.or_else(|| self.passage_row(file, base, no))?;
-        let block = self.doc.as_ref()?.read_row(row)?.block(base)?;
+        let block = self.shown.doc.as_ref()?.read_row(row)?.block(base)?;
         Some(On::Block { base, block })
     }
 }
@@ -709,7 +709,7 @@ impl Review {
 
     /// The name that match `m` of the diff is, if it is all of one.
     pub fn name_of_match(&self, m: dv_core::Match) -> Option<crate::navigation::Name> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         let row = doc.line_row(m.line)? as usize;
         let side = match doc.rows[row] {
             r if !doc.split_file(r.file as usize) => SelSide::Unified,

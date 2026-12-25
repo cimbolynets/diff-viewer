@@ -54,7 +54,7 @@ fn a_comment_the_diff_doesnt_have_opens_in_the_list(cx: &mut TestAppContext) {
     pick(&review, cx, Preset::Uncommitted);
     assert_eq!(away(&review, cx), HashSet::from([first, second]));
     review.read_with(cx, |r, _| {
-        assert!(r.doc.as_ref().unwrap().diff.files.is_empty() && r.comments.end.is_empty() && r.end_height() == 0.);
+        assert!(r.shown.doc.as_ref().unwrap().diff.files.is_empty() && r.comments.end.is_empty() && r.end_height() == 0.);
         assert!(r.comments.shown.iter().all(|s| !s.deleted), "the files are there");
     });
     assert!(bounds(cx, "comment-1").is_none());
@@ -227,9 +227,9 @@ fn in_a_commit_a_comment_of_the_comparison_is_gone_to_there(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(away(&review, cx), HashSet::from([gone]));
     click(cx, &format!("comment-row-{gone}"));
-    review.read_with(cx, |r, _| assert!(r.shown == nth(r, 2) && r.is_opened_here(gone)));
+    review.read_with(cx, |r, _| assert!(r.shown.sel == nth(r, 2) && r.is_opened_here(gone)));
     click(cx, &format!("comment-row-{here}"));
-    review.read_with(cx, |r, cx| assert!(r.shown == Selection::All && r.comment_in_view(here, cx)));
+    review.read_with(cx, |r, cx| assert!(r.shown.sel == Selection::All && r.comment_in_view(here, cx)));
     // In the commit that has it, it isn't away.
     review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
@@ -481,7 +481,7 @@ fn text_of_a_new_comment_stays_after_the_diff(cx: &mut TestAppContext) {
     git(&repo.path, &["checkout", "-q", "main", "--", "src"]);
     git(&repo.path, &["commit", "-qam", "undo"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().diff.files.is_empty() || r.comments.end.is_empty()));
+    review.read_with(cx, |r, _| assert!(r.shown.doc.as_ref().unwrap().diff.files.is_empty() || r.comments.end.is_empty()));
     assert_eq!(texts(&review, cx), ["half a comment"]);
     assert!(bounds(cx, "composer").is_some());
 }
@@ -584,7 +584,7 @@ fn an_answer_in_the_list_stays_there_until_it_is_done(cx: &mut TestAppContext) {
     write(&repo, "src/a.ts", &(text + "more\n"));
     write(&repo, "src/b.ts", "other\n");
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!(r.doc.as_ref().unwrap().diff.files.len(), 2));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.doc.as_ref().unwrap().diff.files.len(), 2));
     cx.simulate_input("came back");
     assert_eq!(texts(&review, cx), ["this came back"]);
     assert_eq!(bounds(cx, "draft-field"), Some(field), "where it was");
@@ -624,7 +624,7 @@ fn an_answer_in_the_list_stays_as_what_is_shown_is_committed(cx: &mut TestAppCon
     answer(&review, cx, id, "half ");
     git(&repo.path, &["commit", "-qam", "all"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::All));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.sel, Selection::All));
     cx.simulate_input("an answer");
     assert_eq!(texts(&review, cx), ["half an answer"]);
     assert!(review.read_with(cx, |r, _| r.is_opened_here(id)) && in_list(&review, cx, "draft-field"));
@@ -932,13 +932,13 @@ fn an_empty_diff_doesnt_keep_the_list_from_working(cx: &mut TestAppContext) {
     store(&repo).reply(id, Some("Claude"), "See `src/a.ts:12`.").unwrap();
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
     let review = active(&ws, cx);
-    review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().diff.files.is_empty()));
+    review.read_with(cx, |r, _| assert!(r.shown.doc.as_ref().unwrap().diff.files.is_empty()));
     focus_diff(&review, cx);
     cx.simulate_keystrokes("u");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         assert_eq!(r.mentioned("src/a.ts").as_deref(), Some("src/a.ts"));
-        assert!(r.flash.as_ref().is_none_or(|f| f.has_begun()));
+        assert!(r.shown.flash.as_ref().is_none_or(|f| f.has_begun()));
     });
     click(cx, "comment-toggle-1");
     pick(&review, cx, Preset::LocalBase);
@@ -1047,10 +1047,10 @@ fn back_to_a_commit_once_the_comparison_lost_its_working_tree(cx: &mut TestAppCo
     let look = review.read_with(cx, |r, _| r.look()).unwrap();
     git(&repo.path, &["checkout", "-q", "--detach"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert!(r.shown == Selection::All && !r.cmp.include_wip, "{:?}", r.cmp));
+    review.read_with(cx, |r, _| assert!(r.shown.sel == Selection::All && !r.cmp.include_wip, "{:?}", r.cmp));
     review.update(cx, |r, cx| r.look_again(look, cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!(r.shown, nth(r, 1)));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.sel, nth(r, 1)));
 }
 
 /// Back to refs of which one is gone leaves the diff that is shown.
@@ -1071,7 +1071,7 @@ fn back_to_a_branch_that_is_gone_stays_here(cx: &mut TestAppContext) {
     git(&repo.path, &["branch", "-q", "-D", "fix"]);
     review.update(cx, |r, cx| r.look_again(look, cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert!(r.explicit.is_none() && r.doc.is_some() && matches!(r.state, crate::review::LoadState::Ready)));
+    review.read_with(cx, |r, _| assert!(r.explicit.is_none() && r.shown.doc.is_some() && matches!(r.state, crate::review::LoadState::Ready)));
 }
 
 /// Back pressed again before what it went to has come goes on from there, and forward returns through
@@ -1103,7 +1103,7 @@ fn back_twice(cx: &mut TestAppContext, preset: bool) {
         });
         cx.run_until_parked();
     };
-    let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.cmp.preset == Preset::Uncommitted && r.explicit.is_none(), r.shown.clone()));
+    let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.cmp.preset == Preset::Uncommitted && r.explicit.is_none(), r.shown.sel.clone()));
     review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     jump(cx, &mut |r, cx| r.select(nth(r, 0), cx));
@@ -1183,7 +1183,7 @@ fn places_in_answers_beside_a_file_stay_links(cx: &mut TestAppContext) {
     write(&repo, "src/long.ts", "short\n");
     refresh(&diff, cx);
     diff.read_with(cx, |r, _| {
-        assert_eq!(r.doc.as_ref().unwrap().diff.files.len(), 1);
+        assert_eq!(r.shown.doc.as_ref().unwrap().diff.files.len(), 1);
         assert_eq!(r.mentioned("src/a.ts").as_deref(), Some("src/a.ts"));
     });
 }
@@ -1267,7 +1267,7 @@ fn answers_beside_a_file_are_seen_while_they_are_there(cx: &mut TestAppContext) 
     let (diff, _) = comments_beside_a_file(&ws, cx);
     click(cx, "comment-row-1");
     assert!(bounds(cx, "message-1-2").is_some());
-    diff.read_with(cx, |r, _| assert!(r.flash.as_ref().is_none_or(|f| f.has_begun())));
+    diff.read_with(cx, |r, _| assert!(r.shown.flash.as_ref().is_none_or(|f| f.has_begun())));
     cx.simulate_keystrokes("ctrl-1");
     cx.run_until_parked();
     assert!(bounds(cx, "message-1-2").is_none());

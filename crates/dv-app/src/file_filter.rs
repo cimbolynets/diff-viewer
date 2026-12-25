@@ -204,7 +204,7 @@ impl Review {
     /// Shows `files` if they are hidden. What was typed goes; the kinds hidden stay so, but
     /// for these files.
     pub fn show_hidden(&mut self, files: &[usize], cx: &mut Context<Self>) {
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = &self.shown.doc else { return };
         let hidden: Vec<&FileDiff> = files.iter().map(|&f| &doc.diff.files[f]).filter(|f| !self.filter.shows(f)).collect();
         if hidden.is_empty() {
             return;
@@ -232,11 +232,11 @@ impl Review {
         let current = self.current_file();
         let y = self.scroll_y();
         let tree = self.tree_place();
-        let Some(doc) = self.doc.as_mut() else { return };
-        let into = current.map(|f| y - self.layout.top(doc.file_rows[f] as usize));
+        let Some(doc) = self.shown.doc.as_mut() else { return };
+        let into = current.map(|f| y - self.shown.layout.top(doc.file_rows[f] as usize));
         let before = doc.order.clone();
         let keep = apply(&self.filter, doc);
-        self.tree = Some(FileTree::build_with(&doc.diff, |f| keep[f]));
+        self.shown.tree = Some(FileTree::build_with(&doc.diff, |f| keep[f]));
         // The file itself, or the next one that is shown.
         let next = |f: usize| {
             let at = before.iter().position(|&o| o as usize == f)?;
@@ -245,8 +245,8 @@ impl Review {
         };
         let tree = tree.and_then(|t| Some(TreePlace { file: next(t.file)?, ..t }));
         let next = current.and_then(next);
-        if !doc.is_shown(self.view_file) {
-            self.view_file = next.or_else(|| doc.order.first().map(|&f| f as usize)).unwrap_or(0);
+        if !doc.is_shown(self.shown.view_file) {
+            self.shown.view_file = next.or_else(|| doc.order.first().map(|&f| f as usize)).unwrap_or(0);
         }
         let place = next.map(|f| (doc.file_rows[f] as usize, if next == current { into.unwrap_or(0.) } else { 0. }));
         self.refresh_tree();
@@ -256,7 +256,7 @@ impl Review {
         // The shown commit lists its files: the filter's.
         self.commit_rows_changed();
         self.side_scroll.set_offset(point(px(0.), px(0.)));
-        self.set_scroll_y(place.map_or(0., |(row, into)| self.layout.top(row) + into));
+        self.set_scroll_y(place.map_or(0., |(row, into)| self.shown.layout.top(row) + into));
         self.rerun_search(cx);
         self.find_more(cx);
     }
@@ -317,7 +317,7 @@ impl Review {
 
     /// The funnel: lit when not all the files are shown.
     pub(crate) fn render_funnel(&self, cx: &Context<Self>) -> AnyElement {
-        let some_hidden = self.doc.as_ref().is_some_and(|d| d.order.len() != d.diff.files.len());
+        let some_hidden = self.shown.doc.as_ref().is_some_and(|d| d.order.len() != d.diff.files.len());
         let on = some_hidden || !self.filter.text.is_empty();
         icon_button("filter-files", app_icon("funnel"))
             .debug_selector(|| "filter-files".into())
@@ -332,7 +332,7 @@ impl Review {
 
     /// How many files are shown, and of how many.
     pub(crate) fn render_totals(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         let (shown, all) = (doc.order.len(), doc.diff.files.len());
         let (adds, dels) = if shown == all {
             (doc.diff.additions(), doc.diff.deletions())
@@ -388,7 +388,7 @@ impl Review {
         if !self.filter_open || !panels.side_open || self.panel == crate::commits_view::Panel::Comments {
             return None;
         }
-        let (doc, button) = (self.doc.as_ref()?, self.filter_button.get()?);
+        let (doc, button) = (self.shown.doc.as_ref()?, self.filter_button.get()?);
         let clear = (!self.filter.text.is_empty()).then(|| {
             inner_button("clear-filter", Icon::new(IconName::Close))
                 .debug_selector(|| "clear-filter".into())

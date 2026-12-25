@@ -75,8 +75,8 @@ fn repo() -> Fixture {
 /// What a tab knows by reading, not by what was done in it: which part of what, its files and
 /// their lines, the commits, how the files are marked and where the comments are.
 fn facts(r: &Review) -> Vec<String> {
-    let doc = r.doc.as_ref().unwrap();
-    let mut out = vec![format!("{:?} {:?}", commit_shown(r).unwrap_or(format!("{:?}", r.shown)), r.explicit.as_ref().map(DiffSpec::range))];
+    let doc = r.shown.doc.as_ref().unwrap();
+    let mut out = vec![format!("{:?} {:?}", commit_shown(r).unwrap_or(format!("{:?}", r.shown.sel)), r.explicit.as_ref().map(DiffSpec::range))];
     for (f, file) in doc.diff.files.iter().enumerate() {
         out.push(format!("{:?} {:?} {:?} +{} -{}, {:?}, shown: {}", file.old_path, file.new_path, file.status, file.additions, file.deletions, r.view(f), doc.is_shown(f)));
         out.extend(file.line_range().map(|l| &doc.diff.lines[l as usize]).map(|l| format!("  {} {} {:?} {}", l.old_no, l.new_no, l.kind, doc.diff.line_text(l))));
@@ -94,7 +94,7 @@ fn facts(r: &Review) -> Vec<String> {
 
 /// The lines shown around the hunks are those of the version shown.
 fn check_around(repo: &Fixture, r: &Review) {
-    let (doc, side) = (r.doc.as_ref().unwrap(), r.new_side_of_shown().expect("known"));
+    let (doc, side) = (r.shown.doc.as_ref().unwrap(), r.new_side_of_shown().expect("known"));
     for f in (0..doc.diff.files.len()).filter(|&f| doc.has_revealed(f)) {
         let path = doc.diff.files[f].new_path.as_deref().unwrap();
         let text = dv_core::Repo::new(&repo.path).read_file(side.as_deref(), path).unwrap().unwrap();
@@ -110,7 +110,7 @@ fn check_around(repo: &Fixture, r: &Review) {
 fn step(repo: &Fixture, ws: &Entity<Workspace>, dice: &mut Dice, cx: &mut VisualTestContext) -> String {
     let review = active(ws, cx);
     let git = |args: &[&str]| git(&repo.path, args);
-    let file = review.read_with(cx, |r, _| dice.of(&r.doc.as_ref().map(|d| d.order.clone()).unwrap_or_default())).map(|f| f as usize);
+    let file = review.read_with(cx, |r, _| dice.of(&r.shown.doc.as_ref().map(|d| d.order.clone()).unwrap_or_default())).map(|f| f as usize);
     let on_disk = ["src/a.ts", "src/b.ts", "src/deep/c.ts", "README.md"].map(|p| repo.path.join(p).exists().then_some(p)).into_iter().flatten().collect::<Vec<_>>();
     let n = dice.below(1000);
     let what = match dice.below(30) {
@@ -138,7 +138,7 @@ fn step(repo: &Fixture, ws: &Entity<Workspace>, dice: &mut Dice, cx: &mut Visual
             format!("fold {file:?}")
         }
         9 | 10 => {
-            review.update(cx, |r, cx| file.map(|f| r.expand(f, n % (r.doc.as_ref().unwrap().diff.files[f].hunks.len() + 1), n.is_multiple_of(2), cx)));
+            review.update(cx, |r, cx| file.map(|f| r.expand(f, n % (r.shown.doc.as_ref().unwrap().diff.files[f].hunks.len() + 1), n.is_multiple_of(2), cx)));
             format!("lines around {file:?}")
         }
         11 | 12 => {
@@ -150,10 +150,10 @@ fn step(repo: &Fixture, ws: &Entity<Workspace>, dice: &mut Dice, cx: &mut Visual
         }
         13 => {
             review.update(cx, |r, _| {
-                let Some(doc) = r.doc.as_ref().filter(|d| d.rows.len() > 3) else { return };
+                let Some(doc) = r.shown.doc.as_ref().filter(|d| d.rows.len() > 3) else { return };
                 let row = n % (doc.rows.len() - 2);
                 let side = if r.split { SelSide::New } else { SelSide::Unified };
-                r.text_sel = Some(TextSelection::new(doc, TextPos { row: row as u32, offset: 0 }, TextPos { row: row as u32 + 1, offset: 1 }, side));
+                r.shown.text_sel = Some(TextSelection::new(doc, TextPos { row: row as u32, offset: 0 }, TextPos { row: row as u32 + 1, offset: 1 }, side));
                 if let Some(f) = file {
                     r.set_file_x(f, 120.);
                 }
@@ -190,12 +190,12 @@ fn step(repo: &Fixture, ws: &Entity<Workspace>, dice: &mut Dice, cx: &mut Visual
             format!("viewed {file:?}")
         }
         20 => {
-            review.update(cx, |r, cx| file.map(|f| if n.is_multiple_of(2) { r.toggle_card(f, cx) } else if r.doc.as_ref().unwrap().diff.files[f].path().ends_with(".md") { r.toggle_preview(f, cx) }));
+            review.update(cx, |r, cx| file.map(|f| if n.is_multiple_of(2) { r.toggle_card(f, cx) } else if r.shown.doc.as_ref().unwrap().diff.files[f].path().ends_with(".md") { r.toggle_preview(f, cx) }));
             format!("a card or a preview, {file:?}")
         }
         21 => {
             let there = review.read_with(cx, |r, _| {
-                let d = r.doc.as_ref()?;
+                let d = r.shown.doc.as_ref()?;
                 let i = d.diff.files.iter().position(|f| f.path() == "src/a.ts" && f.new_path.is_some()).filter(|&i| d.is_shown(i))?;
                 d.diff.files[i].line_range().map(|l| d.diff.lines[l as usize].new_no).find(|&no| no > 0)
             });
@@ -290,7 +290,7 @@ fn walk(cx: &mut TestAppContext, start: u64) {
     let (was, sel, spec) = review.read_with(cx, |r, cx| {
         check(r, true);
         check_around(&repo, r);
-        (facts(r), r.shown.clone(), TabSpec { look: None, ..r.tab_spec(cx) })
+        (facts(r), r.shown.sel.clone(), TabSpec { look: None, ..r.tab_spec(cx) })
     });
     let (split, one_file) = ws.read_with(cx, |w, _| (w.split, w.one_file));
     let text = review.read_with(cx, |r, _| r.filter.text.clone());

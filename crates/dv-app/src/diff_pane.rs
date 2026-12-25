@@ -276,7 +276,7 @@ impl Review {
 
     /// Whether `file`'s line rows are split in two sides.
     pub fn split_file(&self, file: usize) -> bool {
-        self.doc.as_ref().is_some_and(|d| d.split_file(file))
+        self.shown.doc.as_ref().is_some_and(|d| d.split_file(file))
     }
 
     /// Width the code column of `file`'s lines has.
@@ -297,27 +297,27 @@ impl Review {
 
     /// Widest line of `file`, in columns.
     fn file_columns(&mut self, file: usize) -> u32 {
-        let Some(doc) = &self.doc else { return 0 };
-        if self.file_cols.len() != doc.diff.files.len() {
-            self.file_cols = vec![u32::MAX; doc.diff.files.len()];
+        let Some(doc) = &self.shown.doc else { return 0 };
+        if self.shown.file_cols.len() != doc.diff.files.len() {
+            self.shown.file_cols = vec![u32::MAX; doc.diff.files.len()];
         }
-        if self.file_cols[file] == u32::MAX {
+        if self.shown.file_cols[file] == u32::MAX {
             let span = file_span(doc, file);
-            self.file_cols[file] = doc.rows[span]
+            self.shown.file_cols[file] = doc.rows[span]
                 .iter()
                 .filter(|r| r.kind == RowKind::Line)
                 .flat_map(|r| [r.index, r.right])
                 .filter(|&l| l != NO_ROW)
-                .map(|l| self.widths.of(doc, l as usize))
+                .map(|l| self.shown.widths.of(doc, l as usize))
                 .max()
                 .unwrap_or(0);
         }
-        self.file_cols[file]
+        self.shown.file_cols[file]
     }
 
     /// How far `file`'s lines are scrolled sideways.
     pub fn file_x(&self, file: usize) -> f32 {
-        if self.wrap { 0. } else { self.scroll_x.get(&file).copied().unwrap_or(0.) }
+        if self.wrap { 0. } else { self.shown.scroll_x.get(&file).copied().unwrap_or(0.) }
     }
 
     /// How far `file`'s lines can scroll sideways: its widest line's end in view.
@@ -333,22 +333,22 @@ impl Review {
     pub fn set_file_x(&mut self, file: usize, x: f32) {
         let x = x.clamp(0., self.max_x(file));
         if x > 0. {
-            self.scroll_x.insert(file, x);
+            self.shown.scroll_x.insert(file, x);
         } else {
-            self.scroll_x.remove(&file);
+            self.shown.scroll_x.remove(&file);
         }
     }
 
     /// The file under window point `p`: the pinned header's, or the one whose rows are there.
     pub fn file_under(&self, p: gpui::Point<gpui::Pixels>) -> Option<usize> {
-        let doc = self.doc.as_ref().filter(|d| !d.rows.is_empty())?;
+        let doc = self.shown.doc.as_ref().filter(|d| !d.rows.is_empty())?;
         let ly = f32::from(p.y - self.diff_scroll.bounds().origin.y);
         let (file, push) = self.sticky_header();
         if ly < push + self.head_h() {
             return Some(file);
         }
-        let row = self.layout.row_at(ly + self.scroll_y());
-        Some(if self.one_file { self.view_file } else { doc.file_at_row(row) })
+        let row = self.shown.layout.row_at(ly + self.scroll_y());
+        Some(if self.one_file { self.shown.view_file } else { doc.file_at_row(row) })
     }
 
     /// The file whose header is pinned at the top, and how far the next file's header has
@@ -359,16 +359,16 @@ impl Review {
 
     /// The same as the diff is scrolled to `y`.
     fn sticky_header_at(&self, y: f32) -> (usize, f32) {
-        let Some(doc) = self.doc.as_ref().filter(|d| !d.rows.is_empty()) else { return (0, 0.) };
-        let first = self.layout.row_at(y);
-        let file = if self.one_file { self.view_file } else { doc.file_at_row(first) };
+        let Some(doc) = self.shown.doc.as_ref().filter(|d| !d.rows.is_empty()) else { return (0, 0.) };
+        let first = self.shown.layout.row_at(y);
+        let file = if self.one_file { self.shown.view_file } else { doc.file_at_row(first) };
         let push = doc
             .order
             .get(doc.position[file] as usize + 1)
             .filter(|_| !self.one_file)
-            .map(|&f| self.layout.top(doc.file_rows[f as usize] as usize))
+            .map(|&f| self.shown.layout.top(doc.file_rows[f as usize] as usize))
             // After the last file, the comments on files that aren't in the diff.
-            .or_else(|| (self.end_height() > 0.).then(|| self.layout.total()))
+            .or_else(|| (self.end_height() > 0.).then(|| self.shown.layout.total()))
             .map(|next| next - y - self.head_h())
             .filter(|&d| d < 0.)
             .unwrap_or(0.);
@@ -383,7 +383,7 @@ impl Review {
 
     /// The same as the diff is scrolled to `y`.
     pub fn header_cover_at(&self, y: f32) -> f32 {
-        if self.doc.as_ref().is_none_or(|d| d.rows.is_empty()) {
+        if self.shown.doc.as_ref().is_none_or(|d| d.rows.is_empty()) {
             return 0.;
         }
         (self.head_h() + self.sticky_header_at(y).1).max(0.)
@@ -439,15 +439,15 @@ impl Review {
             let split = self.split_file(file);
             let view = self.code_width(file);
             let max = self.max_x(file);
-            let Some(doc) = &self.doc else { break };
+            let Some(doc) = &self.shown.doc else { break };
             if max <= 0. || doc.display(file) == FileDisplay::Folded {
                 continue;
             }
             let header = doc.file_rows[file] as usize;
             let span = file_span(doc, file);
             // In the card's bottom strip, or at the bottom of the view while the card goes on.
-            let top = (self.layout.top(header + 1) - y).max(self.head_h());
-            let bottom = (self.layout.top(span.end) - y).min(h);
+            let top = (self.shown.layout.top(header + 1) - y).max(self.head_h());
+            let bottom = (self.shown.layout.top(span.end) - y).min(h);
             if bottom - top < HBAR_H * 2. {
                 continue;
             }
@@ -463,7 +463,7 @@ impl Review {
                 let track = if split { (self.row_w() - 1.) / 2. - m.gutter_w - m.sign_w } else { self.area_w - self.row_x0() - x0 } - 6.;
                 let (left, thumb) = crate::ui::thumb(track, view, content, x);
                 let group: SharedString = format!("hbar-{file}-{k}").into();
-                let drag = HScrollDrag { serial: self.doc_serial, file, x0: origin_x + x0, track, view, content, thumb };
+                let drag = HScrollDrag { serial: self.shown.serial, file, x0: origin_x + x0, track, view, content, thumb };
                 out.push(
                     div()
                         .id(eid("hbar", file * 2 + k))
@@ -507,21 +507,21 @@ impl Review {
     /// new file, or the deleted one) when on one.
     pub fn target_at(&self, p: gpui::Point<gpui::Pixels>) -> Option<crate::review::MenuTarget> {
         let file = self.file_under(p)?;
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         let ly = f32::from(p.y - self.diff_scroll.bounds().origin.y);
         let (y, gone) = (ly + self.scroll_y(), doc.diff.files[file].new_path.is_none());
         let on_header = ly < self.sticky_header().1 + self.head_h();
-        let row = self.row_on_side(self.layout.row_at(y), if gone { crate::selection::SelSide::Old } else { crate::selection::SelSide::New }, y);
+        let row = self.row_on_side(self.shown.layout.row_at(y), if gone { crate::selection::SelSide::Old } else { crate::selection::SelSide::New }, y);
         let line = row.filter(|&row| !on_header && doc.rows[row].file as usize == file).and_then(|row| {
             let (old, new) = crate::comments::numbers(doc, row);
             Some(if gone { old } else { new }).filter(|&n| n > 0)
         });
-        Some(crate::review::MenuTarget::File { path: doc.diff.files[file].path().to_owned(), file, line, serial: self.doc_serial })
+        Some(crate::review::MenuTarget::File { path: doc.diff.files[file].path().to_owned(), file, line, serial: self.shown.serial })
     }
 
     /// Scrolls `line`'s file sideways so its text `start..end` (byte offsets) is in view.
     pub fn reveal_x(&mut self, line: u32, start: u32, end: u32) {
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = &self.shown.doc else { return };
         if self.wrap || self.area_w <= 0. {
             return;
         }
@@ -644,14 +644,14 @@ impl Review {
 
     /// `shows`: how far a file's lines have faded in, in its card.
     pub fn render_diff_pane(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.hl_after_frame) {
-            self.hl_running = true;
+        if std::mem::take(&mut self.shown.hl_after_frame) {
+            self.shown.hl_running = true;
             // The document's first frame: highlight the rest once it is drawn, so that the
             // work doesn't slow it down.
-            let (serial, this) = (self.doc_serial, cx.weak_entity());
+            let (serial, this) = (self.shown.serial, cx.weak_entity());
             window.on_next_frame(move |_, cx| {
                 this.update(cx, |this, cx| {
-                    if this.doc_serial == serial {
+                    if this.shown.serial == serial {
                         this.highlight(cx);
                     }
                 })
@@ -661,15 +661,15 @@ impl Review {
         self.highlight_shown(cx);
         self.text_system = Some(window.text_system().clone());
         #[cfg(feature = "bench")]
-        if self.doc.is_some()
+        if self.shown.doc.is_some()
             && let Some(s) = crate::bench_hook::frame()
         {
             if s.done {
                 std::process::exit(0);
             }
-            let row = (s.top_row.floor() as usize).min(self.layout.len().saturating_sub(1));
-            let within = if self.layout.is_empty() { 0. } else { (s.top_row.fract() as f32) * self.layout.height(row) };
-            let y = self.layout.top(row) + within;
+            let row = (s.top_row.floor() as usize).min(self.shown.layout.len().saturating_sub(1));
+            let within = if self.shown.layout.is_empty() { 0. } else { (s.top_row.fract() as f32) * self.shown.layout.height(row) };
+            let y = self.shown.layout.top(row) + within;
             self.diff_scroll.set_offset(gpui::point(px(0.), px(-y)));
             if s.query != self.query {
                 self.set_query_text(s.query, window, cx);
@@ -677,18 +677,18 @@ impl Review {
             window.request_animation_frame();
         }
         // An animated scroll: the next step, unless the user scrolled meanwhile.
-        if let Some(g) = self.glide {
+        if let Some(g) = self.shown.glide {
             if (self.scroll_y() - g.last).abs() > 1. {
-                self.glide = None;
+                self.shown.glide = None;
             } else {
                 let (y, done) = g.at(std::time::Instant::now());
                 self.diff_scroll.set_offset(gpui::point(px(0.), px(-y)));
-                self.glide = (!done).then_some(g.moved_to(y));
+                self.shown.glide = (!done).then_some(g.moved_to(y));
                 window.request_animation_frame();
             }
         }
         // Empty strips that scrolled away go (keeping what is on screen in place).
-        if !self.trailing_idle.is_empty() {
+        if !self.shown.trailing_idle.is_empty() {
             self.drop_idle_trailing();
         }
         // Wrapped rows follow the area's width: wrap again when it changes.
@@ -698,7 +698,7 @@ impl Review {
             self.area_w = area_w;
         }
         self.follow_previews(window, cx);
-        if self.area_w > 0. && (self.wrap && (self.area_w - self.wrapped_w).abs() >= 0.5 || self.previews_outdated()) {
+        if self.area_w > 0. && (self.wrap && (self.area_w - self.shown.wrapped_w).abs() >= 0.5 || self.previews_outdated()) {
             self.width_changed();
         }
         self.lay_previews(window, cx);
@@ -725,7 +725,7 @@ impl Review {
         let message = |text: SharedString| {
             div().size_full().flex().items_center().justify_center().text_color(c(FG_DIM)).child(glass::label(text))
         };
-        let Some(doc) = &self.doc else {
+        let Some(doc) = &self.shown.doc else {
             let chosen = self.file.as_ref().is_none_or(|f| f.is_chosen());
             let (body, selector) = match &self.state {
                 LoadState::Failed(e) => {
@@ -779,7 +779,7 @@ impl Review {
                     n => format!("{} files hidden", dv_core::doc::fmt_thousands(n as u64)),
                 }))
                 .child(div().debug_selector(|| "show-hidden".into()).child(text_button("show-hidden", "Show").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    let all = this.doc.as_ref().map_or(0, |d| d.diff.files.len());
+                    let all = this.shown.doc.as_ref().map_or(0, |d| d.diff.files.len());
                     this.show_hidden(&(0..all).collect::<Vec<_>>(), cx);
                 }))));
             if self.comments.end.is_empty() {
@@ -803,9 +803,9 @@ impl Review {
         if h <= 1. {
             h = f32::from(window.viewport_size().height);
         }
-        let mut range = self.layout.visible(y, h, 4);
+        let mut range = self.shown.layout.visible(y, h, 4);
         if self.one_file {
-            let span = file_span(doc, self.view_file);
+            let span = file_span(doc, self.shown.view_file);
             range = range.start.max(span.start)..range.end.min(span.end).max(range.start.max(span.start));
         }
         // Each file on screen scrolls sideways on its own, as far as its widest line needs.
@@ -814,7 +814,7 @@ impl Review {
             v.dedup();
             v
         };
-        let wrapping = self.wrapped_w > 0.;
+        let wrapping = self.shown.wrapped_w > 0.;
         let views: Vec<(usize, LineView)> = on_screen
             .iter()
             .map(|&f| match self.file_wrap_cols(f).filter(|_| wrapping) {
@@ -829,21 +829,21 @@ impl Review {
         // Every row drawn is of a file on screen.
         let view_of = |f: usize| views.iter().find(|(g, _)| *g == f).map_or(LineView { x: 0., cols: None }, |(_, v)| *v);
         let hbars = self.render_hbars(&on_screen, cx);
-        let Some(doc) = &self.doc else { return pane };
+        let Some(doc) = &self.shown.doc else { return pane };
         let mono = code_font();
         let current = self.highlights().1;
         // Files whose "more lines below" strip is on screen or within a screen of it: read them
         // to learn whether anything is hidden there, before a strip that hides nothing shows.
         // Of one file, its rows only: the others' take no room, so a screen ends past all of them.
-        let mut near = self.layout.visible((y - h).max(0.), h * 3., 0);
+        let mut near = self.shown.layout.visible((y - h).max(0.), h * 3., 0);
         if self.one_file {
-            let span = file_span(doc, self.view_file);
+            let span = file_span(doc, self.shown.view_file);
             near = near.start.max(span.start)..near.end.min(span.end);
         }
         let to_read: Vec<usize> = near
-            .filter(|&ix| self.trailing.binary_search(&(ix as u32)).is_ok())
+            .filter(|&ix| self.shown.trailing.binary_search(&(ix as u32)).is_ok())
             .map(|ix| doc.rows[ix].file as usize)
-            .filter(|f| !self.file_texts.contains_key(f) && !self.texts_reading.contains(f))
+            .filter(|f| !self.shown.file_texts.contains_key(f) && !self.shown.texts_reading.contains(f))
             .collect();
         // A row is a slice of its file's card: the card's sides, and under its last row the
         // card's rounded bottom.
@@ -855,8 +855,8 @@ impl Review {
         let clip = if whole { y } else { y + self.head_h() + push };
         // From where to where a file's card is, near the view.
         let card_part = |f: usize| {
-            let top = (self.layout.top(doc.file_rows[f] as usize) + CARD_GAP).max(y - 100.);
-            (top, self.layout.top(file_span(doc, f).end).min(y + h + 100.))
+            let top = (self.shown.layout.top(doc.file_rows[f] as usize) + CARD_GAP).max(y - 100.);
+            (top, self.shown.layout.top(file_span(doc, f).end).min(y + h + 100.))
         };
         // A card is drawn in slices; its shadow is one, around the part of it near the view.
         let shadows: Vec<AnyElement> = on_screen
@@ -887,18 +887,18 @@ impl Review {
         // The row with the field typed in is there wherever the view is: else the keys would go nowhere.
         let typed_on = self.comments.focused.and_then(|d| self.comments.card_of(d)).and_then(|card| {
             let row = self.comments.slots.iter().find(|s| s.cards.contains(&card))?.row as usize;
-            (!self.one_file || doc.rows[row].file as usize == self.view_file).then(|| (row, self.comments.side(card)))
+            (!self.one_file || doc.rows[row].file as usize == self.shown.view_file).then(|| (row, self.comments.side(card)))
         });
         let typed_in = typed_on.map(|t| t.0).filter(|row| !range.contains(row));
         let rows: Vec<AnyElement> = range
             .chain(typed_in)
             .map(|ix| {
-                let h = self.layout.height(ix);
+                let h = self.shown.layout.height(ix);
                 if whole {
                     let line = matches!(doc.rows[ix].kind, RowKind::Line | RowKind::Read);
                     return div()
                         .absolute()
-                        .top(px(self.layout.top(ix) - clip))
+                        .top(px(self.shown.layout.top(ix) - clip))
                         .left_0()
                         .right_0()
                         .h(px(h))
@@ -907,7 +907,7 @@ impl Review {
                 }
                 let row = div()
                     .absolute()
-                    .top(px(self.layout.top(ix) - clip))
+                    .top(px(self.shown.layout.top(ix) - clip))
                     .left(px(CARD_INSET))
                     .right(px(CARD_INSET))
                     .h(px(h))
@@ -921,8 +921,8 @@ impl Review {
                         .into_any_element();
                 }
                 let view = view_of(file);
-                let trailing = self.trailing.binary_search(&(ix as u32)).is_ok();
-                let idle = self.trailing_idle.contains(&file);
+                let trailing = self.shown.trailing.binary_search(&(ix as u32)).is_ok();
+                let idle = self.shown.trailing_idle.contains(&file);
                 let foot = ends_card(doc, ix);
                 let slot = self.comments.slot(ix).filter(|_| !self.previews.flowing(&doc.rows[ix]));
                 let notes_h = slot.map_or(0., |s| s.h);
@@ -977,7 +977,7 @@ impl Review {
         let end = (self.end_height() > 0.).then(|| {
             div()
                 .absolute()
-                .top(px(self.layout.total() - clip))
+                .top(px(self.shown.layout.total() - clip))
                 .left_0()
                 .right_0()
                 .flex()
@@ -1025,7 +1025,7 @@ impl Review {
         let tools = (!whole).then(|| self.fold_buttons(cx));
 
         // While a selection is being dragged, the pointer is followed anywhere in the window.
-        let follow = self.selecting.then(|| {
+        let follow = self.shown.selecting.then(|| {
             let review = cx.entity().downgrade();
             gpui::canvas(
                 |_, _, _| (),
@@ -1159,7 +1159,7 @@ impl Review {
             .on_drag_move(cx.listener(|this, ev: &gpui::DragMoveEvent<HScrollDrag>, _, cx| {
                 let d = *ev.drag(cx);
                 // Another diff by now: the bar is gone.
-                if d.serial != this.doc_serial {
+                if d.serial != this.shown.serial {
                     return;
                 }
                 let at = f32::from(ev.event.position.x) - d.x0;
@@ -1181,7 +1181,7 @@ impl Review {
     /// Folds all the files, and unfolds them: over the diff's corner. The wheel scrolls the code
     /// under them.
     fn fold_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (folded, files) = self.doc.as_ref().map_or((0, 0), |d| (d.folded_count(), d.diff.files.len()));
+        let (folded, files) = self.shown.doc.as_ref().map_or((0, 0), |d| (d.folded_count(), d.diff.files.len()));
         let one = |id: &'static str, icon: &str, fold: bool, does: bool, tip: &'static str, keys: &'static str| {
             icon_button_if(id, app_icon(icon), does)
                 .debug_selector(move || id.to_owned())
@@ -1432,7 +1432,7 @@ impl Review {
 
     /// Whether file `file`'s header is all there is of its card: it is folded.
     fn ends_at_header(&self, file: usize) -> bool {
-        let Some(doc) = &self.doc else { return true };
+        let Some(doc) = &self.shown.doc else { return true };
         doc.rows.get(doc.file_rows[file] as usize + 1).is_none_or(|n| n.kind == RowKind::FileHeader)
     }
 

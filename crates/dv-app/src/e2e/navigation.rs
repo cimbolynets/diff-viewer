@@ -56,16 +56,16 @@ fn definitions() -> Fixture {
 /// and where it is then.
 fn find(review: &Entity<Review>, cx: &mut VisualTestContext, (path, base): (&str, bool), line: &str, word: &str) -> Point<Pixels> {
     let (row, side) = review.read_with(cx, |r, _| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let file = r.file_of(path, base).expect("the file");
         let no = |l: u32| if base { doc.diff.lines[l as usize].old_no } else { doc.diff.lines[l as usize].new_no };
         let at = doc.lines_of(file).find(|&l| no(l) > 0 && doc.diff.line_text(&doc.diff.lines[l as usize]).contains(line)).expect("the line");
         let side = if !doc.split_file(file) { SelSide::Unified } else if base { SelSide::Old } else { SelSide::New };
         (doc.line_row(at).expect("shown") as usize, side)
     });
-    scroll_to(review, cx, |r| r.layout.top(row) - 300.);
+    scroll_to(review, cx, |r| r.shown.layout.top(row) - 300.);
     review.read_with(cx, |r, _| {
-        let start = row_text(r.doc.as_ref().unwrap(), row, side).unwrap().find(line).unwrap() + line.find(word).unwrap();
+        let start = row_text(r.shown.doc.as_ref().unwrap(), row, side).unwrap().find(line).unwrap() + line.find(word).unwrap();
         let at = r.boxes(row, side, &(start..start + word.len()))[0];
         r.diff_scroll.bounds().origin + point(px(at.x + at.w / 2.), px(at.y - r.scroll_y() + 5.))
     })
@@ -954,7 +954,7 @@ fn offsets_in_a_character_are_safe(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     active(&ws, cx).update(cx, |r, _| {
         let line = r.line_numbered(0, false, 1).unwrap();
-        let row = r.doc.as_ref().unwrap().line_row(line).unwrap() as usize;
+        let row = r.shown.doc.as_ref().unwrap().line_row(line).unwrap() as usize;
         r.reveal_x(line, 2, u32::MAX);
         assert_eq!(r.boxes(row, SelSide::Unified, &(2..usize::MAX)), r.boxes(row, SelSide::Unified, &(1..10)));
     });

@@ -9,6 +9,7 @@ use crate::file_tab::FileRef;
 use crate::hold::{Anchor, On, Why};
 use crate::palette::{Mode, Palette, PaletteEvent, Source};
 use crate::searching::{Place, Searching, What};
+use crate::shown::ShownDiff;
 use crate::side_panel::{TreeAt, TreePlace};
 use crate::glass::Glass;
 use crate::theme::*;
@@ -19,7 +20,7 @@ use dv_core::model::Diff;
 use dv_core::since_viewed::Marked;
 use dv_core::repo::{self, RepoInfo};
 use dv_core::search::{SearchOptions, SearchResult, literal, matcher};
-use dv_core::tree::{FileTree, TreeRow};
+use dv_core::tree::FileTree;
 use dv_core::doc::{Layout as DocLayout, NO_ROW};
 use dv_core::highlight::Work;
 use crate::commits_view::{CommitsState, Panel, Selection};
@@ -111,6 +112,10 @@ pub enum FetchState {
 }
 
 pub struct Review {
+    /// The diff on screen.
+    pub shown: ShownDiff,
+    /// Diffs shown so far: each has another number ([`ShownDiff::serial`]).
+    serials: u64,
     /// The directory the review was opened in.
     pub repo: Repo,
     branch_override: Option<String>,
@@ -133,17 +138,12 @@ pub struct Review {
     /// The pending target was asked for without a comparison: not in this one, it is looked
     /// for in the default one.
     pub(crate) pending_default: bool,
-    /// A line to go to once its file is read: it is hidden around the hunks. Where it is to be on
-    /// screen, if that is known.
-    pub(crate) pending_line: Option<(usize, u32, Option<f32>)>,
     started: bool,
     sidebar: AnyView,
     /// One file at a time instead of all files in one scroll.
     pub one_file: bool,
     /// Old and new side by side.
     pub split: bool,
-    /// The file shown in one-file mode.
-    pub view_file: usize,
     pub ruler: crate::ruler::Ruler,
     /// A short message in the status bar (e.g. the editor failed to start).
     pub notice: Option<SharedString>,
@@ -165,9 +165,6 @@ pub struct Review {
     pub dirty: usize,
     /// What of the worktree isn't its: ignored, or another repository.
     pub(crate) left_out: std::sync::Arc<HashSet<PathBuf>>,
-    /// Where the reader was in a part of the changes that is none any more (its file, the place, and
-    /// where they were taken instead), until all of them are read again.
-    pub(crate) left_at: Option<(String, crate::place::Place, f32)>,
     /// It was read again as files changed: when that fails, nothing is said.
     pub(crate) quietly: bool,
     /// What the diff shown was read from, if that is known: while it is the same, there is nothing to
@@ -183,7 +180,6 @@ pub struct Review {
     fetch_times: HashMap<String, SystemTime>,
     pub compare_open: bool,
     pub state: LoadState,
-    pub doc: Option<DiffDocument>,
     /// The first diff came, and the repository: they fade in.
     pub doc_came: Arrival,
     pub repo_came: Arrival,
@@ -194,7 +190,6 @@ pub struct Review {
     /// What the user picked in the commits panel, and what the diff shows (they differ
     /// while a commit loads).
     pub selection: Selection,
-    pub shown: Selection,
     /// The whole comparison while a commit is shown.
     pub stash: Option<Stash>,
     pub select_generation: u64,
@@ -210,8 +205,6 @@ pub struct Review {
     pub patches_loading: Option<(crate::commit_search::Range, crate::commit_search::PatchRead)>,
     /// Match to show once the commit being loaded, whose document it is in, is shown.
     pub pending_match: Option<(Selection, Match)>,
-    /// Bumped whenever another document is shown (file indices change meaning).
-    pub doc_serial: u64,
     /// Bumped whenever what is shown was read from others than before, also when it is the same
     /// document: what is read of its files by then isn't of them any more.
     pub(crate) source_serial: u64,
@@ -219,8 +212,6 @@ pub struct Review {
     pub(crate) comments_of: Vec<(DiffSpec, String)>,
     pub leads: crate::mentions::Leads,
     pub(crate) named: crate::mentions::Commits,
-    /// How each file of the diff is marked viewed ([`crate::viewed`]): none known, no file is.
-    pub views: Vec<dv_core::marks::View>,
     /// The comments with answers not seen yet ([`crate::unseen`]), and how far each is seen.
     pub unseen: HashMap<u32, u32>,
     /// Bumped when `unseen` changes.
@@ -232,28 +223,6 @@ pub struct Review {
     pub fading: HashMap<(u32, u32), std::time::Instant>,
     /// Bumped whenever highlighting restarts: an older job stops taking work.
     hl_job: u64,
-    /// Highlight the rest of the document once its first frame is drawn ([`Review::highlight`]).
-    pub hl_after_frame: bool,
-    /// The last of its jobs goes on, or is to begin once that frame is drawn.
-    pub hl_running: bool,
-    /// New-side text of files, for showing more context.
-    pub file_texts: HashMap<usize, crate::context::FileText>,
-    /// Files whose text is being read.
-    pub(crate) texts_reading: HashSet<usize>,
-    /// Context asked for before the file's text was read: (file, gap, count).
-    pub pending_reveals: Vec<(usize, usize, Option<u32>)>,
-    /// Files with nothing hidden after their last hunk.
-    pub trailing_done: HashSet<usize>,
-    /// Files whose strip turned out to hide nothing while on screen: drawn empty until it
-    /// is off screen, then dropped (so what is on screen doesn't move).
-    pub trailing_idle: HashSet<usize>,
-    /// Rows with the "more lines below" strip (sorted).
-    pub trailing: Vec<u32>,
-    /// Positions of the diff rows.
-    pub layout: Layout,
-    pub tree: Option<FileTree>,
-    pub tree_rows: Vec<TreeRow>,
-    pub tree_layout: Layout,
     /// The folders of the tree that the reader closed.
     pub collapsed_dirs: HashSet<String>,
     /// Those whose files are all viewed, which are closed too, but for the ones opened again: by
@@ -286,15 +255,11 @@ pub struct Review {
     pub preset_scroll: ScrollHandle,
     /// The preset in use when they were scrolled by hand.
     pub presets_scrolled: std::cell::Cell<Option<usize>>,
-    /// An animated scroll of the diff in progress.
-    pub glide: Option<crate::vlist::Glide>,
     /// Trackpad input for the diff and the side list, shown in step with frames.
     pub wheel_input: crate::smooth::Smooth,
     pub side_wheel_input: crate::smooth::Smooth,
     /// Word wrap and sizes the layouts were last made for (from settings).
     laid_out_for: Option<(bool, crate::theme::Metrics)>,
-    /// What the diff's rows were laid out for: out of sight, it waits to be shown again.
-    diff_laid_out_for: Option<(bool, crate::theme::Metrics)>,
     /// Another tab is shown: what changes the layout of every tab waits for this one to be
     /// shown again ([`Review::come_into_sight`]).
     pub(crate) hidden: bool,
@@ -317,13 +282,8 @@ pub struct Review {
     /// Settings that shape scrolling and the layout (copied from the global on change).
     pub wrap: bool,
     pub smooth: bool,
-    /// How far each file's long lines are scrolled sideways (when they don't wrap).
-    pub scroll_x: HashMap<usize, f32>,
     /// Where in a horizontal scrollbar's thumb its drag took it.
     pub hgrab: f32,
-    /// Selected text in the diff, and whether a drag is extending it.
-    pub text_sel: Option<crate::selection::TextSelection>,
-    pub selecting: bool,
     /// Where the pointer was during the selecting drag (window coordinates).
     pub sel_pointer: gpui::Point<gpui::Pixels>,
     /// File paths in the headers drawn this frame (to find the character under the pointer).
@@ -337,11 +297,6 @@ pub struct Review {
     /// Width of the diff's scroll area at the last render, and the width the rows were
     /// last wrapped for.
     pub area_w: f32,
-    pub wrapped_w: f32,
-    /// Widest line of each file in columns (`u32::MAX`: not measured yet).
-    pub file_cols: Vec<u32>,
-    /// How wide the diff's lines are.
-    pub widths: diff_pane::Widths,
     /// The side panel's list, but for the tree of the diff's files: that has its own, and is where
     /// it was left after another list.
     pub side_scroll: ScrollHandle,
@@ -353,20 +308,12 @@ pub struct Review {
     palette_diff: Option<(u64, std::sync::Arc<dv_core::model::Diff>)>,
     /// The tab whose place this one took, which it looks like until it has come.
     pub in_place_of: Option<Entity<Review>>,
-    /// The file last gone to, the scroll position that left the view at, and where its
-    /// header was then: the current file while the view stays there (a short file at the
-    /// end can't scroll its header to the top).
-    nav_file: Option<(usize, f32, f32)>,
-    /// The file just gone to, while it is outlined.
-    pub(crate) flash: Option<crate::flash::Flash>,
     /// Changes whenever the search's or the find bar's matches do.
     pub results_serial: u64,
     /// The app was in the background since this tab was last read: read it again when shown.
     pub stale: bool,
     /// A refresh came while a commit was shown: "All changes" reads again when shown.
     pub refresh_all: bool,
-    /// What is shown is to be read again once the files being read for lines asked for are there.
-    pub(crate) again_once_read: bool,
     /// Where the comparison's new side is read from (for unchanged lines): the commit its
     /// target named when the diff was read (a branch can move on), or `None` for the working
     /// tree; unset until a diff came in.
@@ -395,8 +342,6 @@ pub struct Review {
     pub pending_look: Option<crate::history::Look>,
     /// Where its tree is to be, once that is there.
     pub(crate) pending_tree: Option<TreeAt>,
-    /// What stays where it is in the view ([`crate::hold`]).
-    pub(crate) hold: Option<crate::hold::Hold>,
     /// The filter was cleared without a window: the input still shows the old text.
     pub(crate) filter_input_stale: bool,
     pub(crate) generation: u64,
@@ -430,17 +375,9 @@ pub struct Review {
     /// The branch a working tree read found checked out that the repository was read again
     /// for ([`Review::catch_up_checkout`]).
     caught_up_to: Option<String>,
-    /// Files whose lines around the hunks aren't the old side's, as read: edited since, or
-    /// git's doing if a refresh finds the same diff.
-    pub(crate) doubted: HashMap<String, u64>,
-    /// The viewed files that only what is new is to be shown of ([`Review::toggle_since_viewed`]).
-    pub(crate) since_viewed: HashSet<Which>,
-    /// The one that was asked for: its header stays where it is in what is read next, if the reader
-    /// is still where they were (how far down, in which file).
-    pub(crate) header_kept: Option<(usize, (f32, Option<usize>))>,
-    /// The diff ([`Review::doc_serial`]) that what the files viewed are was last kept for.
+    /// The diff ([`ShownDiff::serial`]) that what the files viewed are was last kept for.
     pub(crate) kept_for: u64,
-    /// The diff ([`Review::doc_serial`]) that what is new in was asked for last.
+    /// The diff ([`ShownDiff::serial`]) that what is new in was asked for last.
     pub(crate) news_asked: u64,
     _subscriptions: Vec<Subscription>,
 }
@@ -489,9 +426,9 @@ pub struct Stash {
     pub side: (Panel, f32),
     /// Where its files' tree was.
     pub tree: Option<TreePlace>,
-    /// How its files were marked viewed ([`Review::views`]).
+    /// How its files were marked viewed ([`ShownDiff::views`]).
     pub views: Vec<dv_core::marks::View>,
-    /// [`Review::since_viewed`].
+    /// [`ShownDiff::since_viewed`].
     pub since_viewed: HashSet<Which>,
     /// Its files that were shown as they read.
     pub previews: crate::previews::Previewed,
@@ -610,6 +547,8 @@ impl Review {
         let explicit = spec.explicit.clone();
         let title = spec.title.clone();
         let mut review = Review {
+            shown: Default::default(),
+            serials: 0,
             title_repo: title.as_ref().map(|t| t.repo.clone()),
             last_spec: spec.last.clone(),
             loaded_spec: None,
@@ -620,7 +559,6 @@ impl Review {
             initial: spec.comparison,
             pending_target: None,
             pending_default: false,
-            pending_line: None,
             started: false,
             sidebar,
             one_file: false,
@@ -629,7 +567,6 @@ impl Review {
             commits: CommitsState::Loading,
             comments: Default::default(),
             selection: Selection::All,
-            shown: Selection::All,
             stash: None,
             select_generation: 0,
             commit_scope: Default::default(),
@@ -639,27 +576,16 @@ impl Review {
             patches: None,
             patches_loading: None,
             pending_match: None,
-            doc_serial: 0,
             source_serial: 0,
             leads: Default::default(),
             named: Default::default(),
             comments_of: spec.explicit.clone().zip(spec.comments_of.clone()).into_iter().collect(),
-            views: Vec::new(),
             unseen: HashMap::new(),
             unseen_serial: 0,
             seeing: HashMap::new(),
             seeing_token: 0,
             fading: HashMap::new(),
             hl_job: 0,
-            hl_after_frame: false,
-            hl_running: false,
-            file_texts: HashMap::new(),
-            texts_reading: HashSet::new(),
-            pending_reveals: Vec::new(),
-            trailing_done: HashSet::new(),
-            trailing_idle: HashSet::new(),
-            trailing: Vec::new(),
-            view_file: 0,
             ruler: crate::ruler::Ruler::default(),
             notice: None,
             notice_done: false,
@@ -676,19 +602,13 @@ impl Review {
             quietly: false,
             state_read: None,
             state_next: None,
-            left_at: None,
             merge_base: None,
             fetch: FetchState::Idle,
             fetch_times: HashMap::new(),
             compare_open: false,
             state: LoadState::Loading,
-            doc: None,
             doc_came: Arrival::default(),
             repo_came: Arrival::default(),
-            layout: Layout::default(),
-            tree: None,
-            tree_rows: Vec::new(),
-            tree_layout: Layout::default(),
             collapsed_dirs: spec.folders.closed.iter().cloned().collect(),
             search_input,
             filter_input,
@@ -707,11 +627,9 @@ impl Review {
             diff_scroll: ScrollHandle::new(),
             preset_scroll: ScrollHandle::new(),
             presets_scrolled: Default::default(),
-            glide: None,
             wheel_input: Default::default(),
             side_wheel_input: Default::default(),
             laid_out_for: None,
-            diff_laid_out_for: None,
             hidden: false,
             listed_aside: false,
             covered: false,
@@ -724,34 +642,25 @@ impl Review {
             compare_options_at: Default::default(),
             wrap: crate::settings::settings(cx).word_wrap,
             smooth: crate::settings::settings(cx).smooth_scroll,
-            scroll_x: HashMap::new(),
             hgrab: 0.,
-            text_sel: None,
-            selecting: false,
             sel_pointer: point(px(0.), px(0.)),
             header_text: Default::default(),
             menu_target: None,
             menu_name: None,
             menu_row: None,
             area_w: 0.,
-            wrapped_w: 0.,
-            file_cols: Vec::new(),
-            widths: Default::default(),
             side_scroll: ScrollHandle::new(),
             tree_scroll: ScrollHandle::new(),
             diff_focus,
             palette: None,
             palette_diff: None,
             in_place_of: None,
-            nav_file: None,
             opened_dirs: spec.folders.opened.iter().map(|(key, dirs)| (key.clone(), dirs.iter().cloned().collect())).collect(),
             found_closed: HashSet::new(),
             viewed_dirs: HashSet::new(),
-            flash: None,
             results_serial: 0,
             stale: false,
             refresh_all: false,
-            again_once_read: false,
             new_side: None,
             old_side: None,
             file: spec.file.clone(),
@@ -765,7 +674,6 @@ impl Review {
             finder: crate::found::Finder::of(spec.file.is_some()),
             pending_look: spec.look.clone(),
             pending_tree: spec.tree.clone(),
-            hold: None,
             filter_input_stale: false,
             generation: 0,
             repo_reads: 0,
@@ -783,9 +691,6 @@ impl Review {
             branch_shown: None,
             read_on: None,
             caught_up_to: None,
-            doubted: HashMap::new(),
-            since_viewed: HashSet::new(),
-            header_kept: None,
             kept_for: 0,
             news_asked: 0,
             _subscriptions: subs,
@@ -957,7 +862,7 @@ impl Review {
             self.pending_target = None;
             return;
         }
-        let (Some((path, line)), Some(doc)) = (&self.pending_target, &self.doc) else { return };
+        let (Some((path, line)), Some(doc)) = (&self.pending_target, &self.shown.doc) else { return };
         if !matches!(self.state, LoadState::Ready) {
             return;
         }
@@ -1205,7 +1110,7 @@ impl Review {
                         cx.emit(ReviewEvent::Loaded { first, read });
                     }
                     // What was read before stays: a file asked for meanwhile is looked for in it.
-                    Err(e) if this.doc.is_some() => {
+                    Err(e) if this.shown.doc.is_some() => {
                         this.initial = None;
                         this.not_refreshed(&reason(e), cx);
                         this.apply_pending_target(cx);
@@ -1237,14 +1142,14 @@ impl Review {
 
     /// Whether something is being read, which reading again would begin anew.
     pub(crate) fn is_reading(&self) -> bool {
-        let on_its_way = self.selection != self.shown || matches!(self.state, LoadState::Loading);
+        let on_its_way = self.selection != self.shown.sel || matches!(self.state, LoadState::Loading);
         self.reading_repo || self.diff_reading || self.reading_file || self.commits_reading || self.comments.reading || on_its_way
     }
 
     /// Whether all there is to read of what is shown was read.
     fn is_whole(&self) -> bool {
-        let shown = matches!(self.state, LoadState::Ready) && matches!(self.commits, CommitsState::Ready(_)) && self.selection == self.shown;
-        shown && !(self.diff_reading || self.commits_reading || self.refresh_all || self.read_again || self.again_once_read)
+        let shown = matches!(self.state, LoadState::Ready) && matches!(self.commits, CommitsState::Ready(_)) && self.selection == self.shown.sel;
+        shown && !(self.diff_reading || self.commits_reading || self.refresh_all || self.read_again || self.shown.again_once_read)
     }
 
     /// [`Review::refresh`], once it is known that the files are others than those shown.
@@ -1256,7 +1161,7 @@ impl Review {
     /// Whether the reader is in the middle of what another diff would take from them.
     pub(crate) fn in_hand(&self) -> bool {
         let picks = self.ref_picker.is_some() || self.revision_picker.is_some();
-        self.selecting || self.glide.is_some() || !self.pending_reveals.is_empty() || picks
+        self.shown.selecting || self.shown.glide.is_some() || !self.shown.pending_reveals.is_empty() || picks
     }
 
     fn not_refreshed(&mut self, why: &str, cx: &mut Context<Self>) {
@@ -1275,20 +1180,20 @@ impl Review {
             // What is being read may be older than what there is to see now.
             self.read_again = true;
         }
-        if !matches!(self.state, LoadState::Ready) || self.doc.is_none() {
+        if !matches!(self.state, LoadState::Ready) || self.shown.doc.is_none() {
             return;
         }
         let Some(whole) = self.loaded_spec.clone() else { return };
         // Uncommitted changes on their way may be committed or undone by now: read again, if
         // anything is still uncommitted.
-        if self.selection == Selection::Wip && self.shown != Selection::Wip {
+        if self.selection == Selection::Wip && self.shown.sel != Selection::Wip {
             self.select_generation += 1;
-            self.selection = self.shown.clone();
+            self.selection = self.shown.sel.clone();
             if self.dirty > 0 {
                 self.select(Selection::Wip, cx);
             }
         }
-        let shown = self.shown.clone();
+        let shown = self.shown.sel.clone();
         // The whole comparison is read again when it is shown.
         self.refresh_all |= shown != Selection::All;
         let spec = match shown {
@@ -1309,15 +1214,15 @@ impl Review {
     /// Reads what is shown again, which is `spec` now, with the comparison's commits. `from`:
     /// [`crate::commits_view::Part::from`].
     pub(crate) fn read_again(&mut self, spec: DiffSpec, from: Option<String>, cx: &mut Context<Self>) {
-        let (Some(whole), shown) = (self.loaded_spec.clone(), self.shown.clone()) else { return };
+        let (Some(whole), shown) = (self.loaded_spec.clone(), self.shown.sel.clone()) else { return };
         self.diff_reads += 1;
         self.diff_reading = true;
         self.state_read = None;
         let state = self.state_next.take();
-        let (generation, serial, read_no) = (self.generation, self.doc_serial, self.diff_reads);
+        let (generation, serial, read_no) = (self.generation, self.shown.serial, self.diff_reads);
         let repo = self.repo.clone();
         let around = self.texts_shown();
-        let then = self.doc.as_ref().map(|d| d.diff.clone());
+        let then = self.shown.doc.as_ref().map(|d| d.diff.clone());
         let again = spec.clone();
         let marked = self.marked(cx);
         let previews = self.preview_reader(cx);
@@ -1350,9 +1255,9 @@ impl Review {
                     }
                     // Something else is shown now: this is read again when it is shown, and its
                     // commits are listed now. All of them shown again by now are read again now.
-                    if this.doc_serial != serial || this.shown != shown {
+                    if this.shown.serial != serial || this.shown.sel != shown {
                         this.comments.stale = true;
-                        if this.shown == Selection::All && this.selection == Selection::All {
+                        if this.shown.sel == Selection::All && this.selection == Selection::All {
                             this.refresh_diff(cx);
                         } else {
                             this.refresh_all = true;
@@ -1372,12 +1277,12 @@ impl Review {
                         }
                     };
                     let carried = read.carried.take().unwrap_or_default();
-                    let same = carried.all_same() && this.doc.as_ref().is_some_and(|d| d.changes == read.doc.changes);
+                    let same = carried.all_same() && this.shown.doc.as_ref().is_some_and(|d| d.changes == read.doc.changes);
                     let same = same && around.values().all(|(_, same)| *same);
                     // Lines asked for meanwhile aren't in what was read: once more, with them, after
                     // their files are read.
                     if this.waits_for_text() {
-                        this.again_once_read = true;
+                        this.shown.again_once_read = true;
                         break 'read;
                     }
                     if this.texts_shown().iter().any(|(path, _)| !around.contains_key(path)) {
@@ -1406,13 +1311,13 @@ impl Review {
                         this.follow_views(cx);
                     } else {
                         this.update_previews(previewed);
-                        let news = std::mem::replace(&mut this.doc.as_mut().expect("the same").news, read.doc.news);
+                        let news = std::mem::replace(&mut this.shown.doc.as_mut().expect("the same").news, read.doc.news);
                         if moved {
                             this.drop_texts();
                         } else {
                             this.forget_failed_texts();
                         }
-                        if moved || this.doc.as_ref().is_some_and(|d| d.news != news) {
+                        if moved || this.shown.doc.as_ref().is_some_and(|d| d.news != news) {
                             this.follow_views(cx);
                         }
                     }
@@ -1427,7 +1332,7 @@ impl Review {
                     this.keep_state(state, cx);
                 }
                 if !this.diff_reading {
-                    this.left_at = None;
+                    this.shown.left_at = None;
                 }
                 // A file asked for meanwhile is looked for in what was read.
                 this.apply_pending_target(cx);
@@ -1463,22 +1368,35 @@ impl Review {
         let (places, held, tree) = (self.places(), self.held_file(), self.tree_place());
         // A part of a file shown as it reads can be none of the diff's lines. Not at the file's start,
         // which is what stays then.
-        let at_header = self.doc.as_ref().and_then(|d| d.rows.get(self.top_row())).is_some_and(|r| r.kind == RowKind::FileHeader);
+        let at_header = self.shown.doc.as_ref().and_then(|d| d.rows.get(self.top_row())).is_some_and(|r| r.kind == RowKind::FileHeader);
         let read = match self.written_at() {
             Some((row, side)) => self.block_anchor(row, side == SelSide::Old),
             None => self.top_anchor().filter(|_| !at_header),
         };
         // Not of one marked viewed meanwhile.
-        let asked = self.header_kept.take().filter(|&(f, _)| self.view(f) != dv_core::marks::View::Yes);
+        let asked = self.shown.header_kept.take().filter(|&(f, _)| self.view(f) != dv_core::marks::View::Yes);
         let here = (self.scroll_y(), self.current_file());
         let header = asked.and_then(|(f, at)| {
-            let top = self.layout.top(*self.doc.as_ref()?.file_rows.get(f)? as usize);
+            let top = self.shown.layout.top(*self.shown.doc.as_ref()?.file_rows.get(f)? as usize);
             Some((f, (at == here).then_some(top - here.0)))
         });
-        // Unless they went on from there.
-        let left = self.left_at.take().filter(|l| l.2 == self.scroll_y());
         self.keep_for_palette();
-        let Some(mut old) = self.doc.take() else { return self.set_doc(doc, cx) };
+        #[rustfmt::skip]
+        let ShownDiff {
+            sel, doc: old, view_file, mut left_at, scroll_x, text_sel: selected, selecting, views, since_viewed,
+            // Asked for above.
+            nav_file: _, hold: _, header_kept: _,
+            // Of its rows, which are others.
+            serial: _, layout: _, laid_out_for: _, wrapped_w: _, file_cols: _, widths: _, tree: _, tree_rows: _, tree_layout: _,
+            hl_after_frame: _, hl_running: _, flash: _, glide: _,
+            // Its files were read again, with the lines shown of them: `texts`.
+            file_texts: _, texts_reading: _, pending_reveals: _, pending_line: _, doubted: _, again_once_read: _,
+            trailing: _, trailing_done: _, trailing_idle: _,
+        } = std::mem::take(&mut self.shown);
+        self.shown.sel = sel;
+        let Some(mut old) = old else { return self.set_doc(doc, cx) };
+        // Unless they went on from there.
+        let left = left_at.take_if(|l| l.2 == here.0);
         let states: Vec<Option<(bool, bool)>> = (0..doc.diff.files.len()).map(|f| carried.was(f).map(|w| (old.is_folded(w), old.is_card_open(w)))).collect();
         let (placed, came) = (self.comments.placed, std::mem::take(&mut self.doc_came));
         // Instead of one that isn't there any more, the next one that is.
@@ -1486,28 +1404,26 @@ impl Review {
             let at = old.order.iter().position(|&f| f as usize == file)?;
             old.order[at..].iter().chain(old.order[..at].iter().rev()).find_map(|&f| carried.file(f as usize))
         };
-        let (next_place, view_file) = (places.first().and_then(|p| next(p.file)), next(self.view_file));
+        let (next_place, view_file) = (places.first().and_then(|p| next(p.file)), next(view_file));
         let (view_file, find_file) = (view_file, self.find.as_ref().and_then(|f| carried.file(f.file)));
-        let views = std::mem::take(&mut self.views);
         let side = self.side_scroll.offset();
         let tree = tree.and_then(|t| Some(TreePlace { file: next(t.file)?, ..t }));
-        let scroll_x = std::mem::take(&mut self.scroll_x);
-        let (selected, selecting) = (self.text_sel.take(), self.selecting);
         let mut previewed = self.previews.put_aside();
         let kept = self.keep_previews(&mut previewed, |f| carried.file(f));
         let (found, found_in_file) = (self.current(), self.find.as_ref().and_then(crate::find::Find::current_match));
         self.set_doc(doc, cx);
+        self.shown.since_viewed = since_viewed;
         self.doc_came = came;
         // The panel lists nearly the same.
         self.side_scroll.set_offset(side);
         self.put_tree_back(tree);
-        self.scroll_x = scroll_x.into_iter().filter_map(|(f, x)| Some((carried.file(f)?, x))).collect();
+        self.shown.scroll_x = scroll_x.into_iter().filter_map(|(f, x)| Some((carried.file(f)?, x))).collect();
         // As they were of the same files: those that change since are unfolded.
         if !views.is_empty() {
-            self.views = (0..states.len()).map(|f| carried.was(f).and_then(|w| views.get(w).copied()).unwrap_or_default()).collect();
+            self.shown.views = (0..states.len()).map(|f| carried.was(f).and_then(|w| views.get(w).copied()).unwrap_or_default()).collect();
         }
         self.reveal_again(&old, texts, carried);
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(doc) = self.shown.doc.as_mut() else { return };
         doc.take_colours(&mut old, carried);
         // Where the comments are is nearly right until they are read again.
         self.comments.placed = placed;
@@ -1520,7 +1436,7 @@ impl Review {
         });
         doc.set_displays(|f| states[f]);
         let passages = self.carry_previews(previewed, kept, |f| carried.file(f));
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(doc) = self.shown.doc.as_mut() else { return };
         // What is asked for of a file is to be seen.
         let header = header.and_then(|(f, y)| Some((carried.file(f).filter(|&f| doc.is_shown(f))?, y)));
         if let Some((f, _)) = header {
@@ -1528,7 +1444,7 @@ impl Review {
             doc.set_card_open(f, true);
         }
         if let Some(f) = view_file.filter(|&f| doc.is_shown(f)) {
-            self.view_file = f;
+            self.shown.view_file = f;
         }
         if let (Some(find), Some(f)) = (self.find.as_mut(), find_file) {
             find.file = f;
@@ -1537,8 +1453,8 @@ impl Review {
         let line = |l: u32| doc.line_then(&old, carried, l);
         let again = |m: Option<Match>| m.and_then(|m| Some(Match { line: line(m.line)?, ..m }));
         let (found, found_in_file) = (again(found), again(found_in_file));
-        self.text_sel = selected.and_then(|s| s.carried(line, |f| carried.file(f), |f, base, block| passages.get(f, base, block)));
-        self.selecting = selecting && self.text_sel.is_some();
+        self.shown.text_sel = selected.and_then(|s| s.carried(line, |f| carried.file(f), |f, base, block| passages.get(f, base, block)));
+        self.shown.selecting = selecting && self.shown.text_sel.is_some();
         self.run_find(cx);
         self.once_found(Place::FindBar, cx, move |r, _| r.stay_at_found(found_in_file));
         self.once_found(Place::Panel, cx, move |r, _| r.current_match = found.and_then(|m| r.search.matches.iter().position(|x| *x == m)));
@@ -1546,12 +1462,12 @@ impl Review {
         self.rows_changed();
         self.keep_marks(self.pending_target.is_some());
         if let Some((f, Some(y))) = header {
-            let top = self.doc.as_ref().map_or(0., |d| self.layout.top(d.file_rows[f] as usize));
+            let top = self.shown.doc.as_ref().map_or(0., |d| self.shown.layout.top(d.file_rows[f] as usize));
             self.set_scroll_y(top - y.max(0.));
             // The one the keys are about, however little of it there is now.
             return self.went_to(f);
         }
-        let doc = self.doc.as_ref();
+        let doc = self.shown.doc.as_ref();
         let there = places.iter().find_map(|p| Some((p, carried.file(p.file).filter(|&f| doc.is_some_and(|d| d.is_shown(f)))?)));
         let read = read.and_then(|anchor| {
             let (base, block, y) = anchor.block()?;
@@ -1612,9 +1528,9 @@ impl Review {
         self.generation += 1;
         self.drop_refresh();
         self.select_generation += 1;
-        (self.selection, self.shown) = (Selection::All, Selection::All);
-        (self.loaded_spec, self.shown_spec, self.doc, self.stash) = (None, None, None, None);
-        self.rerun_search(cx);
+        self.selection = Selection::All;
+        (self.loaded_spec, self.shown_spec) = (None, None);
+        self.no_doc(cx);
         self.commits = CommitsState::Failed("".into());
         cx.emit(ReviewEvent::DiffLoaded);
         cx.notify();
@@ -1622,7 +1538,7 @@ impl Review {
 
     /// The one file of the diff shown with these old and new paths, if no other has them.
     pub(crate) fn file_by_paths(&self, old: Option<&str>, new: Option<&str>) -> Option<usize> {
-        let files = &self.doc.as_ref()?.diff.files;
+        let files = &self.shown.doc.as_ref()?.diff.files;
         only((0..files.len()).filter(|&f| (files[f].old_path.as_deref(), files[f].new_path.as_deref()) == (old, new)))
     }
 
@@ -1630,13 +1546,13 @@ impl Review {
     pub fn load_doc(&mut self, spec: DiffSpec, cx: &mut Context<Self>) {
         self.hold_what_is_shown();
         self.loaded_spec = Some(spec.clone());
-        self.since_viewed.clear();
+        self.shown.since_viewed.clear();
         self.generation += 1;
         self.drop_refresh();
         let generation = self.generation;
         self.state = LoadState::Loading;
         self.selection = Selection::All;
-        self.shown = Selection::All;
+        self.shown.sel = Selection::All;
         self.pending_match = None;
         if let Some(stash) = self.stash.take() {
             self.previews.drop_pictures(stash.previews);
@@ -1679,7 +1595,7 @@ impl Review {
                         this.catch_up_checkout(read.checkout.clone(), cx);
                         this.shown_spec = Some(commits_spec.clone());
                         this.branch_shown = branch.or_else(|| this.branch_compared());
-                        if this.shown == Selection::All {
+                        if this.shown.sel == Selection::All {
                             this.previews.coming = previewed;
                             this.set_doc(read.doc, cx);
                             this.follow_views(cx);
@@ -1704,8 +1620,8 @@ impl Review {
                     }
                     Err(e) => {
                         this.state = LoadState::Failed(load_reason(e).into());
-                        (this.doc, this.shown_spec) = (None, None);
-                        this.rerun_search(cx);
+                        this.shown_spec = None;
+                        this.no_doc(cx);
                         this.commits = CommitsState::Failed("".into());
                     }
                 }
@@ -1721,7 +1637,7 @@ impl Review {
     fn drop_refresh(&mut self) {
         self.diff_reads += 1;
         self.diff_reading = false;
-        self.again_once_read = false;
+        self.shown.again_once_read = false;
         (self.state_read, self.state_next) = (None, None);
     }
 
@@ -1737,71 +1653,76 @@ impl Review {
     /// from the start, it would be copied when lines are shown meanwhile.
     pub(crate) fn keep_for_palette(&mut self) {
         if self.palette.is_some() && self.palette_diff.is_none() {
-            self.palette_diff = self.doc.as_ref().map(|d| (self.doc_serial, d.diff.clone()));
+            self.palette_diff = self.shown.doc.as_ref().map(|d| (self.shown.serial, d.diff.clone()));
         }
     }
 
+    /// Shows `doc`, with nothing done in it yet.
     pub(crate) fn set_doc(&mut self, mut doc: DiffDocument, cx: &mut Context<Self>) {
         self.keep_for_palette();
         doc.set_layout(if self.split { DocLayout::Split } else { DocLayout::Unified });
         let keep = crate::file_filter::apply(&self.filter, &mut doc);
         let tree = FileTree::build_with(&doc.diff, |f| keep[f]);
-        self.tree_rows = tree.rows(&doc.diff, &self.closed_dirs());
+        let tree_rows = tree.rows(&doc.diff, &self.closed_dirs());
         self.tree_scroll.set_offset(Default::default());
-        self.tree_layout = crate::side_panel::tree_layout(self.tree_rows.len());
-        self.tree = Some(tree);
-        self.view_file = doc.order.first().map_or(0, |&f| f as usize);
-        self.nav_file = None;
-        self.header_kept = None;
-        self.flash = None;
-        self.doc_serial += 1;
-        self.source_serial += 1;
-        self.again_once_read = false;
-        self.views.clear();
-        self.comments.placed = false;
-        self.comments.stale = true;
-        self.widths.clear();
-        self.file_texts.clear();
-        self.texts_reading.clear();
-        self.pending_reveals.clear();
-        self.pending_line = None;
-        self.doubted.clear();
-        self.trailing_done.clear();
-        self.trailing_idle.clear();
-        if self.doc.replace(doc).is_none() {
+        if self.shown.doc.is_none() {
             self.doc_came = Arrival::now();
         }
+        self.source_serial += 1;
+        self.serials += 1;
+        self.shown = ShownDiff {
+            sel: self.shown.sel.clone(),
+            serial: self.serials,
+            tree_layout: crate::side_panel::tree_layout(tree_rows.len()),
+            tree_rows,
+            tree: Some(tree),
+            view_file: doc.order.first().map_or(0, |&f| f as usize),
+            // The first screen came highlighted; the rest waits for it to be drawn.
+            hl_after_frame: true,
+            doc: Some(doc),
+            ..ShownDiff::default()
+        };
+        self.hl_job += 1;
+        (self.comments.placed, self.comments.stale) = (false, true);
         self.mark_preview();
         self.take_previews();
         self.rows_changed();
         self.state = LoadState::Ready;
-        self.glide = None;
-        self.scroll_x.clear();
-        self.text_sel = None;
-        self.selecting = false;
         self.diff_scroll.set_offset(point(px(0.), px(0.)));
         // It was that of the part of the changes that is to be shown. (The files beside a file are read
         // by themselves.)
-        let of_this = self.file.is_none() && self.pending_look.as_ref().is_none_or(|l| l.shown == self.shown);
+        let of_this = self.file.is_none() && self.pending_look.as_ref().is_none_or(|l| l.shown == self.shown.sel);
         if of_this && let Some(at) = self.pending_tree.take() {
             self.put_tree_at(&at);
         }
         self.rerun_search(cx);
         // A new diff: find in its first file.
         if let Some(f) = self.find.as_mut() {
-            f.file = self.view_file;
+            f.file = self.shown.view_file;
         }
         self.run_find(cx);
-        // The first screen came highlighted; the rest waits for it to be drawn.
-        self.hl_job += 1;
-        (self.hl_running, self.hl_after_frame) = (false, true);
+    }
+
+    /// Shows no diff: there is none to be read.
+    pub(crate) fn no_doc(&mut self, cx: &mut Context<Self>) {
+        self.keep_for_palette();
+        self.shown = ShownDiff::default();
+        for of in [Some(self.previews.put_aside()), self.stash.take().map(|s| s.previews)].into_iter().flatten() {
+            self.previews.drop_pictures(of);
+        }
+        self.diff_scroll.set_offset(point(px(0.), px(0.)));
+        self.comments.placed = false;
+        self.comments.clear_cards();
+        self.nav.landed = None;
+        self.rerun_search(cx);
+        self.run_find(cx);
     }
 
     /// Highlights what has come to show since the last lines were: a file unfolded, say. Its frame
     /// waits a moment for that, so that it isn't seen plain first.
     pub(crate) fn highlight_shown(&mut self, cx: &mut Context<Self>) {
         const WAIT: std::time::Duration = std::time::Duration::from_millis(60);
-        if !self.hl_running && !self.hl_after_frame && self.doc.as_ref().is_some_and(DiffDocument::highlight_pending) {
+        if !self.shown.hl_running && !self.shown.hl_after_frame && self.shown.doc.as_ref().is_some_and(DiffDocument::highlight_pending) {
             self.start_highlighting(Some(WAIT), cx);
         }
     }
@@ -1819,9 +1740,9 @@ impl Review {
         const FIRST: u32 = 400;
         const BATCH: u32 = 8_000;
         self.hl_job += 1;
-        self.hl_running = false;
-        let Some(doc) = self.doc.as_ref().filter(|d| d.highlight_pending()) else { return };
-        let (job, serial) = (self.hl_job, self.doc_serial);
+        self.shown.hl_running = false;
+        let Some(doc) = self.shown.doc.as_ref().filter(|d| d.highlight_pending()) else { return };
+        let (job, serial) = (self.hl_job, self.shown.serial);
         let (diff, lines) = (doc.diff.clone(), doc.diff.lines.len() as u32);
         let (repo, side) = (self.repo.clone(), self.new_side_of_shown());
         let executor = cx.background_executor().clone();
@@ -1845,15 +1766,15 @@ impl Review {
             None => Err(first.boxed_local()),
         };
         let first = first.map(|(batch, spans, texts)| {
-            self.doc.as_mut().expect("highlighted").apply_highlights(&batch, spans);
+            self.shown.doc.as_mut().expect("highlighted").apply_highlights(&batch, spans);
             texts
         });
-        self.hl_running = true;
+        self.shown.hl_running = true;
         cx.spawn(async move |this, cx| {
             // A newer job's lines are the same lines: what was done is kept.
             let apply = |(batch, spans, texts): (Vec<Work>, _, _), cx: &mut gpui::AsyncApp| {
                 let applied = this.update(cx, |this, cx| {
-                    this.doc.as_mut().filter(|_| this.doc_serial == serial)?.apply_highlights(&batch, spans);
+                    this.shown.doc.as_mut().filter(|_| this.shown.serial == serial)?.apply_highlights(&batch, spans);
                     cx.notify();
                     Some(())
                 });
@@ -1869,7 +1790,7 @@ impl Review {
             };
             while let Some(reader) = texts {
                 let batch = this.update(cx, |this, _| {
-                    let doc = this.doc.as_ref().filter(|_| this.hl_job == job && this.doc_serial == serial)?;
+                    let doc = this.shown.doc.as_ref().filter(|_| this.hl_job == job && this.shown.serial == serial)?;
                     let batch = doc.highlight_batch(this.current_file().unwrap_or(0), BATCH);
                     let fits = batch.iter().all(|w| !matches!(w, Work::Lines { lines: l, .. } if l.end > lines));
                     (fits && !batch.is_empty()).then_some(batch)
@@ -1877,7 +1798,7 @@ impl Review {
                 let Some(batch) = batch.ok().flatten() else { break };
                 texts = apply(colour(batch, reader).await, cx);
             }
-            this.update(cx, |this, _| this.hl_running &= this.hl_job != job).ok();
+            this.update(cx, |this, _| this.shown.hl_running &= this.hl_job != job).ok();
         })
         .detach();
     }
@@ -2077,21 +1998,21 @@ impl Review {
     /// Call after folding changed the document's rows.
     pub fn rows_changed(&mut self) {
         let cols = self.wrap_cols(false).zip(self.wrap_cols(true));
-        self.wrapped_w = if cols.is_some() { self.area_w } else { 0. };
-        self.file_cols.clear();
-        if let Some(doc) = &self.doc {
-            self.comments.place(doc, &self.shown, self.stash.as_ref());
+        self.shown.wrapped_w = if cols.is_some() { self.area_w } else { 0. };
+        self.shown.file_cols.clear();
+        if let Some(doc) = &self.shown.doc {
+            self.comments.place(doc, &self.shown.sel, self.stash.as_ref());
         }
         self.measure_previews();
         self.ruler.invalidate();
-        if let Some(doc) = &self.doc {
-            self.trailing = if self.file.is_some() { Vec::new() } else { crate::context::trailing_rows(doc, &self.trailing_done) };
+        if let Some(doc) = &self.shown.doc {
+            self.shown.trailing = if self.file.is_some() { Vec::new() } else { crate::context::trailing_rows(doc, &self.shown.trailing_done) };
             if cols.is_some() {
-                self.widths.measure(doc);
+                self.shown.widths.measure(doc);
             }
-            let wrap = cols.map(|(full, split)| diff_pane::Wrap { split, full, widths: &self.widths });
-            self.layout = diff_pane::layout(doc, self.one_file.then_some(self.view_file), &self.trailing, &self.comments.slots, wrap, self.file.is_some(), |file, ix| self.previews.height(file, ix));
-            self.diff_laid_out_for = Some((self.wrap, crate::theme::metrics()));
+            let wrap = cols.map(|(full, split)| diff_pane::Wrap { split, full, widths: &self.shown.widths });
+            self.shown.layout = diff_pane::layout(doc, self.one_file.then_some(self.shown.view_file), &self.shown.trailing, &self.comments.slots, wrap, self.file.is_some(), |file, ix| self.previews.height(file, ix));
+            self.shown.laid_out_for = Some((self.wrap, crate::theme::metrics()));
         }
         self.remap_selection();
     }
@@ -2099,7 +2020,7 @@ impl Review {
     /// [`Review::rows_changed`] when only row heights changed (rows keep their indices):
     /// what is on screen, and where a glide is going, stay put.
     pub fn heights_changed(&mut self) {
-        if self.layout.is_empty() {
+        if self.shown.layout.is_empty() {
             return self.rows_changed();
         }
         let anchor = |l: &Layout, y: f32| {
@@ -2109,26 +2030,26 @@ impl Review {
         let cur = self.scroll_y();
         // What is behind the header isn't on screen.
         let head = self.head_h();
-        let (row, off) = anchor(&self.layout, cur + head);
+        let (row, off) = anchor(&self.shown.layout, cur + head);
         // In a flowing run only one side can stay: the one written on, or with a visible selection,
         // whose logical row can be well above the viewport.
-        let flowing = |at: usize, side: SelSide| self.cell_bounds(at, side).map(|(dy, h)| ((at, side == SelSide::Old, self.layout.top(at) + dy - cur), h));
+        let flowing = |at: usize, side: SelSide| self.cell_bounds(at, side).map(|(dy, h)| ((at, side == SelSide::Old, self.shown.layout.top(at) + dy - cur), h));
         let written = self.written_at().and_then(|(row, side)| Some(flowing(row, side)?.0));
-        let selected = self.text_sel.and_then(|sel| {
+        let selected = self.shown.text_sel.and_then(|sel| {
             let (at, h) = flowing(sel.head.row as usize, sel.side)?;
             (at.2 + h > self.head_h() && at.2 < self.viewport_height()).then_some(at)
         });
         let visible = written.or(selected).or_else(|| self.visible_block(cur + self.head_h()).map(|(r, base, top)| (r, base, top - cur)));
-        let target = self.glide.as_ref().map(|g| anchor(&self.layout, g.to));
+        let target = self.shown.glide.as_ref().map(|g| anchor(&self.shown.layout, g.to));
         let held = self.held_file();
-        let glide = self.glide.take();
+        let glide = self.shown.glide.take();
         self.rows_changed();
         let held_at = self.scroll_held(cur);
         let anchored = held_at.or_else(|| {
             let (at, base, y) = visible?;
-            Some(self.layout.top(at) + self.block_offset(at, base) - y)
+            Some(self.shown.layout.top(at) + self.block_offset(at, base) - y)
         });
-        let y = anchored.unwrap_or_else(|| self.layout.top(row) + off.min(self.layout.height(row)) - head).clamp(0., self.max_scroll());
+        let y = anchored.unwrap_or_else(|| self.shown.layout.top(row) + off.min(self.shown.layout.height(row)) - head).clamp(0., self.max_scroll());
         self.diff_scroll.set_offset(point(px(0.), px(-y)));
         if held_at.is_some() {
             self.left_holding();
@@ -2136,8 +2057,8 @@ impl Review {
         if let (Some(mut g), Some((row, off))) = (glide, target) {
             g.from += y - cur;
             g.last = y;
-            g.to = (self.layout.top(row) + off).clamp(0., self.max_scroll());
-            self.glide = Some(g);
+            g.to = (self.shown.layout.top(row) + off).clamp(0., self.max_scroll());
+            self.shown.glide = Some(g);
         }
         self.still_at(held);
     }
@@ -2152,7 +2073,7 @@ impl Review {
         let anchor = self.anchor();
         self.one_file = on;
         if let Some(f) = file {
-            self.view_file = f;
+            self.shown.view_file = f;
         }
         self.rows_changed();
         if let Some(f) = file {
@@ -2205,7 +2126,7 @@ impl Review {
     pub(crate) fn relayout_at(&mut self, anchor: Option<Anchor>, change: impl FnOnce(&mut DiffDocument)) {
         let held = self.held_file();
         let scroll = self.scroll_y();
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(doc) = self.shown.doc.as_mut() else { return };
         change(doc);
         self.lay_out_previews();
         self.rows_changed();
@@ -2219,9 +2140,9 @@ impl Review {
     /// The rows changed: `held`, the file gone to before, is still the current one if any of it
     /// is in view.
     pub(crate) fn still_at(&mut self, held: Option<usize>) {
-        let Some((file, doc)) = held.zip(self.doc.as_ref()) else { return };
+        let Some((file, doc)) = held.zip(self.shown.doc.as_ref()) else { return };
         let rows = diff_pane::file_span(doc, file);
-        let (top, end) = (self.layout.top(rows.start), self.layout.top(rows.end));
+        let (top, end) = (self.shown.layout.top(rows.start), self.shown.layout.top(rows.end));
         let (from, to) = (self.nav_y(), self.nav_y() + self.viewport_height());
         // Folded at the top, it is no more than its header.
         if top < to && (top > from - 0.5 || end > from + self.head_h()) {
@@ -2240,13 +2161,13 @@ impl Review {
         // Colours and scrolling only need drawing again; wrapping and sizes a new layout: of the
         // lists at once (one can be shown beside another tab), of the diff when it is in sight.
         let key = (s.word_wrap, crate::theme::metrics());
-        if !self.hidden && self.diff_laid_out_for != Some(key) {
+        if !self.hidden && self.shown.laid_out_for != Some(key) {
             self.settle_scroll();
             self.relayout_at(self.anchor(), |_| {});
         }
         if self.laid_out_for != Some(key) {
             self.laid_out_for = Some(key);
-            self.tree_layout = crate::side_panel::tree_layout(self.tree_rows.len());
+            self.shown.tree_layout = crate::side_panel::tree_layout(self.shown.tree_rows.len());
             self.results_layout = crate::side_panel::results_layout(&self.search);
             self.commit_rows_changed();
             if let Some(h) = self.all_hits.as_mut() {
@@ -2265,20 +2186,20 @@ impl Review {
         if !self.one_file {
             return false;
         }
-        let Some(file) = self.doc.as_ref().and_then(|d| d.rows.get(row)).map(|r| r.file as usize) else { return false };
-        if file == self.view_file {
+        let Some(file) = self.shown.doc.as_ref().and_then(|d| d.rows.get(row)).map(|r| r.file as usize) else { return false };
+        if file == self.shown.view_file {
             return false;
         }
-        self.view_file = file;
+        self.shown.view_file = file;
         self.rows_changed();
         self.set_scroll_y(0.);
         true
     }
 
     pub fn refresh_tree(&mut self) {
-        if let (Some(tree), Some(doc)) = (&self.tree, &self.doc) {
-            self.tree_rows = tree.rows(&doc.diff, &self.closed_dirs());
-            self.tree_layout = crate::side_panel::tree_layout(self.tree_rows.len());
+        if let (Some(tree), Some(doc)) = (&self.shown.tree, &self.shown.doc) {
+            self.shown.tree_rows = tree.rows(&doc.diff, &self.closed_dirs());
+            self.shown.tree_layout = crate::side_panel::tree_layout(self.shown.tree_rows.len());
         }
     }
 
@@ -2302,12 +2223,12 @@ impl Review {
 
     /// Height of everything the diff scrolls through.
     pub fn content_height(&self) -> f32 {
-        self.layout.total() + self.end_height() + diff_pane::BOTTOM_PAD
+        self.shown.layout.total() + self.end_height() + diff_pane::BOTTOM_PAD
     }
 
     /// Scrolls to `y` now (ending any animated scroll).
     pub fn set_scroll_y(&mut self, y: f32) {
-        self.glide = None;
+        self.shown.glide = None;
         self.diff_scroll.set_offset(point(px(0.), px(-y.clamp(0., self.max_scroll()))));
     }
 
@@ -2318,20 +2239,20 @@ impl Review {
             return self.set_scroll_y(to);
         }
         let from = self.scroll_y();
-        self.glide = crate::vlist::Glide::new(from, to, std::time::Instant::now());
-        if self.glide.is_none() {
+        self.shown.glide = crate::vlist::Glide::new(from, to, std::time::Instant::now());
+        if self.shown.glide.is_none() {
             self.set_scroll_y(to);
         }
     }
 
     /// Where the diff is scrolled to, or is gliding to: what navigation starts from.
     pub fn nav_y(&self) -> f32 {
-        self.glide.as_ref().map_or_else(|| self.scroll_y(), |g| g.to)
+        self.shown.glide.as_ref().map_or_else(|| self.scroll_y(), |g| g.to)
     }
 
     /// Ends an animated scroll at its destination (before changing the layout).
     pub fn settle_scroll(&mut self) {
-        if let Some(g) = self.glide.take() {
+        if let Some(g) = self.shown.glide.take() {
             self.set_scroll_y(g.to);
         }
     }
@@ -2339,15 +2260,15 @@ impl Review {
     /// Row at the top of the viewport (or where it is gliding to), below the sticky file
     /// header.
     pub fn top_row(&self) -> usize {
-        self.layout.row_at(self.nav_y() + self.head_h())
+        self.shown.layout.row_at(self.nav_y() + self.head_h())
     }
 
     /// Scrolls so `row` sits at the top, under the sticky header unless it is a file header.
     pub fn scroll_to_row(&mut self, row: usize) {
         let other_file = self.show_file_of_row(row);
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = &self.shown.doc else { return };
         let under_header = if doc.rows[row].kind == RowKind::FileHeader { 0. } else { self.head_h() };
-        let y = self.layout.top(row) - under_header;
+        let y = self.shown.layout.top(row) - under_header;
         if other_file { self.set_scroll_y(y) } else { self.glide_to(y) }
     }
 
@@ -2359,11 +2280,11 @@ impl Review {
     /// [`Review::reveal_row`], or only the part of it that starts `part.0` down and is `part.1`
     /// high.
     pub(crate) fn reveal_in_row(&mut self, row: usize, part: Option<(f32, f32)>) {
-        self.pending_line = None;
+        self.shown.pending_line = None;
         let other_file = self.show_file_of_row(row);
         let notes = self.comments.slot(row).map_or(0., |s| s.h);
-        let (down, high) = part.unwrap_or((0., self.layout.height(row) - notes));
-        let top = self.layout.top(row) + down;
+        let (down, high) = part.unwrap_or((0., self.shown.layout.height(row) - notes));
+        let top = self.shown.layout.top(row) + down;
         let y = self.nav_y();
         let h = self.viewport_height();
         if top < y + self.head_h() || top + high > y + h {
@@ -2386,20 +2307,20 @@ impl Review {
 
     /// The file `down` the view, or the one last gone to, while the view is where that left it.
     fn file_at(&self, down: f32) -> Option<usize> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         if doc.rows.is_empty() {
             return None;
         }
         if self.one_file {
-            return Some(self.view_file);
+            return Some(self.shown.view_file);
         }
-        Some(self.held_file().unwrap_or_else(|| doc.file_at_row(self.layout.row_at(self.nav_y() + down))))
+        Some(self.held_file().unwrap_or_else(|| doc.file_at_row(self.shown.layout.row_at(self.nav_y() + down))))
     }
 
     /// The file last gone to, while the view is where that left it.
     pub(crate) fn held_file(&self) -> Option<usize> {
-        let (doc, (file, y, header)) = (self.doc.as_ref()?, self.nav_file?);
-        let there = doc.is_shown(file) && (self.nav_y() - y).abs() < 0.5 && (self.layout.top(doc.file_rows[file] as usize) - header).abs() < 0.5;
+        let (doc, (file, y, header)) = (self.shown.doc.as_ref()?, self.shown.nav_file?);
+        let there = doc.is_shown(file) && (self.nav_y() - y).abs() < 0.5 && (self.shown.layout.top(doc.file_rows[file] as usize) - header).abs() < 0.5;
         there.then_some(file)
     }
 
@@ -2407,24 +2328,24 @@ impl Review {
     /// below the sticky header.
     pub fn row_on_screen(&self, row: usize, side: SelSide) -> bool {
         let (top, bottom) = (self.nav_y() + self.head_h(), self.nav_y() + self.viewport_height());
-        let (dy, h) = self.cell_bounds(row, side).unwrap_or((0., self.layout.height(row)));
-        let y = self.layout.top(row) + dy;
+        let (dy, h) = self.cell_bounds(row, side).unwrap_or((0., self.shown.layout.height(row)));
+        let y = self.shown.layout.top(row) + dy;
         // Rows of files not shown one at a time take no room.
-        self.layout.height(row) > 0. && y < bottom && y + h > top
+        self.shown.layout.height(row) > 0. && y < bottom && y + h > top
     }
 
     /// Goes to `file` and outlines it for a moment; a file the filter hides stays hidden.
     pub fn go_to_file(&mut self, file: usize, cx: &mut Context<Self>) {
         if self.file_to_top(file, cx) {
-            self.flash = Some(crate::flash::Flash::file(file));
+            self.shown.flash = Some(crate::flash::Flash::file(file));
         }
     }
 
     /// Scrolls `file`'s header to the top (as far as it goes), if the file is shown.
     fn file_to_top(&mut self, file: usize, cx: &mut Context<Self>) -> bool {
-        let Some(doc) = self.doc.as_ref().filter(|d| d.is_shown(file)) else { return false };
+        let Some(doc) = self.shown.doc.as_ref().filter(|d| d.is_shown(file)) else { return false };
         let row = doc.file_rows[file] as usize;
-        self.pending_line = None;
+        self.shown.pending_line = None;
         self.scroll_to_row(row);
         self.went_to(file);
         cx.notify();
@@ -2433,18 +2354,18 @@ impl Review {
 
     /// `file` is the current one until the view moves.
     pub(crate) fn went_to(&mut self, file: usize) {
-        if let Some(doc) = &self.doc {
-            self.nav_file = Some((file, self.nav_y(), self.layout.top(doc.file_rows[file] as usize)));
+        if let Some(doc) = &self.shown.doc {
+            self.shown.nav_file = Some((file, self.nav_y(), self.shown.layout.top(doc.file_rows[file] as usize)));
         }
     }
 
     fn step_file(&mut self, forward: bool, cx: &mut Context<Self>) {
         // From the one at the top, not the current one: no file is passed over.
-        let (Some(doc), Some(file)) = (&self.doc, self.file_at(0.)) else { return };
+        let (Some(doc), Some(file)) = (&self.shown.doc, self.file_at(0.)) else { return };
         let pos = doc.position[file] as i64;
         // Going back from inside a file first returns to its own header.
         let own_header = doc.file_rows[file] as usize;
-        let target = if !forward && self.layout.top(own_header) < self.nav_y() - 0.5 {
+        let target = if !forward && self.shown.layout.top(own_header) < self.nav_y() - 0.5 {
             pos
         } else {
             pos + if forward { 1 } else { -1 }
@@ -2456,7 +2377,7 @@ impl Review {
 
     /// Whether a line of `row` was added or removed.
     pub(crate) fn is_change(&self, row: usize) -> bool {
-        let Some(doc) = &self.doc else { return false };
+        let Some(doc) = &self.shown.doc else { return false };
         if let Some(r) = doc.read_row(row) {
             return r.is_change();
         }
@@ -2467,7 +2388,7 @@ impl Review {
 
     /// The row after those of the hunk that row `row` is in.
     fn hunk_end(&self, row: usize) -> usize {
-        let Some(doc) = &self.doc else { return row };
+        let Some(doc) = &self.shown.doc else { return row };
         (row + 1..doc.rows.len()).find(|&r| doc.rows[r].kind == RowKind::FileHeader || doc.starts_change(r)).unwrap_or(doc.rows.len())
     }
 
@@ -2475,25 +2396,25 @@ impl Review {
     /// its first change that the view would end before it, at the last of those.
     fn hunk_start(&self, row: usize) -> usize {
         let Some(first) = (row..self.hunk_end(row)).find(|&r| self.is_change(r)) else { return row };
-        let in_view = self.layout.top(first) + self.layout.height(first) <= self.layout.top(row) - self.head_h() + self.viewport_height();
+        let in_view = self.shown.layout.top(first) + self.shown.layout.height(first) <= self.shown.layout.top(row) - self.head_h() + self.viewport_height();
         if in_view { row } else { first.saturating_sub(3).max(row) }
     }
 
     fn step_hunk(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(doc) = self.doc.as_ref().filter(|d| !d.rows.is_empty()) else { return };
+        let Some(doc) = self.shown.doc.as_ref().filter(|d| !d.rows.is_empty()) else { return };
         let cur = if self.one_file {
-            if !doc.is_shown(self.view_file) {
+            if !doc.is_shown(self.shown.view_file) {
                 return;
             }
             // Other files' rows have no height: the row at the top can be any of them.
-            let span = diff_pane::file_span(doc, self.view_file);
+            let span = diff_pane::file_span(doc, self.shown.view_file);
             self.top_row().clamp(span.start, span.end - 1)
         } else {
             self.top_row()
         };
         let is_hunk = |r: usize| doc.starts_change(r);
         let (y, view, line) = (self.nav_y(), self.viewport_height(), metrics().line_h);
-        let bottom = |r: usize| self.layout.top(r) + self.layout.height(r);
+        let bottom = |r: usize| self.shown.layout.top(r) + self.shown.layout.height(r);
         // What the view hasn't room for of the hunk at its top comes first: a page of it, or
         // further if there is no change in that, but not past where its last one is in view.
         if forward {
@@ -2502,7 +2423,7 @@ impl Review {
             if let Some(next) = below.next() {
                 let last = below.next_back().unwrap_or(next);
                 let page = y + (view - self.head_h() - 2. * line).max(line);
-                let next = self.layout.top(next.saturating_sub(3).max(cur)) - self.head_h();
+                let next = self.shown.layout.top(next.saturating_sub(3).max(cur)) - self.head_h();
                 self.glide_to(page.max(next).min(bottom((last + 3).min(end - 1)) - view));
                 return cx.notify();
             }
@@ -2512,17 +2433,17 @@ impl Review {
         } else {
             (0..cur).rev().filter(|&r| is_hunk(r)).find(|&r| self.hunk_start(r) < cur)
         };
-        let before = (self.nav_y(), self.view_file);
+        let before = (self.nav_y(), self.shown.view_file);
         if let Some((hunk, file)) = found.map(|r| (r, doc.rows[r].file as usize)) {
             self.scroll_to_row(self.hunk_start(hunk));
             // Of a file that wasn't shown, the rows have their heights only now.
-            if self.view_file != before.1 {
-                self.set_scroll_y(self.layout.top(self.hunk_start(hunk)) - self.head_h());
+            if self.shown.view_file != before.1 {
+                self.set_scroll_y(self.shown.layout.top(self.hunk_start(hunk)) - self.head_h());
             }
             self.went_to(file);
         }
         // Nowhere left to scroll (end of a file or of the diff): the next file instead.
-        if (self.nav_y(), self.view_file) == before && self.one_file {
+        if (self.nav_y(), self.shown.view_file) == before && self.one_file {
             self.step_file(forward, cx);
         }
         cx.notify();
@@ -2532,7 +2453,7 @@ impl Review {
 
     /// The file on disk for `file`, when the reviewed side is this worktree's checkout.
     pub fn editor_path(&self, file: usize) -> Option<PathBuf> {
-        let f = self.doc.as_ref()?.diff.files.get(file)?;
+        let f = self.shown.doc.as_ref()?.diff.files.get(file)?;
         f.new_path.as_ref().and_then(|p| Some(self.checkout()?.join(p)))
     }
 
@@ -2553,7 +2474,7 @@ impl Review {
     /// New-side line at the top of the viewport within `file` (or its first hunk); of a deleted
     /// file, the old one.
     pub fn current_line(&self, file: usize) -> Option<u32> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         let deleted = doc.diff.files[file].new_path.is_none();
         // One not laid out (hidden) is at where its changes start.
         let top = || {
@@ -2571,7 +2492,7 @@ impl Review {
     }
 
     pub fn open_in_editor(&mut self, file: usize, line: Option<u32>, cx: &mut Context<Self>) {
-        let Some(f) = self.doc.as_ref().and_then(|d| d.diff.files.get(file)) else { return };
+        let Some(f) = self.shown.doc.as_ref().and_then(|d| d.diff.files.get(file)) else { return };
         let line = line.or_else(|| f.hunks.first().map(|h| h.new_start));
         if let Some(path) = f.new_path.clone() {
             self.edit(&path, line, cx);
@@ -2701,7 +2622,7 @@ impl Review {
         }
         let re = matcher(&self.query, self.search_opts);
         self.search_error = re.is_err();
-        let files = What::Files(self.doc.as_ref().map(|d| d.order.clone()).unwrap_or_default());
+        let files = What::Files(self.shown.doc.as_ref().map(|d| d.order.clone()).unwrap_or_default());
         self.search_for(Place::Panel, re.ok().flatten(), self.search_opts, files, cx);
     }
 
@@ -2809,7 +2730,7 @@ impl Review {
 
     /// Scrolls match `m` into view, revealing its line if it is folded away.
     pub fn reveal_line_match(&mut self, m: Match) {
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(doc) = self.shown.doc.as_mut() else { return };
         let hidden = doc.line_row(m.line).is_none();
         if doc.reveal_line(m.line).is_none() {
             return;
@@ -2818,17 +2739,17 @@ impl Review {
             self.rows_changed();
         }
         self.open_to_line(m.line);
-        if let Some(row) = self.doc.as_ref().and_then(|d| d.line_row(m.line)) {
+        if let Some(row) = self.shown.doc.as_ref().and_then(|d| d.line_row(m.line)) {
             self.reveal_match_in_row(row as usize, m);
         }
     }
 
     pub fn reveal_match_in_row(&mut self, row: usize, m: Match) {
-        if self.doc.as_ref().is_some_and(|d| d.rows[row].kind == RowKind::Read) {
+        if self.shown.doc.as_ref().is_some_and(|d| d.rows[row].kind == RowKind::Read) {
             return self.reveal_in_row(row, self.read_match_at(row, m));
         }
         // Of a wrapped line, the row the match starts on.
-        let part = self.doc.as_ref().and_then(|doc| {
+        let part = self.shown.doc.as_ref().and_then(|doc| {
             let cols = self.file_wrap_cols(doc.rows[row].file as usize)?;
             let line = doc.display_text(m.line as usize);
             let (_, map) = diff_pane::expand_tabs(line);
@@ -2853,15 +2774,15 @@ impl Review {
     pub fn toggle_fold(&mut self, file: usize, cx: &mut Context<Self>) {
         self.settle_scroll();
         let scroll_y = self.scroll_y();
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(doc) = self.shown.doc.as_mut() else { return };
         // Keep the file's header where it was on screen.
-        let header_screen_y = self.layout.top(doc.file_rows[file] as usize) - scroll_y;
+        let header_screen_y = self.shown.layout.top(doc.file_rows[file] as usize) - scroll_y;
         let folded = doc.is_folded(file);
         doc.set_folded(file, !folded);
-        self.header_kept = None;
+        self.shown.header_kept = None;
         let header_row = doc.file_rows[file] as usize;
         self.rows_changed();
-        let new_top = self.layout.top(header_row);
+        let new_top = self.shown.layout.top(header_row);
         self.set_scroll_y(new_top - header_screen_y.max(0.));
         cx.notify();
     }
@@ -2876,13 +2797,13 @@ impl Review {
 
     /// ⇧F: folds all files; unfolds them once all are.
     fn fold_all(&mut self, cx: &mut Context<Self>) {
-        if let Some(doc) = &self.doc {
+        if let Some(doc) = &self.shown.doc {
             self.set_all_folded(doc.folded_count() < doc.diff.files.len(), cx);
         }
     }
 
     pub fn toggle_card(&mut self, file: usize, cx: &mut Context<Self>) {
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(doc) = self.shown.doc.as_mut() else { return };
         let open = doc.is_card_open(file);
         doc.set_card_open(file, !open);
         self.rows_changed();
@@ -2891,7 +2812,7 @@ impl Review {
 
     pub fn set_all_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
         let file = self.current_file();
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(doc) = self.shown.doc.as_mut() else { return };
         doc.set_all_folded(folded);
         self.rows_changed();
         if let Some(f) = file {
@@ -2920,7 +2841,7 @@ impl Review {
     }
 
     pub fn set_all_dirs_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        let closed: HashSet<String> = self.tree.iter().filter(|_| collapsed).flat_map(FileTree::dirs).map(|d| d.0).collect();
+        let closed: HashSet<String> = self.shown.tree.iter().filter(|_| collapsed).flat_map(FileTree::dirs).map(|d| d.0).collect();
         if self.filter.looks_for_paths() {
             self.found_closed = closed;
         } else {
@@ -2949,11 +2870,11 @@ impl Review {
 
     pub fn open_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         // A file's tab can go to another one, also while it shows none.
-        if self.doc.is_none() && self.file.is_none() {
+        if self.shown.doc.is_none() && self.file.is_none() {
             return;
         }
         self.close_overlays(cx);
-        let current = self.current_file().zip(self.doc.as_ref()).map(|(f, doc)| (f, doc.diff.files[f].path().to_owned()));
+        let current = self.current_file().zip(self.shown.doc.as_ref()).map(|(f, doc)| (f, doc.diff.files[f].path().to_owned()));
         if mode == Mode::Line && current.is_none() {
             return;
         }
@@ -2962,7 +2883,7 @@ impl Review {
             repo: self.repo.clone(),
             rev: version.as_ref().map(|v| self.read_rev(v)),
             // In a file's own tab no file is a changed one.
-            changed: self.doc.as_ref().filter(|_| self.file.is_none()).map(Palette::file_entries).unwrap_or_default(),
+            changed: self.shown.doc.as_ref().filter(|_| self.file.is_none()).map(Palette::file_entries).unwrap_or_default(),
             comparison: self.file.is_none(),
             comment: self.held_comment().is_some(),
             root: self.info.as_ref().map(|i| i.root.clone()),
@@ -2970,7 +2891,7 @@ impl Review {
         };
         // Its files are this diff's: another one may have replaced it meanwhile, where they are
         // found again by their paths (`keep_for_palette`).
-        let serial = self.doc_serial;
+        let serial = self.shown.serial;
         self.palette_diff = None;
         let palette = cx.new(|cx| Palette::new(source, mode, window, cx));
         cx.subscribe_in(&palette, window, move |this, _, ev: &PaletteEvent, window, cx| {
@@ -2978,12 +2899,12 @@ impl Review {
             // Focus first, so actions a command dispatches start from the diff (and a
             // command can focus something else).
             window.focus(&this.diff_focus, cx);
-            let same_diff = this.doc_serial == serial;
+            let same_diff = this.shown.serial == serial;
             let was = this.palette_diff.take().filter(|(s, _)| *s == serial);
             // File `f` of the diff it was opened on, in the one shown.
             let now = |this: &mut Review, f: usize, cx: &mut Context<Review>| {
                 if same_diff {
-                    return this.doc.as_ref()?.diff.files.get(f).map(|_| f);
+                    return this.shown.doc.as_ref()?.diff.files.get(f).map(|_| f);
                 }
                 let file = was.as_ref()?.1.files.get(f)?;
                 let (old, new) = (file.old_path.as_deref(), file.new_path.as_deref());
@@ -3024,7 +2945,7 @@ impl Review {
                     (None, None) => {}
                 },
                 // Changed, but hidden.
-                PaletteEvent::Other(path, line) if this.file.is_none() && this.doc.as_ref().is_some_and(|d| d.diff.files.iter().any(|f| f.path() == path)) => {
+                PaletteEvent::Other(path, line) if this.file.is_none() && this.shown.doc.as_ref().is_some_and(|d| d.diff.files.iter().any(|f| f.path() == path)) => {
                     this.show_file(path.clone(), *line, cx)
                 }
                 PaletteEvent::Other(path, line) => {
@@ -3046,7 +2967,7 @@ impl Review {
 
     /// The file of the diff shown at `path`: one there now, else the one deleted from it.
     pub(crate) fn changed_at(&self, path: &str) -> Option<usize> {
-        let files = &self.doc.as_ref().filter(|_| self.file.is_none())?.diff.files;
+        let files = &self.shown.doc.as_ref().filter(|_| self.file.is_none())?.diff.files;
         files.iter().position(|f| f.new_path.as_deref() == Some(path)).or_else(|| {
             let mut gone = files.iter().enumerate().filter_map(|(i, f)| (f.new_path.is_none() && f.old_path.as_deref() == Some(path)).then_some(i));
             gone.next().filter(|_| gone.next().is_none())
@@ -3177,7 +3098,7 @@ impl Review {
             left.push_str(&format!("  ·  merge-base {mb}"));
         }
         let thousands = |n: usize| dv_core::doc::fmt_thousands(n as u64);
-        let pos = match (&self.doc, self.current_file()) {
+        let pos = match (&self.shown.doc, self.current_file()) {
             (Some(doc), _) if self.file.is_some() => match doc.diff.lines.len() {
                 1 => "1 line".to_owned(),
                 n => format!("{} lines", thousands(n)),
@@ -3279,7 +3200,7 @@ impl Render for Review {
         }
         self.apply_pending_target(cx);
         self.apply_pending_look(cx);
-        if (self.pending_target.is_some() || self.pending_look.is_some()) && self.doc.is_some() && self.diff_scroll.bounds().size.height <= px(0.) {
+        if (self.pending_target.is_some() || self.pending_look.is_some()) && self.shown.doc.is_some() && self.diff_scroll.bounds().size.height <= px(0.) {
             // The diff has no size before its first frame: go there right after this one
             // (asking for another frame while drawing one does nothing).
             cx.defer_in(window, |this, _, cx| {

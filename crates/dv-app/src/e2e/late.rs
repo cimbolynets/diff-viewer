@@ -135,8 +135,8 @@ fn after(cx: &mut TestAppContext, read: Option<Read>, held: bool, next: Next) ->
     cx.run_until_parked();
     let now = review.read_with(cx, |r, _| {
         check(r, true);
-        let doc = r.doc.as_ref().unwrap();
-        assert!(!r.hl_running && !doc.highlight_pending(), "all of it is coloured");
+        let doc = r.shown.doc.as_ref().unwrap();
+        assert!(!r.shown.hl_running && !doc.highlight_pending(), "all of it is coloured");
         (reading(r), (0..doc.diff.lines.len()).map(|l| !doc.highlights.line(l).is_empty()).collect())
     });
     cx.update(|window, _| window.remove_window());
@@ -184,7 +184,7 @@ fn colours_that_come_late_leave_those_of_the_next_diff_to_it(cx: &mut TestAppCon
     let held = hold("colours");
     review.update(cx, |r, cx| r.highlight(cx));
     Next::Commit.show(&repo, &review, cx);
-    let goes_on = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.hl_running, r.doc.as_ref().unwrap().highlight_pending()));
+    let goes_on = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.hl_running, r.shown.doc.as_ref().unwrap().highlight_pending()));
     assert_eq!(goes_on(cx), (true, true));
     release(held, cx);
     assert_eq!(goes_on(cx), (true, true));

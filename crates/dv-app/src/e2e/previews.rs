@@ -37,7 +37,7 @@ fn preview(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str) {
 
 /// What each row of `path` says, on the new side where there are two.
 fn says(r: &Review, path: &str) -> Vec<String> {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     let rows = crate::diff_pane::file_span(doc, file_index(r, path));
     let one = |row: usize| match doc.rows[row].kind {
         RowKind::Read => doc.said(row, true).or(doc.said(row, false)).map_or("~".to_owned(), |s| s.text.to_string()),
@@ -49,7 +49,7 @@ fn says(r: &Review, path: &str) -> Vec<String> {
 
 /// The row of `path` that says `text`.
 fn passage(r: &Review, path: &str, text: &str) -> usize {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     let mut rows = crate::diff_pane::file_span(doc, file_index(r, path));
     rows.find(|&row| [true, false].iter().any(|&new| doc.said(row, new).is_some_and(|s| s.text.contains(text)))).unwrap_or_else(|| panic!("no {text}: {:?}", says(r, path)))
 }
@@ -57,10 +57,10 @@ fn passage(r: &Review, path: &str, text: &str) -> usize {
 /// Where the middle of `word` is drawn, in the passage of `path` that has it.
 fn place(r: &Review, path: &str, word: &str, side: SelSide) -> Point<Pixels> {
     let row = passage(r, path, word);
-    let at = r.doc.as_ref().unwrap().said(row, side == SelSide::New).unwrap().text.find(word).unwrap();
+    let at = r.shown.doc.as_ref().unwrap().said(row, side == SelSide::New).unwrap().text.find(word).unwrap();
     let b = r.read_boxes(row, side, &(at..at + word.len()))[0];
     let left = r.code_left(file_index(r, path), side);
-    r.diff_scroll.bounds().origin + b.center() + point(px(left), px(r.layout.top(row) - r.scroll_y()))
+    r.diff_scroll.bounds().origin + b.center() + point(px(left), px(r.shown.layout.top(row) - r.scroll_y()))
 }
 
 fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
@@ -71,7 +71,7 @@ fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
 }
 
 fn selected(r: &Review) -> String {
-    r.text_sel.as_ref().map(|s| crate::selection::selected_text(r.doc.as_ref().unwrap(), s)).unwrap_or_default()
+    r.shown.text_sel.as_ref().map(|s| crate::selection::selected_text(r.shown.doc.as_ref().unwrap(), s)).unwrap_or_default()
 }
 
 #[gpui::test]
@@ -82,7 +82,7 @@ fn p_shows_the_file_as_it_reads_and_its_lines_again(cx: &mut TestAppContext) {
     let lines = review.read_with(cx, |r, _| says(r, "docs/guide.md"));
     review.update(cx, |r, cx| r.go_to_file(file_index(r, "docs/guide.md"), cx));
     focus_diff(&review, cx);
-    let header = |r: &Review| r.layout.top(r.doc.as_ref().unwrap().file_rows[file_index(r, "docs/guide.md")] as usize) - r.scroll_y();
+    let header = |r: &Review| r.shown.layout.top(r.shown.doc.as_ref().unwrap().file_rows[file_index(r, "docs/guide.md")] as usize) - r.scroll_y();
     let was = review.read_with(cx, |r, _| header(r));
     cx.simulate_keystrokes("p");
     cx.run_until_parked();
@@ -139,7 +139,7 @@ fn text_is_selected_and_copied_as_it_reads(cx: &mut TestAppContext) {
 
 /// The lines that the rows of `path` begin with, on the old side and on the new one.
 fn starts(r: &Review, path: &str) -> Vec<(u32, u32)> {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     crate::diff_pane::file_span(doc, file_index(r, path)).filter_map(|row| doc.read_row(row)).map(|r| (r.old.0, r.new.0)).collect()
 }
 
@@ -166,7 +166,7 @@ fn only_what_matches_is_level_side_by_side(cx: &mut TestAppContext) {
         assert!((at("Granite", SelSide::Old) - at("Coral", SelSide::New)).abs() > 5.);
         assert_eq!(at("Shared", SelSide::Old), at("Shared", SelSide::New));
         // Nothing is left clear between blocks that go on by themselves.
-        let clear = |text: &str| r.previews.clear(0, r.doc.as_ref().unwrap().rows[passage(r, "a.md", text)].index as usize);
+        let clear = |text: &str| r.previews.clear(0, r.shown.doc.as_ref().unwrap().rows[passage(r, "a.md", text)].index as usize);
         assert!(clear("Ocean") > 0. && clear("Wheat") > 0.);
         assert_eq!((clear("Coral"), clear("Pluto"), clear("Venus")), (0., 0., 0.));
     });
@@ -186,7 +186,7 @@ fn what_matches_has_clear_space_over_it(cx: &mut TestAppContext) {
     focus_diff(&review, cx);
     for _ in ["unified", "split"] {
         review.read_with(cx, |r, _| {
-            let clear = |text: &str| r.previews.clear(0, r.doc.as_ref().unwrap().rows[passage(r, "a.md", text)].index as usize);
+            let clear = |text: &str| r.previews.clear(0, r.shown.doc.as_ref().unwrap().rows[passage(r, "a.md", text)].index as usize);
             assert!(clear("Retries") > 0. && clear("Errors") > 0. && clear("first") > 0.);
             assert_eq!(clear("second"), 0., "no blank line is over it");
         });
@@ -250,7 +250,7 @@ fn the_search_goes_to_what_it_finds_wherever_that_is(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| {
         let row = passage(r, "docs/guide.md", "five");
         let m = r.highlights().1.expect("a match");
-        assert_eq!(r.doc.as_ref().unwrap().line_row(m.line), Some(row as u32));
+        assert_eq!(r.shown.doc.as_ref().unwrap().line_row(m.line), Some(row as u32));
         assert!(r.read_match_at(row, m).is_some(), "it is lit where it is said");
         assert!(on_screen(r, row));
     });
@@ -258,7 +258,7 @@ fn the_search_goes_to_what_it_finds_wherever_that_is(cx: &mut TestAppContext) {
     find(cx, "* two");
     review.read_with(cx, |r, _| {
         let m = r.highlights().1.expect("a match");
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let row = doc.line_row(m.line).unwrap() as usize;
         assert_eq!((doc.rows[row].kind, on_screen(r, row)), (RowKind::Line, true), "{:?}", says(r, "docs/guide.md"));
     });
@@ -459,11 +459,11 @@ fn what_is_written_stays_where_it_is_when_a_comment_over_it_grows(cx: &mut TestA
     // With either side's block nearer the top of the view.
     for down in [200., 260., 320., 380., 440.] {
         scroll_to(&review, cx, |r| r.scroll_y() + top(r) - down);
-        let was = review.read_with(cx, |r, _| (top(r), r.layout.total()));
+        let was = review.read_with(cx, |r, _| (top(r), r.shown.layout.total()));
         super::comments::store(&repo).reply(1, Some("Claude"), "Very.\n\nAs deep as it gets.\n\nAnd then some.").unwrap();
         super::comments::tell(&ws, cx, &repo);
         review.read_with(cx, |r, _| {
-            assert!(r.layout.total() > was.1, "the comment is higher");
+            assert!(r.shown.layout.total() > was.1, "the comment is higher");
             assert!((top(r) - was.0).abs() < 1., "{} {}", top(r), was.0);
         });
     }
@@ -497,7 +497,7 @@ fn the_source_is_shown_where_the_preview_was_read(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("p");
         cx.run_until_parked();
         review.read_with(cx, |r, _| {
-            let doc = r.doc.as_ref().unwrap();
+            let doc = r.shown.doc.as_ref().unwrap();
             let first = (r.top_row()..doc.rows.len()).find_map(|row| row_text(doc, row, side).filter(|t| !t.is_empty())).unwrap();
             assert_eq!((r.is_previewed(file_index(r, "a.md")), first.trim()), (false, word));
         });
@@ -529,7 +529,7 @@ fn lines_that_differ_only_in_the_source_open_to_the_diffs(cx: &mut TestAppContex
     let review = active(&ws, cx);
     preview(&review, cx, "docs/guide.md");
     let band = |r: &Review| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         crate::diff_pane::file_span(doc, file_index(r, "docs/guide.md")).find(|&row| doc.read_row(row).is_some_and(|r| !r.lines.is_empty())).expect("a band")
     };
     let row = review.read_with(cx, |r, _| band(r));
@@ -543,7 +543,7 @@ fn lines_that_differ_only_in_the_source_open_to_the_diffs(cx: &mut TestAppContex
 
 /// How many passages of the long guide are shown, and the rows of what is left out.
 fn shown(r: &Review) -> (usize, Vec<usize>) {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     let rows = crate::diff_pane::file_span(doc, file_index(r, "docs/long.md")).filter(|&row| doc.rows[row].kind == RowKind::Read);
     let (said, left): (Vec<_>, Vec<_>) = rows.partition(|&row| doc.said(row, true).is_some());
     (said.len(), left)
@@ -564,7 +564,7 @@ fn what_is_left_out_opens_a_part_at_a_time(cx: &mut TestAppContext) {
     preview(&review, cx, "docs/long.md");
     let (few, left) = review.read_with(cx, |r, _| shown(r));
     assert_eq!((few, left.len()), (5, 2), "two around what changed");
-    scroll_to(&review, cx, |r| r.layout.top(left[0]) - 200.);
+    scroll_to(&review, cx, |r| r.shown.layout.top(left[0]) - 200.);
     open_gap(cx, left[0], Modifiers::default());
     let (more, left) = review.read_with(cx, |r, _| shown(r));
     assert!((few + 5..few + 20).contains(&more) && left.len() == 2, "{more}");
@@ -578,7 +578,7 @@ fn what_is_left_out_opens_a_part_at_a_time(cx: &mut TestAppContext) {
     assert_eq!(now, more + 3, "with what is new, and two before it");
 
     // All of it with ⌥.
-    scroll_to(&review, cx, |r| r.layout.top(left[0]) - 200.);
+    scroll_to(&review, cx, |r| r.shown.layout.top(left[0]) - 200.);
     open_gap(cx, left[0], Modifiers::alt());
     review.read_with(cx, |r, _| assert!(says(r, "docs/long.md").contains(&"Part 1".to_owned())));
 }
@@ -643,7 +643,7 @@ fn links_go_to_titles_and_to_files(cx: &mut TestAppContext) {
         assert_eq!(r.notice, None);
         assert!(on_screen(r, passage(r, "docs/guide.md", "The end")));
     });
-    scroll_to(&review, cx, |r| r.layout.top(passage(r, "docs/guide.md", "the reference")) - 200.);
+    scroll_to(&review, cx, |r| r.shown.layout.top(passage(r, "docs/guide.md", "the reference")) - 200.);
     press(cx, "the reference");
     let tab = active(&ws, cx);
     tab.read_with(cx, |r, _| {
@@ -689,8 +689,8 @@ fn pictures_are_those_of_each_version(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     preview(&review, cx, "docs/a.md");
     let rows = |r: &Review| {
-        let doc = r.doc.as_ref().unwrap();
-        crate::diff_pane::file_span(doc, file_index(r, "docs/a.md")).filter(|&row| doc.said(row, true).is_some_and(|s| &*s.text == "Plan")).map(|row| r.layout.height(row)).collect::<Vec<_>>()
+        let doc = r.shown.doc.as_ref().unwrap();
+        crate::diff_pane::file_span(doc, file_index(r, "docs/a.md")).filter(|&row| doc.said(row, true).is_some_and(|s| &*s.text == "Plan")).map(|row| r.shown.layout.height(row)).collect::<Vec<_>>()
     };
     let one = review.read_with(cx, |r, _| rows(r));
     assert!(one.len() == 1 && (100. ..130.).contains(&one[0]), "as large as it is: {one:?}");
@@ -792,8 +792,8 @@ fn the_view_stays_where_it_is_side_by_side_and_back(cx: &mut TestAppContext) {
     preview(&review, cx, "b.md");
     review.update(cx, |r, cx| r.go_to_file(file_index(r, "b.md"), cx));
     focus_diff(&review, cx);
-    let top = |r: &Review| r.layout.top(passage(r, "b.md", "at some length")) - r.scroll_y();
-    let high = |r: &Review| r.layout.height(passage(r, "b.md", "at some length"));
+    let top = |r: &Review| r.shown.layout.top(passage(r, "b.md", "at some length")) - r.scroll_y();
+    let high = |r: &Review| r.shown.layout.height(passage(r, "b.md", "at some length"));
     let (was, one) = review.read_with(cx, |r, _| (top(r), high(r)));
     for side_by_side in [true, false] {
         cx.simulate_keystrokes("s");
@@ -814,13 +814,13 @@ fn what_is_under_the_header_stays_there_in_the_other_layout(cx: &mut TestAppCont
     saved_by_default(&repo);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let at = |r: &Review, i: usize| (r.layout.top(passage(r, "long.md", &format!("Short {i},"))) - r.scroll_y()).round();
+    let at = |r: &Review, i: usize| (r.shown.layout.top(passage(r, "long.md", &format!("Short {i},"))) - r.scroll_y()).round();
     let mut moved = Vec::new();
     for i in 10..50 {
         ws.update(cx, |w, cx| w.set_split(true, cx));
         cx.run_until_parked();
         // The long one before it is behind the header.
-        scroll_to(&review, cx, |r| r.layout.top(passage(r, "long.md", &format!("Short {i},"))) - r.head_h());
+        scroll_to(&review, cx, |r| r.shown.layout.top(passage(r, "long.md", &format!("Short {i},"))) - r.head_h());
         cx.run_until_parked();
         let was = review.read_with(cx, |r, _| at(r, i));
         ws.update(cx, |w, cx| w.set_split(false, cx));
@@ -835,10 +835,10 @@ fn what_is_under_the_header_stays_there_in_the_other_layout(cx: &mut TestAppCont
 
 /// What is under the header, and how far it is from the top of the view.
 fn read_at(r: &Review) -> (String, i32) {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     let row = r.top_row();
     let text = doc.said(row, true).or(doc.said(row, false)).map_or_else(|| doc.row_text(&doc.rows[row]).to_owned(), |s| s.text.to_string());
-    (text, (r.layout.top(row) - r.scroll_y()).round() as i32)
+    (text, (r.shown.layout.top(row) - r.scroll_y()).round() as i32)
 }
 
 /// Texts and tables, which take more room than guessed: the end of the diff is further down than it
@@ -879,15 +879,15 @@ const NEAR_THE_END: [f32; 8] = [0., 40., 100., 200., 300., 450., 600., 900.];
 #[gpui::test]
 fn what_is_read_near_the_end_stays_in_the_other_layout(cx: &mut TestAppContext) {
     at_the_end_of("a.md", &NEAR_THE_END, cx, |ws, review, split, cx| {
-        let top = |r: &Review| r.layout.top(r.top_row()) - r.scroll_y();
-        let (block, was) = review.read_with(cx, |r, _| (r.doc.as_ref().unwrap().read_row(r.top_row()).unwrap().blocks[1], top(r)));
+        let top = |r: &Review| r.shown.layout.top(r.top_row()) - r.scroll_y();
+        let (block, was) = review.read_with(cx, |r, _| (r.shown.doc.as_ref().unwrap().read_row(r.top_row()).unwrap().blocks[1], top(r)));
         ws.update(cx, |w, cx| w.set_split(!split, cx));
         cx.run_until_parked();
         review.read_with(cx, |r, _| {
-            let row = r.doc.as_ref().unwrap().block_row(0, false, block).unwrap();
-            let (now, at_end) = (r.layout.top(row) - r.scroll_y(), r.scroll_y() >= r.max_scroll() - 0.5);
+            let row = r.shown.doc.as_ref().unwrap().block_row(0, false, block).unwrap();
+            let (now, at_end) = (r.shown.layout.top(row) - r.scroll_y(), r.scroll_y() >= r.max_scroll() - 0.5);
             // Its height can be less than what was over the view.
-            let seen = was + r.layout.height(row) > r.head_h();
+            let seen = was + r.shown.layout.height(row) > r.head_h();
             ((now - was).abs() > 0.5 && !at_end && seen).then(|| format!("{was} -> {now}, scrolled to {} of {}", r.scroll_y(), r.max_scroll()))
         })
     });
@@ -932,8 +932,8 @@ fn lines_shown_since_stay_in_view_in_the_other_layout(cx: &mut TestAppContext) {
     let repo = Fixture::new(&[("a.ts", code("a"), code("b")), ("b.ts", code("a"), code("b"))]);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let second = |r: &Review| (0..r.doc.as_ref().unwrap().rows.len()).filter(|&row| r.doc.as_ref().unwrap().rows[row].kind == RowKind::HunkHeader).nth(1).unwrap();
-    scroll_to(&review, cx, |r| r.layout.top(second(r)) - r.head_h());
+    let second = |r: &Review| (0..r.shown.doc.as_ref().unwrap().rows.len()).filter(|&row| r.shown.doc.as_ref().unwrap().rows[row].kind == RowKind::HunkHeader).nth(1).unwrap();
+    scroll_to(&review, cx, |r| r.shown.layout.top(second(r)) - r.head_h());
     ws.update(cx, |w, cx| w.set_split(true, cx));
     cx.run_until_parked();
     review.update(cx, |r, cx| r.expand(0, 1, false, cx));
@@ -966,11 +966,11 @@ fn what_is_read_stays_where_it_is_when_the_file_changes_around_it(cx: &mut TestA
     let review = active(&ws, cx);
     preview(&review, cx, "docs/long.md");
     let left = review.read_with(cx, |r, _| shown(r).1);
-    scroll_to(&review, cx, |r| r.layout.top(left[0]) - 200.);
+    scroll_to(&review, cx, |r| r.shown.layout.top(left[0]) - 200.);
     open_gap(cx, left[0], Modifiers::alt());
     // Nothing in view is of the diff's lines.
-    scroll_to(&review, cx, |r| r.layout.top(passage(r, "docs/long.md", "What part 6 is")) - 100.);
-    let top = |r: &Review| r.layout.top(passage(r, "docs/long.md", "What part 6 is")) - r.scroll_y();
+    scroll_to(&review, cx, |r| r.shown.layout.top(passage(r, "docs/long.md", "What part 6 is")) - 100.);
+    let top = |r: &Review| r.shown.layout.top(passage(r, "docs/long.md", "What part 6 is")) - r.scroll_y();
     let was = review.read_with(cx, |r, _| top(r));
     let mut text = sections(", in short");
     // Over it, and further down.
@@ -1000,9 +1000,9 @@ fn a_picture_drawn_anew_is_shown_though_the_diff_is_the_same(cx: &mut TestAppCon
     let review = active(&ws, cx);
     preview(&review, cx, "a.md");
     let high = |r: &Review| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let rows = crate::diff_pane::file_span(doc, file_index(r, "a.md"));
-        rows.filter(|&row| doc.said(row, true).is_some_and(|s| &*s.text == "Plan")).map(|row| r.layout.height(row)).fold(0., f32::max)
+        rows.filter(|&row| doc.said(row, true).is_some_and(|s| &*s.text == "Plan")).map(|row| r.shown.layout.height(row)).fold(0., f32::max)
     };
     let was = review.read_with(cx, |r, _| high(r));
     put(png(300, 250, 3));
@@ -1043,7 +1043,7 @@ fn by_default(cx: &mut VisualTestContext, on: bool) {
 
 /// The Markdown files of the diff that are shown as they read.
 fn previewed(r: &Review) -> Vec<String> {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     let is = |f: &usize| crate::diff_pane::file_span(doc, *f).any(|row| doc.rows[row].kind == RowKind::Read);
     (0..doc.diff.files.len()).filter(is).map(|f| doc.diff.files[f].path().to_owned()).collect()
 }
@@ -1157,11 +1157,11 @@ fn saved_by_default(repo: &Fixture) {
 
 /// What is at the top of the view and where, and whether all that is in view is as high as what it says.
 fn in_view(r: &Review) -> (String, f32, bool) {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     let text = |row: usize| doc.said(row, true).or(doc.said(row, false)).map(|s| s.text.to_string());
     let top = r.top_row();
-    let rows = r.layout.visible(r.scroll_y(), r.viewport_height(), 0);
-    (text(top).unwrap_or_default(), r.layout.top(top) - r.scroll_y(), rows.into_iter().filter(|&row| doc.rows[row].kind == RowKind::Read).all(|row| r.previews.is_as_high_as_shown(doc.rows[row].file as usize, doc.rows[row].index as usize)))
+    let rows = r.shown.layout.visible(r.scroll_y(), r.viewport_height(), 0);
+    (text(top).unwrap_or_default(), r.shown.layout.top(top) - r.scroll_y(), rows.into_iter().filter(|&row| doc.rows[row].kind == RowKind::Read).all(|row| r.previews.is_as_high_as_shown(doc.rows[row].file as usize, doc.rows[row].index as usize)))
 }
 
 #[gpui::test]
@@ -1183,12 +1183,12 @@ fn what_is_out_of_view_is_measured_later_and_moves_nothing(cx: &mut TestAppConte
     held_at(cx);
     scroll_to(&review, cx, |r| r.max_scroll() / 2.);
     let was = held_at(cx);
-    let before = review.read_with(cx, |r, _| r.layout.total());
+    let before = review.read_with(cx, |r, _| r.shown.layout.total());
     release(laying, cx);
     let after = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.previews.guesses(), in_view(r)));
     let (guesses, seen) = after(cx);
     assert_eq!((guesses, (seen.0, seen.1)), (0, was));
-    assert_ne!(review.read_with(cx, |r, _| r.layout.total()), before, "the guesses weren't right");
+    assert_ne!(review.read_with(cx, |r, _| r.shown.layout.total()), before, "the guesses weren't right");
 
     // The same at another width.
     let laying = hold("laying");
@@ -1212,7 +1212,7 @@ fn a_picture_is_drawn_once_it_is_near_the_view(cx: &mut TestAppContext) {
     saved_by_default(&repo);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let drawn = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.previews.pictures_shown().len(), r.layout.total()));
+    let drawn = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.previews.pictures_shown().len(), r.shown.layout.total()));
     let (n, total) = drawn(cx);
     assert_eq!(n, 1);
     scroll_to(&review, cx, |r| r.max_scroll());
@@ -1227,7 +1227,7 @@ fn a_file_that_stays_the_same_is_not_read_anew(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     let reading = |r: &Review, path: &str| r.previews.reading_of(file_index(r, path)).unwrap();
     let gap = review.read_with(cx, |r, _| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         crate::diff_pane::file_span(doc, file_index(r, "docs/long.md")).find(|&row| doc.read_row(row).is_some_and(|r| r.says.iter().all(Option::is_none))).unwrap()
     });
     open_gap(cx, gap, Modifiers::default());
@@ -1274,7 +1274,7 @@ fn copying_mixed_blocks_omits_deleted_rows_and_keeps_tabs(cx: &mut TestAppContex
     let review = active(&ws, cx);
     preview(&review, cx, "a.md");
     review.read_with(cx, |r, _| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let copy = |text: &str, first: bool| {
             let row = passage(r, "a.md", text) as u32;
             let shown = &doc.said(row as usize, false).unwrap().text;
@@ -1304,7 +1304,7 @@ fn copying_a_file_in_one_column_omits_what_was_removed(cx: &mut TestAppContext) 
     review.update(cx, |r, _| {
         let row = passage(r, "b.md", "Was.") as u32;
         let end = |offset| crate::selection::TextPos { row, offset };
-        r.text_sel = Some(crate::selection::TextSelection::new(r.doc.as_ref().unwrap(), end(0), end(4), SelSide::Old));
+        r.shown.text_sel = Some(crate::selection::TextSelection::new(r.shown.doc.as_ref().unwrap(), end(0), end(4), SelSide::Old));
         assert_eq!(selected(r), "Was.");
     });
 }
@@ -1318,10 +1318,10 @@ fn a_selection_into_what_is_left_out_stays_in_another_width(cx: &mut TestAppCont
     preview(&review, cx, "a.md");
     let gap = |r: &Review, row: usize| {
         let left = f32::from(r.diff_scroll.bounds().left()) + r.code_left(0, SelSide::Unified);
-        point(px(left + 60.), r.diff_scroll.bounds().top() + px(r.layout.top(row) + r.layout.height(row) / 2. - r.scroll_y()))
+        point(px(left + 60.), r.diff_scroll.bounds().top() + px(r.shown.layout.top(row) + r.shown.layout.height(row) / 2. - r.scroll_y()))
     };
     let (row, down, up) = review.read_with(cx, |r, _| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let row = (0..doc.rows.len()).find(|&row| doc.rows[row].kind == RowKind::Read && doc.said(row, false).is_none()).unwrap();
         (row, (place(r, "a.md", "il1", SelSide::Unified), gap(r, row)), (place(r, "a.md", "il40", SelSide::Unified), gap(r, row)))
     });
@@ -1347,10 +1347,10 @@ fn every_way_to_comment_is_on_the_version_selected(cx: &mut TestAppContext) {
     for (word, side) in [("three", Side::Old), ("five", Side::New)] {
         review.update(cx, |r, _| {
             let row = passage(r, "a.md", word);
-            let doc = r.doc.as_ref().unwrap();
+            let doc = r.shown.doc.as_ref().unwrap();
             let at = doc.said(row, false).unwrap().text.find(word).unwrap() as u32;
             let end = |offset| crate::selection::TextPos { row: row as u32, offset };
-            r.text_sel = Some(crate::selection::TextSelection::new(doc, end(at), end(at + word.len() as u32), SelSide::Unified));
+            r.shown.text_sel = Some(crate::selection::TextSelection::new(doc, end(at), end(at + word.len() as u32), SelSide::Unified));
             assert_eq!(r.plus_lines(row, SelSide::Unified), Some((file_index(r, "a.md"), side, 1, 1)), "{word}");
         });
     }
@@ -1372,7 +1372,7 @@ fn a_list_whose_numbers_grow_is_as_high_as_it_reads(cx: &mut TestAppContext) {
             git(&repo.path, &["commit", "-q", "-a", "--allow-empty", "-m", "more"]);
             refresh(&review, cx);
             review.read_with(cx, |r, _| {
-                let doc = r.doc.as_ref().unwrap();
+                let doc = r.shown.doc.as_ref().unwrap();
                 let shown = |row: &usize| doc.rows[*row].kind == RowKind::Read;
                 wrong.extend((0..doc.rows.len()).filter(shown).filter(|&row| !r.previews.is_as_high_as_shown(0, doc.rows[row].index as usize)).map(|row| (width, n, row)));
             });
@@ -1394,7 +1394,7 @@ fn a_list_that_begins_with_another_number_is_a_change(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| {
         assert_eq!(says(r, "a.md"), ["#", "Payment due", "Payment due", "Reminder"]);
         assert_eq!(says(r, "b.md"), ["#", "None", "One", "Two"]);
-        let changed = |path: &str| crate::diff_pane::file_span(r.doc.as_ref().unwrap(), file_index(r, path)).filter(|&row| r.is_change(row)).count();
+        let changed = |path: &str| crate::diff_pane::file_span(r.shown.doc.as_ref().unwrap(), file_index(r, path)).filter(|&row| r.is_change(row)).count();
         assert_eq!((changed("a.md"), changed("b.md")), (2, 1));
     });
 }
@@ -1434,7 +1434,7 @@ fn inserted_code_and_table_rows_leave_the_next_match_level(cx: &mut TestAppConte
             let at = |side| place(r, "a.md", word, side);
             assert_eq!(at(SelSide::Old).y, at(SelSide::New).y, "{word}");
             let row = passage(r, "a.md", word);
-            let old = &r.doc.as_ref().unwrap().said(row, false).unwrap().text;
+            let old = &r.shown.doc.as_ref().unwrap().said(row, false).unwrap().text;
             assert!(!old.contains("extra") && !old.contains("inserted") && !old.contains("\n\n"));
         }
     });
@@ -1484,9 +1484,9 @@ fn blocks_on_the_same_source_line_keep_their_own_selection(cx: &mut TestAppConte
     let review = active(&ws, cx);
     preview(&review, cx, "a.md");
     review.update(cx, |r, _| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let row = passage(r, "a.md", "Second") as u32;
-        r.text_sel = Some(TextSelection::new(doc, TextPos { row, offset: 0 }, TextPos { row, offset: 6 }, SelSide::Unified));
+        r.shown.text_sel = Some(TextSelection::new(doc, TextPos { row, offset: 0 }, TextPos { row, offset: 6 }, SelSide::Unified));
         r.rows_changed();
         assert_eq!(selected(r), "Second");
     });
@@ -1513,12 +1513,12 @@ fn large_rewrites_load_pictures_near_their_actual_position(cx: &mut TestAppConte
     cx.run_until_parked();
     scroll_to(&review, cx, |r| {
         let row = passage(r, "a.md", "Lake");
-        r.layout.top(row) + r.block_offset(row, false) - r.head_h()
+        r.shown.layout.top(row) + r.block_offset(row, false) - r.head_h()
     });
     let pos = |cx: &mut VisualTestContext| {
         review.read_with(cx, |r, _| {
             let row = passage(r, "a.md", "Lake");
-            r.layout.top(row) + r.block_offset(row, false) - r.scroll_y()
+            r.shown.layout.top(row) + r.block_offset(row, false) - r.scroll_y()
         })
     };
     let was = pos(cx);

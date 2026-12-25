@@ -373,7 +373,7 @@ impl Review {
         };
         let o = self.search_opts;
         let rev = self.read_rev(&version);
-        let serial = (self.doc_serial, if rev.is_none() { self.finder.refreshes } else { 0 });
+        let serial = (self.shown.serial, if rev.is_none() { self.finder.refreshes } else { 0 });
         let search = Searched { query: self.query.clone(), case_sensitive: o.case_sensitive, regex: o.regex, rev: rev.clone(), filter: self.filter.clone(), serial };
         if self.finder.searched.as_ref() == Some(&search) {
             return;
@@ -401,7 +401,7 @@ impl Review {
         self.finder.repository.get_or_insert_with(|| List::new(version.clone(), rev.clone(), Progress::Looking)).progress = Progress::Looking;
         let (token, wanted, repo) = (self.finder.searches, self.finder.wanted.clone(), self.repo.clone());
         // A renamed file is found by either name, as in the diff.
-        let changed = self.doc.iter().flat_map(|d| &d.diff.files).filter(|f| f.old_path.is_some() && f.old_path != f.new_path);
+        let changed = self.shown.doc.iter().flat_map(|d| &d.diff.files).filter(|f| f.old_path.is_some() && f.old_path != f.new_path);
         let renamed: HashMap<String, bool> = changed.filter_map(|f| Some((f.new_path.clone()?, self.filter.shows(f)))).collect();
         let filter = self.filter.clone();
         let include = move |path: &str| renamed.get(path).copied().unwrap_or_else(|| filter.shows_path(path));
@@ -532,7 +532,7 @@ impl Review {
             name.rev = self.read_rev(&name.spot.version);
             self.ask_locations(name, backend, window, cx);
         }
-        let now = self.doc.as_ref().map(|d| (self.doc_serial, d.diff.lines.len()));
+        let now = self.shown.doc.as_ref().map(|d| (self.shown.serial, d.diff.lines.len()));
         if self.list().is_some_and(|l| l.grouped != now) {
             let list = match scope {
                 Scope::Definitions | Scope::References => self.finder.locations.take(),
@@ -549,9 +549,9 @@ impl Review {
 
     /// `list` in the order it is shown in, with the rows for that.
     fn grouped(&self, mut list: List) -> List {
-        list.grouped = self.doc.as_ref().map(|d| (self.doc_serial, d.diff.lines.len()));
+        list.grouped = self.shown.doc.as_ref().map(|d| (self.shown.serial, d.diff.lines.len()));
         let base = self.side_of(&list.version);
-        let doc = self.doc.as_ref().filter(|_| base.is_some());
+        let doc = self.shown.doc.as_ref().filter(|_| base.is_some());
         let base = base.unwrap_or_default();
         let mut files: HashMap<&str, usize> = HashMap::new();
         for (i, f) in doc.iter().flat_map(|d| d.diff.files.iter().enumerate()) {
@@ -679,7 +679,7 @@ impl Review {
             return crate::ui::note(note.clone()).into_any_element();
         }
         let mono = code_font();
-        let diff = self.doc.as_ref().filter(|_| self.file.is_none());
+        let diff = self.shown.doc.as_ref().filter(|_| self.file.is_none());
         let status = |file: Option<usize>| -> Option<FileStatus> { Some(diff?.diff.files.get(file?)?.status) };
         let row_el = |ix: usize| -> AnyElement {
             match &list.rows[ix] {

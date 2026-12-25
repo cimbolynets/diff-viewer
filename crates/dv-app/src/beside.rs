@@ -63,7 +63,7 @@ fn place(path: &str, line: u32) -> gpui::Div {
 impl Review {
     fn status_letter(&self, beside: &Beside, path: &str) -> Option<impl IntoElement + use<>> {
         let base = self.side_of(&beside.name.spot.version).filter(|_| self.file.is_none())?;
-        let status = self.doc.as_ref()?.diff.files[self.file_of(path, base)?].status;
+        let status = self.shown.doc.as_ref()?.diff.files[self.file_of(path, base)?].status;
         Some(crate::file_mark::letter(status))
     }
 
@@ -391,7 +391,7 @@ impl Review {
 
     /// The colour that byte `at` of a row's text is drawn in.
     fn color_of(&self, row: usize, side: crate::selection::SelSide, at: usize) -> gpui::Hsla {
-        let Some(doc) = &self.doc else { return c(FG) };
+        let Some(doc) = &self.shown.doc else { return c(FG) };
         let Some(line) = crate::selection::side_line(doc, row, side) else { return c(FG) };
         let text = doc.display_text(line as usize);
         let runs = runs(text, doc.highlights.line(line as usize), &[], 0, &[], None, None);

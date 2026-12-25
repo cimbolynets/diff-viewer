@@ -97,7 +97,7 @@ fn follow(cx: &mut TestAppContext, way: Way) {
             let read_down = |cx: &mut VisualTestContext, name: &str| {
                 review.update(cx, |r, cx| r.select(listed(r, name), cx));
                 cx.run_until_parked();
-                scroll_to(&review, cx, |r| r.layout.top(row_of(r, &format!("{name}.ts"), 70)) - 60.);
+                scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, &format!("{name}.ts"), 70)) - 60.);
                 review.read_with(cx, |r, _| reading(r))
             };
             let was = match way {
@@ -159,7 +159,7 @@ fn follow(cx: &mut TestAppContext, way: Way) {
                 } else {
                     assert_eq!((shown, now.of.as_str()), (None, "All"), "{told}");
                     let all = ask(&repo, &["diff", "--name-only", "main...feature"]);
-                    let files: Vec<&str> = r.doc.as_ref().unwrap().diff.files.iter().map(|f| f.path()).collect();
+                    let files: Vec<&str> = r.shown.doc.as_ref().unwrap().diff.files.iter().map(|f| f.path()).collect();
                     assert_eq!(files, all.lines().collect::<Vec<_>>(), "{told}");
                 }
             });

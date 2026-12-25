@@ -564,6 +564,18 @@ impl Comments {
         self.placed.then(|| Cards { at: at(), heights: self.heights.clone() })
     }
 
+    /// No card is in the diff, until they are placed.
+    pub(crate) fn clear_cards(&mut self) {
+        self.slots.clear();
+        self.end.clear();
+        self.bars.clear();
+        self.off_lines.clear();
+        self.first_rows.clear();
+        self.open_in.clear();
+        self.files.clear();
+        self.serial += 1;
+    }
+
     /// Back in the diff `cards` are of: until they are read again they are where they were.
     pub fn put_back(&mut self, mut cards: Cards) {
         for s in &mut self.shown {
@@ -597,14 +609,7 @@ impl Comments {
     /// Where a file is folded (or hidden by the filter) its cards aren't shown. `whole`: the
     /// comparison, while `doc` is a part of it.
     pub fn place(&mut self, doc: &DiffDocument, view: &Selection, whole: Option<&crate::review::Stash>) {
-        self.slots.clear();
-        self.end.clear();
-        self.bars.clear();
-        self.off_lines.clear();
-        self.first_rows.clear();
-        self.open_in.clear();
-        self.files.clear();
-        self.serial += 1;
+        self.clear_cards();
         if !self.placed {
             return;
         }
@@ -795,7 +800,7 @@ impl Review {
         if !matches!(self.state, LoadState::Ready) {
             return None;
         }
-        Some(match &self.shown {
+        Some(match &self.shown.sel {
             Selection::All => Versions { old: self.old_side.clone(), new: self.new_side.clone()? },
             sel @ (Selection::Since | Selection::Wip) => {
                 let part = self.part(sel)?;
@@ -824,7 +829,7 @@ impl Review {
     /// read. None for a working tree read while another branch was checked out (the repository
     /// not read again yet): its lines are none of this one's.
     fn comment_branch(&self) -> Option<String> {
-        let read_on = match &self.shown {
+        let read_on = match &self.shown.sel {
             Selection::All => self.read_on.as_ref(),
             sel => self.part(sel).and_then(|p| p.checkout.as_ref()),
         };
@@ -835,7 +840,7 @@ impl Review {
     /// The last commit of what is reviewed, as it was read: that under the working tree, and all
     /// of them where one is shown.
     fn last_commit(&self) -> Option<String> {
-        match &self.shown {
+        match &self.shown.sel {
             Selection::All => self.target_commit.clone(),
             Selection::Commit(_) => match &self.commits {
                 CommitsState::Ready(c) => Some(c.target_sha.clone()),
@@ -1220,7 +1225,7 @@ impl Review {
     /// Comments are placed in the files as they are on disk: reads the diff again if it shows
     /// others (once: what git makes of a file can differ from it for good).
     fn catch_up(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = self.doc.as_ref().filter(|_| self.versions_shown().is_some_and(|v| v.new.is_none())) else { return };
+        let Some(doc) = self.shown.doc.as_ref().filter(|_| self.versions_shown().is_some_and(|v| v.new.is_none())) else { return };
         let on_disk = self.comments.shown.iter().filter(|s| s.thread.side == Side::New).map(|s| &s.at);
         let fits = |at: &Located| {
             let Some(f) = doc.diff.files.iter().position(|f| f.new_path.as_ref() == Some(&at.path)) else { return true };
@@ -1250,7 +1255,7 @@ impl Review {
 
     /// Starts a comment on lines `start..=end` of `file`.
     pub fn comment_on(&mut self, file: usize, side: Side, start: u32, end: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.doc.as_ref().filter(|_| self.file.is_none()) else { return };
+        let Some(doc) = self.shown.doc.as_ref().filter(|_| self.file.is_none()) else { return };
         let (Some(at), Some(branch)) = (self.versions_shown(), self.comment_branch()) else { return };
         let f = &doc.diff.files[file];
         let Some(path) = (if side == Side::Old { f.old_path.clone() } else { f.new_path.clone() }) else { return };
@@ -1401,7 +1406,7 @@ impl Review {
 
     /// The line a row shows on `side`: its file, side and number (as a range).
     fn line_of_row(&self, row: usize, side: SelSide) -> Option<(usize, Side, u32, u32)> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         let r = doc.rows.get(row).filter(|r| matches!(r.kind, RowKind::Line | RowKind::Read))?;
         let (old, new) = numbers(doc, row);
         let (side, no) = match side {
@@ -1420,7 +1425,7 @@ impl Review {
         self.versions_shown()?;
         let own = self.line_of_row(row, side)?;
         // A passage in one column is of both versions.
-        let both = self.doc.as_ref().filter(|d| !d.split_file(own.0)).and_then(|d| d.read_row(row));
+        let both = self.shown.doc.as_ref().filter(|d| !d.split_file(own.0)).and_then(|d| d.read_row(row));
         let on = |s: Side| match both {
             Some(r) => Some(if s == Side::Old { r.old } else { r.new }).filter(|lines| lines.0 > 0),
             None => (s == own.1).then_some((own.2, own.3)),
@@ -1432,8 +1437,8 @@ impl Review {
     /// The selected lines, of the first file they are in: on the new side, unless all of them
     /// were removed (or the old side of a split view is selected).
     fn selected_lines(&self) -> Option<(usize, Side, u32, u32)> {
-        let sel = self.text_sel.filter(|s| !s.is_empty())?;
-        let doc = self.doc.as_ref()?;
+        let sel = self.shown.text_sel.filter(|s| !s.is_empty())?;
+        let doc = self.shown.doc.as_ref()?;
         let (s, mut e) = sel.ordered();
         // Up to the start of a line doesn't take that line.
         if e.offset == 0 && e.row > s.row {
@@ -1935,7 +1940,7 @@ impl Review {
         }
         // Among the earlier ones, which the card hides.
         let earlier = s.thread.messages.iter().take(self.comments.first_shown(&s.thread)).any(|m| m.id == message);
-        self.select(self.shown.clone(), cx);
+        self.select(self.shown.sel.clone(), cx);
         if earlier {
             self.comments.whole.insert(id);
         }
@@ -1944,9 +1949,9 @@ impl Review {
         self.comments.held = Some((id, None));
         self.show_card(id, Reveal::Go(message), cx);
         let missing = self.card_top(CardId::Thread(id)).is_none();
-        if missing && self.shown != Selection::All {
+        if missing && self.shown.sel != Selection::All {
             self.select(Selection::All, cx);
-            if self.shown == Selection::All {
+            if self.shown.sel == Selection::All {
                 return self.go_to_message(id, message, cx);
             }
         }
@@ -1957,10 +1962,10 @@ impl Review {
     /// folded.
     pub(crate) fn show_card(&mut self, id: u32, how: Reveal, cx: &mut Context<Self>) {
         self.comments.reveal = Some((CardId::Thread(id), how));
-        let file = self.comments.thread(id).zip(self.doc.as_ref()).and_then(|(s, doc)| file_in(doc, s.thread.side, &s.at.path));
+        let file = self.comments.thread(id).zip(self.shown.doc.as_ref()).and_then(|(s, doc)| file_in(doc, s.thread.side, &s.at.path));
         if let Some(f) = file {
             self.show_hidden(&[f], cx);
-            if let Some(doc) = self.doc.as_mut() {
+            if let Some(doc) = self.shown.doc.as_mut() {
                 doc.set_folded(f, false);
                 doc.set_card_open(f, true);
             }

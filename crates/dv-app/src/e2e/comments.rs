@@ -89,7 +89,7 @@ fn under(r: &Review, card: CardId) -> Option<usize> {
 
 /// What the first line on screen says.
 fn top_line(r: &Review) -> String {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     doc.row_text(&doc.rows[r.top_row()]).to_string()
 }
 
@@ -99,7 +99,7 @@ fn the_plus_opens_a_composer_and_its_text_is_kept_as_a_comment(cx: &mut TestAppC
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     let row = review.read_with(cx, |r, _| row_of(r, "src/a.ts", 22));
-    let below = review.read_with(cx, |r, _| r.layout.top(row + 1));
+    let below = review.read_with(cx, |r, _| r.shown.layout.top(row + 1));
     click_hidden(cx, &format!("plus-{row}"), &format!("plus-{row}"));
     assert!(cx.debug_bounds("composer").is_some());
     // Letters the diff has keys for are text here.
@@ -118,7 +118,7 @@ fn the_plus_opens_a_composer_and_its_text_is_kept_as_a_comment(cx: &mut TestAppC
     let card = cx.debug_bounds("comment-1").expect("its card");
     review.read_with(cx, |r, _| {
         assert_eq!(under(r, CardId::Thread(1)), Some(row));
-        assert!(r.layout.top(row + 1) > below + f32::from(card.size.height), "the lines below made room");
+        assert!(r.shown.layout.top(row + 1) > below + f32::from(card.size.height), "the lines below made room");
         assert_eq!(r.comments.open_count(), 1);
         assert_eq!(r.comments.open_in.get(&file_index(r, "src/a.ts")), Some(&1));
     });
@@ -134,7 +134,7 @@ fn c_comments_on_the_selected_lines(cx: &mut TestAppContext) {
         cx.update(|window, cx| {
             review.update(cx, |r, cx| {
                 let pos = |(row, offset): (usize, u32)| TextPos { row: row as u32, offset };
-                r.text_sel = Some(TextSelection::new(r.doc.as_ref().unwrap(), pos(from), pos(to), side));
+                r.shown.text_sel = Some(TextSelection::new(r.shown.doc.as_ref().unwrap(), pos(from), pos(to), side));
                 window.focus(&r.diff_focus, cx);
             })
         });
@@ -426,7 +426,7 @@ fn a_comment_the_agent_resolved_folds_under_the_changed_line(cx: &mut TestAppCon
     let review = active(&ws, cx);
     let open_h = cx.debug_bounds("comment-1").expect("open").size.height;
     // Reading further down, below the card.
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/b.ts", 18)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 18)));
     let reading = review.read_with(cx, |r, _| top_line(r));
 
     write(&repo, "src/a.ts", &read(&repo, "src/a.ts").replace("new3\n", "new3 = fixed\n"));
@@ -445,7 +445,7 @@ fn a_comment_the_agent_resolved_folds_under_the_changed_line(cx: &mut TestAppCon
     });
 
     // Opened again, it shows the line as it was; replying reopens it.
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/a.ts", 20)) - 60.);
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/a.ts", 20)) - 60.);
     let top = review.read_with(cx, |r, _| top_line(r));
     click(cx, "comment-1");
     review.read_with(cx, |r, _| {
@@ -478,7 +478,7 @@ fn a_file_gone_to_stays_at_the_top_when_the_diff_changes(cx: &mut TestAppContext
         review.update(cx, |r, _| r.settle_scroll());
     };
     // How far above the view its header row starts.
-    let offset = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.scroll_y() - r.layout.top(r.doc.as_ref().unwrap().file_rows[file_index(r, "src/b.ts")] as usize));
+    let offset = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.scroll_y() - r.shown.layout.top(r.shown.doc.as_ref().unwrap().file_rows[file_index(r, "src/b.ts")] as usize));
     go(cx);
     let before = offset(cx);
     write(&repo, "src/a.ts", &read(&repo, "src/a.ts").replace("new3\n", "new3\nnew3b\n"));
@@ -644,7 +644,7 @@ fn the_list_goes_to_comments_wherever_they_are(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| {
         // Its line isn't in the diff: under the last one before it, with the line in the card.
         assert!(r.comments.off_lines.contains(&CardId::Thread(1)));
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let row = under(r, CardId::Thread(1)).unwrap();
         assert_eq!(doc.rows[row].file as usize, file_index(r, "src/a.ts"));
         assert_eq!(r.comments.thread(1).unwrap().at.now.iter().find(|l| l.commented).map(|l| l.text.as_str()), Some("a40"));
@@ -671,7 +671,7 @@ fn the_list_goes_to_comments_wherever_they_are(cx: &mut TestAppContext) {
     // Revealing the hidden lines brings the card to its line.
     review.update(cx, |r, cx| {
         let a = file_index(r, "src/a.ts");
-        let end = r.doc.as_ref().unwrap().diff.files[a].hunks.len();
+        let end = r.shown.doc.as_ref().unwrap().diff.files[a].hunks.len();
         r.expand(a, end, true, cx)
     });
     cx.run_until_parked();
@@ -690,11 +690,11 @@ fn a_comment_on_a_hidden_file_shows_that_file_alone(cx: &mut TestAppContext) {
     let hidden = vec![crate::file_mark::Kind::Code];
     cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_files = hidden.clone()));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().order.is_empty()));
+    review.read_with(cx, |r, _| assert!(r.shown.doc.as_ref().unwrap().order.is_empty()));
     click(cx, "panel-comments");
     click(cx, "comment-row-1");
     review.read_with(cx, |r, _| {
-        assert_eq!(r.doc.as_ref().unwrap().order, [file_index(r, "src/old.ts") as u32]);
+        assert_eq!(r.shown.doc.as_ref().unwrap().order, [file_index(r, "src/old.ts") as u32]);
         assert!(under(r, CardId::Thread(1)).is_some());
     });
     assert!(cx.debug_bounds("comment-1").is_some());
@@ -703,7 +703,7 @@ fn a_comment_on_a_hidden_file_shows_that_file_alone(cx: &mut TestAppContext) {
 
 /// The row of new line `no` of `path`, revealed lines included.
 fn row_of_any(r: &Review, path: &str, no: u32) -> usize {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     let file = file_index(r, path) as u32;
     (0..doc.rows.len())
         .find(|&i| {
@@ -733,7 +733,7 @@ fn a_commits_diff_has_the_comments_on_its_lines(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert_eq!(r.comments.open_count(), 2, "the list has all of them"));
     // One that isn't in this commit is shown in the whole comparison.
     click(cx, "comment-row-1");
-    review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::All));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.sel, Selection::All));
     assert!(cx.debug_bounds("comment-1").is_some());
     // Commented on in a commit's diff: that commit's.
     review.update(cx, |r, cx| r.select(nth(r, 0), cx));
@@ -860,11 +860,11 @@ fn the_selection_of_a_file_left_behind_is_not_commented_on(cx: &mut TestAppConte
     ws.update(cx, |w, cx| w.set_one_file(true, cx));
     focus_diff(&review, cx);
     cx.simulate_keystrokes("cmd-a");
-    let first = review.read_with(cx, |r, _| (r.view_file, r.selection_text().is_some()));
+    let first = review.read_with(cx, |r, _| (r.shown.view_file, r.selection_text().is_some()));
     assert!(first.1);
     cx.simulate_keystrokes("shift-j");
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert!(r.view_file != first.0 && r.selection_text().is_none()));
+    review.read_with(cx, |r, _| assert!(r.shown.view_file != first.0 && r.selection_text().is_none()));
     cx.simulate_mouse_move(gpui::point(px(5.), px(5.)), None, gpui::Modifiers::default());
     cx.simulate_keystrokes("c");
     review.read_with(cx, |r, _| assert!(r.comments.drafts.is_empty()));
@@ -1192,7 +1192,7 @@ fn save_first(review: &Entity<Review>, cx: &mut VisualTestContext) {
 
 /// The text of the row a comment's card is under.
 fn text_over(r: &Review, card: CardId) -> Option<String> {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     under(r, card).map(|row| doc.row_text(&doc.rows[row]).to_string())
 }
 
@@ -1632,7 +1632,7 @@ fn a_branch_never_shows_another_ones_working_tree(cx: &mut TestAppContext) {
     let spec = TabSpec { path: repo.path.clone(), branch: Some("feature".into()), ..TabSpec::default() };
     ws.update_in(cx, |w, window, cx| w.open(spec, None, true, false, window, cx));
     cx.run_until_parked();
-    active(&ws, cx).read_with(cx, |r, _| assert!(r.doc.is_none() && matches!(r.state, crate::review::LoadState::Failed(_))));
+    active(&ws, cx).read_with(cx, |r, _| assert!(r.shown.doc.is_none() && matches!(r.state, crate::review::LoadState::Failed(_))));
 }
 
 #[gpui::test]
@@ -1715,7 +1715,7 @@ fn a_comment_in_a_folded_file_is_gone_to_from_a_commit(cx: &mut TestAppContext) 
     });
     cx.run_until_parked();
     click(cx, "comment-row-1");
-    review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::All));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.sel, Selection::All));
     assert!(cx.debug_bounds("comment-1").is_some());
 }
 
@@ -1857,7 +1857,7 @@ fn an_open_comment_folds_to_a_line(cx: &mut TestAppContext) {
     talk(&repo, &[Some("Claude")]);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let total = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.layout.total());
+    let total = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.shown.layout.total());
     let card = total(cx);
     click(cx, "comment-fold-1");
     assert!(messages_drawn(cx, 1, 2).is_empty());
@@ -2137,11 +2137,11 @@ fn a_click_on_a_listed_comment_goes_to_what_was_said_last(cx: &mut TestAppContex
     assert_in_view(&review, cx, 2, 1);
     review.read_with(cx, |r, _| {
         let row = under(r, CardId::Thread(2)).unwrap();
-        let (line, view) = (r.layout.top(row) - r.scroll_y() - r.head_h(), r.viewport_height() - r.head_h());
+        let (line, view) = (r.shown.layout.top(row) - r.scroll_y() - r.head_h(), r.viewport_height() - r.head_h());
         assert!((line - view / 3.).abs() < 1., "its line is at {line} of {view}");
     });
     // From below too.
-    scroll_to(&review, cx, |r| r.layout.total());
+    scroll_to(&review, cx, |r| r.shown.layout.total());
     click(cx, "comment-row-1");
     assert_in_view(&review, cx, 1, 12);
 }
@@ -2223,7 +2223,7 @@ fn a_message_cancels_an_earlier_commit_switch(cx: &mut TestAppContext) {
     click(cx, "comment-row-1");
     assert_in_view(&review, cx, 1, 12);
     release(held, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), r.selection.clone()), (Selection::All, Selection::All)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), r.selection.clone()), (Selection::All, Selection::All)));
     assert_in_view(&review, cx, 1, 12);
 }
 
@@ -2260,7 +2260,7 @@ fn a_listed_comment_opens_to_all_its_messages_and_goes_to_each(cx: &mut TestAppC
         review.read_with(cx, |r, _| {
             assert_eq!((r.comments.current, r.comments.current_message), (Some(1), Some(m)));
             assert!(r.comments.is_whole(1), "the earlier ones show once one of them is gone to");
-            assert_eq!(r.flash.as_ref().map(|f| f.on), Some(On::Message(1, m)));
+            assert_eq!(r.shown.flash.as_ref().map(|f| f.on), Some(On::Message(1, m)));
         });
     }
     // The card around them still goes to the last one.
@@ -2379,16 +2379,16 @@ fn the_diff_is_where_it_was_after_a_commit(cx: &mut TestAppContext) {
     // At a line under the card, then in the middle of the card.
     for (row, into) in [(below, 5.), (card, 300.)] {
         review.update(cx, |r, cx| {
-            r.set_scroll_y(r.layout.top(row) - r.head_h() + into);
+            r.set_scroll_y(r.shown.layout.top(row) - r.head_h() + into);
             cx.notify();
         });
         cx.run_until_parked();
-        let at = |r: &Review| (r.top_row(), r.layout.top(r.top_row()) - r.scroll_y());
+        let at = |r: &Review| (r.top_row(), r.shown.layout.top(r.top_row()) - r.scroll_y());
         let before = review.read_with(cx, |r, _| at(r));
         assert_eq!(before.0, row);
         review.update(cx, |r, cx| r.select(nth(r, 0), cx));
         cx.run_until_parked();
-        review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), r.scroll_y()), (nth(r, 0), 0.)));
+        review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), r.scroll_y()), (nth(r, 0), 0.)));
         review.update(cx, |r, cx| r.select(Selection::All, cx));
         review.read_with(cx, |r, _| assert_eq!(at(r), before, "at once"));
         cx.run_until_parked();
@@ -2484,7 +2484,7 @@ fn a_message_with_everything_in_it_is_as_high_as_measured(cx: &mut TestAppContex
     for w in [1440., 1000., 760.] {
         cx.simulate_resize(size(px(w), px(3000.)));
         cx.run_until_parked();
-        scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/a.ts", 22)));
+        scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/a.ts", 22)));
         cx.run_until_parked();
         let spans = cx.update(|window, cx| review.update(cx, |r, cx| r.message_spans(1, window, cx))).expect("shown");
         for (id, from, to) in spans {
@@ -2502,7 +2502,7 @@ fn a_link_in_a_message_opens_its_page(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     cx.simulate_resize(size(px(760.), px(900.)));
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/a.ts", 22)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/a.ts", 22)));
     let [docs, fix, more] = ["message-link-0-0", "message-link-1-0", "message-link-1-1"].map(|n| cx.debug_bounds(n).unwrap_or_else(|| panic!("no {n}")).center());
     let press = |cx: &mut VisualTestContext, at, button, up| {
         cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
@@ -2549,7 +2549,7 @@ fn move_to(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
 
 pub(super) fn on_line(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str, no: u32) -> gpui::Point<gpui::Pixels> {
     review.read_with(cx, |r, _| {
-        let y = r.layout.top(row_of(r, path, no)) - r.scroll_y() + 5.;
+        let y = r.shown.layout.top(row_of(r, path, no)) - r.scroll_y() + 5.;
         r.diff_scroll.bounds().origin + gpui::point(px(r.code_x0(SelSide::Unified) + 40.), px(y))
     })
 }
@@ -2683,7 +2683,7 @@ fn c_answers_the_comment_gone_to_though_text_is_selected(cx: &mut TestAppContext
             cx.simulate_event(gpui::MouseUpEvent { position: at, click_count, button: gpui::MouseButton::Left, ..Default::default() });
         }
         cx.run_until_parked();
-        assert!(review.read_with(cx, |r, _| r.text_sel.is_some()));
+        assert!(review.read_with(cx, |r, _| r.shown.text_sel.is_some()));
     };
     word(cx, 24);
     cx.simulate_keystrokes("m c");
@@ -2819,7 +2819,7 @@ fn an_answer_gone_to_is_shown_with_its_lines(cx: &mut TestAppContext) {
             cx.run_until_parked();
             assert_in_view(&review, cx, 2, 2);
             review.read_with(cx, |r, _| {
-                let line = r.layout.top(row_of(r, "src/long.ts", 40)) - r.scroll_y();
+                let line = r.shown.layout.top(row_of(r, "src/long.ts", 40)) - r.scroll_y();
                 assert!(line >= r.head_h() && line < r.viewport_height() / 3. + 1., "split: {split}, from {from}: the lines are at {line}");
             });
         }
@@ -2933,7 +2933,7 @@ fn a_comment_on_a_passage_removed_since_viewed_is_on_its_lines(cx: &mut TestAppC
     refresh(&review, cx);
     click(cx, "since-viewed-0");
     let row = |r: &Review, text: &str| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         (0..doc.rows.len()).find(|&row| doc.said(row, false).is_some_and(|s| s.text.contains(text))).unwrap()
     };
     // The comparison's old side has no such line.

@@ -46,7 +46,7 @@ pub(crate) enum Why {
 
 /// An [`Anchor`] that the view follows, until the reader scrolls.
 pub(crate) struct Hold {
-    /// The diff it is in ([`Review::doc_serial`]).
+    /// The diff it is in ([`ShownDiff::serial`](crate::shown::ShownDiff::serial)).
     diff: u64,
     anchor: Anchor,
     why: Why,
@@ -61,7 +61,7 @@ pub(crate) struct Hold {
 impl Review {
     /// The row that `on` of `file` is in, if it is shown.
     fn row_on(&self, file: usize, on: On) -> Option<usize> {
-        let doc = self.doc.as_ref().filter(|d| d.is_shown(file))?;
+        let doc = self.shown.doc.as_ref().filter(|d| d.is_shown(file))?;
         match on {
             On::Header => Some(doc.file_rows[file] as usize),
             On::Line(line) => doc.line_row(line).map(|r| r as usize),
@@ -73,11 +73,11 @@ impl Review {
     fn top_on(&self, file: usize, on: On) -> Option<f32> {
         let row = self.row_on(file, on)?;
         let side = match on {
-            On::Header => return Some(self.layout.top(row)),
-            On::Line(line) => self.doc.as_ref()?.diff.lines[line as usize].kind.into(),
+            On::Header => return Some(self.shown.layout.top(row)),
+            On::Line(line) => self.shown.doc.as_ref()?.diff.lines[line as usize].kind.into(),
             On::Block { base, .. } => if base { SelSide::Old } else { SelSide::New },
         };
-        Some(self.layout.top(row) + self.cell_bounds(row, side).map_or(0., |b| b.0))
+        Some(self.shown.layout.top(row) + self.cell_bounds(row, side).map_or(0., |b| b.0))
     }
 
     /// Where to scroll for `anchor` to be where it was. The diff can end before that.
@@ -91,7 +91,7 @@ impl Review {
         self.set_scroll_y(y);
         // What is written in stays where it is instead.
         let written = why == Why::Relaid && self.written_at().is_some();
-        self.hold = (!written).then(|| Hold { diff: self.doc_serial, anchor, why, left: self.scroll_y(), settled: None });
+        self.shown.hold = (!written).then(|| Hold { diff: self.shown.serial, anchor, why, left: self.scroll_y(), settled: None });
     }
 
     /// Goes back to `on` of `file`, `y` from the top of the view.
@@ -103,7 +103,7 @@ impl Review {
 
     /// What is held, with the view scrolled to `now`.
     fn held(&self, now: f32) -> Option<&Hold> {
-        let hold = self.hold.as_ref().filter(|h| h.diff == self.doc_serial && h.left == now && (!self.one_file || self.view_file == h.anchor.file))?;
+        let hold = self.shown.hold.as_ref().filter(|h| h.diff == self.shown.serial && h.left == now && (!self.one_file || self.shown.view_file == h.anchor.file))?;
         // Rows over it can have come or gone since with nothing scrolled.
         hold.settled.is_none_or(|y| self.scroll_for_anchor(&hold.anchor) == Some(y)).then_some(hold)
     }
@@ -131,16 +131,16 @@ impl Review {
     /// The view was scrolled for what is held.
     pub(crate) fn left_holding(&mut self) {
         let now = self.scroll_y();
-        if let Some(h) = &mut self.hold {
+        if let Some(h) = &mut self.shown.hold {
             h.left = now;
         }
     }
 
     /// Nothing changes its height by itself any more.
     pub(crate) fn settle_hold(&mut self) {
-        if let Some(mut hold) = self.hold.take_if(|h| h.settled.is_none()).filter(|h| h.why == Why::Relaid) {
+        if let Some(mut hold) = self.shown.hold.take_if(|h| h.settled.is_none()).filter(|h| h.why == Why::Relaid) {
             hold.settled = self.scroll_for_anchor(&hold.anchor);
-            self.hold = hold.settled.is_some().then_some(hold);
+            self.shown.hold = hold.settled.is_some().then_some(hold);
         }
     }
 
@@ -153,7 +153,7 @@ impl Review {
     /// The first row at or below the top of the view that can be found again, and where it is in the
     /// view.
     pub(crate) fn top_anchor(&self) -> Option<Anchor> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         if let Some((row, base, _)) = self.visible_block(self.nav_y() + self.head_h()) {
             let mut anchor = self.block_anchor(row, base)?;
             let no = doc.read_row(row).map_or(0, |p| if base { p.old.0 } else { p.new.0 });
@@ -161,7 +161,7 @@ impl Review {
             anchor.on.extend(doc.line_numbered(anchor.file, base, no).map(|line| (On::Line(line), y)));
             return Some(anchor);
         }
-        let y = |row: usize| self.layout.top(row) - self.scroll_y();
+        let y = |row: usize| self.shown.layout.top(row) - self.scroll_y();
         let block = |row: usize| {
             let p = doc.read_row(row).filter(|p| p.says.iter().any(Option::is_some))?;
             // Of two versions, the old one is over the new one.
@@ -178,9 +178,9 @@ impl Review {
 
     /// The block that row `row` of a file shown as it reads has on a side.
     pub(crate) fn block_anchor(&self, row: usize, base: bool) -> Option<Anchor> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         let block = doc.read_row(row)?.block(base)?;
-        let y = self.layout.top(row) + self.block_offset(row, base) - self.scroll_y();
+        let y = self.shown.layout.top(row) + self.block_offset(row, base) - self.scroll_y();
         Some(Anchor::new(doc.rows[row].file as usize, On::Block { base, block }, y))
     }
 }

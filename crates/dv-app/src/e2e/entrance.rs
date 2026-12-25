@@ -39,7 +39,7 @@ fn the_window_waits_for_the_diff(cx: &mut TestAppContext) {
     pass(cx, 20);
     assert!(!opening(cx), "shown as soon as it is complete");
     active(&ws, cx).read_with(cx, |r, _| {
-        assert!(r.doc.is_some() && r.area_w > 0., "laid out");
+        assert!(r.shown.doc.is_some() && r.area_w > 0., "laid out");
     });
     assert!(request(cx), "later ones do");
 }
@@ -87,7 +87,7 @@ fn a_slow_diff_holds_the_window_up_only_so_long(cx: &mut TestAppContext) {
     pass(cx, 100);
     assert!(!opening(cx));
     let review = active(&ws, cx);
-    assert!(review.read_with(cx, |r, _| r.doc.is_none()));
+    assert!(review.read_with(cx, |r, _| r.shown.doc.is_none()));
     release(diff, cx);
-    assert!(review.read_with(cx, |r, _| r.doc.is_some()));
+    assert!(review.read_with(cx, |r, _| r.shown.doc.is_some()));
 }

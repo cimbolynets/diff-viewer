@@ -39,7 +39,7 @@ impl Review {
     /// Copies the current file's path (⌥⌘C absolute, ⇧⌥⌘C relative).
     pub fn copy_path(&mut self, absolute: bool, cx: &mut Context<Self>) {
         let Some(file) = self.current_file() else { return };
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = &self.shown.doc else { return };
         let rel = doc.diff.files[file].path();
         copy(if absolute { self.absolute_path(rel) } else { rel.to_owned() }, cx);
     }
@@ -97,8 +97,8 @@ impl Review {
     /// again. Found again by its paths, or, if they weren't known, by the one shown if no other
     /// file has it: one known by its paths is gone without them (not the other side of its path).
     fn file_now(&mut self, on: &OnFile, cx: &mut Context<Self>) -> Option<usize> {
-        let files = &self.doc.as_ref()?.diff.files;
-        let at = if self.doc_serial == on.serial {
+        let files = &self.shown.doc.as_ref()?.diff.files;
+        let at = if self.shown.serial == on.serial {
             Some(on.file).filter(|&f| f < files.len())
         } else {
             match &on.paths {
@@ -114,7 +114,7 @@ impl Review {
 
     /// Lines `start..=end` of `file` as the diff shows them.
     fn lines_at(&self, file: usize, side: Side, start: u32, end: u32) -> Option<Lines> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         let f = doc.diff.files.get(file)?;
         let path = if side == Side::Old { f.old_path.clone() } else { f.new_path.clone() }?;
         let lines = doc.lines_of(file).map(|l| &doc.diff.lines[l as usize]);
@@ -125,7 +125,7 @@ impl Review {
 
     /// Comments on `lines`, if they are still that.
     fn comment_on_lines(&mut self, l: &Lines, window: &mut Window, cx: &mut Context<Self>) {
-        let files = self.doc.as_ref().map(|d| &d.diff.files[..]).unwrap_or_default();
+        let files = self.shown.doc.as_ref().map(|d| &d.diff.files[..]).unwrap_or_default();
         let file = files.iter().position(|f| if l.side == Side::Old { f.old_path.as_ref() } else { f.new_path.as_ref() } == Some(&l.path));
         match file.filter(|&f| self.lines_at(f, l.side, l.start, l.end).is_some_and(|now| now.text == l.text)) {
             Some(f) => self.comment_on(f, l.side, l.start, l.end, window, cx),
@@ -165,7 +165,7 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
             MenuTarget::File { path, file, line, serial } => {
                 let mut menu = menu;
                 // Files are found again when an item is picked: the diff may have been read again.
-                let paths = r.doc.as_ref().filter(|_| r.doc_serial == serial).and_then(|d| d.diff.files.get(file)).map(|f| (f.old_path.clone(), f.new_path.clone()));
+                let paths = r.shown.doc.as_ref().filter(|_| r.shown.serial == serial).and_then(|d| d.diff.files.get(file)).map(|f| (f.old_path.clone(), f.new_path.clone()));
                 let on = OnFile { serial, file, paths, path: path.clone() };
                 let on_file = |f: fn(&mut Review, usize, Option<u32>, &mut Context<Review>)| -> ItemFn {
                     let on = on.clone();
@@ -176,7 +176,7 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                     })
                 };
                 if in_diff {
-                    let has_sel = r.text_sel.is_some_and(|s| !s.is_empty());
+                    let has_sel = r.shown.text_sel.is_some_and(|s| !s.is_empty());
                     menu = menu
                         .item(item("Copy", Some(Box::new(CopySelection)), Box::new(|this, cx| this.copy_selection(cx))).disabled(!has_sel))
                         .item(item("Select All", Some(Box::new(SelectAllInFile)), on_file(|this, file, _, cx| this.select_file_at(file, cx))))
@@ -219,7 +219,7 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                             .separator();
                     }
                 }
-                if r.file.is_none() && r.doc.as_ref().is_some_and(|d| !d.diff.files[file].binary) {
+                if r.file.is_none() && r.shown.doc.as_ref().is_some_and(|d| !d.diff.files[file].binary) {
                     menu = menu.item(item("Open Whole File", None, on_file(|this, file, line, cx| this.open_file(file, line, cx))));
                     menu = if in_diff { menu.separator() } else { menu };
                 }

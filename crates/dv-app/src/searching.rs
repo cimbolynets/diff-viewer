@@ -56,7 +56,7 @@ impl Review {
     /// `re`, nothing is found.
     pub(crate) fn search_for(&mut self, place: Place, re: Option<Regex>, opts: SearchOptions, what: What, cx: &mut Context<Self>) {
         self.put_searching(place, None);
-        let (Some(re), Some(doc)) = (re, &self.doc) else { return self.put_found(place, SearchResult::default()) };
+        let (Some(re), Some(doc)) = (re, &self.shown.doc) else { return self.put_found(place, SearchResult::default()) };
         // Text is found in one go through the lines.
         if !opts.regex {
             let found = what.search(&doc.diff, &re, opts, || true);

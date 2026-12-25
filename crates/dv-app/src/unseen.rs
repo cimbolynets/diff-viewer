@@ -229,8 +229,8 @@ impl Review {
     /// Where the ruler pins the comments with answers not seen yet, in the diff's content: at
     /// their line, or at their file's header while it is folded.
     pub(crate) fn pins(&self) -> Vec<f32> {
-        let Some(doc) = &self.doc else { return Vec::new() };
-        let shown = |row: usize| (self.layout.height(row) > 0.).then(|| self.layout.top(row));
+        let Some(doc) = &self.shown.doc else { return Vec::new() };
+        let shown = |row: usize| (self.shown.layout.height(row) > 0.).then(|| self.shown.layout.top(row));
         let mut pins: Vec<f32> = self
             .unseen
             .keys()
@@ -264,9 +264,9 @@ impl Review {
 
     /// The files with a row on screen.
     fn files_on_screen(&self) -> HashSet<usize> {
-        let Some(doc) = &self.doc else { return HashSet::new() };
-        let rows = self.layout.visible(self.scroll_y(), self.viewport_height(), 0);
-        rows.filter(|&ix| self.layout.height(ix) > 0.).map(|ix| doc.rows[ix].file as usize).collect()
+        let Some(doc) = &self.shown.doc else { return HashSet::new() };
+        let rows = self.shown.layout.visible(self.scroll_y(), self.viewport_height(), 0);
+        rows.filter(|&ix| self.shown.layout.height(ix) > 0.).map(|ix| doc.rows[ix].file as usize).collect()
     }
 
     /// The answers of comment `id` not seen yet that are on screen with all those before them:

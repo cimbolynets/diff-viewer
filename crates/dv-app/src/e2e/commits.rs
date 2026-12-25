@@ -31,11 +31,11 @@ fn a_file_picked_in_the_palette_once_a_commit_is_shown_is_the_commits(cx: &mut T
     cx.run_until_parked();
     review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!((r.palette.is_some(), r.shown.clone(), files_listed(r).len()), (true, nth(r, 1), 2)));
+    review.read_with(cx, |r, _| assert_eq!((r.palette.is_some(), r.shown.sel.clone(), files_listed(r).len()), (true, nth(r, 1), 2)));
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        let at = r.current_file().map(|f| r.doc.as_ref().unwrap().diff.files[f].path().to_owned());
+        let at = r.current_file().map(|f| r.shown.doc.as_ref().unwrap().diff.files[f].path().to_owned());
         assert_eq!(at.as_deref(), Some("c.ts"));
     });
 }
@@ -45,7 +45,7 @@ fn has(cx: &mut VisualTestContext, name: &'static str) -> bool {
 }
 
 fn shown(review: &Entity<Review>, cx: &mut VisualTestContext) -> (Panel, Selection, usize) {
-    review.read_with(cx, |r, _| (r.panel, r.shown.clone(), files_listed(r).len()))
+    review.read_with(cx, |r, _| (r.panel, r.shown.sel.clone(), files_listed(r).len()))
 }
 
 #[gpui::test]
@@ -231,7 +231,7 @@ fn back_to_uncommitted_changes_gone_since_isnt_taken_later(cx: &mut TestAppConte
     git(&repo.path, &["commit", "-q", "-m", "later"]);
     review.update(cx, |r, cx| r.refresh(cx));
     cx.run_until_parked();
-    assert_eq!(review.read_with(cx, |r, _| (r.shown.clone(), r.selection.clone())), (Selection::All, Selection::All));
+    assert_eq!(review.read_with(cx, |r, _| (r.shown.sel.clone(), r.selection.clone())), (Selection::All, Selection::All));
 }
 
 /// A tab opened again on a commit, and a file asked for in all of the changes before its
@@ -254,7 +254,7 @@ fn a_file_asked_for_in_a_tab_opened_again_on_a_commit_is_shown_in_all_of_the_cha
     release(held, cx);
     let review = active(&ws, cx);
     review.read_with(cx, |r, _| {
-        assert_eq!((r.shown.clone(), r.selection.clone()), (Selection::All, Selection::All));
+        assert_eq!((r.shown.sel.clone(), r.selection.clone()), (Selection::All, Selection::All));
         assert!(r.pending_target.is_none());
     });
 }
@@ -267,8 +267,8 @@ fn the_commit_shown_picked_again_stays_as_it_is(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "b.ts", 90)) - 60.);
-    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.clone(), r.selection.clone(), r.scroll_y(), r.doc_serial));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "b.ts", 90)) - 60.);
+    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.sel.clone(), r.selection.clone(), r.scroll_y(), r.shown.serial));
     let was = at(cx);
     let held = hold("select");
     review.update(cx, |r, cx| r.select(nth(r, 0), cx));
@@ -286,7 +286,7 @@ fn back_gives_up_the_commit_on_its_way(cx: &mut TestAppContext) {
     let repo = long_commit_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.clone(), r.selection.clone()));
+    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.sel.clone(), r.selection.clone()));
     cx.simulate_keystrokes("ctrl-2");
     let held = hold("select");
     click(cx, "commit-row-1");
@@ -307,7 +307,7 @@ fn forward_gives_up_the_commit_gone_back_to(cx: &mut TestAppContext) {
     let repo = long_commit_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.clone(), r.selection.clone()));
+    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.sel.clone(), r.selection.clone()));
     cx.simulate_keystrokes("ctrl-2");
     click(cx, "commit-row-1");
     // As the list's own row does.
@@ -342,7 +342,7 @@ fn the_results_stay_where_they_are_as_a_hits_commit_is_shown(cx: &mut TestAppCon
     let was = list(cx);
     assert!(was < gpui::px(-500.), "{was:?}");
     release(held, cx);
-    review.read_with(cx, |r, _| assert!(r.shown == nth(r, 1) && r.current_match.is_some()));
+    review.read_with(cx, |r, _| assert!(r.shown.sel == nth(r, 1) && r.current_match.is_some()));
     assert_eq!(list(cx), was);
 }
 
@@ -356,11 +356,11 @@ fn a_commit_that_isnt_listed_isnt_picked(cx: &mut TestAppContext) {
     for shown in [Selection::All, nth_of(&review, cx, 1)] {
         review.update(cx, |r, cx| r.select(shown.clone(), cx));
         cx.run_until_parked();
-        let serial = review.read_with(cx, |r, _| r.doc_serial);
+        let serial = review.read_with(cx, |r, _| r.shown.serial);
         for gone in [base.as_str(), "0000000000000000000000000000000000000000"] {
             review.update(cx, |r, cx| r.select(Selection::Commit(gone.into()), cx));
             cx.run_until_parked();
-            review.read_with(cx, |r, _| assert_eq!((&r.shown, &r.selection, r.doc_serial), (&shown, &shown, serial)));
+            review.read_with(cx, |r, _| assert_eq!((&r.shown.sel, &r.selection, r.shown.serial), (&shown, &shown, serial)));
         }
     }
 }
@@ -381,7 +381,7 @@ fn a_commit_shown_is_of_its_branch_as_that_is_called_by_now(cx: &mut TestAppCont
             git(&repo.path, &["commit", "-q", "--allow-empty", "-m", "more"]);
         }
         refresh(&review, cx);
-        review.read_with(cx, |r, _| assert_eq!((&r.shown, r.branch_shown.as_deref()), (&first, Some("renamed")), "more: {more}"));
+        review.read_with(cx, |r, _| assert_eq!((&r.shown.sel, r.branch_shown.as_deref()), (&first, Some("renamed")), "more: {more}"));
         cx.update(|window, _| window.remove_window());
     }
 }

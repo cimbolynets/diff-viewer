@@ -325,7 +325,7 @@ impl Review {
         if self.area_w > 0. && self.comments.measured != Some(key(self)) {
             let mut heights = HashMap::new();
             for s in &self.comments.slots {
-                let file = self.doc.as_ref().map(|d| d.rows[s.row as usize].file as usize);
+                let file = self.shown.doc.as_ref().map(|d| d.rows[s.row as usize].file as usize);
                 for &card in &s.cards {
                     heights.insert(card, self.card_h(card, file, window, cx));
                 }
@@ -428,21 +428,21 @@ impl Review {
 
     /// Height of the cards after the diff, where they are shown.
     pub fn end_height(&self) -> f32 {
-        let last = self.doc.as_ref().and_then(|d| d.order.last()).map(|&f| f as usize);
-        if self.comments.end.is_empty() || self.one_file && last.is_some_and(|f| f != self.view_file) { 0. } else { self.hidden_message_h() + self.comments.end_h }
+        let last = self.shown.doc.as_ref().and_then(|d| d.order.last()).map(|&f| f as usize);
+        if self.comments.end.is_empty() || self.one_file && last.is_some_and(|f| f != self.shown.view_file) { 0. } else { self.hidden_message_h() + self.comments.end_h }
     }
 
     /// With every file hidden, the message comes before the cards in the same scroll area.
     pub fn hidden_message_h(&self) -> f32 {
-        if self.doc.as_ref().is_some_and(|d| d.order.is_empty() && !d.diff.files.is_empty()) { ux(120.) } else { 0. }
+        if self.shown.doc.as_ref().is_some_and(|d| d.order.is_empty() && !d.diff.files.is_empty()) { ux(120.) } else { 0. }
     }
 
     /// Where the cards under row `ix` start: over the strip and the foot the row may have.
     fn slot_top(&self, ix: usize, h: f32) -> f32 {
-        let Some(doc) = &self.doc else { return 0. };
-        let trailing = if self.trailing.binary_search(&(ix as u32)).is_ok() { H_EXPAND } else { 0. };
+        let Some(doc) = &self.shown.doc else { return 0. };
+        let trailing = if self.shown.trailing.binary_search(&(ix as u32)).is_ok() { H_EXPAND } else { 0. };
         let foot = if crate::diff_pane::ends_card(doc, ix) { CARD_FOOT } else { 0. };
-        self.layout.top(ix) + self.layout.height(ix) - foot - trailing - h
+        self.shown.layout.top(ix) + self.shown.layout.height(ix) - foot - trailing - h
     }
 
     /// Where a card is in the diff's content (without the space around it), and its height.
@@ -455,13 +455,13 @@ impl Review {
             let (top, y) = match self.cell_bounds(row, side.into()) {
                 Some((dy, high)) => {
                     let same: Vec<CardId> = s.cards.iter().copied().filter(|&x| c.side(x) == side).collect();
-                    (self.layout.top(row) + dy + high, after(&same)?)
+                    (self.shown.layout.top(row) + dy + high, after(&same)?)
                 }
                 None => (self.slot_top(row, s.h), after(&s.cards)?),
             };
             return Some((top + y + ux(FOLDED_MARGIN), h(&card) - 2. * ux(FOLDED_MARGIN)));
         }
-        after(&c.end).map(|y| (self.layout.total() + self.hidden_message_h() + y + CARD_GAP, h(&card) - CARD_GAP))
+        after(&c.end).map(|y| (self.shown.layout.total() + self.hidden_message_h() + y + CARD_GAP, h(&card) - CARD_GAP))
     }
 
     /// Whether comment `id`'s card is on screen, or part of it: once the view is where it goes.
@@ -477,7 +477,7 @@ impl Review {
     fn card_at(&self, id: u32, y: f32) -> Option<(f32, f32)> {
         let card = CardId::Thread(id);
         let hidden = self.one_file
-            && self.comments.slots.iter().find(|s| s.cards.contains(&card)).zip(self.doc.as_ref()).is_some_and(|(s, d)| d.rows[s.row as usize].file as usize != self.view_file);
+            && self.comments.slots.iter().find(|s| s.cards.contains(&card)).zip(self.shown.doc.as_ref()).is_some_and(|(s, d)| d.rows[s.row as usize].file as usize != self.shown.view_file);
         self.card_top(card).filter(|&(top, h)| !hidden && top < y + self.viewport_height() && top + h > y + self.header_cover_at(y))
     }
 
@@ -570,10 +570,10 @@ impl Review {
             self.show_file_of_row(row);
         } else if self.one_file
             && self.comments.end.contains(&card)
-            && let Some(last) = self.doc.as_ref().and_then(|d| d.order.last()).map(|&f| f as usize)
-            && last != self.view_file
+            && let Some(last) = self.shown.doc.as_ref().and_then(|d| d.order.last()).map(|&f| f as usize)
+            && last != self.shown.view_file
         {
-            self.view_file = last;
+            self.shown.view_file = last;
             self.rows_changed();
         }
         let Some((mut top, mut h)) = self.card_top(card) else { return false };
@@ -590,7 +590,7 @@ impl Review {
         if let Reveal::Go(message) = how
             && let CardId::Thread(thread) = card
         {
-            self.flash = Some(Flash::message(thread, message));
+            self.shown.flash = Some(Flash::message(thread, message));
             // Its answers not seen yet too: they are seen once on screen, from the first on.
             if let Some((first, end, message_end)) = self.with_new_answers(thread, message, window, cx) {
                 if end - first + clear + 10. <= view - head {
@@ -616,7 +616,7 @@ impl Review {
         let third = (view - head) / 3.;
         let with_lines = if matches!(how, Reveal::Go(_)) {
             let line = self.comments.first_rows.get(&card).map_or(card_top, |&r| {
-                let top = self.layout.top(r as usize) + self.block_offset(r as usize, self.comments.side(card) == Side::Old);
+                let top = self.shown.layout.top(r as usize) + self.block_offset(r as usize, self.comments.side(card) == Side::Old);
                 top.max(card_top - view / 3.)
             });
             let at_top = self.scroll_for_top(line - 10.);
@@ -1020,7 +1020,7 @@ impl Review {
             .pt(px(ux(MESSAGE_PAD) - if line { 1. } else { 0. }))
             .pb(px(ux(MESSAGE_PAD)))
             .when(line, |d| d.border_t_1().border_color(ca(HAIRLINE)))
-            .children(self.flash.as_ref().and_then(|f| f.around_message(thread, message)))
+            .children(self.shown.flash.as_ref().and_then(|f| f.around_message(thread, message)))
             .child(avatar)
             .child(
                 div()
@@ -1056,7 +1056,7 @@ impl Review {
     /// The width of a comment's card, wherever it is.
     fn card_w(&self, s: &Shown) -> f32 {
         let card = CardId::Thread(s.thread.id);
-        let file = self.comments.slots.iter().find(|x| x.cards.contains(&card)).and_then(|x| Some(self.doc.as_ref()?.rows[x.row as usize].file as usize));
+        let file = self.comments.slots.iter().find(|x| x.cards.contains(&card)).and_then(|x| Some(self.shown.doc.as_ref()?.rows[x.row as usize].file as usize));
         self.card_span(file, s.thread.side).w
     }
 

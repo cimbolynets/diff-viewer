@@ -26,11 +26,11 @@ fn repo() -> Fixture {
 }
 
 fn views(r: &Review) -> Vec<View> {
-    (0..r.doc.as_ref().unwrap().diff.files.len()).map(|f| r.view(f)).collect()
+    (0..r.shown.doc.as_ref().unwrap().diff.files.len()).map(|f| r.view(f)).collect()
 }
 
 fn folded(r: &Review, path: &str) -> bool {
-    r.doc.as_ref().unwrap().is_folded(file_index(r, path))
+    r.shown.doc.as_ref().unwrap().is_folded(file_index(r, path))
 }
 
 /// The marks on disk, once written.
@@ -151,8 +151,8 @@ fn a_viewed_file_that_changes_unfolds_where_it_is(cx: &mut TestAppContext) {
     let a = review.read_with(cx, |r, _| file_index(r, "a.ts"));
     review.update(cx, |r, cx| r.toggle_viewed(a, cx));
     cx.run_until_parked();
-    let line_y = |r: &Review| r.layout.top(row_of(r, "b.ts", 60)) - r.scroll_y();
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "b.ts", 60)) - r.head_h() - 100.);
+    let line_y = |r: &Review| r.shown.layout.top(row_of(r, "b.ts", 60)) - r.scroll_y();
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "b.ts", 60)) - r.head_h() - 100.);
     let before = review.read_with(cx, |r, _| line_y(r));
     std::fs::write(repo.path.join("a.ts"), tall("a again", true)).unwrap();
     git(&repo.path, &["commit", "-q", "-am", "a again"]);
@@ -193,7 +193,7 @@ fn a_viewed_file_nothing_changes_stays_viewed_and_folded(cx: &mut TestAppContext
     git(&repo.path, &["rebase", "-q", "main"]);
     refresh(&review, cx);
     review.read_with(cx, |r, _| {
-        let d = &r.doc.as_ref().unwrap().diff;
+        let d = &r.shown.doc.as_ref().unwrap().diff;
         let changed = d.lines.iter().find(|l| d.line_text(l) == "a changed").unwrap();
         assert_eq!(changed.new_no, 11, "the change has moved");
     });
@@ -222,7 +222,7 @@ fn shift_v_goes_to_the_next_file_not_viewed(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     focus_diff(&review, cx);
-    let current = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.doc.as_ref().unwrap().diff.files[r.current_file().unwrap()].path().to_owned());
+    let current = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.shown.doc.as_ref().unwrap().diff.files[r.current_file().unwrap()].path().to_owned());
     cx.simulate_keystrokes("v shift-v");
     assert_eq!(current(cx), "src/b.ts");
     // Past the last, from the first.
@@ -263,7 +263,7 @@ fn a_mark_is_kept_for_the_files_change_in_its_comparison(cx: &mut TestAppContext
     again.update(cx, |r, cx| r.select(nth(r, commit), cx));
     cx.run_until_parked();
     again.read_with(cx, |r, _| {
-        assert_eq!(r.doc.as_ref().unwrap().diff.files[0].path(), "src/b.ts");
+        assert_eq!(r.shown.doc.as_ref().unwrap().diff.files[0].path(), "src/b.ts");
         assert_eq!(r.viewed_key().unwrap()[..7], *"commit ");
         assert_eq!(views(r), [View::No]);
     });
@@ -313,7 +313,7 @@ fn the_file_gone_to_stays_the_current_one_in_another_layout(cx: &mut TestAppCont
     // Scrolled on, it is whichever is read.
     review.update(cx, |r, cx| r.go_to_file(file_index(r, "src/f12.ts"), cx));
     cx.simulate_keystrokes("s");
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/f20.ts", 6)) - 300.);
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/f20.ts", 6)) - 300.);
     review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, "src/f20.ts"))));
 }
 
@@ -378,14 +378,14 @@ fn a_folder_is_marked_from_its_menu(cx: &mut TestAppContext) {
     cx.run_until_parked();
     // The folder's row, by its path, and those faded as viewed.
     let row = |cx: &mut VisualTestContext, dir: &str| {
-        let ix = review.read_with(cx, |r, _| r.tree_rows.iter().position(|t| matches!(&t.kind, dv_core::tree::TreeRowKind::Dir { path, .. } if path == dir)).unwrap());
+        let ix = review.read_with(cx, |r, _| r.shown.tree_rows.iter().position(|t| matches!(&t.kind, dv_core::tree::TreeRowKind::Dir { path, .. } if path == dir)).unwrap());
         format!("tree-row-{ix}")
     };
     let viewed = |cx: &mut VisualTestContext| {
         review.read_with(cx, |r, _| {
-            let files = &r.doc.as_ref().unwrap().diff.files;
+            let files = &r.shown.doc.as_ref().unwrap().diff.files;
             let marked: Vec<String> = (0..files.len()).filter(|&f| r.view(f) == View::Yes).map(|f| files[f].path().to_owned()).collect();
-            let rows: Vec<String> = r.tree_rows.iter().filter(|t| matches!(t.kind, dv_core::tree::TreeRowKind::Dir { .. }) && r.row_viewed(t)).map(|t| t.label.clone()).collect();
+            let rows: Vec<String> = r.shown.tree_rows.iter().filter(|t| matches!(t.kind, dv_core::tree::TreeRowKind::Dir { .. }) && r.row_viewed(t)).map(|t| t.label.clone()).collect();
             (marked.join(" "), rows.join(" "))
         })
     };
@@ -403,7 +403,7 @@ fn a_folder_is_marked_from_its_menu(cx: &mut TestAppContext) {
         assert_eq!(viewed(cx).0, now, "time {n}");
     }
     // So is a file, after opening it whole.
-    let lib = review.read_with(cx, |r, _| r.tree_rows.iter().position(|t| t.label == "z.ts").unwrap());
+    let lib = review.read_with(cx, |r, _| r.shown.tree_rows.iter().position(|t| t.label == "z.ts").unwrap());
     for now in ["lib/z.ts", ""] {
         if now.is_empty() {
             review.update(cx, |r, cx| r.toggle_dir("lib", cx));
@@ -423,7 +423,7 @@ fn a_folder_is_marked_from_its_menu(cx: &mut TestAppContext) {
 /// The tree's rows: a folder's label ends with `/`, or with `…` if it is closed; the one marked as
 /// what is read is in brackets.
 fn tree(r: &Review) -> String {
-    let at = |r: &Review| r.current_file().and_then(|file| r.tree_row_at(r.doc.as_ref()?.order.iter().position(|&f| f as usize == file)?));
+    let at = |r: &Review| r.current_file().and_then(|file| r.tree_row_at(r.shown.doc.as_ref()?.order.iter().position(|&f| f as usize == file)?));
     let row = |(ix, t): (usize, &dv_core::tree::TreeRow)| {
         let end = match t.kind {
             dv_core::tree::TreeRowKind::Dir { open: true, .. } => "/",
@@ -433,7 +433,7 @@ fn tree(r: &Review) -> String {
         let label = format!("{}{end}", t.label);
         if at(r) == Some(ix) { format!("[{label}]") } else { label }
     };
-    r.tree_rows.iter().enumerate().map(row).collect::<Vec<_>>().join(" ")
+    r.shown.tree_rows.iter().enumerate().map(row).collect::<Vec<_>>().join(" ")
 }
 
 /// A folder whose files are all viewed is closed, until it is opened, or one isn't viewed any more.
@@ -600,15 +600,15 @@ fn the_tree_stays_in_place_as_folders_of_it_close(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     // Where a row is in the panel, by its label.
-    let at = |r: &Review, label: &str| r.tree_rows.iter().position(|t| t.label == label).map(|ix| r.tree_layout.top(ix) + f32::from(r.list_scroll().offset().y));
+    let at = |r: &Review, label: &str| r.shown.tree_rows.iter().position(|t| t.label == label).map(|ix| r.shown.tree_layout.top(ix) + f32::from(r.list_scroll().offset().y));
     let mark = |cx: &mut VisualTestContext, dir: &str, viewed: bool| {
         review.update(cx, |r, cx| r.mark_viewed(&r.files_in(dir), viewed, cx));
         cx.run_until_parked();
     };
-    let h = review.read_with(cx, |r, _| r.tree_layout.height(0));
+    let h = review.read_with(cx, |r, _| r.shown.tree_layout.height(0));
     review.update(cx, |r, cx| {
-        let row = r.tree_rows.iter().position(|t| t.label == "f55.ts").unwrap();
-        r.list_scroll().set_offset(gpui::point(px(0.), px(-r.tree_layout.top(row) + 2. * h)));
+        let row = r.shown.tree_rows.iter().position(|t| t.label == "f55.ts").unwrap();
+        r.list_scroll().set_offset(gpui::point(px(0.), px(-r.shown.tree_layout.top(row) + 2. * h)));
         cx.notify();
     });
     cx.run_until_parked();
@@ -642,8 +642,8 @@ fn marking_a_folder_keeps_what_is_read_in_place(cx: &mut TestAppContext) {
     let repo = Fixture::new(&["a/one.ts", "a/two.ts", "b/three.ts"].map(|p| (p, text(p, false), text(p, true))));
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let place = |r: &Review| r.layout.top(row_of(r, "b/three.ts", 35)) - r.scroll_y();
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "b/three.ts", 35)) - 200.);
+    let place = |r: &Review| r.shown.layout.top(row_of(r, "b/three.ts", 35)) - r.scroll_y();
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "b/three.ts", 35)) - 200.);
     let was = review.read_with(cx, |r, _| place(r));
     review.update(cx, |r, cx| r.mark_viewed(&r.files_in("a"), true, cx));
     cx.run_until_parked();

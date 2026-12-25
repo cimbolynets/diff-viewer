@@ -121,7 +121,7 @@ pub fn trailing_rows(doc: &DiffDocument, done: &std::collections::HashSet<usize>
 impl Review {
     /// Revision and path of `file`'s new side as the diff shows it; `None` rev: the worktree.
     fn text_source(&self, file: usize) -> Option<(Option<String>, String)> {
-        let path = self.doc.as_ref()?.diff.files[file].new_path.clone()?;
+        let path = self.shown.doc.as_ref()?.diff.files[file].new_path.clone()?;
         Some((self.new_side_of_shown()?, path))
     }
 
@@ -131,7 +131,7 @@ impl Review {
         if let Some(b) = self.before() {
             return b.new_read();
         }
-        Some(match &self.shown {
+        Some(match &self.shown.sel {
             Selection::Commit(sha) => Some(sha.to_string()),
             sel @ (Selection::Since | Selection::Wip) => self.part(sel)?.new.clone(),
             Selection::All => self.new_side.clone()?,
@@ -141,8 +141,8 @@ impl Review {
     /// The files whose hidden lines are shown, as they were read: path and mark. Those of a file that
     /// only what is new is shown of came with the diff.
     pub(crate) fn texts_shown(&self) -> Vec<(String, u64)> {
-        let Some(doc) = &self.doc else { return Vec::new() };
-        let shown = self.file_texts.iter().filter(|(f, _)| doc.has_revealed(**f) && doc.diff.files[**f].since_viewed.is_none());
+        let Some(doc) = &self.shown.doc else { return Vec::new() };
+        let shown = self.shown.file_texts.iter().filter(|(f, _)| doc.has_revealed(**f) && doc.diff.files[**f].since_viewed.is_none());
         shown
             .filter_map(|(&f, t)| match t {
                 FileText::Read { mark, .. } => Some((doc.diff.files[f].new_path.clone()?, *mark)),
@@ -154,7 +154,7 @@ impl Review {
     /// Shows the lines around the hunks that were in `then`, an earlier read of the diff, with the
     /// files' `texts` as they are now.
     pub(crate) fn reveal_again(&mut self, then: &DiffDocument, texts: &HashMap<String, (Option<String>, bool)>, carried: &Carried) {
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(doc) = self.shown.doc.as_mut() else { return };
         let mut known = HashMap::new();
         for was in (0..then.diff.files.len()).filter(|&f| then.has_revealed(f)) {
             let Some(f) = carried.file(was) else { continue };
@@ -183,11 +183,11 @@ impl Review {
     /// the hunks yet are read again when they are.
     pub(crate) fn drop_texts(&mut self) {
         self.source_serial += 1;
-        self.texts_reading.clear();
-        let Some(doc) = &self.doc else { return };
-        self.file_texts.retain(|&f, t| doc.has_revealed(f) && matches!(t, FileText::Read { .. }));
-        self.trailing_done.clear();
-        self.trailing_idle.clear();
+        self.shown.texts_reading.clear();
+        let Some(doc) = &self.shown.doc else { return };
+        self.shown.file_texts.retain(|&f, t| doc.has_revealed(f) && matches!(t, FileText::Read { .. }));
+        self.shown.trailing_done.clear();
+        self.shown.trailing_idle.clear();
         self.heights_changed();
     }
 
@@ -195,7 +195,7 @@ impl Review {
     pub(crate) fn put_texts_back(&mut self, texts: HashMap<usize, FileText>) {
         for (f, text) in texts {
             if let FileText::Read { lines, .. } = text {
-                self.file_texts.insert(f, text);
+                self.shown.file_texts.insert(f, text);
                 self.check_trailing(f, lines, false);
             }
         }
@@ -203,7 +203,7 @@ impl Review {
 
     /// Files whose text couldn't be used are tried again.
     pub(crate) fn forget_failed_texts(&mut self) {
-        self.file_texts.retain(|_, t| !matches!(t, FileText::Failed));
+        self.shown.file_texts.retain(|_, t| !matches!(t, FileText::Failed));
     }
 
     /// The old side of `file` as it is in git, if the new one is on disk: files can change
@@ -214,12 +214,12 @@ impl Review {
             sel @ (Selection::Since | Selection::Wip) => self.part(sel)?.old.clone(),
             _ => self.old_side.clone()?,
         };
-        Some((rev, self.doc.as_ref()?.diff.files[file].old_path.clone()?))
+        Some((rev, self.shown.doc.as_ref()?.diff.files[file].old_path.clone()?))
     }
 
     /// Finds out whether `file` goes on after its last hunk, unless that is known or on its way.
     pub fn look_below(&mut self, file: usize, cx: &mut Context<Self>) {
-        if !self.file_texts.contains_key(&file) {
+        if !self.shown.file_texts.contains_key(&file) {
             self.read_text(file, cx);
         }
     }
@@ -227,16 +227,16 @@ impl Review {
     /// Reads `file`'s text, for what waits for it, unless that is on its way.
     fn read_text(&mut self, file: usize, cx: &mut Context<Self>) {
         let Some((rev, path)) = self.text_source(file) else {
-            self.file_texts.insert(file, FileText::Failed);
-            self.pending_reveals.retain(|p| p.0 != file);
-            self.pending_line.take_if(|p| p.0 == file);
+            self.shown.file_texts.insert(file, FileText::Failed);
+            self.shown.pending_reveals.retain(|p| p.0 != file);
+            self.shown.pending_line.take_if(|p| p.0 == file);
             return;
         };
-        if !self.texts_reading.insert(file) {
+        if !self.shown.texts_reading.insert(file) {
             return;
         }
         // One that only what is new is shown of came with the diff.
-        let known = self.doc.as_ref().and_then(|d| Some(d.diff.files[file].since_viewed.as_ref()?.now.to_string()));
+        let known = self.shown.doc.as_ref().and_then(|d| Some(d.diff.files[file].since_viewed.as_ref()?.now.to_string()));
         let old = if rev.is_none() && known.is_none() { self.old_source(file) } else { None };
         let source = self.source_serial;
         let repo = self.repo.clone();
@@ -251,8 +251,8 @@ impl Review {
                     return;
                 }
                 this.text_read(file, read, old, cx);
-                if this.again_once_read && !this.waits_for_text() {
-                    this.again_once_read = false;
+                if this.shown.again_once_read && !this.waits_for_text() {
+                    this.shown.again_once_read = false;
                     this.refresh_diff(cx);
                 }
             })
@@ -263,27 +263,27 @@ impl Review {
 
     /// Whether lines asked for are shown only once their file is read.
     pub(crate) fn waits_for_text(&self) -> bool {
-        !self.pending_reveals.is_empty() || self.pending_line.is_some()
+        !self.shown.pending_reveals.is_empty() || self.shown.pending_line.is_some()
     }
 
     /// `file`'s text was read, and (if that was from disk) its old side.
     fn text_read(&mut self, file: usize, text: Option<String>, old: Option<String>, cx: &mut Context<Self>) {
-        self.texts_reading.remove(&file);
-        let Some(doc) = &self.doc else { return };
+        self.shown.texts_reading.remove(&file);
+        let Some(doc) = &self.shown.doc else { return };
         // A file changed since its diff was read: its lines no longer go with the diff's.
         let text = text.filter(|t| {
             let path = doc.diff.files[file].path();
-            let around = old.is_none_or(|old| same_around(doc, file, &old, t) || self.doubted.get(path) == Some(&mark(t)));
+            let around = old.is_none_or(|old| same_around(doc, file, &old, t) || self.shown.doubted.get(path) == Some(&mark(t)));
             if !around {
-                self.doubted.insert(path.to_owned(), mark(t));
+                self.shown.doubted.insert(path.to_owned(), mark(t));
             }
             around && fits_diff(doc, file, t)
         });
-        let line = self.pending_line.take_if(|p| p.0 == file).map(|p| (p.1, p.2));
-        let (asked, others) = std::mem::take(&mut self.pending_reveals).into_iter().partition::<Vec<_>, _>(|p| p.0 == file);
-        self.pending_reveals = others;
+        let line = self.shown.pending_line.take_if(|p| p.0 == file).map(|p| (p.1, p.2));
+        let (asked, others) = std::mem::take(&mut self.shown.pending_reveals).into_iter().partition::<Vec<_>, _>(|p| p.0 == file);
+        self.shown.pending_reveals = others;
         let Some(text) = text else {
-            self.file_texts.insert(file, FileText::Failed);
+            self.shown.file_texts.insert(file, FileText::Failed);
             if line.is_some() {
                 self.keep_marks(false);
             }
@@ -293,12 +293,12 @@ impl Review {
             return;
         };
         let known = FileText::of(&text);
-        self.file_texts.insert(file, known);
+        self.shown.file_texts.insert(file, known);
         for (_, gap, count) in &asked {
             self.reveal(file, *gap, *count, &text, cx);
         }
         // The filter may hide the file by now.
-        if let Some((no, y)) = line.filter(|_| self.doc.as_ref().is_some_and(|d| d.is_shown(file))) {
+        if let Some((no, y)) = line.filter(|_| self.shown.doc.as_ref().is_some_and(|d| d.is_shown(file))) {
             self.reveal_line_no(file, no, &text, cx);
             if let Some((line, y)) = self.line_numbered(file, false, no).zip(y) {
                 self.put_back(file, On::Line(line), y);
@@ -316,7 +316,7 @@ impl Review {
     fn reveal_line_no(&mut self, file: usize, no: u32, text: &str, cx: &mut Context<Self>) {
         if let Some((gap, hidden)) = self.hidden_around(file, no, u32::try_from(text.lines().count()).unwrap_or(u32::MAX)) {
             // From the hunk it is next to on.
-            let last = self.doc.as_ref().is_some_and(|d| gap == d.diff.files[file].hunks.len());
+            let last = self.shown.doc.as_ref().is_some_and(|d| gap == d.diff.files[file].hunks.len());
             let reach = if last { no - hidden.start() } else { hidden.end() - no };
             self.reveal(file, gap, Some(reach + 1 + AROUND), text, cx);
         }
@@ -327,13 +327,13 @@ impl Review {
 
     /// The gap of `file` that hides line `no`, and the lines it hides.
     fn hidden_around(&self, file: usize, no: u32, lines: u32) -> Option<(usize, std::ops::RangeInclusive<u32>)> {
-        let doc = self.doc.as_ref()?;
+        let doc = self.shown.doc.as_ref()?;
         (0..=doc.diff.files[file].hunks.len()).find_map(|g| Some((g, doc.hidden_lines(file, g, Some(lines)).filter(|r| r.contains(&no))?)))
     }
 
     /// The lines asked for aren't those of the diff any more: says so, and reads it again.
     fn changed_since(&mut self, file: usize, cx: &mut Context<Self>) {
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = &self.shown.doc else { return };
         self.say(format!("{} changed since the diff was read", doc.diff.files[file].path()).into(), cx);
         if self.text_source(file).is_some_and(|(rev, _)| rev.is_none()) {
             self.catch_up_with_files(cx);
@@ -344,11 +344,11 @@ impl Review {
     /// is read; for one it doesn't have, its header.
     pub fn go_to_line(&mut self, file: usize, no: u32, cx: &mut Context<Self>) {
         if self.go_to_shown_line(file, no, cx) {
-            self.flash = Some(crate::flash::Flash::file(file));
+            self.shown.flash = Some(crate::flash::Flash::file(file));
             return;
         }
-        let Some(doc) = self.doc.as_ref() else { return };
-        let hidden = match self.file_texts.get(&file) {
+        let Some(doc) = self.shown.doc.as_ref() else { return };
+        let hidden = match self.shown.file_texts.get(&file) {
             _ if !has_gaps(&doc.diff.files[file]) => false,
             Some(FileText::Failed) => false,
             Some(&FileText::Read { lines, .. }) => self.hidden_around(file, no, lines).is_some(),
@@ -356,14 +356,14 @@ impl Review {
         };
         self.go_to_file(file, cx);
         if hidden {
-            self.pending_line = Some((file, no, None));
+            self.shown.pending_line = Some((file, no, None));
             self.read_text(file, cx);
         }
     }
 
     /// Goes to line `no` of `file` if the document has it.
     fn go_to_shown_line(&mut self, file: usize, no: u32, cx: &mut Context<Self>) -> bool {
-        let Some(doc) = self.doc.as_mut() else { return false };
+        let Some(doc) = self.shown.doc.as_mut() else { return false };
         // A deleted file only has the lines it had.
         let gone = doc.diff.files[file].new_path.is_none();
         let line = doc.line_numbered(file, gone, no);
@@ -374,7 +374,7 @@ impl Review {
                 cx.notify();
                 return true;
             }
-            None => line.and_then(|l| self.doc.as_mut()?.reveal_line(l)),
+            None => line.and_then(|l| self.shown.doc.as_mut()?.reveal_line(l)),
         };
         let Some((line, row)) = line.zip(row) else { return false };
         self.rows_changed();
@@ -386,44 +386,44 @@ impl Review {
     /// Drops the strip under `file` once nothing is hidden after its last hunk; with
     /// `keep_on_screen`, a strip on screen stays (empty) until it is off screen.
     fn check_trailing(&mut self, file: usize, lines: u32, keep_on_screen: bool) {
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = &self.shown.doc else { return };
         let gap = doc.diff.files[file].hunks.len();
-        if doc.hidden_lines(file, gap, Some(lines)).is_some() || self.trailing_done.contains(&file) {
+        if doc.hidden_lines(file, gap, Some(lines)).is_some() || self.shown.trailing_done.contains(&file) {
             return;
         }
         if keep_on_screen && self.trailing_on_screen(file) {
-            self.trailing_idle.insert(file);
+            self.shown.trailing_idle.insert(file);
             return;
         }
-        self.trailing_idle.remove(&file);
-        self.trailing_done.insert(file);
+        self.shown.trailing_idle.remove(&file);
+        self.shown.trailing_done.insert(file);
         self.heights_changed();
     }
 
     /// Whether the row holding `file`'s strip is (partly) on screen.
     fn trailing_on_screen(&self, file: usize) -> bool {
-        let Some(doc) = &self.doc else { return false };
+        let Some(doc) = &self.shown.doc else { return false };
         let Some(row) = crate::diff_pane::file_span(doc, file).end.checked_sub(1) else { return false };
         let (y, h) = (self.scroll_y(), self.viewport_height());
-        let top = self.layout.top(row);
-        top < y + h && top + self.layout.height(row) > y
+        let top = self.shown.layout.top(row);
+        top < y + h && top + self.shown.layout.height(row) > y
     }
 
     /// Drops the empty strips that are off screen now.
     pub fn drop_idle_trailing(&mut self) {
-        let gone: Vec<usize> = self.trailing_idle.iter().copied().filter(|&f| !self.trailing_on_screen(f)).collect();
+        let gone: Vec<usize> = self.shown.trailing_idle.iter().copied().filter(|&f| !self.trailing_on_screen(f)).collect();
         if gone.is_empty() {
             return;
         }
         for f in gone {
-            self.trailing_idle.remove(&f);
-            self.trailing_done.insert(f);
+            self.shown.trailing_idle.remove(&f);
+            self.shown.trailing_done.insert(f);
         }
         self.heights_changed();
     }
 
     fn reveal(&mut self, file: usize, gap: usize, count: Option<u32>, text: &str, cx: &mut Context<Self>) {
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(doc) = self.shown.doc.as_mut() else { return };
         if doc.reveal_context(file, gap, text, count) > 0 {
             self.rows_changed();
             if self.finding() {
@@ -437,10 +437,10 @@ impl Review {
     /// above hunk `h`, gap `hunks.len()` after the last hunk.
     pub fn expand(&mut self, file: usize, gap: usize, all: bool, cx: &mut Context<Self>) {
         let count = (!all).then_some(STEP);
-        if self.file_texts.get(&file) == Some(&FileText::Failed) {
+        if self.shown.file_texts.get(&file) == Some(&FileText::Failed) {
             self.changed_since(file, cx);
         } else {
-            self.pending_reveals.push((file, gap, count));
+            self.shown.pending_reveals.push((file, gap, count));
             self.read_text(file, cx);
         }
         cx.notify();

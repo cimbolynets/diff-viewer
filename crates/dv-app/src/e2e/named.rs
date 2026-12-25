@@ -46,13 +46,13 @@ fn a_commit_an_answer_names_is_gone_to(cx: &mut TestAppContext) {
     let before = explicit(&review, cx);
     press(cx, 0, Default::default());
     review.read_with(cx, |r, _| {
-        assert_eq!(r.shown, Selection::Commit(two.as_str().into()));
+        assert_eq!(r.shown.sel, Selection::Commit(two.as_str().into()));
         assert!(contents(r).contains("temp"));
     });
     assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 1);
     cx.simulate_keystrokes("cmd-[");
     cx.run_until_parked();
-    assert!(review.read_with(cx, |r, _| r.shown == Selection::All) && explicit(&review, cx) == before);
+    assert!(review.read_with(cx, |r, _| r.shown.sel == Selection::All) && explicit(&review, cx) == before);
     // Said while the app is open.
     store(&repo).reply(1, Some("Claude"), &format!("And {}", &first[..8])).unwrap();
     tell(&ws, cx, &repo);
@@ -77,7 +77,7 @@ fn a_commit_not_in_the_list_is_compared(cx: &mut TestAppContext) {
         press(cx, n, Default::default());
         assert_eq!((explicit(&review, cx), ws.read_with(cx, |w, _| w.tabs.len())), (Some(to.clone()), 1));
         review.read_with(cx, |r, _| {
-            assert!(r.doc.is_some() && r.comments.thread(1).is_some());
+            assert!(r.shown.doc.is_some() && r.comments.thread(1).is_some());
             assert!(contents(r).contains("second"), "{}", contents(r));
         });
         cx.simulate_keystrokes("cmd-[");
@@ -152,13 +152,13 @@ fn what_is_between_two_commits_is_shown_whole(cx: &mut TestAppContext) {
             r.select(Selection::Commit(two.as_str().into()), cx);
         });
         cx.run_until_parked();
-        assert_ne!(tab.read_with(cx, |r, _| r.shown.clone()), Selection::All);
+        assert_ne!(tab.read_with(cx, |r, _| r.shown.sel.clone()), Selection::All);
         ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
         cx.run_until_parked();
         let named = format!("{}..{}", &first[..7], &three[..7]);
         review.update(cx, |r, cx| r.go_to_revision(&named, modifiers.platform, cx));
         cx.run_until_parked();
-        assert!(active(&ws, cx) == tab && tab.read_with(cx, |r, _| r.shown == Selection::All));
+        assert!(active(&ws, cx) == tab && tab.read_with(cx, |r, _| r.shown.sel == Selection::All));
     }
 }
 

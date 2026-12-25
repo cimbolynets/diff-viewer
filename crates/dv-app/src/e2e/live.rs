@@ -136,12 +136,12 @@ fn what_the_reader_is_in_the_middle_of_is_waited_for(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    review.update(cx, |r, _| r.selecting = true);
+    review.update(cx, |r, _| r.shown.selecting = true);
     write(&repo, "a.ts", 1);
     changed(&ws, cx);
     after(cx, 8_000);
     assert!(!shows(&review, cx, 1));
-    review.update(cx, |r, _| r.selecting = false);
+    review.update(cx, |r, _| r.shown.selecting = false);
     after(cx, 600);
     assert!(shows(&review, cx, 1));
 }
@@ -181,10 +181,10 @@ fn a_failed_read_says_nothing(cx: &mut TestAppContext) {
     std::fs::rename(repo.path.join(".git/HEAD"), repo.path.join(".git/gone")).unwrap();
     changed(&ws, cx);
     after(cx, 1_100);
-    review.read_with(cx, |r, _| assert!(r.notice.is_none() && r.doc.is_some()));
+    review.read_with(cx, |r, _| assert!(r.notice.is_none() && r.shown.doc.is_some()));
     // Coming back to the app does.
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert!(r.notice.is_some() && r.doc.is_some()));
+    review.read_with(cx, |r, _| assert!(r.notice.is_some() && r.shown.doc.is_some()));
     std::fs::rename(repo.path.join(".git/gone"), repo.path.join(".git/HEAD")).unwrap();
     write(&repo, "a.ts", 1);
     changed(&ws, cx);
@@ -223,18 +223,18 @@ fn a_commit_leaves_the_reader_where_they_are(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.select(Selection::Wip, cx));
     cx.run_until_parked();
     let top = |r: &Review| {
-        let (doc, row) = (r.doc.as_ref().unwrap(), r.top_row());
+        let (doc, row) = (r.shown.doc.as_ref().unwrap(), r.top_row());
         let line = doc.rows[row].line().unwrap();
-        (doc.diff.line_text(&doc.diff.lines[line as usize]).to_owned(), r.layout.top(row) - r.scroll_y())
+        (doc.diff.line_text(&doc.diff.lines[line as usize]).to_owned(), r.shown.layout.top(row) - r.scroll_y())
     };
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "new.ts", 120)));
-    let was = review.read_with(cx, |r, _| (r.shown.clone(), top(r)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "new.ts", 120)));
+    let was = review.read_with(cx, |r, _| (r.shown.sel.clone(), top(r)));
     assert_eq!(was.0, Selection::Wip);
     git(&repo.path, &["add", "-A"]);
     git(&repo.path, &["commit", "-q", "-m", "second"]);
     changed(&ws, cx);
     after(cx, 1_100);
-    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), top(r)), (Selection::All, was.1)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), top(r)), (Selection::All, was.1)));
 }
 
 /// Slow reads have a pause between them, however much is written meanwhile.

@@ -541,16 +541,16 @@ impl Review {
 
     /// Where the tree is, to be put back after its rows changed; none at its top, where it stays.
     pub(crate) fn tree_place(&self) -> Option<TreePlace> {
-        if scrolled_to(&self.tree_scroll, &self.tree_layout) <= 0. {
+        if scrolled_to(&self.tree_scroll, &self.shown.tree_layout) <= 0. {
             return None;
         }
-        let (at, top) = first_seen(&self.tree_scroll, &self.tree_rows, &self.tree_layout)?;
-        let row = &self.tree_rows[at];
+        let (at, top) = first_seen(&self.tree_scroll, &self.shown.tree_rows, &self.shown.tree_layout)?;
+        let row = &self.shown.tree_rows[at];
         let dir = match &row.kind {
             TreeRowKind::Dir { path, .. } => Some(path.clone()),
             TreeRowKind::File { .. } => None,
         };
-        let file = *self.doc.as_ref()?.order.get(row.first as usize)? as usize;
+        let file = *self.shown.doc.as_ref()?.order.get(row.first as usize)? as usize;
         Some(TreePlace { dir, file, top })
     }
 
@@ -563,13 +563,13 @@ impl Review {
             return self.explorer_at(cx);
         }
         let TreePlace { dir, file, top } = self.tree_place()?;
-        let path = dir.map_or_else(|| self.doc.as_ref().map(|d| d.diff.files[file].path().to_owned()), |d| Some(d + "/"))?;
+        let path = dir.map_or_else(|| self.shown.doc.as_ref().map(|d| d.diff.files[file].path().to_owned()), |d| Some(d + "/"))?;
         Some(TreeAt { path, top })
     }
 
     /// [`Review::put_tree_back`], in a tab opened again.
     pub(crate) fn put_tree_at(&mut self, at: &TreeAt) {
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = &self.shown.doc else { return };
         let dir = at.path.strip_suffix('/').map(str::to_owned);
         let is_it = |path: &str| if dir.is_some() { path.starts_with(&at.path) } else { path == at.path };
         let file = doc.order.iter().map(|&f| f as usize).find(|&f| is_it(doc.diff.files[f].path()));
@@ -577,23 +577,23 @@ impl Review {
     }
 
     pub(crate) fn put_tree_back(&mut self, was: Option<TreePlace>) {
-        let (Some(was), Some(doc)) = (was, &self.doc) else { return };
+        let (Some(was), Some(doc)) = (was, &self.shown.doc) else { return };
         let dir = |r: &TreeRow| matches!((&r.kind, &was.dir), (TreeRowKind::Dir { path, .. }, Some(dir)) if path == dir);
         let file = || self.tree_row_at(doc.order.iter().position(|&f| f as usize == was.file)?);
-        if let Some(row) = self.tree_rows.iter().position(dir).or_else(file) {
-            self.tree_scroll.set_offset(gpui::point(px(0.), px((was.top - self.tree_layout.top(row)).min(0.))));
+        if let Some(row) = self.shown.tree_rows.iter().position(dir).or_else(file) {
+            self.tree_scroll.set_offset(gpui::point(px(0.), px((was.top - self.shown.tree_layout.top(row)).min(0.))));
         }
     }
 
     /// The row of the file at this place in the tree, or of the closed folder it is in.
     pub(crate) fn tree_row_at(&self, place: usize) -> Option<usize> {
-        self.tree_rows.iter().position(|r| !matches!(r.kind, TreeRowKind::Dir { open: true, .. }) && r.files().contains(&place))
+        self.shown.tree_rows.iter().position(|r| !matches!(r.kind, TreeRowKind::Dir { open: true, .. }) && r.files().contains(&place))
     }
 
     fn render_tree(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let pinned = self.render_pinned_dirs(&self.tree_rows, &self.tree_layout, cx);
-        let Some(doc) = &self.doc else { return div().into_any_element() };
-        let serial = self.doc_serial;
+        let pinned = self.render_pinned_dirs(&self.shown.tree_rows, &self.shown.tree_layout, cx);
+        let Some(doc) = &self.shown.doc else { return div().into_any_element() };
+        let serial = self.shown.serial;
         let current = self.current_file().and_then(|file| self.tree_row_at(doc.order.iter().position(|&f| f as usize == file)?));
         let new_in = self.new_in_files();
         // How many comments each file has: room for the most its count says.
@@ -602,7 +602,7 @@ impl Review {
             *on_file.entry(f).or_default() += 1;
         }
         let rows = |ix: usize| -> AnyElement {
-            let r = &self.tree_rows[ix];
+            let r = &self.shown.tree_rows[ix];
             let pad = 8. + r.depth as f32 * 14.;
             let base = div()
                 .id(eid("tree", ix))
@@ -677,11 +677,11 @@ impl Review {
             };
             crate::menus::menu_row(el, target, cx)
         };
-        self.with_list_menu(self.side_list_with(&self.tree_layout, rows, pinned, cx), cx).into_any_element()
+        self.with_list_menu(self.side_list_with(&self.shown.tree_layout, rows, pinned, cx), cx).into_any_element()
     }
 
     fn render_results(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(doc) = &self.doc else { return div().into_any_element() };
+        let Some(doc) = &self.shown.doc else { return div().into_any_element() };
         if self.search.matches.is_empty() {
             // Not known yet while the search goes on.
             return if self.searching.is_some() { div().into_any_element() } else { note("No matches").into_any_element() };
@@ -717,7 +717,7 @@ impl Review {
         let rows = |ix: usize| -> AnyElement {
             let slot = self.result_headers.partition_point(|&h| (h as usize) <= ix) - 1;
             let file = self.search.files[slot].file as usize;
-            let target = MenuTarget::File { path: doc.diff.files[file].path().to_owned(), file, line: None, serial: self.doc_serial };
+            let target = MenuTarget::File { path: doc.diff.files[file].path().to_owned(), file, line: None, serial: self.shown.serial };
             crate::menus::menu_row(row_el(ix), target, cx)
         };
         self.with_list_menu(self.side_list(&self.results_layout, rows, cx), cx).into_any_element()

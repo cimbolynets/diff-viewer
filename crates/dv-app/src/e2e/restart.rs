@@ -7,9 +7,9 @@ use crate::commits_view::{CommitsState, Selection};
 
 /// What each row on screen says, and where it is.
 fn seen(r: &Review) -> Vec<(String, i32)> {
-    let (doc, y) = (r.doc.as_ref().unwrap(), r.scroll_y());
-    let rows = r.layout.visible(y, r.viewport_height(), 0).filter(|&row| r.layout.height(row) > 0.);
-    rows.map(|row| (doc.diff.files[doc.rows[row].file as usize].path().to_owned() + ": " + doc.row_text(&doc.rows[row]), (r.layout.top(row) - y).round() as i32)).collect()
+    let (doc, y) = (r.shown.doc.as_ref().unwrap(), r.scroll_y());
+    let rows = r.shown.layout.visible(y, r.viewport_height(), 0).filter(|&row| r.shown.layout.height(row) > 0.);
+    rows.map(|row| (doc.diff.files[doc.rows[row].file as usize].path().to_owned() + ": " + doc.row_text(&doc.rows[row]), (r.shown.layout.top(row) - y).round() as i32)).collect()
 }
 
 fn seen_in(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<(String, i32)> {
@@ -18,8 +18,8 @@ fn seen_in(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<(String, i
 
 /// Where the row of the tree called `label` is in the panel.
 fn row_in_tree(r: &Review, label: &str) -> Option<i32> {
-    let ix = r.tree_rows.iter().position(|t| t.label == label)?;
-    Some((r.tree_layout.top(ix) + f32::from(r.tree_scroll.offset().y)).round() as i32)
+    let ix = r.shown.tree_rows.iter().position(|t| t.label == label)?;
+    Some((r.shown.tree_layout.top(ix) + f32::from(r.tree_scroll.offset().y)).round() as i32)
 }
 
 fn scroll_tree(review: &Entity<Review>, cx: &mut VisualTestContext, y: f32) {
@@ -49,7 +49,7 @@ fn a_diff_is_where_it_was_read_in_every_layout(cx: &mut TestAppContext) {
         let review = active(&ws, cx);
         review.update(cx, |r, cx| r.go_to_file(file_index(r, "src/b.ts"), cx));
         cx.run_until_parked();
-        scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/b.ts", 50)) - 77.);
+        scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 50)) - 77.);
         let was = seen_in(&ws, cx);
         assert!(was[0].1 <= 0 && was.iter().any(|(text, _)| text.contains("const b50")), "{was:?}");
         drop(review);
@@ -63,10 +63,10 @@ fn a_diff_is_where_it_was_read_in_every_layout(cx: &mut TestAppContext) {
 fn every_tab_is_where_it_was_read(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
-    scroll_to(&active(&ws, cx), cx, |r| r.layout.top(row_of(r, "src/c.ts", 40)) - 50.);
+    scroll_to(&active(&ws, cx), cx, |r| r.shown.layout.top(row_of(r, "src/c.ts", 40)) - 50.);
     let diff = seen_in(&ws, cx);
     let file = open_file(&ws, cx, "src/b.ts", version(Some("feature")));
-    scroll_to(&file, cx, |r| r.layout.top(row_of(r, "src/b.ts", 70)) - 33.);
+    scroll_to(&file, cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 70)) - 33.);
     let whole = seen_in(&ws, cx);
     assert!(whole[0].1 <= 0 && diff[0].1 <= 0);
     drop(file);
@@ -83,7 +83,7 @@ fn every_tab_is_where_it_was_read(cx: &mut TestAppContext) {
 fn restart_marks_late<'a>(repo: &Fixture, ws: Entity<Workspace>, cx: &'a mut VisualTestContext) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     let held = hold("marks");
     let (ws, cx) = restart(repo, ws, cx);
-    assert!(active(&ws, cx).read_with(cx, |r, _| r.views.is_empty()));
+    assert!(active(&ws, cx).read_with(cx, |r, _| r.shown.views.is_empty()));
     release(held, cx);
     (ws, cx)
 }
@@ -103,7 +103,7 @@ fn a_diff_with_viewed_files_is_where_it_was_read(cx: &mut TestAppContext) {
     };
     view(cx, &review, 10..30);
     // At a line, under headers of folded files.
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/part3/f30.ts", 30)) - 400.);
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/part3/f30.ts", 30)) - 400.);
     let was = seen_in(&ws, cx);
     assert!(was.iter().any(|(text, _)| text.starts_with("src/part2/f29.ts")), "{was:?}");
     drop(review);
@@ -134,11 +134,11 @@ fn a_commit_is_where_it_was_read(cx: &mut TestAppContext) {
         r.select(nth(r, second), cx)
     });
     cx.run_until_parked();
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/d.ts", 120)) - 60.);
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/d.ts", 120)) - 60.);
     let was = seen_in(&ws, cx);
     drop(review);
     let (ws, cx) = restart(&repo, ws, cx);
-    assert!(matches!(active(&ws, cx).read_with(cx, |r, _| r.shown.clone()), Selection::Commit(_)));
+    assert!(matches!(active(&ws, cx).read_with(cx, |r, _| r.shown.sel.clone()), Selection::Commit(_)));
     assert_eq!(seen_in(&ws, cx), was);
 }
 
@@ -146,8 +146,8 @@ fn a_commit_is_where_it_was_read(cx: &mut TestAppContext) {
 fn code_that_moved_while_the_app_was_closed_is_where_it_was_read(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
-    let at = |r: &Review, no: u32| (r.layout.top(row_of(r, "src/b.ts", no)) - r.scroll_y()).round();
-    scroll_to(&active(&ws, cx), cx, |r| r.layout.top(row_of(r, "src/b.ts", 60)) - 90.);
+    let at = |r: &Review, no: u32| (r.shown.layout.top(row_of(r, "src/b.ts", no)) - r.scroll_y()).round();
+    scroll_to(&active(&ws, cx), cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 60)) - 90.);
     let was = active(&ws, cx).read_with(cx, |r, _| at(r, 60));
     let state = quit(&repo, &ws, cx);
     drop(ws);
@@ -169,8 +169,8 @@ fn the_diffs_lines_stay_where_they_were_without_those_shown_around_them(cx: &mut
         r.expand(file_index(r, "src/part1/f15.ts"), 0, false, cx)
     });
     cx.run_until_parked();
-    let at = |r: &Review| (r.layout.top(row_of(r, "src/part1/f15.ts", 30)) - r.scroll_y()).round();
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/part1/f15.ts", 30)) - 300.);
+    let at = |r: &Review| (r.shown.layout.top(row_of(r, "src/part1/f15.ts", 30)) - r.scroll_y()).round();
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/part1/f15.ts", 30)) - 300.);
     let was = review.read_with(cx, |r, _| at(r));
     assert!(review.read_with(cx, |r, _| seen(r)).iter().any(|(text, _)| text.contains("f15_20 ")), "shown around it");
     drop(review);
@@ -190,8 +190,8 @@ fn lines_shown_around_the_diffs_are_read_again(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     review.update(cx, |r, cx| r.expand(0, 1, true, cx));
     cx.run_until_parked();
-    let row = |r: &Review, no: u32| r.doc.as_ref().unwrap().line_row(r.line_numbered(0, false, no).unwrap()).unwrap() as usize;
-    scroll_to(&review, cx, |r| r.layout.top(row(r, 200)) - 100.);
+    let row = |r: &Review, no: u32| r.shown.doc.as_ref().unwrap().line_row(r.line_numbered(0, false, no).unwrap()).unwrap() as usize;
+    scroll_to(&review, cx, |r| r.shown.layout.top(row(r, 200)) - 100.);
     let was = seen_in(&ws, cx);
     drop(review);
     let (ws, cx) = restart(&repo, ws, cx);
@@ -315,9 +315,9 @@ fn a_passage_that_was_left_out_is_where_it_was_read(cx: &mut TestAppContext) {
     let repo = Fixture::new(&[("guide.md", guide(""), guide(", in short"))]);
     let (ws, cx) = open_with(cx, &repo, r#"{"markdown_preview":true}"#);
     let at = |r: &Review| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let row = (0..doc.rows.len()).find(|&row| doc.said(row, false).is_some_and(|s| s.text.contains("What part 30 is")));
-        row.map(|row| r.layout.top(row) - r.scroll_y())
+        row.map(|row| r.shown.layout.top(row) - r.scroll_y())
     };
     let review = active(&ws, cx);
     assert_eq!(review.read_with(cx, |r, _| at(r)), None);
@@ -344,12 +344,12 @@ fn a_viewed_file_unfolded_to_be_read_stays_open(cx: &mut TestAppContext) {
         r.toggle_fold(files[1], cx);
     });
     cx.run_until_parked();
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/b.ts", 50)) - 77.);
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 50)) - 77.);
     let was = seen_in(&ws, cx);
     drop(review);
     let (ws, cx) = restart_marks_late(&repo, ws, cx);
     assert_eq!(seen_in(&ws, cx), was);
-    active(&ws, cx).read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().is_folded(file_index(r, "src/a.ts"))));
+    active(&ws, cx).read_with(cx, |r, _| assert!(r.shown.doc.as_ref().unwrap().is_folded(file_index(r, "src/a.ts"))));
 }
 
 /// What was gone back to isn't held any more once another file is shown, however far down that is.
@@ -369,7 +369,7 @@ fn another_file_gone_to_stays_when_the_marks_are_read(cx: &mut TestAppContext) {
     let (ws, cx) = restart(&repo, ws, cx);
     let review = active(&ws, cx);
     review.update(cx, |r, cx| {
-        assert_eq!(r.view_file, file_index(r, "src/b.ts"));
+        assert_eq!(r.shown.view_file, file_index(r, "src/b.ts"));
         r.go_to_file(file_index(r, "src/a.ts"), cx)
     });
     cx.run_until_parked();
@@ -383,7 +383,7 @@ fn another_file_gone_to_stays_when_the_marks_are_read(cx: &mut TestAppContext) {
 fn a_tab_never_shown_keeps_its_place_though_its_diff_was_read(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
-    scroll_to(&active(&ws, cx), cx, |r| r.layout.top(row_of(r, "src/b.ts", 57)) - 50.);
+    scroll_to(&active(&ws, cx), cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 57)) - 50.);
     let was = seen_in(&ws, cx);
     let file = open_file(&ws, cx, "src/c.ts", version(Some("feature")));
     file.update(cx, |r, cx| {
@@ -399,7 +399,7 @@ fn a_tab_never_shown_keeps_its_place_though_its_diff_was_read(cx: &mut TestAppCo
     cx.simulate_keystrokes("cmd-2");
     cx.run_until_parked();
     release(held, cx);
-    ws.read_with(cx, |w, cx| assert!(w.tabs[0].read(cx).doc.is_some(), "read out of sight"));
+    ws.read_with(cx, |w, cx| assert!(w.tabs[0].read(cx).shown.doc.is_some(), "read out of sight"));
     let (ws, cx) = restart(&repo, ws, cx);
     cx.simulate_keystrokes("cmd-1");
     cx.run_until_parked();
@@ -412,10 +412,10 @@ fn what_is_asked_for_is_shown_instead(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let place = |r: &Review| r.layout.top(row_of(r, "src/a.ts", 60)) - 50.;
+    let place = |r: &Review| r.shown.layout.top(row_of(r, "src/a.ts", 60)) - 50.;
     scroll_to(&review, cx, place);
     let file = open_file(&ws, cx, "src/b.ts", version(Some("feature")));
-    scroll_to(&file, cx, |r| r.layout.top(row_of(r, "src/b.ts", 20)) - 50.);
+    scroll_to(&file, cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 20)) - 50.);
     drop((review, file));
     let mut state = quit(&repo, &ws, cx);
     state.active = 0;
@@ -459,7 +459,7 @@ fn the_files_of_a_diff_are_where_they_were(cx: &mut TestAppContext) {
     // Folders that close once the marks are read, over what is in view.
     review.update(cx, |r, cx| r.mark_viewed(&r.files_in("src/part2"), true, cx));
     cx.run_until_parked();
-    let h = review.read_with(cx, |r, _| r.tree_layout.height(0));
+    let h = review.read_with(cx, |r, _| r.shown.tree_layout.height(0));
     scroll_tree(&review, cx, 20.4 * h);
     let at = |r: &Review| ["f42.ts", "part5"].map(|label| row_in_tree(r, label));
     let was = review.read_with(cx, |r, _| at(r));
@@ -478,7 +478,7 @@ fn the_files_beside_a_file_are_where_they_were(cx: &mut TestAppContext) {
     for dir in ["part8", "part7", "part6", "part5", "part4", "part3"] {
         click(cx, &format!("explorer:src/{dir}/"));
     }
-    let h = file.read_with(cx, |r, _| r.tree_layout.height(0).max(crate::side_panel::tree_layout(1).total()));
+    let h = file.read_with(cx, |r, _| r.shown.tree_layout.height(0).max(crate::side_panel::tree_layout(1).total()));
     scroll_tree(&file, cx, 24.6 * h);
     let at = |cx: &mut VisualTestContext| bounds(cx, "explorer:src/part4/f45.ts").map(|b| b.top());
     let was = at(cx);
@@ -515,7 +515,7 @@ fn the_tree_of_a_commit_that_is_gone_is_forgotten(cx: &mut TestAppContext) {
     git(&repo.path, &["commit", "-q", "--amend", "-m", "another"]);
     let (ws, cx) = start_again(state, cx);
     let review = active(&ws, cx);
-    let tree = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.clone(), f32::from(r.tree_scroll.offset().y)));
+    let tree = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.sel.clone(), f32::from(r.tree_scroll.offset().y)));
     assert_eq!(tree(cx), (Selection::All, 0.));
     review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
@@ -539,7 +539,7 @@ fn the_tree_of_a_comparison_never_shown_is_forgotten(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "feature~1"), cx));
     held.send(()).ok();
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert!(r.tree_rows.len() > 40 && r.tree_scroll.offset().y == px(0.), "{:?}", r.tree_scroll.offset()));
+    review.read_with(cx, |r, _| assert!(r.shown.tree_rows.len() > 40 && r.tree_scroll.offset().y == px(0.), "{:?}", r.tree_scroll.offset()));
 }
 
 /// Something else is picked in a tab opened again on a commit, before the commits are listed.
@@ -564,5 +564,5 @@ fn what_is_picked_before_the_commit_is_there_is_shown(cx: &mut TestAppContext) {
     cx.run_until_parked();
     held.send(()).unwrap();
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!((&r.shown, &r.selection), (&Selection::Wip, &Selection::Wip)));
+    review.read_with(cx, |r, _| assert_eq!((&r.shown.sel, &r.selection), (&Selection::Wip, &Selection::Wip)));
 }

@@ -112,29 +112,29 @@ impl Review {
         }
         match self.before() {
             Some(b) => b.sides[base as usize].clone(),
-            None => self.version_of(&self.shown, base),
+            None => self.version_of(&self.shown.sel, base),
         }
     }
 
     /// Which of its comparison the diff on screen is, while another one is on its way too: all of it,
     /// a commit, or the uncommitted changes.
     pub(crate) fn on_screen(&self) -> &Selection {
-        self.before().map_or(&self.shown, |b| &b.sel)
+        self.before().map_or(&self.shown.sel, |b| &b.sel)
     }
 
     /// Keeps what the diff shown is, as another comparison is loaded in its place.
     pub(crate) fn hold_what_is_shown(&mut self) {
-        if self.doc.is_some() && self.before().is_none() {
-            let sides = [self.version_of(&self.shown, false), self.version_of(&self.shown, true)];
+        if self.shown.doc.is_some() && self.before().is_none() {
+            let sides = [self.version_of(&self.shown.sel, false), self.version_of(&self.shown.sel, true)];
             let new_read = self.new_side_of_shown();
             let viewed = self.viewed_key();
-            self.shown_before = Some(ShownBefore { serial: self.doc_serial, sel: self.shown.clone(), sides, new_read, viewed });
+            self.shown_before = Some(ShownBefore { serial: self.shown.serial, sel: self.shown.sel.clone(), sides, new_read, viewed });
         }
     }
 
     /// Held for the diff still shown.
     pub(crate) fn before(&self) -> Option<&ShownBefore> {
-        self.shown_before.as_ref().filter(|b| self.doc.is_some() && b.serial == self.doc_serial)
+        self.shown_before.as_ref().filter(|b| self.shown.doc.is_some() && b.serial == self.shown.serial)
     }
 
     /// The version of what `sel` shows of the diff: of all changes, a commit, or the uncommitted ones.
@@ -183,7 +183,7 @@ impl Review {
 
     /// [`Review::open_file`]; with `keep`, in a tab that stays.
     pub fn open_whole(&mut self, file: usize, line: Option<u32>, keep: bool, cx: &mut Context<Self>) {
-        let Some(f) = self.doc.as_ref().and_then(|d| d.diff.files.get(file)) else { return };
+        let Some(f) = self.shown.doc.as_ref().and_then(|d| d.diff.files.get(file)) else { return };
         let (path, deleted) = (f.path().to_owned(), f.new_path.is_none());
         let line = line.or_else(|| self.current_line(file)).filter(|&n| n > 0);
         let Some(version) = self.version(deleted) else { return };
@@ -286,10 +286,10 @@ impl Review {
                             this.finder.refreshed();
                         }
                         match doc {
-                            Some(doc) if this.doc.as_ref().is_none_or(|d| !d.same_patch(&doc)) => {
+                            Some(doc) if this.shown.doc.as_ref().is_none_or(|d| !d.same_patch(&doc)) => {
                                 // Only a tab's first file fades in, not one of another revision.
                                 let shown = matches!(this.state, LoadState::Ready);
-                                let carried = this.doc.as_ref().map(|d| Carried::of(&d.diff, &doc.diff, vec![Some(0)])).unwrap_or_default();
+                                let carried = this.shown.doc.as_ref().map(|d| Carried::of(&d.diff, &doc.diff, vec![Some(0)])).unwrap_or_default();
                                 this.previews.coming = previewed;
                                 this.replace_doc(doc, &Default::default(), &carried, cx);
                                 if shown {
@@ -303,9 +303,7 @@ impl Review {
                                     this.doc_came = Arrival::now();
                                 }
                                 this.state = LoadState::Ready;
-                                this.keep_for_palette();
-                                this.doc = None;
-                                this.nav.landed = None;
+                                this.no_doc(cx);
                             }
                         }
                         this.apply_pending_target(cx);
@@ -315,8 +313,8 @@ impl Review {
                             this.list_version(this.file.as_ref().and_then(|f| f.version.known_as().map(str::to_owned)), cx);
                         }
                         this.state = LoadState::Failed(e.into());
-                        (this.doc, this.new_side) = (None, None);
-                        this.nav.landed = None;
+                        this.new_side = None;
+                        this.no_doc(cx);
                     }
                 }
                 cx.emit(ReviewEvent::DiffLoaded);

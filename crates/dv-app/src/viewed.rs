@@ -37,7 +37,7 @@ impl Review {
         }
         let worktree = || self.info.as_ref().map(|i| i.root.display().to_string());
         let uncommitted = |on: &str| Some(format!("uncommitted on {on} in {}", worktree()?));
-        match &self.shown {
+        match &self.shown.sel {
             Selection::All => {
                 let spec = self.shown_spec.as_ref()?;
                 let base = if moves(&spec.base) { self.old_side.clone()? } else { spec.base.clone() };
@@ -70,7 +70,7 @@ impl Review {
 
     /// How each file of the diff shown is marked: none while that isn't known.
     pub(crate) fn views_of(&self, cx: &App) -> Vec<View> {
-        let (Some(doc), Some(key), Some(id)) = (self.doc.as_ref(), self.viewed_key(), self.repository()) else { return Vec::new() };
+        let (Some(doc), Some(key), Some(id)) = (self.shown.doc.as_ref(), self.viewed_key(), self.repository()) else { return Vec::new() };
         let Some(kept) = crate::marks::of(&id, cx) else { return Vec::new() };
         if doc.changes.len() != doc.diff.files.len() {
             return Vec::new();
@@ -86,7 +86,7 @@ impl Review {
     /// The files that `views` says changed since they were marked, with their marks.
     fn changed_marks<'a>(&self, views: &[View], cx: &'a App) -> Vec<(usize, &'a Mark)> {
         let changed: Vec<usize> = (0..views.len()).filter(|&f| views[f] == View::Changed).collect();
-        let (Some(doc), Some(key), Some(id)) = (self.doc.as_ref().filter(|_| !changed.is_empty()), self.viewed_key(), self.repository()) else { return Vec::new() };
+        let (Some(doc), Some(key), Some(id)) = (self.shown.doc.as_ref().filter(|_| !changed.is_empty()), self.viewed_key(), self.repository()) else { return Vec::new() };
         let marks = crate::marks::of(&id, cx).map(|k| k.viewed.marks(&key)).unwrap_or_default();
         let mark = |f: usize| marks.get(&which(doc.diff.files[f].old_path.as_deref(), doc.diff.files[f].new_path.as_deref())).copied();
         changed.into_iter().filter_map(|f| Some((f, mark(f)?))).collect()
@@ -94,16 +94,16 @@ impl Review {
 
     /// What there is new in file `f` since `mark`, as far as that was looked into.
     fn news_of(&self, f: usize, mark: &Mark) -> Option<News> {
-        self.doc.as_ref()?.news.get(&f).filter(|n| n.viewed == mark.change).map(|n| n.news)
+        self.shown.doc.as_ref()?.news.get(&f).filter(|n| n.viewed == mark.change).map(|n| n.news)
     }
 
     pub(crate) fn view(&self, file: usize) -> View {
-        self.views.get(file).copied().unwrap_or_default()
+        self.shown.views.get(file).copied().unwrap_or_default()
     }
 
     /// Whether how the files are marked is known: until then none can be marked.
     pub(crate) fn views_known(&self) -> bool {
-        self.doc.as_ref().is_some_and(|d| !d.diff.files.is_empty() && self.views.len() == d.diff.files.len())
+        self.shown.doc.as_ref().is_some_and(|d| !d.diff.files.is_empty() && self.shown.views.len() == d.diff.files.len())
     }
 
     /// Follows the marks: a file viewed since is folded, one that isn't any more unfolded, and
@@ -128,19 +128,19 @@ impl Review {
         self.look_for_news(&views, cx);
         self.keep_what_wasnt(&views, cx);
         self.end_since_viewed(&views, cx);
-        if views == self.views {
+        if views == self.shown.views {
             // Of other files, maybe.
             return self.close_viewed_dirs();
         }
         // The marks known only now fold no file that was open where it was read.
-        let open = self.file_gone_back_to().filter(|_| self.views.is_empty());
-        let was = std::mem::replace(&mut self.views, views);
+        let open = self.file_gone_back_to().filter(|_| self.shown.views.is_empty());
+        let was = std::mem::replace(&mut self.shown.views, views);
         self.close_viewed_dirs();
-        let Some(doc) = self.doc.as_ref() else { return };
+        let Some(doc) = self.shown.doc.as_ref() else { return };
         let viewed = |v: &[View], f: usize| v.get(f) == Some(&View::Yes);
         let turned: Vec<(usize, bool)> = (0..doc.diff.files.len())
-            .filter(|&f| viewed(&was, f) != viewed(&self.views, f))
-            .map(|f| (f, viewed(&self.views, f)))
+            .filter(|&f| viewed(&was, f) != viewed(&self.shown.views, f))
+            .map(|f| (f, viewed(&self.shown.views, f)))
             .filter(|&(f, fold)| doc.is_folded(f) != fold && open != Some(f))
             .collect();
         match turned[..] {
@@ -153,7 +153,7 @@ impl Review {
                 }
                 self.settle_scroll();
                 let (now, place) = (self.scroll_y(), self.place());
-                if let Some(doc) = self.doc.as_mut() {
+                if let Some(doc) = self.shown.doc.as_mut() {
                     doc.set_displays(|f| states[f]);
                 }
                 self.rows_changed();
@@ -168,13 +168,13 @@ impl Review {
     /// Looks into what is new in the files that changed since they were marked viewed, where that
     /// isn't known: the diff was read before the marks, say.
     fn look_for_news(&mut self, views: &[View], cx: &mut Context<Self>) {
-        let asked = self.news_asked == self.doc_serial;
+        let asked = self.news_asked == self.shown.serial;
         let open = |n: Option<News>| n.is_none() || n == Some(News::Asked) && !asked;
         let files: Vec<(usize, Mark)> = self.changed_marks(views, cx).into_iter().filter(|(f, m)| m.sides.is_some() && open(self.news_of(*f, m))).map(|(f, m)| (f, m.clone())).collect();
         let store = self.repository().and_then(|id| crate::marks::of(&id, cx)?.store.clone());
-        let (Some(store), Some(doc), false) = (store, self.doc.as_mut(), files.is_empty()) else { return };
+        let (Some(store), Some(doc), false) = (store, self.shown.doc.as_mut(), files.is_empty()) else { return };
         doc.news.extend(files.iter().map(|(f, m)| (*f, New::asked(m.change.clone()))));
-        let (diff, serial) = (doc.diff.clone(), self.doc_serial);
+        let (diff, serial) = (doc.diff.clone(), self.shown.serial);
         self.news_asked = serial;
         let (repo, base) = (self.repo.clone(), self.old_rev_shown());
         let marked = Marked { store, files: files.into_iter().map(|(_, m)| (m, false)).collect(), known: Vec::new() };
@@ -182,7 +182,7 @@ impl Review {
             let found = cx.background_executor().spawn(async move { marked.news(&repo, &|| base.clone(), &diff) }).await;
             crate::pause("news").await;
             this.update(cx, |this, cx| {
-                let Some(doc) = this.doc.as_mut().filter(|_| this.doc_serial == serial) else { return };
+                let Some(doc) = this.shown.doc.as_mut().filter(|_| this.shown.serial == serial) else { return };
                 for (f, found) in found {
                     doc.news.entry(f).and_modify(|n| if n.viewed == found.viewed { *n = found });
                 }
@@ -197,7 +197,7 @@ impl Review {
     /// How many lines what is new in file `file` since it was viewed adds and removes, if that can be
     /// shown alone.
     pub(crate) fn since_viewed_counts(&self, file: usize) -> Option<(u32, u32)> {
-        match self.doc.as_ref().filter(|_| self.view(file) == View::Changed)?.news.get(&file)?.news {
+        match self.shown.doc.as_ref().filter(|_| self.view(file) == View::Changed)?.news.get(&file)?.news {
             News::Something { additions, deletions } => Some((additions, deletions)),
             _ => None,
         }
@@ -209,12 +209,12 @@ impl Review {
     }
 
     fn which_file(&self, file: usize) -> Option<Which> {
-        self.doc.as_ref()?.diff.files.get(file).map(|f| owned(which(f.old_path.as_deref(), f.new_path.as_deref())))
+        self.shown.doc.as_ref()?.diff.files.get(file).map(|f| owned(which(f.old_path.as_deref(), f.new_path.as_deref())))
     }
 
     /// Whether that is asked for of file `file`.
     pub(crate) fn wants_since_viewed(&self, file: usize) -> bool {
-        !self.since_viewed.is_empty() && self.which_file(file).is_some_and(|w| self.since_viewed.contains(&w))
+        !self.shown.since_viewed.is_empty() && self.which_file(file).is_some_and(|w| self.shown.since_viewed.contains(&w))
     }
 
     /// Shows only what is new in file `file` since it was viewed, or all of its change again.
@@ -222,11 +222,11 @@ impl Review {
         // Another comparison is on its way: this one's files are read no more.
         let ready = matches!(self.state, LoadState::Ready) && self.has_since_viewed(file);
         let Some(which) = self.which_file(file).filter(|_| ready) else { return };
-        if !self.since_viewed.remove(&which) {
-            self.since_viewed.insert(which);
+        if !self.shown.since_viewed.remove(&which) {
+            self.shown.since_viewed.insert(which);
         }
         self.settle_scroll();
-        self.header_kept = Some((file, (self.scroll_y(), self.current_file())));
+        self.shown.header_kept = Some((file, (self.scroll_y(), self.current_file())));
         self.quietly = false;
         self.read_shown_again(cx);
         cx.notify();
@@ -238,7 +238,7 @@ impl Review {
         if self.has_since_viewed(file) {
             return self.toggle_since_viewed(file, cx);
         }
-        let name = self.doc.as_ref().map_or("", |d| d.diff.files[file].path().rsplit('/').next().unwrap_or_default());
+        let name = self.shown.doc.as_ref().map_or("", |d| d.diff.files[file].path().rsplit('/').next().unwrap_or_default());
         let says = match self.view(file) {
             View::Yes => format!("Nothing new in {name}"),
             View::No => format!("{name} is not viewed"),
@@ -249,7 +249,7 @@ impl Review {
 
     /// Reads what is shown again, though nothing changed: how much of its files is shown did.
     fn read_shown_again(&mut self, cx: &mut Context<Self>) {
-        let (spec, from) = match self.shown {
+        let (spec, from) = match self.shown.sel {
             Selection::All => (self.loaded_spec.clone(), None),
             Selection::Wip => (Some(DiffSpec::working_tree("HEAD", false)), None),
             Selection::Since => self.since_spec().map_or((None, None), |(spec, from)| (Some(spec), Some(from))),
@@ -257,7 +257,7 @@ impl Review {
         };
         if let Some(spec) = spec.filter(|_| matches!(self.state, LoadState::Ready)) {
             // A read of the whole comparison on its way isn't waited for any more.
-            self.refresh_all |= self.diff_reading && self.shown != Selection::All;
+            self.refresh_all |= self.diff_reading && self.shown.sel != Selection::All;
             self.read_again(spec, from, cx);
         }
     }
@@ -265,7 +265,7 @@ impl Review {
     /// All of a file's change is shown again once it is marked viewed, or not any more. One marked
     /// otherwise (in another tab) shows what is new since that.
     fn end_since_viewed(&mut self, views: &[View], cx: &mut Context<Self>) {
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = &self.shown.doc else { return };
         let shown: Vec<usize> = (0..doc.diff.files.len()).filter(|&f| doc.diff.files[f].since_viewed.is_some()).collect();
         // Not known yet how they are marked.
         if shown.is_empty() || views.is_empty() {
@@ -276,30 +276,30 @@ impl Review {
         let over: Vec<usize> = shown.into_iter().filter(|&f| !holds(f)).collect();
         let ended: Vec<Which> = over.iter().filter(|f| !marks.contains_key(f)).filter_map(|&f| self.which_file(f)).collect();
         let others = over.len() > ended.len();
-        let asked = self.since_viewed.len();
-        self.since_viewed.retain(|w| !ended.contains(w));
+        let asked = self.shown.since_viewed.len();
+        self.shown.since_viewed.retain(|w| !ended.contains(w));
         // Once: this is heard of again before it is read.
-        if others || self.since_viewed.len() < asked {
+        if others || self.shown.since_viewed.len() < asked {
             self.read_shown_again(cx);
         }
     }
 
-    /// The diff was read with what [`Review::since_viewed`] asks for: what couldn't be is asked for no
+    /// The diff was read with what [`ShownDiff::since_viewed`](crate::shown::ShownDiff::since_viewed) asks for: what couldn't be is asked for no
     /// more.
     pub(crate) fn since_viewed_read(&mut self) {
-        self.header_kept = None;
+        self.shown.header_kept = None;
         let shown = self.shown_since_viewed();
-        self.since_viewed.retain(|w| shown.contains(w));
+        self.shown.since_viewed.retain(|w| shown.contains(w));
     }
 
     /// It couldn't be read: what is shown is asked for.
     pub(crate) fn since_viewed_unread(&mut self) {
-        self.header_kept = None;
-        self.since_viewed = self.shown_since_viewed();
+        self.shown.header_kept = None;
+        self.shown.since_viewed = self.shown_since_viewed();
     }
 
     fn shown_since_viewed(&self) -> HashSet<Which> {
-        let shown = self.doc.iter().flat_map(|d| &d.diff.files).filter(|f| f.since_viewed.is_some());
+        let shown = self.shown.doc.iter().flat_map(|d| &d.diff.files).filter(|f| f.since_viewed.is_some());
         shown.map(|f| owned(which(f.old_path.as_deref(), f.new_path.as_deref()))).collect()
     }
 
@@ -307,9 +307,9 @@ impl Review {
     pub(crate) fn marked(&self, cx: &App) -> Option<Marked> {
         let kept = crate::marks::of(&self.repository()?, cx)?;
         let marks = kept.viewed.comparisons.get(&self.viewed_key()?)?.files.iter().filter(|m| m.sides.is_some());
-        let asked = |m: &Mark| !self.since_viewed.is_empty() && self.since_viewed.contains(&owned(which(m.old.as_deref(), m.new.as_deref())));
+        let asked = |m: &Mark| !self.shown.since_viewed.is_empty() && self.shown.since_viewed.contains(&owned(which(m.old.as_deref(), m.new.as_deref())));
         let files = marks.map(|m| (m.clone(), asked(m))).collect();
-        Some(Marked { store: kept.store.clone()?, files, known: self.doc.iter().flat_map(|d| d.news.values().cloned()).collect() })
+        Some(Marked { store: kept.store.clone()?, files, known: self.shown.doc.iter().flat_map(|d| d.news.values().cloned()).collect() })
     }
 
     /// The revision the old side of what is shown is of.
@@ -326,7 +326,7 @@ impl Review {
         if matches!(self.on_screen(), Selection::Commit(_)) {
             return;
         }
-        let (Some(doc), Some(store)) = (&self.doc, crate::marks::of(id, cx).and_then(|k| k.store.clone())) else { return };
+        let (Some(doc), Some(store)) = (&self.shown.doc, crate::marks::of(id, cx).and_then(|k| k.store.clone())) else { return };
         let files: Vec<(usize, String)> = files.iter().filter_map(|&f| Some((f, doc.changes.get(f)?.clone()))).collect();
         let (diff, repo, base) = (doc.diff.clone(), self.repo.clone(), self.old_rev_shown());
         let (id, key) = (id.clone(), key.to_owned());
@@ -341,10 +341,10 @@ impl Review {
     /// Keeps what the files are that were marked viewed as they are, if that wasn't kept then: the app
     /// was quit, say. Once for a diff.
     fn keep_what_wasnt(&mut self, views: &[View], cx: &mut Context<Self>) {
-        if views.is_empty() || std::mem::replace(&mut self.kept_for, self.doc_serial) == self.doc_serial {
+        if views.is_empty() || std::mem::replace(&mut self.kept_for, self.shown.serial) == self.shown.serial {
             return;
         }
-        let (Some(id), Some(key), Some(doc)) = (self.repository(), self.viewed_key(), self.doc.as_ref()) else { return };
+        let (Some(id), Some(key), Some(doc)) = (self.repository(), self.viewed_key(), self.shown.doc.as_ref()) else { return };
         let marks = crate::marks::of(&id, cx).map(|k| k.viewed.marks(&key)).unwrap_or_default();
         let lacks = |f: &usize| {
             let file = &doc.diff.files[*f];
@@ -371,7 +371,7 @@ impl Review {
     }
 
     fn set_viewed(&self, files: &[usize], viewed: bool, cx: &mut Context<Self>) {
-        let (Some(id), Some(key), Some(doc)) = (self.repository(), self.viewed_key(), self.doc.as_ref()) else { return };
+        let (Some(id), Some(key), Some(doc)) = (self.repository(), self.viewed_key(), self.shown.doc.as_ref()) else { return };
         let marks: Vec<_> = files
             .iter()
             .filter_map(|&f| {
@@ -389,7 +389,7 @@ impl Review {
 
     /// The files that the tree has in folder `dir`: not those the filter hides.
     pub(crate) fn files_in(&self, dir: &str) -> Vec<usize> {
-        let Some(doc) = &self.doc else { return Vec::new() };
+        let Some(doc) = &self.shown.doc else { return Vec::new() };
         let inside = |f: usize| doc.diff.files[f].path().strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'));
         doc.order.iter().map(|&f| f as usize).filter(|&f| inside(f)).collect()
     }
@@ -401,7 +401,7 @@ impl Review {
 
     /// Whether the files at these places in the tree are all viewed.
     fn all_viewed(&self, files: Range<usize>) -> bool {
-        let files = self.doc.as_ref().and_then(|d| d.order.get(files));
+        let files = self.shown.doc.as_ref().and_then(|d| d.order.get(files));
         files.is_some_and(|files| !files.is_empty() && files.iter().all(|&f| self.view(f as usize) == View::Yes))
     }
 
@@ -418,7 +418,7 @@ impl Review {
     /// Closes the folders of the tree whose files are all viewed by now, and opens those with one
     /// that isn't any more.
     pub(crate) fn close_viewed_dirs(&mut self) {
-        let (Some(tree), Some(doc)) = (&self.tree, &self.doc) else { return };
+        let (Some(tree), Some(doc)) = (&self.shown.tree, &self.shown.doc) else { return };
         let viewed = tree.dirs().into_iter().filter(|(_, files)| self.all_viewed(files.clone())).map(|d| d.0).collect();
         // Opened by hand, one is so until something in it isn't viewed.
         if let Some(key) = self.viewed_key().filter(|_| self.views_known())
@@ -450,7 +450,7 @@ impl Review {
     pub fn mark_current_viewed(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.current_file() else { return };
         if self.view(file) == View::Yes {
-            let name = self.doc.as_ref().map_or("", |d| d.diff.files[file].path().rsplit('/').next().unwrap_or_default());
+            let name = self.shown.doc.as_ref().map_or("", |d| d.diff.files[file].path().rsplit('/').next().unwrap_or_default());
             return self.say_done(format!("{name} is already viewed").into(), cx);
         }
         self.toggle_viewed(file, cx);
@@ -459,7 +459,7 @@ impl Review {
 
     /// ⇧V: goes to the next file not viewed, after the current one.
     pub fn next_unviewed(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = self.doc.as_ref() else { return };
+        let Some(doc) = self.shown.doc.as_ref() else { return };
         let order = &doc.order;
         let from = self.current_file().and_then(|f| order.iter().position(|&o| o as usize == f)).map_or(0, |i| i + 1);
         let next = (0..order.len()).map(|i| order[(from + i) % order.len()] as usize).find(|&f| self.view(f) != View::Yes);
@@ -474,7 +474,7 @@ impl Review {
 
     /// How many of the files shown are viewed, once that is known.
     pub(crate) fn viewed_shown(&self) -> Option<usize> {
-        let doc = self.doc.as_ref().filter(|_| self.views_known())?;
+        let doc = self.shown.doc.as_ref().filter(|_| self.views_known())?;
         Some(doc.order.iter().filter(|&&f| self.view(f as usize) == View::Yes).count())
     }
 }

@@ -136,7 +136,7 @@ fn open<'a>(cx: &'a mut TestAppContext, repo: &Path) -> (Entity<Workspace>, &'a 
 fn open_spec<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     let (ws, vcx) = start(cx, repo, spec);
     let review = active(&ws, vcx);
-    assert!(review.read_with(vcx, |r, _| r.doc.is_some()), "the diff loaded");
+    assert!(review.read_with(vcx, |r, _| r.shown.doc.is_some()), "the diff loaded");
     (ws, vcx)
 }
 
@@ -193,7 +193,7 @@ fn active(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Review> 
 
 /// The row of `path`'s `n`th line on the new side.
 fn row_of(r: &Review, path: &str, new_no: u32) -> usize {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     let file = doc.diff.files.iter().position(|f| f.path() == path).unwrap();
     let line = doc.diff.files[file].line_range().find(|&l| doc.diff.lines[l as usize].new_no == new_no).unwrap();
     doc.line_row(line).unwrap() as usize
@@ -207,18 +207,18 @@ fn click(cx: &mut VisualTestContext, name: &str) {
 }
 
 fn file_index(r: &Review, path: &str) -> usize {
-    r.doc.as_ref().unwrap().diff.files.iter().position(|f| f.path() == path).unwrap()
+    r.shown.doc.as_ref().unwrap().diff.files.iter().position(|f| f.path() == path).unwrap()
 }
 
 /// The files in the side panel's tree.
 fn files_listed(r: &Review) -> Vec<usize> {
     let file = |row: &dv_core::tree::TreeRow| if let dv_core::tree::TreeRowKind::File { file } = row.kind { Some(file) } else { None };
-    r.tree_rows.iter().filter_map(file).collect()
+    r.shown.tree_rows.iter().filter_map(file).collect()
 }
 
 /// The text of the current match's line (diff-wide search, or the find bar's).
 fn current_text(r: &Review) -> Option<String> {
-    let doc = r.doc.as_ref()?;
+    let doc = r.shown.doc.as_ref()?;
     let m = r.highlights().1?;
     Some(doc.diff.line_text(&doc.diff.lines[m.line as usize]).to_owned())
 }
@@ -226,7 +226,7 @@ fn current_text(r: &Review) -> Option<String> {
 /// Whether `row` is on screen, below the sticky header.
 fn on_screen(r: &Review, row: usize) -> bool {
     let (y, h) = (r.scroll_y() + r.head_h(), r.viewport_height() - r.head_h());
-    r.layout.top(row) >= y - 0.5 && r.layout.top(row) + r.layout.height(row) <= y + h + 0.5
+    r.shown.layout.top(row) >= y - 0.5 && r.shown.layout.top(row) + r.shown.layout.height(row) <= y + h + 0.5
 }
 
 /// Reads the repository and the diff again, as coming back to the app does.
@@ -254,7 +254,7 @@ fn refresh(review: &Entity<Review>, cx: &mut VisualTestContext) {
 
 /// Every line of the diff shown.
 fn contents(r: &Review) -> String {
-    let d = &r.doc.as_ref().unwrap().diff;
+    let d = &r.shown.doc.as_ref().unwrap().diff;
     d.lines.iter().map(|l| d.line_text(l).to_owned() + "\n").collect()
 }
 
@@ -273,7 +273,7 @@ fn enter_in_the_diff_search_goes_to_the_first_match_wherever_the_view_is(cx: &mu
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     // Reading the middle of b.ts.
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/b.ts", 70)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 70)));
     let before = review.read_with(cx, |r, _| r.scroll_y());
 
     cx.simulate_keystrokes("cmd-shift-f");
@@ -290,7 +290,7 @@ fn enter_in_the_diff_search_goes_to_the_first_match_wherever_the_view_is(cx: &mu
         review.read_with(cx, |r, _| {
             assert_eq!(r.current_match, Some(ix), "{key} → match {ix}");
             assert!(current_text(r).unwrap().contains(&format!("{line} =")), "{key}: {:?}", current_text(r));
-            let row = r.doc.as_ref().unwrap().line_row(r.current().unwrap().line).unwrap() as usize;
+            let row = r.shown.doc.as_ref().unwrap().line_row(r.current().unwrap().line).unwrap() as usize;
             assert!(on_screen(r, row), "{key}: match {ix} is on screen");
         });
     }
@@ -316,7 +316,7 @@ fn n_in_the_diff_steps_through_the_search_from_the_first_match(cx: &mut TestAppC
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/c.ts", 50)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/c.ts", 50)));
     cx.simulate_keystrokes("cmd-shift-f");
     cx.simulate_input("assistant");
     cx.update(|window, cx| review.update(cx, |r, cx| window.focus(&r.diff_focus, cx)));
@@ -333,11 +333,11 @@ fn find_searches_the_file_that_fills_the_view(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     // b.ts's last rows at the top (b.ts has a match there too), c.ts filling the rest.
     scroll_to(&review, cx, |r| {
-        let c = r.doc.as_ref().unwrap().file_rows[file_index(r, "src/c.ts")] as usize;
-        r.layout.top(c) - 3. * r.layout.height(c - 1) - crate::diff_pane::head_h()
+        let c = r.shown.doc.as_ref().unwrap().file_rows[file_index(r, "src/c.ts")] as usize;
+        r.shown.layout.top(c) - 3. * r.shown.layout.height(c - 1) - crate::diff_pane::head_h()
     });
     let before = review.read_with(cx, |r, _| {
-        assert_eq!(r.doc.as_ref().unwrap().file_at_row(r.top_row()), file_index(r, "src/b.ts"), "the top row is still b.ts's");
+        assert_eq!(r.shown.doc.as_ref().unwrap().file_at_row(r.top_row()), file_index(r, "src/b.ts"), "the top row is still b.ts's");
         r.scroll_y()
     });
 
@@ -354,9 +354,9 @@ fn find_searches_the_file_that_fills_the_view(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("enter");
         review.read_with(cx, |r, _| {
             assert!(current_text(r).unwrap().contains(&format!("{line} =")), "{:?}", current_text(r));
-            let row = r.doc.as_ref().unwrap().line_row(r.highlights().1.unwrap().line).unwrap() as usize;
+            let row = r.shown.doc.as_ref().unwrap().line_row(r.highlights().1.unwrap().line).unwrap() as usize;
             assert!(on_screen(r, row));
-            assert_eq!(r.doc.as_ref().unwrap().file_at_row(row), file_index(r, "src/c.ts"));
+            assert_eq!(r.shown.doc.as_ref().unwrap().file_at_row(row), file_index(r, "src/c.ts"));
         });
     }
 }
@@ -366,13 +366,13 @@ fn find_follows_the_view_once_it_left_the_current_match(cx: &mut TestAppContext)
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/c.ts", 12)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/c.ts", 12)));
     cx.simulate_keystrokes("cmd-f");
     cx.simulate_input("submission");
     cx.simulate_keystrokes("enter");
     review.read_with(cx, |r, _| assert!(current_text(r).unwrap().contains("c30 =")));
     // Scrolled up to the end of b.ts, which has its own match.
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/b.ts", 70)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 70)));
     cx.simulate_keystrokes("enter");
     review.read_with(cx, |r, _| {
         assert_eq!(r.find.as_ref().unwrap().file, file_index(r, "src/b.ts"));
@@ -391,7 +391,7 @@ fn the_diff_highlights_the_search_or_while_it_has_a_query_the_find_bar(cx: &mut 
     cx.simulate_keystrokes("cmd-shift-f");
     cx.simulate_input("assistant");
     review.read_with(cx, |r, _| assert_eq!(r.highlights().0.matches.len(), 4));
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/c.ts", 12)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/c.ts", 12)));
     cx.simulate_keystrokes("cmd-f");
     cx.simulate_input("submission");
     review.read_with(cx, |r, _| assert_eq!(r.highlights().0.matches.len(), 2));
@@ -427,7 +427,7 @@ fn nav_repo() -> Fixture {
 }
 
 fn hunk_rows(r: &Review) -> Vec<usize> {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     (0..doc.rows.len()).filter(|&i| doc.rows[i].kind == dv_core::RowKind::HunkHeader).collect()
 }
 
@@ -497,12 +497,12 @@ fn j_and_k_step_over_a_first_line_taller_than_the_window(cx: &mut TestAppContext
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     focus_diff(&review, cx);
-    review.read_with(cx, |r, _| assert!(r.is_change(2) && r.layout.height(2) > 2. * r.viewport_height()));
+    review.read_with(cx, |r, _| assert!(r.is_change(2) && r.shown.layout.height(2) > 2. * r.viewport_height()));
     let y = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.nav_y(), r.viewport_height()));
     let (from, view) = y(cx);
     cx.simulate_keystrokes("j");
     assert!(y(cx).0 > from && y(cx).0 < from + view, "a page of it, from {from} to {}", y(cx).0);
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "b.ts", 1)) - r.head_h());
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "b.ts", 1)) - r.head_h());
     cx.simulate_keystrokes("k k");
     review.read_with(cx, |r, _| assert!(r.top_row() <= 2, "K is back at the first hunk, not at row {}", r.top_row()));
 }
@@ -526,13 +526,13 @@ fn k_goes_to_the_change_of_another_file(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let on_change = |cx: &mut VisualTestContext, file: usize, what: &str| {
         review.read_with(cx, |r, _| {
-            assert_eq!(r.view_file, file, "{what}");
-            assert!((0..r.layout.len()).any(|i| r.is_change(i) && r.row_on_screen(i, crate::selection::SelSide::New)), "{what}: a change is on screen");
+            assert_eq!(r.shown.view_file, file, "{what}");
+            assert!((0..r.shown.layout.len()).any(|i| r.is_change(i) && r.row_on_screen(i, crate::selection::SelSide::New)), "{what}: a change is on screen");
         })
     };
     cx.simulate_keystrokes("k");
     on_change(cx, 0, "K into the file before");
-    while review.read_with(cx, |r, _| r.view_file) == 0 {
+    while review.read_with(cx, |r, _| r.shown.view_file) == 0 {
         cx.simulate_keystrokes("j");
     }
     on_change(cx, 1, "J into the next file");
@@ -543,7 +543,7 @@ fn k_goes_to_the_change_of_another_file(cx: &mut TestAppContext) {
 fn shows_every_change(review: &Entity<Review>, cx: &mut VisualTestContext, n: usize) -> Vec<f32> {
     let see = |r: &Review, seen: &mut std::collections::BTreeSet<usize>| {
         let (top, bottom) = (r.nav_y() + r.head_h(), r.nav_y() + r.viewport_height());
-        seen.extend((0..r.layout.len()).filter(|&i| r.layout.top(i) >= top - 0.5 && r.layout.top(i) + r.layout.height(i) <= bottom + 0.5));
+        seen.extend((0..r.shown.layout.len()).filter(|&i| r.shown.layout.top(i) >= top - 0.5 && r.shown.layout.top(i) + r.shown.layout.height(i) <= bottom + 0.5));
     };
     let mut seen = std::collections::BTreeSet::new();
     review.read_with(cx, |r, _| see(r, &mut seen));
@@ -553,13 +553,13 @@ fn shows_every_change(review: &Entity<Review>, cx: &mut VisualTestContext, n: us
         review.read_with(cx, |r, _| {
             see(r, &mut seen);
             let changes = seen.iter().filter(|&&i| r.is_change(i)).count();
-            assert!(at.last() != Some(&r.nav_y()) || changes == (0..r.layout.len()).filter(|&i| r.is_change(i)).count(), "a press moved nothing");
-            assert!((0..r.layout.len()).any(|i| r.is_change(i) && r.row_on_screen(i, crate::selection::SelSide::New)), "a change is on screen");
+            assert!(at.last() != Some(&r.nav_y()) || changes == (0..r.shown.layout.len()).filter(|&i| r.is_change(i)).count(), "a press moved nothing");
+            assert!((0..r.shown.layout.len()).any(|i| r.is_change(i) && r.row_on_screen(i, crate::selection::SelSide::New)), "a change is on screen");
             at.push(r.nav_y());
         });
     }
     review.read_with(cx, |r, _| {
-        let missed: Vec<usize> = (0..r.layout.len()).filter(|&i| r.is_change(i) && !seen.contains(&i)).collect();
+        let missed: Vec<usize> = (0..r.shown.layout.len()).filter(|&i| r.is_change(i) && !seen.contains(&i)).collect();
         assert!(missed.is_empty(), "{} changed lines never on screen: {missed:?}", missed.len());
     });
     at
@@ -625,7 +625,7 @@ fn search_finds_and_opens_a_match_in_a_collapsed_file(cx: &mut TestAppContext) {
     focus_diff(&review, cx);
     cx.simulate_keystrokes("alt-cmd-[");
     review.read_with(cx, |r, _| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         assert!((0..doc.diff.files.len()).all(|f| doc.is_folded(f)), "all collapsed");
     });
     cx.simulate_keystrokes("cmd-shift-f");
@@ -634,7 +634,7 @@ fn search_finds_and_opens_a_match_in_a_collapsed_file(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| {
         assert_eq!(r.search.matches.len(), 1);
         let m = r.current().expect("the match is current");
-        let row = r.doc.as_ref().unwrap().line_row(m.line).expect("its line is shown") as usize;
+        let row = r.shown.doc.as_ref().unwrap().line_row(m.line).expect("its line is shown") as usize;
         assert!(on_screen(r, row), "and on screen");
         assert!(current_text(r).unwrap().contains("b1_15"));
     });
@@ -644,13 +644,13 @@ fn search_finds_and_opens_a_match_in_a_collapsed_file(cx: &mut TestAppContext) {
 fn select_word(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str, line: &str, word: &str) {
     use crate::selection::{SelSide, TextPos, TextSelection, row_text};
     review.update(cx, |r, cx| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let (row, text) = crate::diff_pane::file_span(doc, file_index(r, path))
             .find_map(|row| Some((row, row_text(doc, row, SelSide::Unified).filter(|t| t.contains(line))?)))
             .expect("a line with it");
         let at = text.find(word).unwrap();
         let pos = |offset: usize| TextPos { row: row as u32, offset: offset as u32 };
-        r.text_sel = Some(TextSelection::new(doc, pos(at), pos(at + word.len()), SelSide::Unified));
+        r.shown.text_sel = Some(TextSelection::new(doc, pos(at), pos(at + word.len()), SelSide::Unified));
         cx.notify();
     });
     focus_diff(review, cx);
@@ -662,7 +662,7 @@ fn find_starts_with_the_selected_text_at_its_match(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     // The end of b.ts over more of c.ts: the selection's file is searched, not the larger one.
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/b.ts", 101)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 101)));
     select_word(&review, cx, "src/b.ts", "b95 =", "submission");
     let before = review.read_with(cx, |r, _| {
         assert_eq!(r.current_file(), Some(file_index(r, "src/c.ts")));
@@ -679,7 +679,7 @@ fn find_starts_with_the_selected_text_at_its_match(cx: &mut TestAppContext) {
 
     // Enter goes on from the selected one.
     cx.simulate_keystrokes("escape");
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/c.ts", 50)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/c.ts", 50)));
     select_word(&review, cx, "src/c.ts", "c60 =", "submission");
     cx.simulate_keystrokes("cmd-f");
     review.read_with(cx, |r, _| assert_eq!(r.find.as_ref().unwrap().current, Some(1)));
@@ -700,7 +700,7 @@ fn the_search_starts_with_the_selected_text_at_its_match(cx: &mut TestAppContext
     let review = active(&ws, cx);
     cx.simulate_keystrokes("cmd-shift-f");
     cx.simulate_input("submission");
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/b.ts", 45)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 45)));
     select_word(&review, cx, "src/b.ts", "b50 =", "assistant");
     let before = review.read_with(cx, |r, _| r.scroll_y());
     cx.simulate_keystrokes("cmd-shift-f");
@@ -754,8 +754,8 @@ fn the_current_file_is_the_one_in_the_middle_of_the_view(cx: &mut TestAppContext
     // c.ts's header this far down the view, b.ts above it.
     for (down, current) in [(0.7, "src/b.ts"), (0.55, "src/b.ts"), (0.45, "src/c.ts"), (0.25, "src/c.ts")] {
         scroll_to(&review, cx, |r| {
-            let c = r.doc.as_ref().unwrap().file_rows[file_index(r, "src/c.ts")] as usize;
-            r.layout.top(c) - down * r.viewport_height()
+            let c = r.shown.doc.as_ref().unwrap().file_rows[file_index(r, "src/c.ts")] as usize;
+            r.shown.layout.top(c) - down * r.viewport_height()
         });
         review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, current)), "{down}"));
     }
@@ -764,7 +764,7 @@ fn the_current_file_is_the_one_in_the_middle_of_the_view(cx: &mut TestAppContext
     cx.simulate_keystrokes("shift-j");
     review.read_with(cx, |r, _| {
         let c = file_index(r, "src/c.ts");
-        assert_eq!((r.current_file(), r.nav_y()), (Some(c), r.layout.top(r.doc.as_ref().unwrap().file_rows[c] as usize)));
+        assert_eq!((r.current_file(), r.nav_y()), (Some(c), r.shown.layout.top(r.shown.doc.as_ref().unwrap().file_rows[c] as usize)));
     });
 }
 
@@ -813,7 +813,7 @@ fn a_file_gone_to_is_outlined_for_a_moment(cx: &mut TestAppContext) {
     let repo = nav_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let outlined = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.flash.as_ref().map(|f| f.on));
+    let outlined = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.shown.flash.as_ref().map(|f| f.on));
     let path = |cx: &mut VisualTestContext, p: &str| review.read_with(cx, |r, _| file_index(r, p));
     assert_eq!(outlined(cx), None, "not when the diff opens");
     focus_diff(&review, cx);
@@ -857,7 +857,7 @@ fn filtering_an_empty_comparison(cx: &mut TestAppContext) {
     let (ws, cx) = open_spec(cx, &repo.path, empty());
     let review = active(&ws, cx);
     set_filter(&review, cx, "src");
-    review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().rows.is_empty()));
+    review.read_with(cx, |r, _| assert!(r.shown.doc.as_ref().unwrap().rows.is_empty()));
 }
 
 #[gpui::test]
@@ -991,7 +991,7 @@ fn k_in_one_file_mode_stays_in_a_folded_file(cx: &mut TestAppContext) {
     });
     focus_diff(&review, cx);
     cx.simulate_keystrokes("k");
-    review.read_with(cx, |r, _| assert_eq!(r.view_file, file_index(r, "src/a.ts")));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.view_file, file_index(r, "src/a.ts")));
 }
 
 // ---- selection --------------------------------------------------------------------------
@@ -1003,7 +1003,7 @@ fn copying_a_file_leaves_out_the_missing_newline_note(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     review.update(cx, |r, cx| r.select_file_at(0, cx));
     review.read_with(cx, |r, _| {
-        let text = crate::selection::selected_text(r.doc.as_ref().unwrap(), r.text_sel.as_ref().unwrap());
+        let text = crate::selection::selected_text(r.shown.doc.as_ref().unwrap(), r.shown.text_sel.as_ref().unwrap());
         assert!(!text.contains("No newline"), "{text:?}");
     });
 }
@@ -1014,14 +1014,14 @@ fn filtering_out_a_selected_file_drops_the_selection(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     review.update(cx, |r, _| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let from = row_of(r, "src/a.ts", 25) as u32;
         let to = doc.file_rows[file_index(r, "src/b.ts")];
         let pos = |row| crate::selection::TextPos { row, offset: 0 };
-        r.text_sel = Some(crate::selection::TextSelection::new(doc, pos(from), pos(to), crate::selection::SelSide::Unified));
+        r.shown.text_sel = Some(crate::selection::TextSelection::new(doc, pos(from), pos(to), crate::selection::SelSide::Unified));
     });
     set_filter(&review, cx, "!b.ts");
-    review.read_with(cx, |r, _| assert!(r.text_sel.is_none()));
+    review.read_with(cx, |r, _| assert!(r.shown.text_sel.is_none()));
 }
 
 // ---- commits ------------------------------------------------------------------------------
@@ -1129,7 +1129,7 @@ fn a_hit_on_its_way_isnt_looked_for_in_another_commit(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        assert_eq!(r.shown, nth(r, other));
+        assert_eq!(r.shown.sel, nth(r, other));
         assert!(r.pending_match.is_none());
     });
 }
@@ -1151,10 +1151,10 @@ fn a_hit_on_its_way_is_shown_though_its_commit_moved_in_the_list(cx: &mut TestAp
     refresh(&review, cx);
     release(held, cx);
     review.read_with(cx, |r, _| {
-        assert_eq!(r.shown, nth(r, 1));
+        assert_eq!(r.shown.sel, nth(r, 1));
         assert_eq!(commit_list(r).list[1].subject, "long");
         let m = r.highlights().1.expect("the hit");
-        assert_eq!(r.doc.as_ref().unwrap().diff.line_text(&r.doc.as_ref().unwrap().diff.lines[m.line as usize]), "unique100");
+        assert_eq!(r.shown.doc.as_ref().unwrap().diff.line_text(&r.shown.doc.as_ref().unwrap().diff.lines[m.line as usize]), "unique100");
         assert!(on_screen(r, row_of(r, "b.ts", 100)));
     });
 }
@@ -1175,7 +1175,7 @@ fn a_hit_on_its_way_is_shown_though_the_commit_before_it_is_gone(cx: &mut TestAp
     refresh(&review, cx);
     release(held, cx);
     review.read_with(cx, |r, _| {
-        assert_eq!((&r.shown, commit_list(r).list.len()), (&long, 1));
+        assert_eq!((&r.shown.sel, commit_list(r).list.len()), (&long, 1));
         assert!(r.highlights().1.is_some() && on_screen(r, row_of(r, "b.ts", 100)));
     });
 }
@@ -1195,7 +1195,7 @@ fn hits_are_of_the_commits_listed(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| {
         assert!(r.all_hits.is_none());
         r.step_hit(true, cx);
-        assert_eq!((&r.shown, &r.selection, &r.pending_match), (&crate::commits_view::Selection::All, &crate::commits_view::Selection::All, &None));
+        assert_eq!((&r.shown.sel, &r.selection, &r.pending_match), (&crate::commits_view::Selection::All, &crate::commits_view::Selection::All, &None));
     });
     release(held, cx);
     review.read_with(cx, |r, _| assert_eq!(r.all_hits.as_ref().unwrap().hits.len(), 0));
@@ -1215,7 +1215,7 @@ fn a_hit_given_up_for_another_comparison_isnt_gone_to_later(cx: &mut TestAppCont
     release(held, cx);
     review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!((&r.shown, r.scroll_y(), r.current_match), (&nth(r, 1), 0., None)));
+    review.read_with(cx, |r, _| assert_eq!((&r.shown.sel, r.scroll_y(), r.current_match), (&nth(r, 1), 0., None)));
 }
 
 #[gpui::test]
@@ -1233,8 +1233,8 @@ fn a_hit_the_filter_hides_by_the_time_it_comes_isnt_shown(cx: &mut TestAppContex
     set_filter(&review, cx, "a.ts");
     release(held, cx);
     review.read_with(cx, |r, _| {
-        assert_eq!(r.shown, hit);
-        let doc = r.doc.as_ref().unwrap();
+        assert_eq!(r.shown.sel, hit);
+        let doc = r.shown.doc.as_ref().unwrap();
         assert_eq!(files_listed(r).iter().map(|&f| doc.diff.files[f].path()).collect::<Vec<_>>(), ["a.ts"]);
     });
 }
@@ -1252,7 +1252,7 @@ fn a_search_has_no_results_once_its_document_is_gone(cx: &mut TestAppContext) {
     review.update_in(cx, |r, window, cx| r.set_query_text("other", window, cx));
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        assert!(r.doc.is_none());
+        assert!(r.shown.doc.is_none());
         assert_eq!(r.results_summary().as_ref(), "0 matches");
     });
 }
@@ -1373,7 +1373,7 @@ fn context_repo() -> Fixture {
 
 /// The text of the shown line numbered `new_no` (new side) in b.ts, if it is shown.
 fn shown_line(r: &Review, new_no: u32) -> Option<String> {
-    let doc = r.doc.as_ref()?;
+    let doc = r.shown.doc.as_ref()?;
     let b = file_index(r, "b.ts") as u32;
     doc.rows.iter().filter(|row| row.kind == dv_core::RowKind::Line && row.file == b).find_map(|row| {
         let l = row.line()?;
@@ -1451,8 +1451,8 @@ fn coming_back_shows_the_files_as_they_are_now_where_you_were(cx: &mut TestAppCo
         let c = file_index(r, "c.ts");
         r.toggle_fold(c, cx);
     });
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "b.ts", 40)) - 100.);
-    let on_screen_at = |r: &Review| r.layout.top(row_of(r, "b.ts", 40)) - r.scroll_y();
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "b.ts", 40)) - 100.);
+    let on_screen_at = |r: &Review| r.shown.layout.top(row_of(r, "b.ts", 40)) - r.scroll_y();
     let before = review.read_with(cx, |r, _| on_screen_at(r));
     come_back(cx, || {
         // Ten more lines in a.ts, above what is being read.
@@ -1460,7 +1460,7 @@ fn coming_back_shows_the_files_as_they_are_now_where_you_were(cx: &mut TestAppCo
         std::fs::write(repo.path.join("a.ts"), lines(10, |i| format!("// new {i}")) + &a).unwrap();
     });
     review.read_with(cx, |r, _| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         assert_eq!(doc.diff.files[file_index(r, "a.ts")].additions, 310, "the diff as it is now");
         assert!(doc.is_folded(file_index(r, "c.ts")), "folded files stay folded");
         assert!((on_screen_at(r) - before).abs() < 0.5, "b.ts line 40 stays where it was");
@@ -1473,11 +1473,11 @@ fn coming_back_to_an_unchanged_diff_changes_nothing(cx: &mut TestAppContext) {
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
     let review = active(&ws, cx);
     review.update(cx, |r, cx| r.select_file_at(0, cx));
-    let serial = review.read_with(cx, |r, _| r.doc_serial);
+    let serial = review.read_with(cx, |r, _| r.shown.serial);
     come_back(cx, || {});
     review.read_with(cx, |r, _| {
-        assert_eq!(r.doc_serial, serial, "the same diff, not reloaded");
-        assert!(r.text_sel.is_some(), "the selection stays");
+        assert_eq!(r.shown.serial, serial, "the same diff, not reloaded");
+        assert!(r.shown.text_sel.is_some(), "the selection stays");
     });
 }
 
@@ -1494,7 +1494,7 @@ fn a_tab_in_the_background_is_refreshed_when_shown(cx: &mut TestAppContext) {
     cx.update(|window, cx| ws.update(cx, |w, cx| w.activate(0, window, cx)));
     cx.run_until_parked();
     first.read_with(cx, |r, _| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         assert_eq!(doc.diff.files[file_index(r, "c.ts")].additions, 1);
         assert_eq!(doc.diff.files[file_index(r, "c.ts")].deletions, 10);
     });
@@ -1514,7 +1514,7 @@ fn all_changes_catch_up_after_a_commit_was_shown(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.select(crate::commits_view::Selection::All, cx));
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        assert_eq!(r.doc.as_ref().unwrap().diff.files[0].additions, 4);
+        assert_eq!(r.shown.doc.as_ref().unwrap().diff.files[0].additions, 4);
         assert_eq!(commit_list(r).list.len(), 4);
     });
 }
@@ -1639,7 +1639,7 @@ fn escape_in_the_diff_ends_the_search_once_nothing_else_is_open(cx: &mut TestApp
     review.update(cx, |r, cx| r.select_file_at(0, cx));
     cx.simulate_keystrokes("escape");
     review.read_with(cx, |r, _| {
-        assert!(r.text_sel.is_none(), "first the selection");
+        assert!(r.shown.text_sel.is_none(), "first the selection");
         assert_eq!(r.search.matches.len(), 4);
     });
     cx.simulate_keystrokes("escape");
@@ -1660,8 +1660,8 @@ fn the_diff_follows_its_width_at_once(cx: &mut TestAppContext) {
     let laid_out = |cx: &mut VisualTestContext| {
         review.read_with(cx, |r, _| {
             let drawn = f32::from(r.diff_scroll.bounds().size.width);
-            assert!((r.wrapped_w - drawn).abs() < 0.5, "wrapped for {}, drawn {drawn} wide", r.wrapped_w);
-            (drawn, r.layout.total())
+            assert!((r.shown.wrapped_w - drawn).abs() < 0.5, "wrapped for {}, drawn {drawn} wide", r.shown.wrapped_w);
+            (drawn, r.shown.layout.total())
         })
     };
     let both = laid_out(cx);
@@ -1712,7 +1712,7 @@ fn find_covers_the_lines_shown_around_the_hunks(cx: &mut TestAppContext) {
     // In the order they are read in.
     let mut seen = Vec::new();
     for _ in 0..hunks + 23 {
-        seen.push(review.read_with(cx, |r, _| r.find.as_ref().unwrap().current_match().map(|m| r.doc.as_ref().unwrap().line_row(m.line).unwrap())));
+        seen.push(review.read_with(cx, |r, _| r.find.as_ref().unwrap().current_match().map(|m| r.shown.doc.as_ref().unwrap().line_row(m.line).unwrap())));
         cx.simulate_keystrokes("enter");
     }
     assert!(seen.is_sorted(), "{seen:?}");

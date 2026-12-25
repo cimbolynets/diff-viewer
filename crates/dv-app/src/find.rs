@@ -42,8 +42,8 @@ impl Review {
     /// The file to find in: the one with the selected text while that is on screen, or the
     /// current one.
     fn find_file(&self) -> Option<usize> {
-        let selected = self.selected_in_line().filter(|s| self.row_on_screen(s.row, self.text_sel.map_or(SelSide::Unified, |s| s.side)));
-        selected.and_then(|s| Some(self.doc.as_ref()?.rows[s.row].file as usize)).or_else(|| self.current_file())
+        let selected = self.selected_in_line().filter(|s| self.row_on_screen(s.row, self.shown.text_sel.map_or(SelSide::Unified, |s| s.side)));
+        selected.and_then(|s| Some(self.shown.doc.as_ref()?.rows[s.row].file as usize)).or_else(|| self.current_file())
     }
 
     /// Opens the bar (or focuses it again) with its text selected: what is selected in the
@@ -116,7 +116,7 @@ impl Review {
 
     /// Searches `file` from now on (the placeholder names it).
     fn retarget_find(&mut self, file: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = &self.shown.doc else { return };
         let name = doc.diff.files[file].path().rsplit('/').next().unwrap_or_default().to_owned();
         let Some(f) = self.find.as_mut() else { return };
         let changed = f.file != file;
@@ -149,14 +149,14 @@ impl Review {
     /// Searches the file again: every match is highlighted, none is current (Enter goes to
     /// the first) and the diff stays where it is.
     pub fn run_find(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = &self.doc else { return };
         let Some(f) = self.find.as_mut() else { return };
         f.current = None;
         let re = matcher(&f.query, f.opts);
         f.error = re.is_err();
         // Nothing in a file that is filtered out: it can't be gone to.
-        let re = re.ok().flatten().filter(|_| doc.is_shown(f.file));
-        let lines = What::Lines(f.file, if re.is_some() { doc.lines_of(f.file).collect() } else { Vec::new() });
+        let doc = self.shown.doc.as_ref().filter(|d| re.as_ref().is_ok_and(Option::is_some) && d.is_shown(f.file));
+        let re = re.ok().flatten().filter(|_| doc.is_some());
+        let lines = What::Lines(f.file, doc.map(|d| d.lines_of(f.file).collect()).unwrap_or_default());
         let opts = f.opts;
         self.search_for(Place::FindBar, re, opts, lines, cx);
     }
@@ -179,7 +179,7 @@ impl Review {
     /// current match to another file, it searches that file instead.
     pub fn step_find(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &self.find else { return };
-        let on_screen = f.current_match().zip(self.doc.as_ref()).is_some_and(|(m, doc)| {
+        let on_screen = f.current_match().zip(self.shown.doc.as_ref()).is_some_and(|(m, doc)| {
             doc.line_row(m.line).is_some_and(|row| self.row_on_screen(row as usize, doc.diff.lines[m.line as usize].kind.into()))
         });
         if !on_screen && let Some(file) = self.find_file().filter(|&file| file != f.file) {

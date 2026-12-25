@@ -179,9 +179,9 @@ impl Review {
     pub fn render_ruler(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let height = self.viewport_height();
         let mut ruler = std::mem::take(&mut self.ruler);
-        if let Some(doc) = &self.doc {
+        if let Some(doc) = &self.shown.doc {
             let results = (self.results_serial << 1) | u64::from(self.finding());
-            ruler.update(doc, &self.layout, &self.previews, self.end_height(), height, self.highlights().0, results, &self.comments, (self.unseen_serial, || self.pins()));
+            ruler.update(doc, &self.shown.layout, &self.previews, self.end_height(), height, self.highlights().0, results, &self.comments, (self.unseen_serial, || self.pins()));
         }
         self.ruler = ruler;
         let (buckets, pins) = (self.ruler.buckets.clone(), self.ruler.pins.clone());

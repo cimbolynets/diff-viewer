@@ -12,7 +12,7 @@ fn write(repo: &Fixture, name: &str, text: &str) {
 
 /// Window point over column `col` of `path`'s line `no`.
 fn over(r: &Review, path: &str, no: u32, col: f32) -> Point<Pixels> {
-    let (x, y) = (r.code_x0(SelSide::Unified) + col * metrics().char_w, r.layout.top(row_of(r, path, no)) - r.scroll_y() + 5.);
+    let (x, y) = (r.code_x0(SelSide::Unified) + col * metrics().char_w, r.shown.layout.top(row_of(r, path, no)) - r.scroll_y() + 5.);
     r.diff_scroll.bounds().origin + point(px(x), px(y))
 }
 
@@ -68,10 +68,10 @@ fn a_menu_opens_the_one_of_two_files_at_a_path_it_was_opened_on(cx: &mut TestApp
         let review = active(&ws, cx);
         review.update(cx, |r, cx| r.select(crate::commits_view::Selection::Wip, cx));
         cx.run_until_parked();
-        assert_eq!(review.read_with(cx, |r, _| r.shown.clone()), crate::commits_view::Selection::Wip);
+        assert_eq!(review.read_with(cx, |r, _| r.shown.sel.clone()), crate::commits_view::Selection::Wip);
         let row = review.read_with(cx, |r, _| {
-            let files = &r.doc.as_ref().unwrap().diff.files;
-            r.tree_rows.iter().position(|row| matches!(row.kind, TreeRowKind::File { file } if files[file].old_path.is_none() == added)).unwrap()
+            let files = &r.shown.doc.as_ref().unwrap().diff.files;
+            r.shown.tree_rows.iter().position(|row| matches!(row.kind, TreeRowKind::File { file } if files[file].old_path.is_none() == added)).unwrap()
         });
         let at = super::explorer::bounds(cx, &format!("tree-row-{row}")).unwrap().center();
         press(cx, at, MouseButton::Right, 1);
@@ -98,8 +98,8 @@ fn a_menu_on_a_file_gone_since_acts_on_no_other_at_its_path(cx: &mut TestAppCont
     review.update(cx, |r, cx| r.select(crate::commits_view::Selection::Wip, cx));
     cx.run_until_parked();
     let row = review.read_with(cx, |r, _| {
-        let files = &r.doc.as_ref().unwrap().diff.files;
-        r.tree_rows.iter().position(|row| matches!(row.kind, TreeRowKind::File { file } if files[file].old_path.is_none())).unwrap()
+        let files = &r.shown.doc.as_ref().unwrap().diff.files;
+        r.shown.tree_rows.iter().position(|row| matches!(row.kind, TreeRowKind::File { file } if files[file].old_path.is_none())).unwrap()
     });
     let at = super::explorer::bounds(cx, &format!("tree-row-{row}")).unwrap().center();
     press(cx, at, MouseButton::Right, 1);
@@ -133,7 +133,7 @@ fn a_scrollbar_dragged_while_its_file_goes_away(cx: &mut TestAppContext) {
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
     let review = active(&ws, cx);
     let at = review.read_with(cx, |r, _| {
-        let (x, y) = (r.code_x0(SelSide::Unified) + 10., r.layout.total() - r.scroll_y() - 5.);
+        let (x, y) = (r.code_x0(SelSide::Unified) + 10., r.shown.layout.total() - r.scroll_y() - 5.);
         r.diff_scroll.bounds().origin + point(px(x), px(y))
     });
     let to = |cx: &mut VisualTestContext, dx: f32| cx.simulate_mouse_move(at + point(px(dx), px(0.)), Some(MouseButton::Left), Modifiers::default());
@@ -154,7 +154,7 @@ fn the_keys_comment_on_nothing_under_the_pinned_header(cx: &mut TestAppContext) 
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/a.ts", 60)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/a.ts", 60)));
     let at = review.read_with(cx, |r, _| r.diff_scroll.bounds().origin + point(px(400.), px(r.head_h() / 2.)));
     cx.simulate_mouse_move(at, None, Modifiers::default());
     focus_diff(&review, cx);
@@ -203,8 +203,8 @@ fn a_tab_out_of_sight_is_laid_out_when_shown_again(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1000.), px(600.)));
     cx.run_until_parked();
     let first = active(&ws, cx);
-    first.update(cx, |r, _| r.set_scroll_y(r.layout.top(row_of(r, "a.txt", 121))));
-    let top = |r: &Entity<Review>, cx: &mut VisualTestContext| r.read_with(cx, |r, _| r.doc.as_ref().unwrap().rows[r.top_row()].line());
+    first.update(cx, |r, _| r.set_scroll_y(r.shown.layout.top(row_of(r, "a.txt", 121))));
+    let top = |r: &Entity<Review>, cx: &mut VisualTestContext| r.read_with(cx, |r, _| r.shown.doc.as_ref().unwrap().rows[r.top_row()].line());
     let at = top(&first, cx);
     let second = ws.update_in(cx, |w, window, cx| {
         let tab = w.make_review(first.read(cx).tab_spec(cx), true, window, cx);
@@ -216,7 +216,7 @@ fn a_tab_out_of_sight_is_laid_out_when_shown_again(cx: &mut TestAppContext) {
     ws.update(cx, |w, cx| w.set_split(true, cx));
     cx.update(|_, cx| crate::settings::update(cx, |s| s.word_wrap = true));
     cx.run_until_parked();
-    let looks = |r: &Entity<Review>, cx: &mut VisualTestContext| r.read_with(cx, |r, _| (r.doc.as_ref().unwrap().layout(), r.layout.total()));
+    let looks = |r: &Entity<Review>, cx: &mut VisualTestContext| r.read_with(cx, |r, _| (r.shown.doc.as_ref().unwrap().layout(), r.shown.layout.total()));
     let (shown, before) = (looks(&second, cx), looks(&first, cx));
     assert_eq!(shown.0, dv_core::Layout::Split);
     assert_eq!(before.0, dv_core::Layout::Unified, "out of sight, as it was");
@@ -242,11 +242,11 @@ fn a_match_far_down_a_wrapped_line_is_in_view(cx: &mut TestAppContext) {
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         let m = r.highlights().1.unwrap();
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let cuts = crate::wrap::breaks(doc.display_text(m.line as usize), r.file_wrap_cols(0).unwrap());
         let k = cuts.iter().filter(|&&b| b <= m.start as usize).count();
         assert!(k > 3, "far down");
-        let y = r.layout.top(doc.line_row(m.line).unwrap() as usize) + k as f32 * metrics().line_h - r.nav_y();
+        let y = r.shown.layout.top(doc.line_row(m.line).unwrap() as usize) + k as f32 * metrics().line_h - r.nav_y();
         assert!(y >= r.head_h() && y + metrics().line_h <= r.viewport_height(), "{y} of {}", r.viewport_height());
     });
 }
@@ -260,9 +260,9 @@ fn lines_shown_around_the_hunks_stay_when_another_file_changes(cx: &mut TestAppC
     let review = active(&ws, cx);
     review.update(cx, |r, cx| r.expand(0, 1, true, cx));
     cx.run_until_parked();
-    scroll_to(&review, cx, |r| r.layout.top(200) - r.head_h());
+    scroll_to(&review, cx, |r| r.shown.layout.top(200) - r.head_h());
     let reading = |r: &Review| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         (doc.row_text(&doc.rows[r.top_row()]).to_owned(), r.scroll_y())
     };
     let before = review.read_with(cx, |r, _| reading(r));
@@ -300,7 +300,7 @@ fn what_a_cut_line_leaves_out_is_said_and_not_copied_unseen(cx: &mut TestAppCont
     let review = active(&ws, cx);
     review.update(cx, |r, _| {
         let row = row_of(r, "a.txt", 1);
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let line = doc.rows[row].index as usize;
         assert_eq!(crate::diff_pane::shown_text(doc, line), format!("{start} ⋯ 8 more, changed"));
         let copied = |from: usize, to: usize| {
@@ -346,7 +346,7 @@ fn a_changed_line_ending_is_shown(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     review.read_with(cx, |r, _| {
-        let doc = r.doc.as_ref().unwrap();
+        let doc = r.shown.doc.as_ref().unwrap();
         let shown = |path: &str| doc.diff.files[file_index(r, path)].line_range().map(|l| crate::diff_pane::shown_text(doc, l as usize).into_owned()).collect::<Vec<_>>();
         assert_eq!(shown("a.txt"), ["foo", "foo␍", "same"]);
         assert_eq!(shown("dos.txt"), ["foo", "bar", "same"], "nothing to tell apart");
@@ -355,7 +355,7 @@ fn a_changed_line_ending_is_shown(cx: &mut TestAppContext) {
     write(&repo, "a.txt", "foo\nsame\n");
     git(&repo.path, &["commit", "-q", "-am", "undone"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert!(r.doc.as_ref().unwrap().diff.files.iter().all(|f| f.path() != "a.txt")));
+    review.read_with(cx, |r, _| assert!(r.shown.doc.as_ref().unwrap().diff.files.iter().all(|f| f.path() != "a.txt")));
 }
 
 /// One character can be everywhere: what is kept of a search has a limit.
@@ -420,7 +420,7 @@ fn class(added: bool) -> String {
 /// The spans each line of `path` shows; those it has highlighted from the start of `text`, its
 /// new side; and those of its hunks alone.
 fn highlighted(r: &Review, path: &str, text: &str) -> [Vec<Vec<dv_core::highlight::Span>>; 3] {
-    let doc = r.doc.as_ref().unwrap();
+    let doc = r.shown.doc.as_ref().unwrap();
     let f = file_index(r, path);
     let per_line = |s: dv_core::highlight::FileSpans| {
         let mut at = 0;
@@ -452,7 +452,7 @@ fn hunks_are_highlighted_as_in_their_files_first_and_later_and_in_a_commit(cx: &
             }
         })
     };
-    let pending = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.doc.as_ref().unwrap().highlight_pending());
+    let pending = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.shown.doc.as_ref().unwrap().highlight_pending());
     // The first screen, as the diff was read; the rest in the background (after the first frame).
     check(cx, "the first screen", &["src/a.ts"]);
     assert!(pending(cx));
@@ -463,7 +463,7 @@ fn hunks_are_highlighted_as_in_their_files_first_and_later_and_in_a_commit(cx: &
     // A commit's first screen.
     cx.simulate_keystrokes("ctrl-2");
     click(cx, "commit-row-1");
-    review.read_with(cx, |r, _| assert_eq!(r.shown, nth(r, 0)));
+    review.read_with(cx, |r, _| assert_eq!(r.shown.sel, nth(r, 0)));
     check(cx, "the commit", &["src/a.ts"]);
 }
 
@@ -477,7 +477,7 @@ fn what_doesnt_show_is_highlighted_once_it_does(cx: &mut TestAppContext) {
     let coloured = |cx: &mut VisualTestContext| {
         cx.run_until_parked();
         review.read_with(cx, |r, _| {
-            let doc = r.doc.as_ref().unwrap();
+            let doc = r.shown.doc.as_ref().unwrap();
             let is = |f: &dv_core::model::FileDiff| f.line_range().all(|l| !doc.highlights.line(l as usize).is_empty());
             doc.diff.files.iter().map(is).collect::<Vec<_>>()
         })
@@ -514,7 +514,7 @@ fn a_wrapped_line_is_pointed_at_where_it_is_drawn(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| {
         let row = row_of(r, "a.rs", 2);
         let side = SelSide::New;
-        let text = crate::selection::row_text(r.doc.as_ref().unwrap(), row, side).unwrap().to_owned();
+        let text = crate::selection::row_text(r.shown.doc.as_ref().unwrap(), row, side).unwrap().to_owned();
         let m = crate::theme::metrics();
         let (origin, first) = (r.diff_scroll.bounds().origin, r.boxes(row, side, &(2..3))[0]);
         let mut rows = std::collections::BTreeSet::new();
@@ -526,7 +526,7 @@ fn a_wrapped_line_is_pointed_at_where_it_is_drawn(cx: &mut TestAppContext) {
             assert_eq!(r.pos_at(p, side, true).unwrap().offset as usize, i, "at {b:?}");
         }
         assert!(rows.len() > 2, "it is wrapped");
-        assert_eq!(r.layout.height(row), rows.len() as f32 * m.line_h);
+        assert_eq!(r.shown.layout.height(row), rows.len() as f32 * m.line_h);
     });
 }
 
@@ -546,7 +546,7 @@ fn the_tree_is_scrolled_by_hand_alone(cx: &mut TestAppContext) {
     let (_repo, ws, cx) = many_files(cx);
     let review = active(&ws, cx);
     let y = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| f32::from(-r.list_scroll().offset().y));
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/part8/f85.ts", 2)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/part8/f85.ts", 2)));
     review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, "src/part8/f85.ts"))));
     assert_eq!(y(cx), 0.);
     let to = |at: f32, cx: &mut VisualTestContext| {
@@ -557,7 +557,7 @@ fn the_tree_is_scrolled_by_hand_alone(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     to(300., cx);
-    scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/part1/f11.ts", 20)));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/part1/f11.ts", 20)));
     assert_eq!(y(cx), 300.);
     for panel in [crate::commits_view::Panel::Commits, crate::commits_view::Panel::Comments] {
         for (panel, there) in [(panel, 0.), (crate::commits_view::Panel::Files, 300.)] {
@@ -594,7 +594,7 @@ fn the_tree_is_where_it_was_left(cx: &mut TestAppContext) {
     let select = |sel: Selection, cx: &mut VisualTestContext| {
         review.update(cx, |r, cx| r.select(sel.clone(), cx));
         cx.run_until_parked();
-        assert_eq!(review.read_with(cx, |r, _| r.shown.clone()), sel);
+        assert_eq!(review.read_with(cx, |r, _| r.shown.sel.clone()), sel);
     };
     to(300., cx);
     let first = nth_of(&review, cx, 0);
@@ -636,10 +636,10 @@ fn the_tree_stays_in_place_as_a_hidden_file_is_shown(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_files = vec![crate::file_mark::Kind::Test]));
     cx.run_until_parked();
-    let at = |r: &Review, label: &str| r.tree_rows.iter().position(|t| t.label == label).map(|ix| r.tree_layout.top(ix) + f32::from(r.list_scroll().offset().y));
+    let at = |r: &Review, label: &str| r.shown.tree_rows.iter().position(|t| t.label == label).map(|ix| r.shown.tree_layout.top(ix) + f32::from(r.list_scroll().offset().y));
     review.update(cx, |r, cx| {
-        let row = r.tree_rows.iter().position(|t| t.label == "f55.ts").unwrap();
-        r.list_scroll().set_offset(gpui::point(px(0.), px(100. - r.tree_layout.top(row))));
+        let row = r.shown.tree_rows.iter().position(|t| t.label == "f55.ts").unwrap();
+        r.list_scroll().set_offset(gpui::point(px(0.), px(100. - r.shown.tree_layout.top(row))));
         cx.notify();
     });
     cx.run_until_parked();
@@ -660,8 +660,8 @@ fn a_file_cut_off_in_the_tree_stays_there_when_clicked(cx: &mut TestAppContext) 
     // At the bottom of the view, half of it cut off.
     let (row, name) = review.update(cx, |r, cx| {
         let view = f32::from(r.list_scroll().bounds().size.height);
-        let row = (0..r.tree_rows.len()).find(|&i| r.tree_layout.top(i) > view && matches!(r.tree_rows[i].kind, dv_core::tree::TreeRowKind::File { .. })).unwrap();
-        r.list_scroll().set_offset(point(px(0.), px(view - r.tree_layout.top(row) - r.tree_layout.height(row) / 2.)));
+        let row = (0..r.shown.tree_rows.len()).find(|&i| r.shown.tree_layout.top(i) > view && matches!(r.shown.tree_rows[i].kind, dv_core::tree::TreeRowKind::File { .. })).unwrap();
+        r.list_scroll().set_offset(point(px(0.), px(view - r.shown.tree_layout.top(row) - r.shown.tree_layout.height(row) / 2.)));
         cx.notify();
         (row, format!("tree-row-{row}"))
     });
@@ -670,7 +670,7 @@ fn a_file_cut_off_in_the_tree_stays_there_when_clicked(cx: &mut TestAppContext) 
     let (before, at) = (y(cx), cx.debug_bounds(Box::leak(name.into_boxed_str())).unwrap());
     cx.simulate_click(at.origin + point(px(60.), px(4.)), Modifiers::default());
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert!(matches!(r.tree_rows[row].kind, dv_core::tree::TreeRowKind::File { file } if r.current_file() == Some(file)), "gone to"));
+    review.read_with(cx, |r, _| assert!(matches!(r.shown.tree_rows[row].kind, dv_core::tree::TreeRowKind::File { file } if r.current_file() == Some(file)), "gone to"));
     assert_eq!(y(cx), before);
 }
 
@@ -693,7 +693,7 @@ fn the_tree_keeps_its_place_when_the_diff_is_read_again(cx: &mut TestAppContext)
         assert_eq!(f32::from(r.list_scroll().offset().y), -300.);
     });
     // Files that came, or went, over what is seen of it.
-    let at = |r: &Review| r.tree_rows.iter().position(|t| t.label == "f35.ts").map(|ix| r.tree_layout.top(ix) + f32::from(r.list_scroll().offset().y));
+    let at = |r: &Review| r.shown.tree_rows.iter().position(|t| t.label == "f35.ts").map(|ix| r.shown.tree_layout.top(ix) + f32::from(r.list_scroll().offset().y));
     let was = review.read_with(cx, |r, _| at(r));
     for go in ["came", "went"] {
         match go {
@@ -721,7 +721,7 @@ fn what_is_said_at_the_end_of_a_line_is_wrapped_with_it(cx: &mut TestAppContext)
         review.read_with(cx, |r, _| {
             let Some(cols) = r.file_wrap_cols(0).filter(|&n| n >= 12) else { return };
             widths.insert(cols);
-            let (doc, row) = (r.doc.as_ref().unwrap(), row_of(r, "a.txt", 1));
+            let (doc, row) = (r.shown.doc.as_ref().unwrap(), row_of(r, "a.txt", 1));
             let line = crate::selection::side_line(doc, row, SelSide::Unified).unwrap() as usize;
             // As it is drawn: with the sign at its end.
             let drawn = crate::diff_pane::shown_text(doc, line).into_owned();
@@ -729,12 +729,12 @@ fn what_is_said_at_the_end_of_a_line_is_wrapped_with_it(cx: &mut TestAppContext)
             let start = drawn.find("ten").unwrap();
             let k = crate::wrap::breaks(&drawn, cols).iter().filter(|&&b| b <= start).count();
             let at = r.boxes(row, SelSide::Unified, &(start..start + 3))[0];
-            assert_eq!(at.y, r.layout.top(row) + k as f32 * metrics().line_h, "at {cols} columns");
+            assert_eq!(at.y, r.shown.layout.top(row) + k as f32 * metrics().line_h, "at {cols} columns");
             let p = r.diff_scroll.bounds().origin + point(px(at.x + 2.), px(at.y - r.nav_y() + 5.));
             assert_eq!(r.pos_at(p, SelSide::Unified, true).unwrap().offset as usize, start, "at {cols} columns");
             // What git says of the last line takes the one row it is drawn in.
             let note = row_of(r, "a.txt", 3) + 1;
-            assert!(r.layout.height(note) < 2. * metrics().line_h, "at {cols} columns");
+            assert!(r.shown.layout.height(note) < 2. * metrics().line_h, "at {cols} columns");
         });
     }
     assert!(widths.first().unwrap() < &20 && widths.contains(&48), "{widths:?}");
@@ -764,7 +764,7 @@ fn a_drag_over_line_numbers_takes_every_line_it_is_on(cx: &mut TestAppContext) {
         let number = |cx: &mut VisualTestContext, no: u32, down: f32| {
             review.read_with(cx, |r, _| {
                 let row = row_of(r, path, no);
-                let (x, y) = (r.code_left(file_index(r, path), side) - metrics().sign_w - 12., r.layout.top(row) - r.scroll_y() + r.layout.height(row) * down);
+                let (x, y) = (r.code_left(file_index(r, path), side) - metrics().sign_w - 12., r.shown.layout.top(row) - r.scroll_y() + r.shown.layout.height(row) * down);
                 r.diff_scroll.bounds().origin + point(px(x), px(y))
             })
         };
@@ -794,12 +794,12 @@ fn a_drag_over_line_numbers_takes_every_line_it_is_on(cx: &mut TestAppContext) {
         // On to a file's header, or up to its own, that isn't one of them.
         let header = |cx: &mut VisualTestContext, path: &str| {
             review.read_with(cx, |r, _| {
-                let y = r.layout.top(r.doc.as_ref().unwrap().file_rows[file_index(r, path)] as usize) - r.scroll_y() + 12.;
+                let y = r.shown.layout.top(r.shown.doc.as_ref().unwrap().file_rows[file_index(r, path)] as usize) - r.scroll_y() + 12.;
                 r.diff_scroll.bounds().origin + point(px(r.code_left(file_index(r, path), side) - metrics().sign_w - 12.), px(y))
             })
         };
         if path == "a.txt" {
-            scroll_to(&review, cx, |r| r.layout.top(row_of(r, "a.txt", 36)));
+            scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "a.txt", 36)));
             let (from, to) = (number(cx, 38, 0.5), header(cx, "b.txt"));
             drag(cx, from, to);
             review.read_with(cx, |r, _| assert_eq!(r.selection_text().unwrap_or_default().trim_end(), "line 38\nline 39\nline 40", "split: {split}"));
@@ -809,7 +809,7 @@ fn a_drag_over_line_numbers_takes_every_line_it_is_on(cx: &mut TestAppContext) {
         // A click alone selects nothing.
         let at = number(cx, 24, 0.5);
         drag(cx, at, at);
-        review.read_with(cx, |r, _| assert!(r.text_sel.is_none()));
+        review.read_with(cx, |r, _| assert!(r.shown.text_sel.is_none()));
         // One that starts in the code takes what it is over, as before.
         let (from, to) = (number(cx, 22, 0.5) + point(px(metrics().sign_w + 12. + 5. * metrics().char_w), px(0.)), number(cx, 24, 0.1));
         drag(cx, from, to);

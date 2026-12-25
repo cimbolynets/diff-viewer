@@ -357,7 +357,7 @@ impl Review {
         let placed = self.placed(cx);
         let commit = placed.as_ref().filter(|_| diff.is_none()).and_then(|p| p.line.commit(p.on()?));
         let of = match (&diff, commit) {
-            (Some((diff, base)), _) => Some(Marked::Side(diff.entity_id(), diff.read(cx).doc_serial, *base)),
+            (Some((diff, base)), _) => Some(Marked::Side(diff.entity_id(), diff.read(cx).shown.serial, *base)),
             (None, commit) => commit.map(|c| Marked::Commit(c.sha.to_string())),
         };
         let Some(e) = self.explorer.as_mut().filter(|e| e.marks.of != of) else { return };
@@ -365,7 +365,7 @@ impl Review {
         if let Some(commit) = commit {
             e.marks.status = commit.files.iter().map(|f| (f.path.clone(), f.status)).collect();
         } else if let Some((diff, base)) = diff
-            && let Some(doc) = &diff.read(cx).doc
+            && let Some(doc) = &diff.read(cx).shown.doc
         {
             let on_side = doc.diff.files.iter().filter_map(|f| Some((if base { f.old_path.clone() } else { f.new_path.clone() }?, f.status)));
             e.marks.status = on_side.collect();
