@@ -805,6 +805,34 @@ fn the_view_stays_where_it_is_side_by_side_and_back(cx: &mut TestAppContext) {
     }
 }
 
+/// Also when the row behind the file's header turns out to have another height than guessed.
+#[gpui::test]
+fn what_is_under_the_header_stays_there_in_the_other_layout(cx: &mut TestAppContext) {
+    let part = |i: usize, w: &str| format!("- {}\n\nShort {i}{w}.\n\n", "Wide MMMM words, and ill ones. ".repeat(i % 7 + 1));
+    let all = |w: &str| (1..=60).map(|i| part(i, w)).collect::<String>();
+    let repo = Fixture::new(&[("long.md", all(""), all(", now"))]);
+    saved_by_default(&repo);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let at = |r: &Review, i: usize| (r.layout.top(passage(r, "long.md", &format!("Short {i},"))) - r.scroll_y()).round();
+    let mut moved = Vec::new();
+    for i in 10..50 {
+        ws.update(cx, |w, cx| w.set_split(true, cx));
+        cx.run_until_parked();
+        // The long one before it is behind the header.
+        scroll_to(&review, cx, |r| r.layout.top(passage(r, "long.md", &format!("Short {i},"))) - r.head_h());
+        cx.run_until_parked();
+        let was = review.read_with(cx, |r, _| at(r, i));
+        ws.update(cx, |w, cx| w.set_split(false, cx));
+        cx.run_until_parked();
+        let now = review.read_with(cx, |r, _| at(r, i));
+        if now != was {
+            moved.push((i, was, now));
+        }
+    }
+    assert!(moved.is_empty(), "{moved:?}");
+}
+
 #[gpui::test]
 fn what_is_read_stays_where_it_is_when_the_file_changes_around_it(cx: &mut TestAppContext) {
     let repo = repo();
@@ -1130,6 +1158,118 @@ fn copying_mixed_blocks_omits_deleted_rows_and_keeps_tabs(cx: &mut TestAppContex
         assert_eq!(copy("let n", false), "\tlet n = 2;\nlet answer = n + 4;");
         assert_eq!(copy("let n", true), "\tlet n = 1;");
         assert_eq!(copy("Qty", false), "Key\tQty\n🍉\t4");
+    });
+}
+
+/// A file with lines removed only is in one column in either layout.
+#[gpui::test]
+fn copying_a_file_in_one_column_omits_what_was_removed(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[("a.md", "Alpha\nold\nomega\n".into(), "Alpha\nomega\n".into()), ("b.md", "Was.\n".into(), "Is.\n".into())]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    ["a.md", "b.md"].iter().for_each(|path| preview(&review, cx, path));
+    for split in [false, true] {
+        ws.update(cx, |w, cx| w.set_split(split, cx));
+        cx.run_until_parked();
+        review.update(cx, |r, cx| r.select_file_at(file_index(r, "a.md"), cx));
+        review.read_with(cx, |r, _| assert_eq!(selected(r), "Alpha omega", "side by side: {split}"));
+    }
+    // The old column says what was there.
+    review.update(cx, |r, _| {
+        let row = passage(r, "b.md", "Was.") as u32;
+        let end = |offset| crate::selection::TextPos { row, offset };
+        r.text_sel = Some(crate::selection::TextSelection::new(r.doc.as_ref().unwrap(), end(0), end(4), SelSide::Old));
+        assert_eq!(selected(r), "Was.");
+    });
+}
+
+#[gpui::test]
+fn a_selection_into_what_is_left_out_stays_in_another_width(cx: &mut TestAppContext) {
+    let text = |name: &str| format!("{name} name\n\n") + &(1..=40).map(|i| format!("tail{i}\n\n")).collect::<String>();
+    let repo = Fixture::new(&[("a.md", text("Old") + "End.\n", text("New") + "The end.\n")]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    let gap = |r: &Review, row: usize| {
+        let left = f32::from(r.diff_scroll.bounds().left()) + r.code_left(0, SelSide::Unified);
+        point(px(left + 60.), r.diff_scroll.bounds().top() + px(r.layout.top(row) + r.layout.height(row) / 2. - r.scroll_y()))
+    };
+    let (row, down, up) = review.read_with(cx, |r, _| {
+        let doc = r.doc.as_ref().unwrap();
+        let row = (0..doc.rows.len()).find(|&row| doc.rows[row].kind == RowKind::Read && doc.said(row, false).is_none()).unwrap();
+        (row, (place(r, "a.md", "il1", SelSide::Unified), gap(r, row)), (place(r, "a.md", "il40", SelSide::Unified), gap(r, row)))
+    });
+    // Out of the part over it, and out of the part under it.
+    for ((from, to), width) in [(down, 1040.), (up, 1440.)] {
+        drag(cx, from, to);
+        let was = review.read_with(cx, |r, _| selected(r));
+        assert!(was.contains("tail") && !was.contains("name") && !was.contains("end"), "over row {row}: {was}");
+        cx.simulate_resize(size(px(width), px(900.)));
+        cx.run_until_parked();
+        assert_eq!(review.read_with(cx, |r, _| selected(r)), was);
+    }
+}
+
+/// The plus of a passage, and its menu, comment on what is selected in it as C does.
+#[gpui::test]
+fn every_way_to_comment_is_on_the_version_selected(cx: &mut TestAppContext) {
+    let text = |n: &str| format!("Retries happen {n} times, with a pause.\n");
+    let repo = Fixture::new(&[("a.md", text("three"), text("five"))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    for (word, side) in [("three", Side::Old), ("five", Side::New)] {
+        review.update(cx, |r, _| {
+            let row = passage(r, "a.md", word);
+            let doc = r.doc.as_ref().unwrap();
+            let at = doc.said(row, false).unwrap().text.find(word).unwrap() as u32;
+            let end = |offset| crate::selection::TextPos { row: row as u32, offset };
+            r.text_sel = Some(crate::selection::TextSelection::new(doc, end(at), end(at + word.len() as u32), SelSide::Unified));
+            assert_eq!(r.plus_lines(row, SelSide::Unified), Some((file_index(r, "a.md"), side, 1, 1)), "{word}");
+        });
+    }
+}
+
+/// The numbers of a list take more room once one has another digit: its texts have less.
+#[gpui::test]
+fn a_list_whose_numbers_grow_is_as_high_as_it_reads(cx: &mut TestAppContext) {
+    let list = |n: usize| (1..=n).map(|i| format!("{i}. {}\n", "iiii ".repeat(i * 3 + 20))).collect::<String>();
+    let repo = Fixture::new(&[("a.md", String::new(), list(9))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    preview(&review, cx, "a.md");
+    let mut wrong = Vec::new();
+    for width in (900..1000).step_by(4) {
+        cx.simulate_resize(size(px(width as f32), px(900.)));
+        for n in [9, 10] {
+            write(&repo, "a.md", &list(n));
+            git(&repo.path, &["commit", "-q", "-a", "--allow-empty", "-m", "more"]);
+            refresh(&review, cx);
+            review.read_with(cx, |r, _| {
+                let doc = r.doc.as_ref().unwrap();
+                let shown = |row: &usize| doc.rows[*row].kind == RowKind::Read;
+                wrong.extend((0..doc.rows.len()).filter(shown).filter(|&row| !r.previews.is_as_high_as_shown(0, doc.rows[row].index as usize)).map(|row| (width, n, row)));
+            });
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Items count on from the first: only that one's number is told of.
+#[gpui::test]
+fn a_list_that_begins_with_another_number_is_a_change(cx: &mut TestAppContext) {
+    let repo = Fixture::new(&[
+        ("a.md", "9. Payment due\n10. Reminder\n".into(), "10. Payment due\n11. Reminder\n".into()),
+        ("b.md", "1. One\n2. Two\n".into(), "1. None\n2. One\n3. Two\n".into()),
+    ]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    ["a.md", "b.md"].iter().for_each(|path| preview(&review, cx, path));
+    review.read_with(cx, |r, _| {
+        assert_eq!(says(r, "a.md"), ["#", "Payment due", "Payment due", "Reminder"]);
+        assert_eq!(says(r, "b.md"), ["#", "None", "One", "Two"]);
+        let changed = |path: &str| crate::diff_pane::file_span(r.doc.as_ref().unwrap(), file_index(r, path)).filter(|&row| r.is_change(row)).count();
+        assert_eq!((changed("a.md"), changed("b.md")), (2, 1));
     });
 }
 

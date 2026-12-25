@@ -354,7 +354,7 @@ impl Reader<'_> {
                             let marker = match lists.last_mut() {
                                 Some(Some(n)) => {
                                     *n += 1;
-                                    Marker::Number(format!("{n}."))
+                                    Marker::Number { says: format!("{n}."), first: false }
                                 }
                                 _ => Marker::Bullet,
                             };

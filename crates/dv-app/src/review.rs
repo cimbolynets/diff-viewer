@@ -2138,7 +2138,9 @@ impl Review {
             (r, y - l.top(r))
         };
         let cur = self.scroll_y();
-        let (row, off) = anchor(&self.layout, cur);
+        // What is behind the header isn't on screen.
+        let head = self.head_h();
+        let (row, off) = anchor(&self.layout, cur + head);
         // In a flowing run only one side can stay: the one written on, or with a visible selection,
         // whose logical row can be well above the viewport.
         let flowing = |at: usize, side: SelSide| self.cell_bounds(at, side).map(|(dy, h)| ((at, side == SelSide::Old, self.layout.top(at) + dy - cur), h));
@@ -2157,7 +2159,7 @@ impl Review {
             let (at, base, y) = visible?;
             Some(self.layout.top(at) + self.block_offset(at, base) - y)
         });
-        let y = anchored.unwrap_or_else(|| self.layout.top(row) + off.min(self.layout.height(row))).clamp(0., self.max_scroll());
+        let y = anchored.unwrap_or_else(|| self.layout.top(row) + off.min(self.layout.height(row)) - head).clamp(0., self.max_scroll());
         self.diff_scroll.set_offset(point(px(0.), px(-y)));
         if back.is_some() && let Some(b) = &mut self.back_at {
             b.left = y;
@@ -2238,7 +2240,7 @@ impl Review {
         self.lay_out_previews();
         self.rows_changed();
         self.set_scroll_y(scroll);
-        if let Some(anchor) = anchor {
+        if !self.stay_back(scroll) && let Some(anchor) = anchor {
             self.keep_at_top(anchor);
         }
         self.still_at(held);

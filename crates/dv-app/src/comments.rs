@@ -1388,7 +1388,13 @@ impl Review {
     pub fn plus_lines(&self, row: usize, side: SelSide) -> Option<(usize, Side, u32, u32)> {
         self.versions_shown()?;
         let own = self.line_of_row(row, side)?;
-        let selected = self.selected_lines().filter(|s| s.0 == own.0 && s.1 == own.1 && s.2 <= own.3 && own.2 <= s.3);
+        // A passage in one column is of both versions.
+        let both = self.doc.as_ref().filter(|d| !d.split_file(own.0)).and_then(|d| d.read_row(row));
+        let on = |s: Side| match both {
+            Some(r) => Some(if s == Side::Old { r.old } else { r.new }).filter(|lines| lines.0 > 0),
+            None => (s == own.1).then_some((own.2, own.3)),
+        };
+        let selected = self.selected_lines().filter(|s| s.0 == own.0 && on(s.1).is_some_and(|(from, to)| s.2 <= to && from <= s.3));
         Some(selected.unwrap_or(own))
     }
 

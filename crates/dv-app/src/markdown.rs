@@ -173,7 +173,8 @@ enum Goal {
 #[derive(Clone, Debug, PartialEq)]
 enum Marker {
     Bullet,
-    Number(String),
+    /// `first`: of its list. The others count on from that.
+    Number { says: String, first: bool },
     Task(bool),
 }
 
@@ -373,7 +374,7 @@ impl Reader<'_> {
                 }
                 Node::Definition(_) if document => {}
                 Node::FootnoteDefinition(note) if document => {
-                    self.markers.push((at.x, Marker::Number(format!("{}.", note.identifier))));
+                    self.markers.push((at.x, Marker::Number { says: format!("{}.", note.identifier), first: false }));
                     let mut inner = In { x: at.x + 24., depth: at.depth + 1, ..at.clone() };
                     inner.containers.push(Container::Footnote);
                     self.blocks(&note.children, &inner, gap, apart);
@@ -417,7 +418,7 @@ impl Reader<'_> {
                         let Node::ListItem(item) = item else { continue };
                         let mut into = x;
                         if let Some(number) = numbers.get(n) {
-                            self.markers.push((into, Marker::Number(number.clone())));
+                            self.markers.push((into, Marker::Number { says: number.clone(), first: n == 0 }));
                             into += w;
                         }
                         if let Some(done) = item.checked {
@@ -1054,7 +1055,7 @@ impl Block {
                 let at = div().absolute().left(px(ux(*x))).top(px(gap)).h(px(level.row())).flex().items_center().text_size(level.size());
                 match marker {
                     Marker::Bullet => at.pl(px(ux(4.))).child(div().size(px(ux(5.))).rounded_full().bg(c(FG_DIM))),
-                    Marker::Number(n) => at.text_color(c(FG_DIM)).child(n.clone()),
+                    Marker::Number { says, .. } => at.text_color(c(FG_DIM)).child(says.clone()),
                     Marker::Task(done) => at.child(check_box(*done)),
                 }
             }))
@@ -1144,7 +1145,7 @@ fn line_of(blocks: &[Block]) -> (String, Vec<Range<usize>>) {
         }
         for (_, marker) in &b.markers {
             match marker {
-                Marker::Number(n) => out.push_str(&format!("{n} ")),
+                Marker::Number { says, .. } => out.push_str(&format!("{says} ")),
                 Marker::Task(done) => out.push_str(if *done { "☑ " } else { "☐ " }),
                 Marker::Bullet => out.push_str("• "),
             }
@@ -1202,7 +1203,7 @@ mod tests {
     #[test]
     fn a_message_is_read_as_blocks() {
         let text = "## Why\nTwo **reasons**:\n\n1. one\n   - inner\n2. two\n\n```rust\nlet a = 1;\n\n  b\n```\n- [x] done\n- [ ] not\n\n> said\n\n---\n| a | b |\n|---|--:|\n| 1 | `2` |";
-        let number = |n: &str| Some(Marker::Number(n.into()));
+        let number = |n: &str| Some(Marker::Number { says: n.into(), first: n == "1." });
         assert_eq!(
             blocks(text),
             [

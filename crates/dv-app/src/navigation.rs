@@ -201,12 +201,33 @@ fn identifier_at(text: &str, offset: usize, dollar: bool) -> Option<Range<usize>
     Some(name)
 }
 
-/// Whether `line`, indented as the definition it comes after, is still part of it: it closes a
-/// list or the body, or opens the body. A block after a finished statement is not its body.
-fn goes_on(line: &str, above: &str) -> bool {
-    let (line, above) = (line.trim(), above.trim_end());
+/// Whether `line`, indented as the definition it comes after (`above`), is still part of it: it
+/// closes a list or the body, or opens the body. A block after a finished statement is not its body.
+fn goes_on(line: &str, above: &[&str]) -> bool {
+    let (line, last) = (line.trim(), above.last().map_or("", |l| l.trim_end()));
     let opens = line.starts_with('{') || line == "where" || line.starts_with("where ");
-    line.starts_with([')', ']', '}', '>']) || opens && !above.is_empty() && !above.ends_with([';', '}'])
+    line.starts_with([')', ']', '}', '>']) || opens && !last.is_empty() && !last.ends_with([';', '}']) && !is_given(above)
+}
+
+/// Whether `head` is of a name that is given a value which ends there. In languages without `;`,
+/// a block after that is another statement.
+fn is_given(head: &[&str]) -> bool {
+    let (mut depth, mut value) = (0, None);
+    let head = head.join("\n");
+    let signs = head.as_bytes();
+    for (i, &sign) in signs.iter().enumerate() {
+        let (before, after) = (i.checked_sub(1).map_or(b' ', |i| signs[i]), signs.get(i + 1).copied().unwrap_or(b' '));
+        match sign {
+            b'(' | b'[' | b'{' | b'<' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'>' if before != b'=' && before != b'-' => depth -= 1,
+            b'=' if depth == 0 && value.is_none() && !b"=!<>".contains(&before) && !b"=>".contains(&after) => value = Some(i + 1),
+            _ => {}
+        }
+    }
+    let Some(value) = value.map(|at| head[at..].trim()) else { return false };
+    let is_head = value.ends_with("=>") || value.starts_with('[') && value.ends_with(')') || ["func", "async func", "new ", "class"].iter().any(|word| value.starts_with(word));
+    !value.is_empty() && !is_head
 }
 
 /// The lines of `text` (from 0) to show for the definition in line `at`: the end of the comment
@@ -224,7 +245,7 @@ fn peek_lines(text: &[&str], at: u32) -> Range<u32> {
         if !l.trim().is_empty() {
             let deeper = indent(l) > indent(own);
             let level = indent(l) == indent(own);
-            if !deeper && !(level && goes_on(l, text[to as usize - 1])) {
+            if !deeper && !(level && goes_on(l, &text[at as usize..to as usize])) {
                 break;
             }
             last = to + 1;
@@ -1274,10 +1295,22 @@ mod tests {
             "fn a<T>(b: T)\nwhere\n    T: Copy,\n{\n    b\n}",
             "struct A<T>(T)\nwhere\n    T: Copy;",
             "int A()\n{\n    return 1;\n}",
+            "void A(int b = 1, bool c = a >= b)\n{\n    d();\n}",
+            "class A<T = B<C>>\n{\n    d: T;\n}",
+            "bool operator==(A b)\n{\n    return true;\n}",
+            "const a =\n{\n    b: 1,\n}",
+            "const a = () =>\n{\n    b();\n}",
+            "const a = function ()\n{\n    b();\n}",
+            "auto a = [&](int b)\n{\n    return b;\n}",
         ] {
             assert_eq!(show(&format!("{whole}\nnext"), 0), whole);
         }
-        for (text, own) in [("let a = 1;\n{\n    b();\n}", "let a = 1;"), ("a = 1\n\n{\n    b();\n}", "a = 1")] {
+        for (text, own) in [
+            ("let a = 1;\n{\n    b();\n}", "let a = 1;"),
+            ("a = 1\n\n{\n    b();\n}", "a = 1"),
+            ("const a = 1\n{\n    b()\n}", "const a = 1"),
+            ("const a = b(1, 2)\n{\n    c()\n}", "const a = b(1, 2)"),
+        ] {
             assert_eq!(show(text, 0), own, "a block after it is not its body");
         }
     }

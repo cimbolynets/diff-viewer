@@ -339,9 +339,9 @@ impl Review {
             }
             self.comments.measured = Some(key(self));
         }
-        // Nor do files fold any more for being viewed.
-        let folded = self.file.is_some() || self.views_known();
-        if self.area_w > 0. && self.comments.placed && !self.comments.stale && folded {
+        // Nor do files fold any more for being viewed, or passages turn out higher than guessed.
+        let settled = (self.file.is_some() || self.views_known()) && self.previews.are_laid();
+        if self.area_w > 0. && self.comments.placed && !self.comments.stale && settled {
             self.back_at = None;
         }
         if let Some((card, how)) = self.comments.reveal

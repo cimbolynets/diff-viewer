@@ -212,21 +212,22 @@ impl Block {
         }
         // Whole removed rows in a unified block include one separator per
         // row. At the end take the preceding separator instead.
-        let marks = match &self.what {
-            What::Table { marks, .. } if unified => marks.as_slice(),
-            What::Code { drawn, .. } if drawn.both => drawn.marks.as_slice(),
-            _ => &[],
+        // A cell can have several lines.
+        let (marks, lens): (&[Mark], Vec<usize>) = match &self.what {
+            What::Table { marks, rows, .. } if unified => (marks, rows.iter().map(|r| r.iter().map(|c| c.text.len() + 1).sum::<usize>().saturating_sub(1)).collect()),
+            What::Code { drawn, .. } if drawn.both => (&drawn.marks, text.split('\n').map(str::len).collect()),
+            _ => (&[], Vec::new()),
         };
         if !marks.is_empty() {
             let mut start = 0;
             let mut cut_from = None;
-            for (line, mark) in text.split('\n').zip(marks) {
+            for (len, mark) in lens.into_iter().zip(marks) {
                 if *mark == Mark::Removed {
                     cut_from.get_or_insert(start);
                 } else if let Some(from) = cut_from.take() {
                     gone.push(u(from..start));
                 }
-                start += line.len() + 1;
+                start += len + 1;
             }
             if let Some(from) = cut_from {
                 gone.push(u(from.saturating_sub(1)..text.len()));

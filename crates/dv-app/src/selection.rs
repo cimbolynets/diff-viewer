@@ -75,7 +75,11 @@ impl TextSelection {
     }
 
     fn with_head(self, doc: &DiffDocument, head: TextPos) -> TextSelection {
-        TextSelection { head, keys: [self.keys[0], row_key(doc, head.row, self.side)], ..self }
+        let down = self.anchor <= head;
+        let ends = (on_text(doc, self.anchor, self.side, down), on_text(doc, head, self.side, !down));
+        // With no text between them, they stay where they are.
+        let (anchor, head) = if (ends.0 <= ends.1) == down { ends } else { (self.anchor, head) };
+        TextSelection { whole: self.whole, ..TextSelection::new(doc, anchor, head, self.side) }
     }
 
     /// It in a later read of the diff, where `line`, `file` and `passage` say what its ends are on now.
@@ -123,6 +127,19 @@ impl TextSelection {
         let to = if row == e.row { (e.offset as usize).min(len) } else { len };
         Some((from..to.max(from), row < e.row))
     }
+}
+
+/// `at`, or the text next to it if it is on what stands for a part left out of a file shown as it
+/// reads: the start of what is after that with `down`, else the end of what is before it.
+fn on_text(doc: &DiffDocument, at: TextPos, side: SelSide, down: bool) -> TextPos {
+    let row = at.row as usize;
+    if doc.read_row(row).is_none_or(|p| p.says.iter().any(Option::is_some)) {
+        return at;
+    }
+    let text = |r: usize| Some((r, row_text(doc, r, side).filter(|_| doc.rows[r].kind == RowKind::Read)?.len()));
+    let same = |r: &usize| doc.rows[*r].file == doc.rows[row].file;
+    let next = if down { (row..doc.rows.len()).take_while(same).find_map(text) } else { (0..row).rev().take_while(same).find_map(text) };
+    next.map_or(at, |(r, len)| TextPos { row: r as u32, offset: if down { 0 } else { len as u32 } })
 }
 
 /// By the line on the selection's side, if there is one.
@@ -192,11 +209,13 @@ fn said(s: &dv_core::Said, at: &Range<usize>, omit: bool) -> String {
 pub fn selected_text(doc: &DiffDocument, sel: &TextSelection) -> String {
     let (s, e) = sel.ordered();
     let rows = s.row as usize..=(e.row as usize).min(doc.rows.len().saturating_sub(1));
-    let copy = |omit: bool| {
+    let copy = |current: bool| {
         let mut out = String::new();
         let mut first = true;
         let mut removed = false;
         for row in rows.clone() {
+            // In a column of its own, what was removed is what that says.
+            let omit = current && !doc.split_file(doc.rows[row].file as usize);
             if omit && doc.read_row(row).is_some_and(|p| p.new.0 == 0 && p.removed) {
                 removed = true;
                 continue;
@@ -224,7 +243,7 @@ pub fn selected_text(doc: &DiffDocument, sel: &TextSelection) -> String {
         }
         (out, removed)
     };
-    let (current, removed) = copy(sel.side == SelSide::Unified);
+    let (current, removed) = copy(true);
     if removed && current.trim().is_empty() { copy(false).0 } else { current }
 }
 

@@ -170,6 +170,11 @@ impl Previews {
         self.read.get(&file).and_then(|p| p.heights.get(ix)).copied().unwrap_or(0.)
     }
 
+    /// Whether everything shown has the height it takes, none of it guessed.
+    pub fn are_laid(&self) -> bool {
+        self.read.values().all(|p| p.guessed.is_empty())
+    }
+
     pub fn drop_pictures(&mut self, of: Previewed) {
         let still: HashSet<_> = self.read.values().flat_map(Preview::pictures).filter_map(|p| Some(p.data()?.id)).collect();
         // One that is there many times goes once.
@@ -495,7 +500,11 @@ impl Preview {
         let laid = self.laid.get_mut();
         if laid.0.is_none() || laid.0 == *of {
             laid.0 = *of;
-            now.iter().for_each(|(&i, &j)| laid.1.0[j] = was.0[i].clone());
+            // In a list whose numbers take more room by now, its texts have less.
+            let indents = |p: &Passage| p.blocks().map(Block::indent).collect::<Vec<_>>();
+            for (&i, &j) in now.iter().filter(|&(&i, &j)| indents(&old.passages[i]) == indents(&self.passages[j])) {
+                laid.1.0[j] = was.0[i].clone();
+            }
         }
     }
 
@@ -647,6 +656,13 @@ impl Preview {
             of.iter_mut().for_each(|p| (p.1, end) = (p.1.max(end), p.1.max(end)));
         }
         let is_told = |side: usize, no: u32| told[side][..told[side].partition_point(|p| p.0 <= no)].last().is_some_and(|p| no <= p.1);
+        // From each passage on, the first line that any begins with.
+        let begins = [|p: &Passage| p.old.0, |p: &Passage| p.new.0].map(|start| {
+            let mut least = u32::MAX;
+            let mut of: Vec<u32> = self.passages.iter().rev().map(|p| { least = least.min(if start(p) > 0 { start(p) } else { u32::MAX }); least }).collect();
+            of.reverse();
+            of
+        });
         let mut out: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
         let mut last = None;
         for l in doc.lines_of(file) {
@@ -664,8 +680,7 @@ impl Preview {
             if is_told(side, no) || doc.diff.line_text(line).trim().is_empty() {
                 continue;
             }
-            let start = |p: &Passage| if side == 0 { p.old.0 } else { p.new.0 };
-            let at = self.passages.iter().rposition(|p| (1..=no).contains(&start(p))).unwrap_or(0);
+            let at = begins[side].partition_point(|&first| first <= no).saturating_sub(1);
             out.entry(at).or_default().push(l);
             last = Some((at, l));
         }
@@ -675,9 +690,9 @@ impl Preview {
             let before = at.checked_sub(1).filter(|_| !self.passages[at].is_change()).and_then(|b| merged.remove(&b));
             let mut all = before.unwrap_or_default();
             all.extend(lines);
-            all.sort_unstable();
             merged.insert(at, all);
         }
+        merged.values_mut().for_each(|lines| lines.sort_unstable());
         merged
     }
 
@@ -1064,7 +1079,7 @@ impl Review {
         let top = |r: &Review| r.doc.as_ref().zip(file).map_or(-1., |(d, file)| r.layout.top(d.file_rows[file] as usize) - r.scroll_y());
         let was = top(self);
         self.relayout_at(place, |_| {});
-        if was >= 0. {
+        if was >= 0. && self.back_to(self.scroll_y()).is_none() {
             let y = self.scroll_y() + top(self) - was;
             self.set_scroll_y(y);
         }

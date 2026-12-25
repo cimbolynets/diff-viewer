@@ -65,17 +65,27 @@ impl Look {
 }
 
 /// Where a line gone back to is to be on screen: its comments, and those above it, make room only once
-/// they are read, and files viewed are folded only once that is known.
+/// they are read, files viewed are folded only once that is known, and lines wrap and passages have
+/// their height only once the view's width is.
 pub(crate) struct BackAt {
     /// The diff it is in ([`Review::doc_serial`]).
     diff: u64,
     file: usize,
-    /// `None`: the file's header.
-    line: Option<u32>,
+    at: Held,
     /// Where it starts, from the top of the view.
     y: f32,
     /// Where the view was left: scrolled since, it isn't held any more.
     pub(crate) left: f32,
+}
+
+/// What of a file is gone back to.
+#[derive(Clone, Copy)]
+pub(crate) enum Held {
+    Header,
+    Line(u32),
+    /// The part of a file shown as it reads that begins in this line of the old side (`true`) or of
+    /// the new one.
+    Passage(bool, u32),
 }
 
 /// A tab, and what was read in it.
@@ -144,11 +154,13 @@ impl Review {
     pub fn look(&self) -> Option<Look> {
         // On its way still: what is on screen is of before.
         let coming = self.doc.is_none() || matches!(self.state, LoadState::Loading) || matches!(self.commits, CommitsState::Loading) || self.selection != self.shown;
-        if let Some(look) = self.pending_look.as_ref().filter(|_| coming) {
+        let commit = self.commit_of(self.shown);
+        // Read out of sight, it is scrolled there only once it is drawn.
+        if let Some(look) = self.pending_look.as_ref().filter(|l| coming || l.shown == self.shown && (l.commit.is_none() || l.commit == commit)) {
             return Some(look.clone());
         }
         self.doc.as_ref()?;
-        Some(Look { compared: self.cmp, explicit: self.explicit.clone(), shown: self.shown, commit: self.commit_of(self.shown), at: self.look_at(), landed: self.nav.landed.clone() })
+        Some(Look { compared: self.cmp, explicit: self.explicit.clone(), shown: self.shown, commit, at: self.look_at(), landed: self.nav.landed.clone() })
     }
 
     /// The first row in view that can be found again: rather a line of the diff than one shown around
@@ -157,18 +169,22 @@ impl Review {
         let doc = self.doc.as_ref()?;
         let (top, end) = (self.top_row(), self.nav_y() + self.viewport_height());
         let found = |row: &usize| {
+            let (old, new) = crate::comments::numbers(doc, *row);
+            let (base, no) = if new == 0 { (true, old) } else { (false, new) };
             let there = match doc.rows[*row].kind {
                 RowKind::FileHeader => true,
-                // Not what stands for the lines left out.
-                RowKind::Read => doc.read_row(*row).is_some_and(|p| p.says.iter().any(Option::is_some)),
-                _ => crate::comments::numbers(doc, *row) != (0, 0),
+                // Not what stands for the lines left out, and of several that begin in a line the first.
+                RowKind::Read => doc.passage_at(doc.rows[*row].file as usize, base, no) == Some(*row),
+                _ => no != 0,
             };
             // Rows of files not shown one at a time take no room.
             there && self.layout.height(*row) > 0.
         };
         let shown_first = |row: &usize| doc.first_line(*row).is_none_or(|l| !doc.is_revealed(l));
         let in_view = (top..doc.rows.len()).take_while(|&r| self.layout.top(r) < end).filter(found);
-        let row = in_view.clone().find(shown_first).or_else(|| in_view.clone().next()).or_else(|| (top..doc.rows.len()).find(found))?;
+        let row = in_view.clone().find(shown_first).or_else(|| in_view.clone().next());
+        // A file folded and shown by itself is no more than the header.
+        let row = row.or_else(|| (top..doc.rows.len()).find(found)).or_else(|| Some(self.layout.row_at(self.nav_y())).filter(|&r| r < doc.rows.len() && found(&r)))?;
         let index = doc.rows[row].file as usize;
         let file = &doc.diff.files[index];
         let header = doc.rows[row].kind == RowKind::FileHeader;
@@ -302,54 +318,74 @@ impl Review {
         let Some(at) = look.at else { return };
         let Some(file) = self.file_of(&at.path, at.base) else { return };
         self.show_hidden(&[file], cx);
-        let line = match &at.line {
-            Some(l) => match self.line_then(file, at.base, l) {
-                Some(line) => Some(line),
-                None => match self.doc.as_ref().and_then(|d| d.passage_at(file, at.base, l.no)) {
-                    // Shown as it reads, a file has more than the diff's lines.
-                    Some(row) => {
-                        self.show_file_of_row(row);
-                        return self.set_scroll_y(self.layout.top(row) - at.y);
-                    }
+        let held = match &at.line {
+            None => Held::Header,
+            Some(l) => {
+                let line = self.line_then(file, at.base, l);
+                let no = line.zip(self.doc.as_ref()).map_or(l.no, |(line, doc)| {
+                    let l = &doc.diff.lines[line as usize];
+                    if at.base { l.old_no } else { l.new_no }
+                });
+                if let Some(no) = self.passage_begun_at(file, at.base, no) {
+                    Held::Passage(at.base, no)
+                } else if let Some(line) = line {
+                    self.doc.as_mut().and_then(|doc| doc.reveal_line(line));
+                    self.rows_changed();
+                    Held::Line(line)
+                } else {
                     // It was around the hunks, and isn't shown any more.
-                    None => {
-                        self.go_to_line(file, l.no, cx);
-                        if let Some(p) = &mut self.pending_line {
-                            p.2 = Some(at.y);
-                        }
-                        return;
+                    self.go_to_line(file, l.no, cx);
+                    if let Some(p) = &mut self.pending_line {
+                        p.2 = Some(at.y);
                     }
-                },
-            },
-            None => None,
+                    return;
+                }
+            }
         };
-        if let Some(line) = line {
-            self.doc.as_mut().and_then(|doc| doc.reveal_line(line));
-            self.rows_changed();
-        }
-        self.put_back(file, line, at.y);
+        self.put_back(file, held, at.y);
     }
 
-    /// Scrolls to have `line` of `file`, or its header, `y` from the top of the view, where it stays
-    /// until the reader scrolls.
-    pub(crate) fn put_back(&mut self, file: usize, line: Option<u32>, y: f32) {
-        let Some(row) = self.row_back(file, line) else { return };
+    /// The line of a side of `file` where the passage begins that was read there, if the file is shown
+    /// as it reads: shown now, if it was left out.
+    fn passage_begun_at(&mut self, file: usize, base: bool, no: u32) -> Option<u32> {
+        if self.doc.as_ref()?.passage_at(file, base, no).is_some() {
+            return Some(no);
+        }
+        let row = self.passage_row(file, base, no)?;
+        let passage = self.doc.as_ref()?.read_row(row)?;
+        Some(if base { passage.old.0 } else { passage.new.0 })
+    }
+
+    /// Scrolls to have `held` of `file` `y` from the top of the view, where it stays until the reader
+    /// scrolls.
+    pub(crate) fn put_back(&mut self, file: usize, held: Held, y: f32) {
+        let Some(row) = self.row_back(file, held) else { return };
         self.show_file_of_row(row);
         self.set_scroll_y(self.layout.top(row) - y);
-        self.back_at = Some(BackAt { diff: self.doc_serial, file, line, y, left: self.scroll_y() });
+        self.back_at = Some(BackAt { diff: self.doc_serial, file, at: held, y, left: self.scroll_y() });
     }
 
-    /// The row of `line` of `file`, or of its header.
-    fn row_back(&self, file: usize, line: Option<u32>) -> Option<usize> {
+    fn row_back(&self, file: usize, held: Held) -> Option<usize> {
         let doc = self.doc.as_ref().filter(|d| d.is_shown(file))?;
-        Some(line.map_or(Some(doc.file_rows[file]), |l| doc.line_row(l))? as usize)
+        match held {
+            Held::Header => Some(doc.file_rows[file] as usize),
+            Held::Line(line) => doc.line_row(line).map(|r| r as usize),
+            Held::Passage(base, no) => doc.passage_at(file, base, no),
+        }
+    }
+
+    /// The file with the line gone back to, while that is still there.
+    pub(crate) fn file_gone_back_to(&self) -> Option<usize> {
+        self.back_to(self.scroll_y())?;
+        self.back_at.as_ref().filter(|b| !matches!(b.at, Held::Header)).map(|b| b.file)
     }
 
     /// Where the view goes as the heights change, scrolled to `now` before: to the line gone back to,
     /// while it is still there.
     pub(crate) fn back_to(&self, now: f32) -> Option<f32> {
-        let back = self.back_at.as_ref().filter(|b| b.diff == self.doc_serial && b.left == now)?;
-        Some(self.layout.top(self.row_back(back.file, back.line)?) - back.y)
+        let is_seen = |file: usize| !self.one_file || self.view_file == file;
+        let back = self.back_at.as_ref().filter(|b| b.diff == self.doc_serial && b.left == now && is_seen(b.file))?;
+        Some(self.layout.top(self.row_back(back.file, back.at)?) - back.y)
     }
 
     /// Rows came or went, with the view scrolled to `now` before: what was gone back to is where it

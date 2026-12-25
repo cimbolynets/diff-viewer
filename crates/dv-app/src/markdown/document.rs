@@ -273,7 +273,7 @@ pub(super) fn form(b: &Block) -> Form {
     };
     let marker = |m: &(f32, Marker)| match &m.1 {
         Marker::Bullet => 0,
-        Marker::Number(_) => 1,
+        Marker::Number { .. } => 1,
         Marker::Task(done) => 2 + u8::from(*done),
     };
     let alignment = match &b.what {
@@ -315,20 +315,26 @@ pub(super) fn inks(b: &Block) -> Vec<(usize, u8)> {
     b.flows().iter().flat_map(|f| f.parts.iter().map(|p| (p.0, bits(&p.1)))).collect()
 }
 
+/// Whether the list that both blocks begin has another number to begin with.
+fn begins_otherwise(old: &Block, new: &Block) -> bool {
+    let first = |m: &Marker| if let Marker::Number { says, first: true } = m { Some(says.clone()) } else { None };
+    old.markers.iter().zip(&new.markers).any(|(a, b)| first(&a.1).zip(first(&b.1)).is_some_and(|(a, b)| a != b))
+}
+
 /// Two versions of a block: what is shown of them, if anything differs.
 pub(super) fn versions(old: &Block, new: &Block) -> Option<Shown> {
     let with = |of: &Block, what: What| Block { what, ..of.clone() };
     let changed = |one: Option<What>, a: What, b: What, rows| {
         Some(Shown::Changed { rows, one: one.map(|w| Box::new(with(new, w))), old: Box::new(with(old, a)), new: with(new, b) })
     };
-    let alike = form(old) == form(new);
+    let alike = form(old) == form(new) && !begins_otherwise(old, new);
     if !alike && !matches!(old.what, What::Text(_)) {
         return changed(None, old.what.clone(), new.what.clone(), Vec::new());
     }
     match (&old.what, &new.what) {
         (What::Text(a), What::Text(b)) => {
             let w = weave(a, b);
-            // A title of another depth, or an item ticked, is shown both ways.
+            // A title of another depth, an item ticked or a list's other first number is shown both ways.
             let one = w.one.filter(|_| alike);
             (w.words || w.links || !alike).then(|| changed(one.map(What::Text), What::Text(w.old), What::Text(w.new), Vec::new()))?
         }
@@ -608,6 +614,11 @@ impl Block {
         }
     }
 
+    /// How far in it begins.
+    pub fn indent(&self) -> f32 {
+        self.x
+    }
+
     /// The space over it, and how high it is with that.
     pub fn over(&self) -> f32 {
         ux(self.gap)
@@ -639,6 +650,21 @@ impl Laid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without the rows removed; a cell can have several lines.
+    #[test]
+    fn a_table_is_copied_with_all_of_what_its_cells_say() {
+        let table = |rest: &str| format!("|Key|Value|\n|-|-|\n|keep|a<br>b|\n{rest}");
+        for (old, new) in [(table("|drop|old|\n"), table("")), (table("|drop|o<br>ld|\n|z|1|\n"), table("|z|1|\n"))] {
+            let p = comparison::compare(&read(&old), &read(&new), &comparison::kept_in(&old, &new));
+            let Shown::Changed { one: Some(one), .. } = &p[0].shown else { panic!("one table") };
+            let said = one.said_in(true);
+            let mut text = said.text.to_string();
+            said.gone.iter().rev().for_each(|r| text.replace_range(r.start as usize..r.end as usize, ""));
+            let rest = if new.contains("|z|") { "\nz\t1" } else { "" };
+            assert_eq!(text, format!("Key\tValue\nkeep\ta\nb{rest}"));
+        }
+    }
 
     /// Each passage: how it is shown, with what was removed in [- -] and added in {+ +}.
     fn read_through(old: &str, new: &str) -> Vec<String> {

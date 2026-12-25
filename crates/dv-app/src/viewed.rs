@@ -139,6 +139,8 @@ impl Review {
             // Of other files, maybe.
             return self.close_viewed_dirs();
         }
+        // The marks known only now fold no file that was open where it was read.
+        let open = self.file_gone_back_to().filter(|_| self.views.is_empty());
         let was = std::mem::replace(&mut self.views, views);
         self.close_viewed_dirs();
         let Some(doc) = self.doc.as_ref() else { return };
@@ -146,7 +148,7 @@ impl Review {
         let turned: Vec<(usize, bool)> = (0..doc.diff.files.len())
             .filter(|&f| viewed(&was, f) != viewed(&self.views, f))
             .map(|f| (f, viewed(&self.views, f)))
-            .filter(|&(f, fold)| doc.is_folded(f) != fold)
+            .filter(|&(f, fold)| doc.is_folded(f) != fold && open != Some(f))
             .collect();
         match turned[..] {
             [] => {}
