@@ -25,7 +25,7 @@ curl -fsSL https://raw.githubusercontent.com/cimbolynets/diff-viewer/main/script
 ```
 
 This [script](scripts/install.sh) installs the latest release in `/Applications` and adds the `dv`
-command. Run `dv` in a repository to open it. To update, run the script again.
+command. Run `dv` in a repository to open it, and `dv update` to update it.
 
 There is also an installer: download the `.zip` from the
 [latest release](https://github.com/cimbolynets/diff-viewer/releases/latest) and open the package in

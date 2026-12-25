@@ -19,6 +19,7 @@ pub mod ipc;
 pub mod json;
 pub mod picture;
 pub mod request;
+mod update;
 
 pub use request::{Compare, OpenRequest};
 
@@ -61,6 +62,8 @@ pub struct Env {
     pub state_dir: PathBuf,
     /// The agent this runs in, if it says so.
     pub agent: Option<String>,
+    /// The program itself, without links to it.
+    pub exe: PathBuf,
 }
 
 impl Env {
@@ -76,6 +79,7 @@ impl Env {
             socket: ipc::socket_path(),
             state_dir: ipc::state_dir(),
             agent: std::env::var_os("CLAUDECODE").filter(|v| !v.is_empty()).map(|_| "Claude".to_owned()),
+            exe: std::env::current_exe().and_then(|p| p.canonicalize()).unwrap_or_default(),
         }
     }
 }
@@ -89,6 +93,8 @@ pub enum Outcome {
     Exit(i32),
     /// No app is running: start one, detached, with this request ([`gui_command`]).
     Spawn(OpenRequest),
+    /// Become the script that updates the app ([`update::run`]).
+    Update,
 }
 
 /// Parses the command line (args without `argv[0]`) and runs CLI commands. Returns Gui only
@@ -118,12 +124,16 @@ pub fn dispatch(args: Vec<OsString>) -> Invocation {
                 Invocation::Exit(1)
             }
         },
+        Outcome::Update => {
+            let _ = writeln!(err, "dv: not updated: {}", update::run());
+            Invocation::Exit(1)
+        }
     }
 }
 
 /// [`dispatch`] without its side effects on the process: reads `env` instead of the real
-/// environment, writes to `out`/`err`, and returns [`Outcome::Spawn`] instead of starting
-/// the app.
+/// environment, writes to `out`/`err`, and returns [`Outcome::Spawn`] and [`Outcome::Update`]
+/// instead of starting the app or updating it.
 pub fn run(args: Vec<OsString>, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
     let cmd = match args::parse(args, env) {
         Ok(cmd) => cmd,
@@ -150,6 +160,10 @@ pub fn run(args: Vec<OsString>, env: &Env, out: &mut dyn Write, err: &mut dyn Wr
         Command::Reply(a) => comments::reply(&a, env, out),
         Command::Resolve(a) => comments::resolve(&a, env, out),
         Command::Agents(a) => agents::run(&a, env, out),
+        Command::Update => match update::check(env) {
+            Ok(()) => return Outcome::Update,
+            Err(f) => Err(f),
+        },
     };
     match done.and_then(|()| out.flush().map_err(Failure::Io)) {
         Ok(()) => Outcome::Exit(0),

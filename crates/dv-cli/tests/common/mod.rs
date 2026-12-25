@@ -158,6 +158,7 @@ pub fn env(cwd: &Path) -> Env {
         socket: cwd.join("no-app-here.sock"),
         state_dir: cwd.join(".git/dv-state"),
         agent: None,
+        exe: "/Applications/Diff Viewer.app/Contents/MacOS/dv".into(),
     }
 }
 

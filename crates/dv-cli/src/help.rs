@@ -32,7 +32,7 @@ const COMPARED: &[(&str, &str)] = &[
 ];
 
 impl Name {
-    const ALL: [Name; 11] = [Name::Open, Name::Info, Name::Files, Name::Diff, Name::Search, Name::Log, Name::Comments, Name::Comment, Name::Reply, Name::Resolve, Name::Agents];
+    const ALL: [Name; 12] = [Name::Open, Name::Info, Name::Files, Name::Diff, Name::Search, Name::Log, Name::Comments, Name::Comment, Name::Reply, Name::Resolve, Name::Agents, Name::Update];
 
     pub(crate) fn of(s: &str) -> Option<Name> {
         Name::ALL.into_iter().find(|n| n.name() == s)
@@ -51,6 +51,7 @@ impl Name {
             Name::Reply => "reply",
             Name::Resolve => "resolve",
             Name::Agents => "agents",
+            Name::Update => "update",
         }
     }
 
@@ -159,6 +160,12 @@ impl Name {
                 examples: &[("dv agents add Claude --avatar=claude.svg", "")],
                 ..none
             },
+            Name::Update => Page {
+                takes: "[...flags]",
+                about: "Update the app in /Applications to the latest release, from GitHub.",
+                examples: &[("dv update", "")],
+                ..none
+            },
         }
     }
 
@@ -169,7 +176,7 @@ impl Name {
 }
 
 /// The commands, as `dv help` lists them: an example of what each takes, and what it does.
-const COMMANDS: [(Name, &str, &str); 11] = [
+const COMMANDS: [(Name, &str, &str); 12] = [
     (Name::Open, "./src", "Open a repository, directory or file in the app"),
     (Name::Info, "", "The repository, its branches and worktrees"),
     (Name::Files, "", "Files that changed"),
@@ -181,6 +188,7 @@ const COMMANDS: [(Name, &str, &str); 11] = [
     (Name::Reply, "7 'Why not a set?'", "Answer one, leaving it open"),
     (Name::Resolve, "7 'Uses a set now.'", "Resolve one, saying why"),
     (Name::Agents, "", "Who answers, as the app shows them"),
+    (Name::Update, "", "Update the app to the latest release"),
 ];
 
 /// `dv help`, or that of one command.
@@ -191,7 +199,7 @@ pub fn text(of: Option<Name>, ink: Ink) -> String {
         out += &format!("{} is a read-only git diff viewer. {}\n\n", ink.command("dv"), ink.dim(format!("({})", env!("CARGO_PKG_VERSION"))));
         out += &format!("{} {} {} {}\n\n{}\n", heading("Usage:"), ink.bold("dv <command>"), ink.cyan("[...flags]"), ink.bold("[...args]"), heading("Commands:"));
         for (name, example, does) in COMMANDS {
-            if name == Name::Comments {
+            if matches!(name, Name::Comments | Name::Update) {
                 out.push('\n');
             }
             let named = format!("{:<10}", name.name());
@@ -206,7 +214,8 @@ pub fn text(of: Option<Name>, ink: Ink) -> String {
     };
     let page = name.page();
     let (flags_taken, args) = page.takes.split_once(' ').unwrap_or((page.takes, ""));
-    out += &format!("{} {} {} {}\n\n  {}\n", heading("Usage:"), ink.bold(format!("dv {}", name.name())), ink.cyan(flags_taken), ink.bold(args), page.about);
+    out += &line(&format!("{} {} {} {}", heading("Usage:"), ink.bold(format!("dv {}", name.name())), ink.cyan(flags_taken), ink.bold(args)));
+    out += &format!("\n  {}\n", page.about);
     if !page.commands.is_empty() {
         out += &format!("\n{}\n", heading("Commands:"));
         for (command, does) in page.commands {

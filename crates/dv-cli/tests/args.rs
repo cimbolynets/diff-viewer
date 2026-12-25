@@ -184,7 +184,7 @@ fn help_and_version() {
     assert_eq!(parse(&["-V"]), Command::Version);
 }
 
-const COMMANDS: [&str; 11] = ["open", "info", "files", "diff", "search", "log", "comments", "comment", "reply", "resolve", "agents"];
+const COMMANDS: [&str; 12] = ["open", "info", "files", "diff", "search", "log", "comments", "comment", "reply", "resolve", "agents", "update"];
 
 #[test]
 fn a_commands_help_has_its_flags_and_no_others() {
@@ -264,6 +264,8 @@ fn usage_errors() {
     usage(&["--foreground", "files"], "--foreground");
     usage(&["files", "--foreground"], "--foreground");
     usage(&["search", "x", "--new-tab"], "--new-tab");
+    usage(&["update", "1.0"], "1.0");
+    usage(&["update", "--base", "main"], "--base");
 }
 
 #[test]

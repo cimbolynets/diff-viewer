@@ -52,6 +52,7 @@ dv search 'TODO' --regex
 dv log                  # list the commits in the comparison
 dv info                 # list branches, worktrees and presets
 dv comments             # list the review comments on the current branch
+dv update               # update the app to the latest release
 ```
 
 Run `dv help` for all commands, or `dv <command> --help` for the options of one.

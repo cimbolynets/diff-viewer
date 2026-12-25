@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs the latest release of Diff Viewer, or updates to it: the app goes into /Applications, and
 # `dv` is linked into a directory for commands. It asks for a password only where macOS needs one.
+# `dv update` runs it too.
 #
 #   curl -fsSL https://raw.githubusercontent.com/cimbolynets/diff-viewer/main/scripts/install.sh | sh
 set -eu
@@ -60,12 +61,11 @@ install_app() {
   $as_owner rm -rf "$old"
 }
 
-# Links `dv`, unless it is linked, and says how to run it. Another program called dv is left alone.
+# Links `dv`, unless it is linked. Another program called dv is left alone.
 link_dv() {
   for dir in /opt/homebrew/bin /usr/local/bin; do
     if [ "$(readlink "$dir/dv" || true)" = "$program" ]; then
-      echo "Run dv in a repository to open it."
-      return
+      return 0
     fi
   done
   as_owner=sudo
@@ -80,17 +80,16 @@ link_dv() {
       *"/$name/Contents/MacOS/dv") ;;
       *)
         echo "The dv command wasn't added, as $dir/dv is another program. It can be run as '$program'."
-        return
+        return 1
         ;;
     esac
   fi
   if [ -n "$as_owner" ]; then
     echo "Adding the dv command to $dir needs an administrator's password."
   fi
-  if $as_owner mkdir -p "$dir" && $as_owner ln -sf "$program" "$dir/dv"; then
-    echo "Run dv in a repository to open it."
-  else
+  if ! $as_owner mkdir -p "$dir" || ! $as_owner ln -sf "$program" "$dir/dv"; then
     echo "The dv command wasn't added. It can be run as '$program'."
+    return 1
   fi
 }
 
@@ -117,16 +116,29 @@ main() {
   esac
 
   before=$(info CFBundleShortVersionString)
-  if [ "$before" = "$version" ]; then
-    echo "Diff Viewer $version is installed, which is the latest version."
-    link_dv
+  if [ -z "$before" ]; then
+    install_app "$version"
+    echo "Diff Viewer $version is installed."
+    if link_dv; then
+      echo "Run dv in a repository to open it."
+    fi
+    return
+  fi
+  # A build of what isn't released yet stays.
+  if [ "$(printf '%s\n' "$before" "$version" | sort -V | tail -n 1)" = "$before" ]; then
+    if [ "$before" = "$version" ]; then
+      echo "Diff Viewer $before is installed, which is the latest version."
+    else
+      echo "Diff Viewer $before is installed, which is newer than the latest release, $version."
+    fi
+    link_dv || true
     return
   fi
   install_app "$version"
-  echo "Diff Viewer $version is installed."
-  link_dv
-  if [ -n "$before" ] && pgrep -x dv >/dev/null; then
-    echo "The app is still running an older version: quit it (⌘Q) and open it again."
+  echo "Diff Viewer is updated from $before to $version."
+  link_dv || true
+  if pgrep -x dv >/dev/null; then
+    echo "The app is still running $before: quit it (⌘Q) and open it again."
   fi
 }
 

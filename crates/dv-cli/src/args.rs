@@ -24,6 +24,7 @@ pub enum Command {
     Reply(AnswerArgs),
     Resolve(AnswerArgs),
     Agents(AgentsArgs),
+    Update,
     /// `dv help`, or a command's.
     Help(Option<Name>),
     Version,
@@ -271,6 +272,7 @@ pub enum Name {
     Reply,
     Resolve,
     Agents,
+    Update,
 }
 
 fn parse_command(name: Name, args: Vec<OsString>, mut foreground: bool) -> Result<Command, String> {
@@ -302,7 +304,7 @@ fn parse_command(name: Name, args: Vec<OsString>, mut foreground: bool) -> Resul
             (Name::Comment, "old") => old = true,
             (Name::Comment | Name::Reply | Name::Resolve, "as") => set_once(&mut author, lx.string()?, "--as")?,
             (Name::Agents, "avatar") => set_once(&mut avatar, PathBuf::from(lx.value()?), "--avatar")?,
-            (Name::Info | Name::Comments | Name::Reply | Name::Resolve | Name::Agents, _) => return Err(format!("unknown option --{opt}")),
+            (Name::Info | Name::Comments | Name::Reply | Name::Resolve | Name::Agents | Name::Update, _) => return Err(format!("unknown option --{opt}")),
             (Name::Open, "foreground") => foreground = true,
             (Name::Open, "new-tab") => new_tab = true,
             (Name::Open, "file") => set_once(&mut file, lx.string()?, "--file")?,
@@ -355,7 +357,7 @@ fn parse_command(name: Name, args: Vec<OsString>, mut foreground: bool) -> Resul
             }
         }
     }
-    let path = positionals.next().map(PathBuf::from);
+    let path = if name == Name::Update { None } else { positionals.next().map(PathBuf::from) };
     if let Some(extra) = positionals.next() {
         return Err(format!("unexpected argument {}", extra.to_string_lossy()));
     }
@@ -373,6 +375,7 @@ fn parse_command(name: Name, args: Vec<OsString>, mut foreground: bool) -> Resul
         Name::Search => Command::Search(SearchArgs { query, path, compare: cmp, regex, case_sensitive, json }),
         Name::Log => Command::Log(LogArgs { path, compare: cmp, json }),
         Name::Comments => Command::Comments(CommentsArgs { ids, path, branch: cmp.branch, all, agents, json }),
+        Name::Update => Command::Update,
         Name::Comment | Name::Reply | Name::Resolve | Name::Agents => unreachable!("parsed above"),
     })
 }
