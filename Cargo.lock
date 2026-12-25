@@ -1231,7 +1231,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dv-app"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "anyhow",
  "dv-bench",
@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "dv-bench"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "dv-core",
  "libc",
@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "dv-cli"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "dv-core",
  "image",
@@ -1287,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "dv-core"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "libc",
  "rayon",
@@ -1304,7 +1304,7 @@ dependencies = [
 
 [[package]]
 name = "dv-navigation"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "anyhow",
  "dv-core",
