@@ -615,7 +615,7 @@ fn it_is_shown_as_it_reads_in_a_commit_and_back(cx: &mut TestAppContext) {
     preview(&review, cx, "docs/guide.md");
     let all = review.read_with(cx, |r, _| says(r, "docs/guide.md"));
     let held = hold("preview");
-    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         let read = says(r, "docs/guide.md");

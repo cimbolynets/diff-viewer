@@ -25,8 +25,6 @@ pub struct Look {
     compared: Comparison,
     explicit: Option<DiffSpec>,
     pub(crate) shown: Selection,
-    /// The commit shown: the list may be another one by then.
-    commit: Option<String>,
     /// What was at the top, if anything was.
     at: Option<LookAt>,
     landed: Option<Spot>,
@@ -122,23 +120,15 @@ impl History {
 }
 
 impl Review {
-    fn commit_of(&self, shown: Selection) -> Option<String> {
-        match (shown, &self.commits) {
-            (Selection::Commit(i), CommitsState::Ready(c)) => Some(c.list.get(i)?.sha.clone()),
-            _ => None,
-        }
-    }
-
     pub fn look(&self) -> Option<Look> {
         // On its way still: what is on screen is of before.
         let coming = self.doc.is_none() || matches!(self.state, LoadState::Loading) || matches!(self.commits, CommitsState::Loading) || self.selection != self.shown;
-        let commit = self.commit_of(self.shown);
         // Read out of sight, it is scrolled there only once it is drawn.
-        if let Some(look) = self.pending_look.as_ref().filter(|l| coming || l.shown == self.shown && (l.commit.is_none() || l.commit == commit)) {
+        if let Some(look) = self.pending_look.as_ref().filter(|l| coming || l.shown == self.shown) {
             return Some(look.clone());
         }
         self.doc.as_ref()?;
-        Some(Look { compared: self.cmp, explicit: self.explicit.clone(), shown: self.shown, commit, at: self.look_at(), landed: self.nav.landed.clone() })
+        Some(Look { compared: self.cmp, explicit: self.explicit.clone(), shown: self.shown.clone(), at: self.look_at(), landed: self.nav.landed.clone() })
     }
 
     /// The first row in view that can be found again: rather a line of the diff than one shown around
@@ -253,27 +243,16 @@ impl Review {
 
     /// Stays with what is shown, giving up what is on its way: what that was, if there was any.
     fn stay(&mut self, cx: &mut Context<Self>) -> Option<Look> {
-        let coming = Some(self.selection).filter(|&s| s != self.shown)?;
-        let look = Look { compared: self.cmp, explicit: self.explicit.clone(), shown: coming, commit: self.commit_of(coming), at: None, landed: None };
-        self.select(self.shown, cx);
-        Some(look)
+        let coming = Some(&self.selection).filter(|&s| *s != self.shown)?.clone();
+        self.select(self.shown.clone(), cx);
+        Some(Look { compared: self.cmp, explicit: self.explicit.clone(), shown: coming, at: None, landed: None })
     }
 
     /// [`Review::look_again`], in the comparison shown.
-    fn look_at_part(&mut self, mut look: Look, cx: &mut Context<Self>) {
-        if look.commit.is_some() && look.commit != self.commit_of(look.shown) {
-            let c = match &self.commits {
-                CommitsState::Ready(c) => c,
-                // Once they are read.
-                CommitsState::Loading => return self.pending_look = Some(look),
-                CommitsState::Failed(_) => return self.give_up_look(),
-            };
-            let Some(i) = c.list.iter().position(|c| Some(&c.sha) == look.commit.as_ref()) else { return self.give_up_look() };
-            look.shown = Selection::Commit(i);
-        }
-        self.select(look.shown, cx);
-        // There is no such thing to show now, as the commits read say.
-        if self.selection != look.shown && matches!(self.commits, CommitsState::Ready(_)) {
+    fn look_at_part(&mut self, look: Look, cx: &mut Context<Self>) {
+        self.select(look.shown.clone(), cx);
+        // There is no such thing to show now, as far as is known. (Once the commits are read, there may be.)
+        if self.selection != look.shown && !matches!(self.commits, CommitsState::Loading) {
             return self.give_up_look();
         }
         self.pending_look = Some(look);
@@ -286,26 +265,27 @@ impl Review {
         if !matches!(self.commits, CommitsState::Ready(_)) {
             return;
         }
-        let shown = self.shown;
-        let part = self.pending_look.as_ref().map(|l| l.shown).filter(|s| matches!(s, Selection::Since | Selection::Wip));
-        let there = part.is_some_and(|part| self.is_listed(part));
-        // Changes there are none of, once that is known: not those of later.
-        // (What changed since the comments is found last.)
-        let known = self.subject.is_some() && (part != Some(Selection::Since) || self.branch_listed() && !self.commits_reading);
-        if part.is_some_and(|part| part != shown) && known && !there {
+        let Some(part) = self.pending_look.as_ref().map(|l| l.shown.clone()).filter(|s| *s != self.shown) else { return };
+        // Whether there is one is known: those of later aren't what was looked at. (What changed since
+        // the comments is found last.)
+        let known = match part {
+            Selection::All | Selection::Commit(_) => true,
+            Selection::Wip => self.subject.is_some(),
+            Selection::Since => self.subject.is_some() && self.branch_listed() && !self.commits_reading,
+        };
+        if self.is_listed(&part) {
+            if let Some(look) = self.pending_look.take() {
+                self.look_at_part(look, cx);
+            }
+        } else if known {
             self.give_up_look();
-        }
-        if let Some(look) = self.pending_look.take_if(|l| l.shown != shown && (l.commit.is_some() || there)) {
-            self.look_at_part(look, cx);
         }
     }
 
     pub fn apply_pending_look(&mut self, cx: &mut Context<Self>) {
         let drawn = f32::from(self.diff_scroll.bounds().size.height) > 0.;
         let ready = self.doc.is_some() && drawn && !self.reading_file && matches!(self.state, LoadState::Ready);
-        // The same commit: the list can have another at its place by now.
-        let commit = self.commit_of(self.shown);
-        let Some(look) = self.pending_look.take_if(|l| ready && l.shown == self.shown && (l.commit.is_none() || l.commit == commit)) else { return };
+        let Some(look) = self.pending_look.take_if(|l| ready && l.shown == self.shown) else { return };
         self.point_away(cx);
         self.nav.landed = look.landed.filter(|spot| self.row_of_spot(spot).is_some());
         cx.notify();

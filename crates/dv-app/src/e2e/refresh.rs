@@ -88,7 +88,7 @@ fn uncommitted_changes_once_committed_give_way_to_the_whole(cx: &mut TestAppCont
     git(&repo.path, &["commit", "-q", "-am", "four"]);
     refresh(&review, cx);
     review.read_with(cx, |r, _| {
-        assert_eq!((r.shown, r.selection), (Selection::All, Selection::All));
+        assert_eq!((r.shown.clone(), r.selection.clone()), (Selection::All, Selection::All));
         assert_eq!(subjects(r).last().map(String::as_str), Some("four"));
     });
 }
@@ -108,13 +108,13 @@ fn a_commit_on_its_way_is_still_that_commit_in_a_new_list(cx: &mut TestAppContex
     git(&repo.path, &["checkout", "-q", "feature"]);
     review.update(cx, |r, cx| {
         r.refresh(cx);
-        r.select(Selection::Commit(2), cx);
+        r.select(nth(r, 2), cx);
     });
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         // Whichever came first, the commit marked is the one shown.
-        if let Selection::Commit(i) = r.shown {
-            assert!(commit_list(r).list[i].subject == "three" && contents(r).contains("needle"));
+        if let Selection::Commit(sha) = &r.shown {
+            assert!(r.subject_of(sha).as_deref() == Some("three") && contents(r).contains("needle"));
         }
         assert_eq!(r.shown, r.selection);
     });
@@ -328,7 +328,7 @@ fn commits_made_while_one_is_shown_are_listed(cx: &mut TestAppContext) {
     let repo = commits_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     let before = review.read_with(cx, |r, _| contents(r));
     write(&repo, "a.ts", "base\nfourth\n");
@@ -336,12 +336,12 @@ fn commits_made_while_one_is_shown_are_listed(cx: &mut TestAppContext) {
     refresh(&review, cx);
     review.read_with(cx, |r, _| {
         assert_eq!(subjects(r), ["change", "two", "three", "four"]);
-        assert_eq!((r.shown, r.selection, contents(r)), (Selection::Commit(1), Selection::Commit(1), before));
+        assert_eq!((r.shown.clone(), r.selection.clone(), contents(r)), (nth(r, 1), nth(r, 1), before));
     });
     // Rewritten without it: there is nothing of it left to show.
     git(&repo.path, &["reset", "-q", "--hard", "HEAD~3"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown, subjects(r)), (Selection::All, vec!["change".to_owned()])));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), subjects(r)), (Selection::All, vec!["change".to_owned()])));
 }
 
 #[gpui::test]
@@ -355,7 +355,7 @@ fn a_refresh_overtaken_by_a_commit_shown_is_made_for_the_whole_later(cx: &mut Te
     review.update(cx, |r, cx| r.refresh(cx));
     cx.run_until_parked();
     // A commit, shown before the refresh is done.
-    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     release(held, cx);
     review.update(cx, |r, cx| r.select(Selection::All, cx));
@@ -380,7 +380,7 @@ fn uncommitted_changes_committed_on_their_way_give_way_to_the_whole(cx: &mut Tes
     release(held, cx);
     review.read_with(cx, |r, _| {
         assert_eq!(r.dirty, 0);
-        assert_eq!((r.shown, r.selection), (Selection::All, Selection::All));
+        assert_eq!((r.shown.clone(), r.selection.clone()), (Selection::All, Selection::All));
         assert_eq!(subjects(r).last().map(String::as_str), Some("four"));
     });
 }
@@ -465,17 +465,17 @@ fn a_commit_is_never_shown_as_another_one(cx: &mut TestAppContext) {
         }
         let listing = hold("commits");
         refresh(&review, cx);
-        review.update(cx, |r, cx| r.select(Selection::Commit(shown), cx));
+        review.update(cx, |r, cx| r.select(nth(r, shown), cx));
         cx.run_until_parked();
         let first = hold("select");
-        review.update(cx, |r, cx| r.select(Selection::Commit(next), cx));
+        review.update(cx, |r, cx| r.select(nth(r, next), cx));
         cx.run_until_parked();
         let second = hold("select");
         release(listing, cx);
         review.update(cx, |r, cx| {
-            if let Selection::Commit(i) = r.shown {
-                let subject = &commit_list(r).list[i].subject;
-                assert!(*subject != "two" || contents(r).contains("temp"), "{subject}: {}", contents(r));
+            if let Selection::Commit(sha) = &r.shown {
+                let subject = r.subject_of(sha).unwrap();
+                assert!(subject != "two" || contents(r).contains("temp"), "{subject}: {}", contents(r));
             }
             r.expand(0, 1, true, cx);
         });
@@ -557,7 +557,7 @@ fn lines_shown_around_the_hunks_are_current_after_a_commit_was_shown(cx: &mut Te
     let review = active(&ws, cx);
     review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 1, true, cx));
     cx.run_until_parked();
-    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
     git(&repo.path, &["checkout", "-q", "main"]);
     let b = std::fs::read_to_string(repo.path.join("b.ts")).unwrap();
@@ -782,16 +782,16 @@ fn a_refresh_that_comes_while_a_commit_given_up_was_opened_is_shown(cx: &mut Tes
         review.update(cx, |r, cx| r.select(sel, cx));
         cx.run_until_parked();
     };
-    pick(Selection::Commit(0), cx);
+    pick(nth_of(&review, cx, 0), cx);
     pick(Selection::All, cx);
     let opening = hold("select");
-    pick(Selection::Commit(0), cx);
+    pick(nth_of(&review, cx, 0), cx);
     release(incoming, cx);
-    assert_eq!(review.read_with(cx, |r, _| (r.shown, r.selection)), (Selection::All, Selection::Commit(0)));
+    assert_eq!(review.read_with(cx, |r, _| (r.shown.clone(), r.selection.clone())), (Selection::All, nth_of(&review, cx, 0)));
     pick(Selection::All, cx);
     release(opening, cx);
     review.read_with(cx, |r, _| {
-        assert_eq!((r.shown, r.selection), (Selection::All, Selection::All));
+        assert_eq!((r.shown.clone(), r.selection.clone()), (Selection::All, Selection::All));
         assert!(contents(r).contains("just added"), "{}", contents(r));
     });
 }
@@ -807,7 +807,7 @@ fn a_refresh_that_comes_once_all_is_shown_again_is_shown(cx: &mut TestAppContext
     git(&repo.path, &["commit", "-q", "-m", "later"]);
     let held = hold("refresh");
     refresh(&review, cx);
-    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     review.update(cx, |r, cx| r.select(Selection::All, cx));
     cx.run_until_parked();
@@ -1038,7 +1038,7 @@ fn back_to_uncommitted_changes_of_a_branch_checked_out_no_more_isnt_taken(cx: &m
         cx.run_until_parked();
     };
     pick(Selection::Wip, cx);
-    assert_eq!(review.read_with(cx, |r, _| r.shown), Selection::Wip);
+    assert_eq!(review.read_with(cx, |r, _| r.shown.clone()), Selection::Wip);
     pick(Selection::All, cx);
     git(&repo.path, &["checkout", "-q", "main"]);
     refresh(&review, cx);
@@ -1075,7 +1075,7 @@ fn asking_for_the_comparison_shown_leaves_its_commit(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let preset = dv_cli::Compare::Preset { preset: Preset::LocalBase, direct: false, swapped: false, wip: false };
     for compare in [preset, dv_cli::Compare::Default] {
-        review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+        review.update(cx, |r, cx| r.select(nth(r, 0), cx));
         cx.run_until_parked();
         let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), file: Some("a.ts".into()), line: Some(4), compare, ..Default::default() };
         ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
@@ -1157,7 +1157,7 @@ fn one_file_at_a_time_is_the_same_file_after_a_commit(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.show_file("src/c.ts".into(), Some(80), cx));
     cx.run_until_parked();
     let before = review.read_with(cx, |r, _| reading(r));
-    for to in [Selection::Commit(0), Selection::All] {
+    for to in [nth_of(&review, cx, 0), Selection::All] {
         review.update(cx, |r, cx| r.select(to, cx));
         cx.run_until_parked();
     }
@@ -1256,7 +1256,7 @@ fn a_file_opened_from_a_commit_while_another_comparison_loads_is_of_that_commit(
     let repo = commits_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
     let held = hold("diff");
     review.update(cx, |r, cx| {
@@ -1278,7 +1278,7 @@ fn lines_shown_around_a_commit_while_another_comparison_loads_are_of_that_commit
     git(&repo.path, &["commit", "-q", "-am", "later"]);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
     let held = hold("diff");
     review.update(cx, |r, cx| {
@@ -1592,6 +1592,33 @@ fn a_changed_diff_waits_for_the_lines_asked_for(cx: &mut TestAppContext) {
             assert_eq!(contents(r).contains("one more"), !moved);
         });
     }
+}
+
+/// A commit opened meanwhile doesn't do away with it.
+#[gpui::test]
+fn a_changed_diff_that_waits_is_read_once_it_is_gone_back_to(cx: &mut TestAppContext) {
+    let repo = context_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let text = hold("text");
+    review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 1, true, cx));
+    cx.run_until_parked();
+    write(&repo, "c.ts", "one more\n");
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "more"]);
+    refresh(&review, cx);
+    review.update(cx, |r, cx| {
+        assert!(r.again_once_read);
+        r.select(nth(r, 0), cx);
+    });
+    cx.run_until_parked();
+    release(text, cx);
+    review.update(cx, |r, cx| {
+        assert_eq!(r.shown, nth(r, 0));
+        r.select(Selection::All, cx);
+    });
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert!(contents(r).contains("one more") && !r.is_reading()));
 }
 
 /// How many lines a file has isn't what it had in the version before.

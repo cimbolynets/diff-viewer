@@ -167,6 +167,7 @@ fn transitions(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.highlight(cx));
     cx.run_until_parked();
     assert!(review.read_with(cx, |r, _| r.doc.as_ref().unwrap().diff.lines.len() >= 200_000 && r.comments.shown.len() == 1000));
+    let second = nth_of(&review, cx, 1);
     let show = |cx: &mut VisualTestContext, sel: Selection| review.update(cx, |r, cx| r.select(sel, cx));
     let draw = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| {
@@ -186,17 +187,17 @@ fn transitions(cx: &mut TestAppContext) {
         settle(cx);
     };
     let part = |_: usize, cx: &mut VisualTestContext| {
-        show(cx, Selection::Commit(1));
+        show(cx, second.clone());
         settle(cx);
     };
     time_each("a commit, until it is all there", cx, all, |(), cx| {
-        show(cx, Selection::Commit(1));
+        show(cx, second.clone());
         cx.run_until_parked();
     });
     let read = |i: usize, cx: &mut VisualTestContext| {
         all(i, cx);
         let held = hold("select");
-        show(cx, Selection::Commit(1));
+        show(cx, second.clone());
         cx.run_until_parked();
         held
     };
@@ -243,7 +244,7 @@ fn a_diff_is_never_copied(cx: &mut TestAppContext) {
     };
     let was = at(cx);
     assert_eq!(was.2, 1, "nothing else has it");
-    for sel in [Selection::Commit(1), Selection::Commit(0), Selection::All] {
+    for sel in [nth_of(&review, cx, 1), nth_of(&review, cx, 0), Selection::All] {
         review.update(cx, |r, cx| r.select(sel, cx));
         cx.run_until_parked();
     }

@@ -242,7 +242,7 @@ fn a_commits_files_and_the_search_of_all_commits_leave_tests_out(cx: &mut TestAp
     hide_tests(cx);
     review.update(cx, |r, cx| {
         r.set_panel(Panel::Commits, cx);
-        r.select(Selection::Commit(0), cx);
+        r.select(nth(r, 0), cx);
     });
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(files_listed(r).len(), 3));

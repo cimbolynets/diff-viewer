@@ -286,7 +286,7 @@ fn a_commits_files_are_browsed_as_it_has_them(cx: &mut TestAppContext) {
     click(cx, "tab-0");
     keys(cx, "ctrl-2");
     click(cx, "commit-row-2");
-    let sha = diff.read_with(cx, |r, _| r.commit_text(0).unwrap().0);
+    let sha = diff.read_with(cx, |r, _| commit_list(r).list[0].sha.to_string());
     keys(cx, "cmd-shift-e");
     assert_eq!(shown(&ws, cx), ("".to_owned(), sha[..7].to_owned()));
     assert_eq!(listed(cx, &ALL), ["docs/", "src/", "README.md"]);
@@ -294,7 +294,7 @@ fn a_commits_files_are_browsed_as_it_has_them(cx: &mut TestAppContext) {
     click(cx, "tab-0");
     click(cx, "commit-back");
     pick(cx, "commit-row-1", 1);
-    let sha = diff.read_with(cx, |r, _| r.commit_text(1).unwrap().0);
+    let sha = diff.read_with(cx, |r, _| commit_list(r).list[1].sha.to_string());
     assert_eq!(shown(&ws, cx), ("".to_owned(), sha[..7].to_owned()));
 }
 
@@ -305,7 +305,7 @@ fn a_versions_files_are_browsed_from_its_row_or_its_head(cx: &mut TestAppContext
     git(&repo.path, &["commit", "-q", "-m", "no util"]);
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
-    let sha = |i: usize, cx: &mut VisualTestContext| diff.read_with(cx, |r, _| r.commit_text(i).unwrap().0[..7].to_owned());
+    let sha = |i: usize, cx: &mut VisualTestContext| diff.read_with(cx, |r, _| commit_list(r).list[i].sha[..7].to_owned());
     keys(cx, "ctrl-2");
     // All changes, the one shown: the target's files.
     click(cx, "browse-row-0");

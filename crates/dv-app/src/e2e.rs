@@ -897,7 +897,7 @@ fn a_filtered_out_file_leaves_the_commits_files(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    review.update(cx, |r, cx| r.select(crate::commits_view::Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
     set_filter(&review, cx, "a.ts");
     review.read_with(cx, |r, _| {
@@ -1049,6 +1049,15 @@ fn search_commits(review: &Entity<Review>, cx: &mut VisualTestContext, query: &s
     cx.simulate_input(query);
 }
 
+/// The `i`th commit listed, from the oldest.
+fn nth(r: &Review, i: usize) -> crate::commits_view::Selection {
+    crate::commits_view::Selection::Commit(commit_list(r).list[i].sha.clone())
+}
+
+fn nth_of(review: &Entity<Review>, cx: &mut VisualTestContext, i: usize) -> crate::commits_view::Selection {
+    review.read_with(cx, |r, _| nth(r, i))
+}
+
 fn commit_list(r: &Review) -> &crate::commits_view::Commits {
     match &r.commits {
         crate::commits_view::CommitsState::Ready(c) => c,
@@ -1111,16 +1120,16 @@ fn a_hit_on_its_way_isnt_looked_for_in_another_commit(cx: &mut TestAppContext) {
     search_commits(&review, cx, "unique100");
     cx.run_until_parked();
     let other = review.update(cx, |r, cx| {
-        let hit = r.all_hits.as_ref().expect("hits").hits[0].commit;
-        let other = (hit + 1) % commit_list(r).list.len();
+        let hit = r.all_hits.as_ref().expect("hits").hits[0].commit.clone();
+        let other = usize::from(commit_list(r).list[0].sha == hit);
         // The hit, then straight away another commit.
         r.step_hit(true, cx);
-        r.select(crate::commits_view::Selection::Commit(other), cx);
+        r.select(nth(r, other), cx);
         other
     });
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        assert_eq!(r.shown, crate::commits_view::Selection::Commit(other));
+        assert_eq!(r.shown, nth(r, other));
         assert!(r.pending_match.is_none());
     });
 }
@@ -1142,12 +1151,71 @@ fn a_hit_on_its_way_is_shown_though_its_commit_moved_in_the_list(cx: &mut TestAp
     refresh(&review, cx);
     release(held, cx);
     review.read_with(cx, |r, _| {
-        let crate::commits_view::Selection::Commit(i) = r.shown else { panic!("{:?}", r.shown) };
-        assert_eq!(commit_list(r).list[i].subject, "long");
+        assert_eq!(r.shown, nth(r, 1));
+        assert_eq!(commit_list(r).list[1].subject, "long");
         let m = r.highlights().1.expect("the hit");
         assert_eq!(r.doc.as_ref().unwrap().diff.line_text(&r.doc.as_ref().unwrap().diff.lines[m.line as usize]), "unique100");
         assert!(on_screen(r, row_of(r, "b.ts", 100)));
     });
+}
+
+/// The commit shown is none of the comparison's any more by the time the hit's one is there.
+#[gpui::test]
+fn a_hit_on_its_way_is_shown_though_the_commit_before_it_is_gone(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let (first, long) = (nth_of(&review, cx, 0), nth_of(&review, cx, 1));
+    review.update(cx, |r, cx| r.select(first, cx));
+    search_commits(&review, cx, "unique100");
+    cx.run_until_parked();
+    let held = hold("select");
+    review.update(cx, |r, cx| r.step_hit(true, cx));
+    git(&repo.path, &["branch", "-f", "main", "feature~1"]);
+    refresh(&review, cx);
+    release(held, cx);
+    review.read_with(cx, |r, _| {
+        assert_eq!((&r.shown, commit_list(r).list.len()), (&long, 1));
+        assert!(r.highlights().1.is_some() && on_screen(r, row_of(r, "b.ts", 100)));
+    });
+}
+
+/// None of a commit that isn't listed is, while they are searched again: nothing is gone to then.
+#[gpui::test]
+fn hits_are_of_the_commits_listed(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    search_commits(&review, cx, "unique100");
+    cx.run_until_parked();
+    assert_eq!(review.read_with(cx, |r, _| r.all_hits.as_ref().unwrap().hits.len()), 1);
+    git(&repo.path, &["reset", "-q", "--hard", "feature~1"]);
+    let held = hold("hits");
+    refresh(&review, cx);
+    review.update(cx, |r, cx| {
+        assert!(r.all_hits.is_none());
+        r.step_hit(true, cx);
+        assert_eq!((&r.shown, &r.selection, &r.pending_match), (&crate::commits_view::Selection::All, &crate::commits_view::Selection::All, &None));
+    });
+    release(held, cx);
+    review.read_with(cx, |r, _| assert_eq!(r.all_hits.as_ref().unwrap().hits.len(), 0));
+}
+
+/// Nor once its commit is opened later, for itself.
+#[gpui::test]
+fn a_hit_given_up_for_another_comparison_isnt_gone_to_later(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    search_commits(&review, cx, "unique100");
+    cx.run_until_parked();
+    let held = hold("select");
+    review.update(cx, |r, cx| r.step_hit(true, cx));
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "feature"), cx));
+    release(held, cx);
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!((&r.shown, r.scroll_y(), r.current_match), (&nth(r, 1), 0., None)));
 }
 
 #[gpui::test]
@@ -1160,12 +1228,12 @@ fn a_hit_the_filter_hides_by_the_time_it_comes_isnt_shown(cx: &mut TestAppContex
     let held = hold("select");
     let hit = review.update(cx, |r, cx| {
         r.step_hit(true, cx);
-        r.all_hits.as_ref().expect("hits").hits[0].commit
+        crate::commits_view::Selection::Commit(r.all_hits.as_ref().expect("hits").hits[0].commit.clone())
     });
     set_filter(&review, cx, "a.ts");
     release(held, cx);
     review.read_with(cx, |r, _| {
-        assert_eq!(r.shown, crate::commits_view::Selection::Commit(hit));
+        assert_eq!(r.shown, hit);
         let doc = r.doc.as_ref().unwrap();
         assert_eq!(files_listed(r).iter().map(|&f| doc.diff.files[f].path()).collect::<Vec<_>>(), ["a.ts"]);
     });
@@ -1218,9 +1286,9 @@ fn another_comparison_drops_a_running_commits_search(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        let n = commit_list(r).list.len();
-        assert_eq!(n, 1);
-        assert!(r.all_hits.as_ref().is_none_or(|a| a.hits.iter().all(|h| h.commit < n)));
+        let list = &commit_list(r).list;
+        assert_eq!(list.len(), 1);
+        assert!(r.all_hits.as_ref().is_none_or(|a| a.hits.iter().all(|h| h.commit == list[0].sha)));
     });
 }
 
@@ -1239,7 +1307,7 @@ fn all_changes_counts_the_comparison_not_the_sum_of_its_commits(cx: &mut TestApp
     let review = active(&ws, cx);
     // first, second and needle; temp came and went.
     review.read_with(cx, |r, _| assert_eq!(r.all_changes_counts(), Some((3, 0))));
-    review.update(cx, |r, cx| r.select(crate::commits_view::Selection::Commit(1), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(r.all_changes_counts(), Some((3, 0)), "while a commit is shown"));
 }
@@ -1437,7 +1505,7 @@ fn all_changes_catch_up_after_a_commit_was_shown(cx: &mut TestAppContext) {
     let repo = commits_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    review.update(cx, |r, cx| r.select(crate::commits_view::Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
     come_back(cx, || {
         std::fs::write(repo.path.join("a.ts"), "base\nfirst\nsecond\nneedle\nlater\n").unwrap();

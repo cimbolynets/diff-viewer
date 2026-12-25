@@ -291,7 +291,7 @@ fn a_comment_not_in_a_commits_diff_has_no_pin(cx: &mut TestAppContext) {
     git(&repo.path, &["commit", "-q", "-am", "second"]);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    review.update(cx, |r, cx| r.select(crate::commits_view::Selection::Commit(1), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         assert!(r.doc.as_ref().unwrap().diff.files.iter().any(|f| f.path() == "src/a.ts"), "its file is in the commit");

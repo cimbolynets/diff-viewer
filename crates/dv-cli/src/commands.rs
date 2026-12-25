@@ -541,7 +541,7 @@ pub(crate) fn log(a: &LogArgs, env: &Env, out: Out) -> Result<(), Failure> {
     let commits: Vec<json::Commit> = list
         .into_iter()
         .map(|c| json::Commit {
-            unpushed: unpushed.as_ref().map(|u| u.contains(&c.sha)),
+            unpushed: unpushed.as_ref().map(|u| u.contains(&*c.sha)),
             additions: c.files.iter().map(|f| f.additions as u64).sum(),
             deletions: c.files.iter().map(|f| f.deletions as u64).sum(),
             files: c
@@ -556,7 +556,7 @@ pub(crate) fn log(a: &LogArgs, env: &Env, out: Out) -> Result<(), Failure> {
                     binary: f.binary,
                 })
                 .collect(),
-            sha: c.sha,
+            sha: c.sha.to_string(),
             parents: c.parents,
             author: c.author,
             time: c.time,

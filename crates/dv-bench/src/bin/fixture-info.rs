@@ -175,12 +175,12 @@ fn commit_timings(repo: &Repo, base: &str, target: &str) {
     println!("commits::list {base}..{target}: {} commits, {files} file changes, {:.0} ms", list.len(), ms(t));
     let t = Instant::now();
     let patches = commits::patches(repo, base, target, 3).expect("patches");
-    let lines: usize = patches.iter().map(|d| d.lines.len()).sum();
-    let text: usize = patches.iter().map(|d| d.text.len()).sum();
+    let lines: usize = patches.iter().map(|(_, d)| d.lines.len()).sum();
+    let text: usize = patches.iter().map(|(_, d)| d.text.len()).sum();
     println!("commits::patches: {} diffs, {lines} lines, {:.1} MB text, {:.0} ms", patches.len(), text as f64 / 1e6, ms(t));
     // The newest commits and the biggest one.
     let mut picks: Vec<usize> = (0..list.len().min(3)).collect();
-    if let Some(big) = (0..patches.len()).max_by_key(|&i| patches[i].lines.len()) {
+    if let Some(big) = (0..patches.len()).max_by_key(|&i| patches[i].1.lines.len()) {
         picks.push(big);
     }
     for i in picks {

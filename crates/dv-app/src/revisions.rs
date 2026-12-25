@@ -71,7 +71,7 @@ impl Timeline {
         let compared = base.as_ref().filter(|b| target.rev.is_none() || b.rev.as_ref() != Some(&tip));
         if let Some(base) = compared {
             // With none after it, they are those that led up to it.
-            let led = commits.iter().any(|c| Some(&c.sha) == base.rev.as_ref());
+            let led = commits.iter().any(|c| Some(&*c.sha) == base.rev.as_deref());
             order.insert(if led { order.len() } else { 0 }, Kind::Base);
         }
         order.push(if compared.is_some() { Kind::Target } else { Kind::Branch });
@@ -87,7 +87,7 @@ impl Timeline {
 
     pub fn version(&self, i: usize) -> Version {
         match self.order[i] {
-            Kind::Commit(k) => Version::of(self.commits[k].sha.clone(), &self.commits[k].sha, false),
+            Kind::Commit(k) => Version::of(self.commits[k].sha.to_string(), &self.commits[k].sha, false),
             Kind::Base => self.base.clone().unwrap_or_else(|| self.target.clone()),
             Kind::Target | Kind::Branch => self.target.clone(),
             Kind::Disk => Version::working_tree(false),
@@ -126,7 +126,7 @@ impl Timeline {
         if let Some(i) = self.order.iter().position(is) {
             return At::On(i);
         }
-        let of_commit = |sha: &str| (0..self.order.len()).find(|&i| self.commit(i).is_some_and(|c| c.sha == sha));
+        let of_commit = |sha: &str| (0..self.order.len()).find(|&i| self.commit(i).is_some_and(|c| *c.sha == *sha));
         let before = rev.and_then(|r| r.strip_suffix('^')).and_then(of_commit);
         let parent = before.and_then(|i| self.commit(i)?.parents.first());
         let base = |sha: &str| self.order.iter().position(|&k| k == Kind::Base).filter(|&i| self.sha(i) == Some(sha));

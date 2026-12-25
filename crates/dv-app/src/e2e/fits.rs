@@ -38,7 +38,7 @@ fn the_files_of_a_commit_show_their_counts(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     active(&ws, cx).update(cx, |r, cx| {
         r.set_panel(crate::commits_view::Panel::Commits, cx);
-        r.select(crate::commits_view::Selection::Commit(0), cx);
+        r.select(nth(r, 0), cx);
     });
     cx.run_until_parked();
     // The rows: the folder, then its file.

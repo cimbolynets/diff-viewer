@@ -193,13 +193,13 @@ fn a_comment_is_answered_from_the_list_where_it_is(cx: &mut TestAppContext) {
     std::fs::write(repo.path.join("src/b.ts"), "other\n").unwrap();
     git(&repo.path, &["commit", "-qam", "b"]);
     refresh(&review, cx);
-    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     review.update(cx, |r, cx| r.set_panel(Panel::Comments, cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert!(r.shown == Selection::Commit(1) && !r.comments.files.contains_key(&far)));
+    review.read_with(cx, |r, _| assert!(r.shown == nth(r, 1) && !r.comments.files.contains_key(&far)));
     pick(cx, "comment-row-1", REPLY);
-    assert_eq!((answering(&review, cx), review.read_with(cx, |r, _| r.shown)), (Some(far), Selection::All));
+    assert_eq!((answering(&review, cx), review.read_with(cx, |r, _| r.shown.clone())), (Some(far), Selection::All));
     cx.simulate_keystrokes("escape");
     // Not in the diff, in the list.
     review.update(cx, |r, cx| r.pick_preset(Preset::Uncommitted, cx));
@@ -380,9 +380,9 @@ fn a_commented_file_opens_in_the_editor_at_its_line(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert_eq!((r.comments.thread(new).unwrap().past, r.comments.files.contains_key(&new)), (true, false)));
     assert_eq!(line(cx, new), Some((0, 22)));
     // A commit's lines needn't be those on disk.
-    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!((r.shown, file_index(r, "src/a.ts")), (Selection::Commit(0), 0)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), file_index(r, "src/a.ts")), (nth(r, 0), 0)));
     assert_eq!(line(cx, new), None);
 }
 

@@ -269,7 +269,7 @@ impl Review {
         let Some(i) = placed.on() else { return (None, label.clone().into(), None) };
         match placed.line.commit(i) {
             Some(c) => {
-                let by_hash = file.version.known_as().is_some_and(|r| r == c.sha || r.ends_with('^'));
+                let by_hash = file.version.known_as().is_some_and(|r| *r == *c.sha || r.ends_with('^'));
                 let name = if by_hash { short(&c.sha) } else { label };
                 (None, name.to_owned().into(), Some(c.subject.clone().into()))
             }

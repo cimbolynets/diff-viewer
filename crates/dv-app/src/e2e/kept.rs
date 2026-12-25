@@ -307,7 +307,7 @@ fn a_commit_leaves_the_only_file_shown(cx: &mut TestAppContext) {
     let was = height_of(&review, cx, "c.ts", 60);
     git(&repo.path, &["commit", "-q", "-am", "second"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown, shown(r)), (crate::commits_view::Selection::All, "c.ts".to_owned())));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), shown(r)), (crate::commits_view::Selection::All, "c.ts".to_owned())));
     assert_eq!(height_of(&review, cx, "c.ts", 60), was);
 }
 

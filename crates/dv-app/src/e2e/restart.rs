@@ -131,14 +131,14 @@ fn a_commit_is_where_it_was_read(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| {
         let CommitsState::Ready(c) = &r.commits else { panic!("commits") };
         let second = c.list.iter().position(|c| c.subject == "second").unwrap();
-        r.select(Selection::Commit(second), cx)
+        r.select(nth(r, second), cx)
     });
     cx.run_until_parked();
     scroll_to(&review, cx, |r| r.layout.top(row_of(r, "src/d.ts", 120)) - 60.);
     let was = seen_in(&ws, cx);
     drop(review);
     let (ws, cx) = restart(&repo, ws, cx);
-    assert!(matches!(active(&ws, cx).read_with(cx, |r, _| r.shown), Selection::Commit(_)));
+    assert!(matches!(active(&ws, cx).read_with(cx, |r, _| r.shown.clone()), Selection::Commit(_)));
     assert_eq!(seen_in(&ws, cx), was);
 }
 
@@ -506,7 +506,7 @@ fn the_tree_of_a_commit_that_is_gone_is_forgotten(cx: &mut TestAppContext) {
     git(&repo.path, &["commit", "-q", "-am", "second"]);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     scroll_tree(&review, cx, 300.);
     drop(review);
@@ -515,11 +515,11 @@ fn the_tree_of_a_commit_that_is_gone_is_forgotten(cx: &mut TestAppContext) {
     git(&repo.path, &["commit", "-q", "--amend", "-m", "another"]);
     let (ws, cx) = start_again(state, cx);
     let review = active(&ws, cx);
-    let tree = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown, f32::from(r.tree_scroll.offset().y)));
+    let tree = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.clone(), f32::from(r.tree_scroll.offset().y)));
     assert_eq!(tree(cx), (Selection::All, 0.));
-    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
-    assert_eq!(tree(cx), (Selection::Commit(0), 0.));
+    assert_eq!(tree(cx), (nth_of(&review, cx, 0), 0.));
 }
 
 /// So is that of a comparison another one was picked in place of before it was there.
@@ -540,4 +540,29 @@ fn the_tree_of_a_comparison_never_shown_is_forgotten(cx: &mut TestAppContext) {
     held.send(()).ok();
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert!(r.tree_rows.len() > 40 && r.tree_scroll.offset().y == px(0.), "{:?}", r.tree_scroll.offset()));
+}
+
+/// Something else is picked in a tab opened again on a commit, before the commits are listed.
+#[gpui::test]
+fn what_is_picked_before_the_commit_is_there_is_shown(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    std::fs::write(repo.path.join("a.ts"), "not committed\n").unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
+    cx.run_until_parked();
+    drop(review);
+    let state = quit(&repo, &ws, cx);
+    drop(ws);
+    let held = hold("commits");
+    let (ws, cx) = start_again(state, cx);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| {
+        assert!(!matches!(r.commits, crate::commits_view::CommitsState::Ready(_)));
+        r.select(Selection::Wip, cx);
+    });
+    cx.run_until_parked();
+    held.send(()).unwrap();
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| assert_eq!((&r.shown, &r.selection), (&Selection::Wip, &Selection::Wip)));
 }

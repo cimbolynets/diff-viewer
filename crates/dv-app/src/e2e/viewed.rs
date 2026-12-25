@@ -112,7 +112,7 @@ fn a_file_marked_while_another_comparison_loads_is_of_what_is_shown(cx: &mut Tes
         let crate::commits_view::CommitsState::Ready(c) = &r.commits else { panic!("no commits") };
         c.list.iter().position(|c| c.subject == "change b").unwrap()
     });
-    review.update(cx, |r, cx| r.select(Selection::Commit(commit), cx));
+    review.update(cx, |r, cx| r.select(nth(r, commit), cx));
     cx.run_until_parked();
     let key = review.read_with(cx, |r, _| r.viewed_key()).unwrap();
     let held = hold("diff");
@@ -260,7 +260,7 @@ fn a_mark_is_kept_for_the_files_change_in_its_comparison(cx: &mut TestAppContext
         let crate::commits_view::CommitsState::Ready(c) = &r.commits else { panic!("no commits") };
         c.list.iter().position(|c| c.subject == "change b").unwrap()
     });
-    again.update(cx, |r, cx| r.select(Selection::Commit(commit), cx));
+    again.update(cx, |r, cx| r.select(nth(r, commit), cx));
     cx.run_until_parked();
     again.read_with(cx, |r, _| {
         assert_eq!(r.doc.as_ref().unwrap().diff.files[0].path(), "src/b.ts");
@@ -506,7 +506,7 @@ fn a_folder_all_viewed_is_closed(cx: &mut TestAppContext) {
     refresh(&review, cx);
     assert_eq!(shown(cx), "a/ new.ts [one.ts] two.ts b/ deep/ three.ts four.ts five.ts");
     // A commit has marks of its own; the file gone to before it is the one that is read after it.
-    for (sel, there) in [(Selection::Commit(0), "a/ [one.ts] two.ts b/ deep/ three.ts four.ts five.ts"), (Selection::All, "a/ new.ts [one.ts] two.ts b/ deep/ three.ts four.ts five.ts")] {
+    for (sel, there) in [(nth_of(&review, cx, 0), "a/ [one.ts] two.ts b/ deep/ three.ts four.ts five.ts"), (Selection::All, "a/ new.ts [one.ts] two.ts b/ deep/ three.ts four.ts five.ts")] {
         review.update(cx, |r, cx| r.select(sel, cx));
         cx.run_until_parked();
         assert_eq!(shown(cx), there);

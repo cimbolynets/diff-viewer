@@ -16,7 +16,7 @@ path = "src/main.rs"
 dv-core = { path = "../dv-core" }
 dv-navigation = { path = "../dv-navigation" }
 dv-cli = { path = "../dv-cli" }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 futures = "0.3"
 unicode-width = "0.2"

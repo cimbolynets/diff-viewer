@@ -46,8 +46,7 @@ fn a_commit_an_answer_names_is_gone_to(cx: &mut TestAppContext) {
     let before = explicit(&review, cx);
     press(cx, 0, Default::default());
     review.read_with(cx, |r, _| {
-        let Selection::Commit(i) = r.shown else { panic!("a commit") };
-        assert_eq!(commit_list(r).list[i].sha, two);
+        assert_eq!(r.shown, Selection::Commit(two.as_str().into()));
         assert!(contents(r).contains("temp"));
     });
     assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 1);
@@ -150,11 +149,10 @@ fn what_is_between_two_commits_is_shown_whole(cx: &mut TestAppContext) {
         press(cx, 0, modifiers);
         let tab = active(&ws, cx);
         tab.update(cx, |r, cx| {
-            let at = commit_list(r).list.iter().position(|c| c.sha == two).unwrap();
-            r.select(Selection::Commit(at), cx);
+            r.select(Selection::Commit(two.as_str().into()), cx);
         });
         cx.run_until_parked();
-        assert_ne!(tab.read_with(cx, |r, _| r.shown), Selection::All);
+        assert_ne!(tab.read_with(cx, |r, _| r.shown.clone()), Selection::All);
         ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
         cx.run_until_parked();
         let named = format!("{}..{}", &first[..7], &three[..7]);

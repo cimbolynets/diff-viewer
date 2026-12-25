@@ -726,7 +726,7 @@ fn a_commits_diff_has_the_comments_on_its_lines(cx: &mut TestAppContext) {
     assert_eq!(shown(cx), [CardId::Thread(1), CardId::Thread(2)]);
     review.update(cx, |r, cx| {
         r.set_panel(Panel::Comments, cx);
-        r.select(Selection::Commit(1), cx)
+        r.select(nth(r, 1), cx)
     });
     cx.run_until_parked();
     assert_eq!(shown(cx), [CardId::Thread(2)]);
@@ -736,7 +736,7 @@ fn a_commits_diff_has_the_comments_on_its_lines(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::All));
     assert!(cx.debug_bounds("comment-1").is_some());
     // Commented on in a commit's diff: that commit's.
-    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
     comment_on(&review, cx, "src/a.ts", Side::New, (23, 23));
     cx.simulate_input("here");
@@ -1576,7 +1576,7 @@ fn what_is_about_to_be_replaced_takes_no_comments(cx: &mut TestAppContext) {
     let repo = commits_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     let loading = hold("diff");
     review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "feature"), cx));
@@ -1711,7 +1711,7 @@ fn a_comment_in_a_folded_file_is_gone_to_from_a_commit(cx: &mut TestAppContext) 
     review.update(cx, |r, cx| {
         r.toggle_fold(file_index(r, "src/a.ts"), cx);
         r.set_panel(Panel::Comments, cx);
-        r.select(Selection::Commit(1), cx);
+        r.select(nth(r, 1), cx);
     });
     cx.run_until_parked();
     click(cx, "comment-row-1");
@@ -2218,12 +2218,12 @@ fn a_message_cancels_an_earlier_commit_switch(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     click(cx, "panel-comments");
     let held = hold("select");
-    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     click(cx, "comment-row-1");
     assert_in_view(&review, cx, 1, 12);
     release(held, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown, r.selection), (Selection::All, Selection::All)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), r.selection.clone()), (Selection::All, Selection::All)));
     assert_in_view(&review, cx, 1, 12);
 }
 
@@ -2386,9 +2386,9 @@ fn the_diff_is_where_it_was_after_a_commit(cx: &mut TestAppContext) {
         let at = |r: &Review| (r.top_row(), r.layout.top(r.top_row()) - r.scroll_y());
         let before = review.read_with(cx, |r, _| at(r));
         assert_eq!(before.0, row);
-        review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+        review.update(cx, |r, cx| r.select(nth(r, 0), cx));
         cx.run_until_parked();
-        review.read_with(cx, |r, _| assert_eq!((r.shown, r.scroll_y()), (Selection::Commit(0), 0.)));
+        review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), r.scroll_y()), (nth(r, 0), 0.)));
         review.update(cx, |r, cx| r.select(Selection::All, cx));
         review.read_with(cx, |r, _| assert_eq!(at(r), before, "at once"));
         cx.run_until_parked();
@@ -2734,7 +2734,7 @@ fn the_reply_command_goes_back_to_the_comment(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     focus_diff(&review, cx);
     let folded = |r: &mut Review, cx: &mut gpui::Context<Review>| r.set_all_folded(true, cx);
-    let commit = |r: &mut Review, cx: &mut gpui::Context<Review>| r.select(Selection::Commit(1), cx);
+    let commit = |r: &mut Review, cx: &mut gpui::Context<Review>| r.select(nth(r, 1), cx);
     for away in [folded as fn(&mut Review, &mut gpui::Context<Review>), commit] {
         cx.simulate_keystrokes("m");
         cx.run_until_parked();

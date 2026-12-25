@@ -51,7 +51,7 @@ fn linear_history_with_odd_paths() {
         commits,
         vec![
             Commit {
-                sha: c2.clone(),
+                sha: c2.as_str().into(),
                 parents: vec![c1.clone()],
                 author: "t".into(),
                 time: 3_000,
@@ -59,7 +59,7 @@ fn linear_history_with_odd_paths() {
                 files: vec![cf("ünï.txt", None, FileStatus::Modified, 1, 0, false)],
             },
             Commit {
-                sha: c1.clone(),
+                sha: c1.as_str().into(),
                 parents: vec![root.clone()],
                 author: "t".into(),
                 time: 2_000,
@@ -160,7 +160,7 @@ fn merge_commits_compare_against_their_first_parent() {
     let [root, m1, s1, merge] = merged(&r);
     let repo = Repo::new(&r);
     let commits = commits::list(&repo, &root, "main").unwrap();
-    let shas: Vec<&str> = commits.iter().map(|c| c.sha.as_str()).collect();
+    let shas: Vec<&str> = commits.iter().map(|c| &*c.sha).collect();
     assert_eq!(shas, [merge.as_str(), m1.as_str(), s1.as_str()]);
     assert_eq!(commits[0].parents, vec![m1.clone(), s1.clone()]);
     assert_eq!(commits[0].files, vec![cf("side.txt", None, FileStatus::Added, 1, 0, false)]);
@@ -168,9 +168,9 @@ fn merge_commits_compare_against_their_first_parent() {
     let patches = commits::patches(&repo, &root, "main", 3).unwrap();
     assert_eq!(patches.len(), 3);
     let paths = |d: &Diff| d.files.iter().map(|f| f.path().to_owned()).collect::<Vec<_>>();
-    assert_eq!(paths(&patches[0]), ["side.txt"]);
-    assert_eq!(paths(&patches[1]), ["a.txt"]);
-    assert_eq!(paths(&patches[2]), ["side.txt"]);
+    assert_eq!(paths(&patches[0].1), ["side.txt"]);
+    assert_eq!(paths(&patches[1].1), ["a.txt"]);
+    assert_eq!(paths(&patches[2].1), ["side.txt"]);
     let (doc, _) = DiffDocument::load_commit(&repo, &merge, 3).unwrap();
     assert_eq!(paths(&doc.diff), ["side.txt"]);
 }
@@ -200,11 +200,11 @@ fn root_commits_compare_against_the_empty_tree() {
     let other = commit_all(&r, "other root", 5_000);
     let commits = commits::list(&repo, "main", "other").unwrap();
     assert_eq!(commits.len(), 1);
-    assert_eq!((commits[0].sha.as_str(), commits[0].parents.len()), (other.as_str(), 0));
+    assert_eq!((&*commits[0].sha, commits[0].parents.len()), (other.as_str(), 0));
     assert_eq!(commits[0].files, vec![cf("o.txt", None, FileStatus::Added, 1, 0, false)]);
     let patches = commits::patches(&repo, "main", "other", 3).unwrap();
     assert_eq!(patches.len(), 1);
-    assert_eq!(patches[0].files[0].path(), "o.txt");
+    assert_eq!(patches[0].1.files[0].path(), "o.txt");
 }
 
 fn assert_same_diff(a: &Diff, b: &Diff, what: &str) {
@@ -239,7 +239,8 @@ fn patches_match_each_commits_own_diff() {
         let patches = commits::patches(&repo, &root, "main", context).unwrap();
         assert_eq!(commits.len(), 6);
         assert_eq!(patches.len(), commits.len());
-        for (c, p) in commits.iter().zip(&patches) {
+        for (c, (sha, p)) in commits.iter().zip(&patches) {
+            assert_eq!(*sha, c.sha);
             let (doc, _) = DiffDocument::load_commit(&repo, &c.sha, context).unwrap();
             assert_same_diff(p, &doc.diff, &format!("{} -U{context}", c.subject));
             // The listed files are the patch's files.
@@ -289,10 +290,10 @@ fn empty_commits_at_both_ends() {
     let e2 = commit(&r, "", 4_000);
     let repo = Repo::new(&r);
     let commits = commits::list(&repo, &root, "main").unwrap();
-    let got: Vec<(&str, &str, usize)> = commits.iter().map(|c| (c.sha.as_str(), c.subject.as_str(), c.files.len())).collect();
+    let got: Vec<(&str, &str, usize)> = commits.iter().map(|c| (&*c.sha, c.subject.as_str(), c.files.len())).collect();
     assert_eq!(got, [(e2.as_str(), "", 0), (c.as_str(), "change", 1), (e1.as_str(), "empty first", 0)]);
     let patches = commits::patches(&repo, &root, "main", 3).unwrap();
-    let files: Vec<usize> = patches.iter().map(|d| d.files.len()).collect();
+    let files: Vec<usize> = patches.iter().map(|(_, d)| d.files.len()).collect();
     assert_eq!(files, [0, 1, 0]);
     let (doc, _) = DiffDocument::load_commit(&repo, &e1, 3).unwrap();
     assert!(doc.diff.files.is_empty() && doc.rows.is_empty());
@@ -324,7 +325,7 @@ fn repository_config_does_not_change_the_output() {
     let (list, patches) = (commits::list(&repo, &root, &c2).unwrap(), commits::patches(&repo, &root, &c2, 3).unwrap());
     assert_eq!(list, clean.0);
     assert_eq!(patches.len(), clean.1.len());
-    for (a, b) in patches.iter().zip(&clean.1) {
+    for ((_, a), (_, b)) in patches.iter().zip(&clean.1) {
         assert_same_diff(a, b, "patches");
     }
     assert_same_diff(&DiffDocument::load_commit(&repo, &root, 3).unwrap().0.diff, &root_doc, "root commit");

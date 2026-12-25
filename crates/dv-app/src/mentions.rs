@@ -2,7 +2,7 @@
 //! in messages, where one that names a single file leads there. So does a commit (`6960e94`), or
 //! what is between two (`6960e94..a1b2c3d`), to its diff.
 
-use crate::commits_view::{CommitsState, Selection};
+use crate::commits_view::Selection;
 use crate::review::{Review, ReviewEvent};
 use crate::file_tab::FileRef;
 use dv_core::DiffSpec;
@@ -228,9 +228,9 @@ impl Review {
         })
     }
 
-    fn listed_commit(&self, sha: &str) -> Option<usize> {
-        let CommitsState::Ready(c) = &self.commits else { return None };
-        c.list.iter().position(|c| c.sha == sha)
+    fn listed_commit(&self, sha: &str) -> Option<Selection> {
+        let commit = Selection::Commit(sha.into());
+        self.is_listed(&commit).then_some(commit)
     }
 
     /// Goes to the diff of the commit that `name` is, or of what is between two: to the commit in the
@@ -253,11 +253,11 @@ impl Review {
         match (listed, spec) {
             (_, Some(spec)) if own_tab => cx.emit(ReviewEvent::Compare(spec)),
             // There already.
-            (Some(i), _) if self.shown == Selection::Commit(i) && self.selection == self.shown => {}
+            (Some(commit), _) if self.shown == commit && self.selection == self.shown => {}
             (None, Some(spec)) if self.explicit.as_ref() == Some(&spec) && self.shown == Selection::All && self.selection == self.shown => {}
-            (Some(i), _) => {
+            (Some(commit), _) => {
                 cx.emit(ReviewEvent::Jump(self.look()));
-                self.select(Selection::Commit(i), cx);
+                self.select(commit, cx);
             }
             (None, Some(spec)) => {
                 cx.emit(ReviewEvent::Jump(self.look()));

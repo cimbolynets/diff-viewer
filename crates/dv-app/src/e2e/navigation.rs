@@ -1085,7 +1085,7 @@ fn the_base_of_uncommitted_changes_stays_put(cx: &mut TestAppContext) {
     diff.read_with(cx, |r, _| {
         let base = r.version(true).unwrap();
         assert_eq!(base.label, "HEAD");
-        assert_eq!(base.rev, r.part(crate::commits_view::Selection::Wip).map(|p| p.old.clone()));
+        assert_eq!(base.rev, r.part(&crate::commits_view::Selection::Wip).map(|p| p.old.clone()));
     });
 }
 

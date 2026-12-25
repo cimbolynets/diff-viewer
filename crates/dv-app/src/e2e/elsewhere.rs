@@ -223,15 +223,15 @@ fn in_a_commit_a_comment_of_the_comparison_is_gone_to_there(cx: &mut TestAppCont
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     click(cx, "panel-comments");
-    review.update(cx, |r, cx| r.select(Selection::Commit(2), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 2), cx));
     cx.run_until_parked();
     assert_eq!(away(&review, cx), HashSet::from([gone]));
     click(cx, &format!("comment-row-{gone}"));
-    review.read_with(cx, |r, _| assert!(r.shown == Selection::Commit(2) && r.is_opened_here(gone)));
+    review.read_with(cx, |r, _| assert!(r.shown == nth(r, 2) && r.is_opened_here(gone)));
     click(cx, &format!("comment-row-{here}"));
     review.read_with(cx, |r, cx| assert!(r.shown == Selection::All && r.comment_in_view(here, cx)));
     // In the commit that has it, it isn't away.
-    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
     assert!(away(&review, cx).is_empty());
 }
@@ -1042,7 +1042,7 @@ fn back_to_a_commit_once_the_comparison_lost_its_working_tree(cx: &mut TestAppCo
     let review = active(&ws, cx);
     review.update(cx, |r, cx| r.set_comparison(Comparison { include_wip: true, ..Comparison::new(Preset::LocalBase) }, cx));
     cx.run_until_parked();
-    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     let look = review.read_with(cx, |r, _| r.look()).unwrap();
     git(&repo.path, &["checkout", "-q", "--detach"]);
@@ -1050,7 +1050,7 @@ fn back_to_a_commit_once_the_comparison_lost_its_working_tree(cx: &mut TestAppCo
     review.read_with(cx, |r, _| assert!(r.shown == Selection::All && !r.cmp.include_wip, "{:?}", r.cmp));
     review.update(cx, |r, cx| r.look_again(look, cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::Commit(1)));
+    review.read_with(cx, |r, _| assert_eq!(r.shown, nth(r, 1)));
 }
 
 /// Back to refs of which one is gone leaves the diff that is shown.
@@ -1103,10 +1103,10 @@ fn back_twice(cx: &mut TestAppContext, preset: bool) {
         });
         cx.run_until_parked();
     };
-    let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.cmp.preset == Preset::Uncommitted && r.explicit.is_none(), r.shown));
-    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.cmp.preset == Preset::Uncommitted && r.explicit.is_none(), r.shown.clone()));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
-    jump(cx, &mut |r, cx| r.select(Selection::Commit(0), cx));
+    jump(cx, &mut |r, cx| r.select(nth(r, 0), cx));
     jump(cx, &mut |r, cx| r.pick_preset(Preset::Uncommitted, cx));
     focus_diff(&review, cx);
     assert_eq!(shown(cx), (true, Selection::All));
@@ -1114,10 +1114,10 @@ fn back_twice(cx: &mut TestAppContext, preset: bool) {
     cx.simulate_keystrokes("cmd-[");
     cx.simulate_keystrokes("cmd-[");
     release(held, cx);
-    assert_eq!(shown(cx), (false, Selection::Commit(1)));
+    assert_eq!(shown(cx), (false, nth_of(&review, cx, 1)));
     cx.simulate_keystrokes("cmd-]");
     cx.run_until_parked();
-    assert_eq!(shown(cx), (false, Selection::Commit(0)));
+    assert_eq!(shown(cx), (false, nth_of(&review, cx, 0)));
     cx.simulate_keystrokes("cmd-]");
     cx.run_until_parked();
     assert_eq!(shown(cx), (true, Selection::All));

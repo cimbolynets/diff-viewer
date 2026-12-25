@@ -2,7 +2,7 @@
 //! ([`dv_core::marks`]). A viewed file is folded, and unfolds once it is unmarked or changes; then
 //! only what is new in it can be shown ([`dv_core::since_viewed`]).
 
-use crate::commits_view::{CommitsState, Selection};
+use crate::commits_view::Selection;
 use crate::review::{LoadState, Review, Which};
 use dv_core::{RepositoryId, Target};
 use dv_core::git::DiffSpec;
@@ -37,7 +37,7 @@ impl Review {
         }
         let worktree = || self.info.as_ref().map(|i| i.root.display().to_string());
         let uncommitted = |on: &str| Some(format!("uncommitted on {on} in {}", worktree()?));
-        match self.shown {
+        match &self.shown {
             Selection::All => {
                 let spec = self.shown_spec.as_ref()?;
                 let base = if moves(&spec.base) { self.old_side.clone()? } else { spec.base.clone() };
@@ -50,13 +50,10 @@ impl Review {
                     Target::WorkingTree => format!("{} in {}", DiffSpec { base, ..spec.clone() }.range(), worktree()?),
                 })
             }
-            Selection::Commit(i) => {
-                let CommitsState::Ready(c) = &self.commits else { return None };
-                Some(format!("commit {}", c.list.get(i)?.sha))
-            }
-            Selection::Wip => uncommitted(&self.part(Selection::Wip)?.old),
+            Selection::Commit(sha) => Some(format!("commit {sha}")),
+            Selection::Wip => uncommitted(&self.part(&Selection::Wip)?.old),
             Selection::Since => {
-                let part = self.part(Selection::Since)?;
+                let part = self.part(&Selection::Since)?;
                 let on = format!("since {} on {}", part.from, self.branch_shown.as_ref()?);
                 Some(if part.new.is_some() { on } else { format!("{on} in {}", worktree()?) })
             }
@@ -317,7 +314,7 @@ impl Review {
 
     /// The revision the old side of what is shown is of.
     fn old_rev_shown(&self) -> Option<String> {
-        match self.before().map_or(self.shown, |b| b.sel()) {
+        match self.on_screen() {
             sel @ (Selection::Since | Selection::Wip) => self.part(sel).map(|p| p.old.clone()),
             _ => self.old_side.clone(),
         }
@@ -326,7 +323,7 @@ impl Review {
     /// Keeps what `files` are, just marked viewed: as the diff shows them, whatever they are by now.
     fn keep_viewed(&self, id: &RepositoryId, key: &str, files: &[usize], cx: &mut Context<Self>) {
         // A commit's never change.
-        if matches!(self.before().map_or(self.shown, |b| b.sel()), Selection::Commit(_)) {
+        if matches!(self.on_screen(), Selection::Commit(_)) {
             return;
         }
         let (Some(doc), Some(store)) = (&self.doc, crate::marks::of(id, cx).and_then(|k| k.store.clone())) else { return };

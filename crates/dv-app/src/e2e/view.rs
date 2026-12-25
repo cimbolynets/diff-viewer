@@ -68,7 +68,7 @@ fn a_menu_opens_the_one_of_two_files_at_a_path_it_was_opened_on(cx: &mut TestApp
         let review = active(&ws, cx);
         review.update(cx, |r, cx| r.select(crate::commits_view::Selection::Wip, cx));
         cx.run_until_parked();
-        assert_eq!(review.read_with(cx, |r, _| r.shown), crate::commits_view::Selection::Wip);
+        assert_eq!(review.read_with(cx, |r, _| r.shown.clone()), crate::commits_view::Selection::Wip);
         let row = review.read_with(cx, |r, _| {
             let files = &r.doc.as_ref().unwrap().diff.files;
             r.tree_rows.iter().position(|row| matches!(row.kind, TreeRowKind::File { file } if files[file].old_path.is_none() == added)).unwrap()
@@ -463,7 +463,7 @@ fn hunks_are_highlighted_as_in_their_files_first_and_later_and_in_a_commit(cx: &
     // A commit's first screen.
     cx.simulate_keystrokes("ctrl-2");
     click(cx, "commit-row-1");
-    assert_eq!(review.read_with(cx, |r, _| r.shown), crate::commits_view::Selection::Commit(0));
+    review.read_with(cx, |r, _| assert_eq!(r.shown, nth(r, 0)));
     check(cx, "the commit", &["src/a.ts"]);
 }
 
@@ -592,20 +592,21 @@ fn the_tree_is_where_it_was_left(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     let select = |sel: Selection, cx: &mut VisualTestContext| {
-        review.update(cx, |r, cx| r.select(sel, cx));
+        review.update(cx, |r, cx| r.select(sel.clone(), cx));
         cx.run_until_parked();
-        assert_eq!(review.read_with(cx, |r, _| r.shown), sel);
+        assert_eq!(review.read_with(cx, |r, _| r.shown.clone()), sel);
     };
     to(300., cx);
+    let first = nth_of(&review, cx, 0);
     for other in [Panel::Commits, Panel::Comments, Panel::Files] {
         panel(other, cx);
-        select(Selection::Commit(0), cx);
+        select(first.clone(), cx);
         select(Selection::All, cx);
         panel(Panel::Files, cx);
         assert_eq!(y(cx), 300., "{other:?}");
     }
     // A commit's own files, which two of the panel's tabs list.
-    select(Selection::Commit(0), cx);
+    select(first, cx);
     assert_eq!(y(cx), 0., "from the top");
     to(200., cx);
     for other in [Panel::Commits, Panel::Files, Panel::Comments, Panel::Files] {

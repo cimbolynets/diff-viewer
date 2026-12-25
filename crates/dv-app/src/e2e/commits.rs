@@ -29,9 +29,9 @@ fn a_file_picked_in_the_palette_once_a_commit_is_shown_is_the_commits(cx: &mut T
     cx.simulate_keystrokes("cmd-p");
     cx.simulate_input("c.ts");
     cx.run_until_parked();
-    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!((r.palette.is_some(), r.shown, files_listed(r).len()), (true, Selection::Commit(1), 2)));
+    review.read_with(cx, |r, _| assert_eq!((r.palette.is_some(), r.shown.clone(), files_listed(r).len()), (true, nth(r, 1), 2)));
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
@@ -45,7 +45,7 @@ fn has(cx: &mut VisualTestContext, name: &'static str) -> bool {
 }
 
 fn shown(review: &Entity<Review>, cx: &mut VisualTestContext) -> (Panel, Selection, usize) {
-    review.read_with(cx, |r, _| (r.panel, r.shown, files_listed(r).len()))
+    review.read_with(cx, |r, _| (r.panel, r.shown.clone(), files_listed(r).len()))
 }
 
 #[gpui::test]
@@ -57,10 +57,10 @@ fn a_commit_opens_as_the_files_do_and_goes_back(cx: &mut TestAppContext) {
     assert!(has(cx, "commit-row-0") && has(cx, "commit-row-4") && !has(cx, "commit-bar"));
     // Rows: all changes, then the commits from the newest.
     click(cx, "commit-row-1");
-    assert_eq!(shown(&review, cx), (Panel::Commits, Selection::Commit(3), 1));
+    assert_eq!(shown(&review, cx), (Panel::Commits, nth_of(&review, cx, 3), 1));
     click(cx, "commit-back");
     click(cx, "commit-row-2");
-    assert_eq!(shown(&review, cx), (Panel::Commits, Selection::Commit(2), 1));
+    assert_eq!(shown(&review, cx), (Panel::Commits, nth_of(&review, cx, 2), 1));
     assert!(has(cx, "commit-bar") && has(cx, "tree-counts-1") && has(cx, "filter-files"));
     assert!(!has(cx, "commit-row-0"), "instead of the list, not in it");
     click(cx, "commit-back");
@@ -69,7 +69,7 @@ fn a_commit_opens_as_the_files_do_and_goes_back(cx: &mut TestAppContext) {
     // The same by key, and by a click on the tab.
     for tab in [false, true] {
         click(cx, "commit-row-3");
-        assert_eq!(shown(&review, cx).1, Selection::Commit(1));
+        assert_eq!(shown(&review, cx).1, nth_of(&review, cx, 1));
         if tab { click(cx, "panel-commits") } else { cx.simulate_keystrokes("ctrl-2") }
         cx.run_until_parked();
         assert_eq!(shown(&review, cx).1, Selection::All);
@@ -89,7 +89,7 @@ fn the_list_is_where_it_was_after_a_commit(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     click(cx, "commit-row-24");
-    assert_eq!((shown(&review, cx).1, y(cx)), (Selection::Commit(36), 0.), "its files from the top");
+    assert_eq!((shown(&review, cx).1, y(cx)), (nth_of(&review, cx, 36), 0.), "its files from the top");
     click(cx, "commit-back");
     assert_eq!(y(cx), 900.);
     // Gone on down to one far from there: that one is in view.
@@ -115,15 +115,16 @@ fn from_one_commit_to_the_next_nothing_moves(cx: &mut TestAppContext) {
     let before = at(cx);
     for i in 1..5 {
         click(cx, "commit-next");
-        assert_eq!((shown(&review, cx).1, at(cx)), (Selection::Commit(4 - i), before), "long subject or short");
+        let older = nth_of(&review, cx, 4 - i);
+        assert_eq!((shown(&review, cx).1, at(cx)), (older, before), "long subject or short");
     }
     // Under the oldest there is none, and over the newest only the way back.
     click(cx, "commit-next");
-    assert_eq!(shown(&review, cx).1, Selection::Commit(0));
+    assert_eq!(shown(&review, cx).1, nth_of(&review, cx, 0));
     for _ in 0..6 {
         click(cx, "commit-prev");
     }
-    assert_eq!(shown(&review, cx).1, Selection::Commit(4));
+    assert_eq!(shown(&review, cx).1, nth_of(&review, cx, 4));
     cx.simulate_keystrokes("alt-up");
     cx.run_until_parked();
     assert_eq!(shown(&review, cx).1, Selection::All);
@@ -141,14 +142,14 @@ fn a_commit_stays_when_the_panels_tab_changes(cx: &mut TestAppContext) {
     for (key, panel) in [("ctrl-1", Panel::Files), ("ctrl-3", Panel::Comments), ("ctrl-2", Panel::Commits)] {
         cx.simulate_keystrokes(key);
         cx.run_until_parked();
-        assert_eq!(shown(&review, cx), (panel, Selection::Commit(1), 1));
+        assert_eq!(shown(&review, cx), (panel, nth_of(&review, cx, 1), 1));
         assert!(has(cx, "commit-bar"));
         assert_eq!(diff(cx), before, "the diff doesn't move");
     }
     // Stepping keeps the tab too.
     cx.simulate_keystrokes("ctrl-1 alt-down");
     cx.run_until_parked();
-    assert_eq!(shown(&review, cx), (Panel::Files, Selection::Commit(0), 1));
+    assert_eq!(shown(&review, cx), (Panel::Files, nth_of(&review, cx, 0), 1));
     click(cx, "commit-back");
     assert_eq!(shown(&review, cx), (Panel::Files, Selection::All, 3));
     // Without the panel, it is told over the diff.
@@ -169,13 +170,13 @@ fn hits_in_all_commits_stay_in_place_when_one_is_opened(cx: &mut TestAppContext)
     let funnel = cx.debug_bounds("filter-files").unwrap();
     review.update(cx, |r, cx| r.step_hit(true, cx));
     cx.run_until_parked();
-    assert_eq!(shown(&review, cx).1, Selection::Commit(2));
+    assert_eq!(shown(&review, cx).1, nth_of(&review, cx, 2));
     assert!(!has(cx, "commit-bar"), "they are of every commit");
     assert_eq!(cx.debug_bounds("filter-files").unwrap(), funnel);
     // The tab, there already, leaves them and the commit alone.
     cx.simulate_keystrokes("ctrl-2");
     cx.run_until_parked();
-    assert_eq!(shown(&review, cx).1, Selection::Commit(2));
+    assert_eq!(shown(&review, cx).1, nth_of(&review, cx, 2));
     // Without the search it is that commit's files.
     review.update_in(cx, |r, window, cx| r.set_query_text("", window, cx));
     cx.run_until_parked();
@@ -230,7 +231,7 @@ fn back_to_uncommitted_changes_gone_since_isnt_taken_later(cx: &mut TestAppConte
     git(&repo.path, &["commit", "-q", "-m", "later"]);
     review.update(cx, |r, cx| r.refresh(cx));
     cx.run_until_parked();
-    assert_eq!(review.read_with(cx, |r, _| (r.shown, r.selection)), (Selection::All, Selection::All));
+    assert_eq!(review.read_with(cx, |r, _| (r.shown.clone(), r.selection.clone())), (Selection::All, Selection::All));
 }
 
 /// A tab opened again on a commit, and a file asked for in all of the changes before its
@@ -253,7 +254,7 @@ fn a_file_asked_for_in_a_tab_opened_again_on_a_commit_is_shown_in_all_of_the_cha
     release(held, cx);
     let review = active(&ws, cx);
     review.read_with(cx, |r, _| {
-        assert_eq!((r.shown, r.selection), (Selection::All, Selection::All));
+        assert_eq!((r.shown.clone(), r.selection.clone()), (Selection::All, Selection::All));
         assert!(r.pending_target.is_none());
     });
 }
@@ -264,16 +265,16 @@ fn the_commit_shown_picked_again_stays_as_it_is(cx: &mut TestAppContext) {
     let repo = long_commit_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     scroll_to(&review, cx, |r| r.layout.top(row_of(r, "b.ts", 90)) - 60.);
-    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown, r.selection, r.scroll_y(), r.doc_serial));
+    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.clone(), r.selection.clone(), r.scroll_y(), r.doc_serial));
     let was = at(cx);
     let held = hold("select");
-    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
-    assert_eq!(at(cx).1, Selection::Commit(0));
-    review.update(cx, |r, cx| r.select(Selection::Commit(1), cx));
+    assert_eq!(at(cx).1, nth_of(&review, cx, 0));
+    review.update(cx, |r, cx| r.select(nth(r, 1), cx));
     cx.run_until_parked();
     assert_eq!(at(cx), was);
     release(held, cx);
@@ -285,11 +286,11 @@ fn back_gives_up_the_commit_on_its_way(cx: &mut TestAppContext) {
     let repo = long_commit_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown, r.selection));
+    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.clone(), r.selection.clone()));
     cx.simulate_keystrokes("ctrl-2");
     let held = hold("select");
     click(cx, "commit-row-1");
-    assert_eq!(at(cx), (Selection::All, Selection::Commit(1)));
+    assert_eq!(at(cx), (Selection::All, nth_of(&review, cx, 1)));
     cx.simulate_keystrokes("cmd-[");
     assert_eq!(at(cx), (Selection::All, Selection::All));
     release(held, cx);
@@ -297,7 +298,7 @@ fn back_gives_up_the_commit_on_its_way(cx: &mut TestAppContext) {
     // Forward is that commit.
     cx.simulate_keystrokes("cmd-]");
     cx.run_until_parked();
-    assert_eq!(at(cx), (Selection::Commit(1), Selection::Commit(1)));
+    assert_eq!(at(cx), (nth_of(&review, cx, 1), nth_of(&review, cx, 1)));
 }
 
 /// On its way because of Back, it is given up by Forward.
@@ -306,7 +307,7 @@ fn forward_gives_up_the_commit_gone_back_to(cx: &mut TestAppContext) {
     let repo = long_commit_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown, r.selection));
+    let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.clone(), r.selection.clone()));
     cx.simulate_keystrokes("ctrl-2");
     click(cx, "commit-row-1");
     // As the list's own row does.
@@ -316,7 +317,7 @@ fn forward_gives_up_the_commit_gone_back_to(cx: &mut TestAppContext) {
     assert_eq!(at(cx), (Selection::All, Selection::All));
     let held = hold("select");
     cx.simulate_keystrokes("cmd-[");
-    assert_eq!(at(cx), (Selection::All, Selection::Commit(1)));
+    assert_eq!(at(cx), (Selection::All, nth_of(&review, cx, 1)));
     cx.simulate_keystrokes("cmd-]");
     assert_eq!(at(cx), (Selection::All, Selection::All));
     release(held, cx);
@@ -341,6 +342,46 @@ fn the_results_stay_where_they_are_as_a_hits_commit_is_shown(cx: &mut TestAppCon
     let was = list(cx);
     assert!(was < gpui::px(-500.), "{was:?}");
     release(held, cx);
-    review.read_with(cx, |r, _| assert!(r.shown == Selection::Commit(1) && r.current_match.is_some()));
+    review.read_with(cx, |r, _| assert!(r.shown == nth(r, 1) && r.current_match.is_some()));
     assert_eq!(list(cx), was);
+}
+
+/// Nothing is picked then, and what is shown stays.
+#[gpui::test]
+fn a_commit_that_isnt_listed_isnt_picked(cx: &mut TestAppContext) {
+    let repo = long_commit_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let base = dv_core::repo::resolve(&dv_core::Repo::new(&repo.path), "main").unwrap().unwrap();
+    for shown in [Selection::All, nth_of(&review, cx, 1)] {
+        review.update(cx, |r, cx| r.select(shown.clone(), cx));
+        cx.run_until_parked();
+        let serial = review.read_with(cx, |r, _| r.doc_serial);
+        for gone in [base.as_str(), "0000000000000000000000000000000000000000"] {
+            review.update(cx, |r, cx| r.select(Selection::Commit(gone.into()), cx));
+            cx.run_until_parked();
+            review.read_with(cx, |r, _| assert_eq!((&r.shown, &r.selection, r.doc_serial), (&shown, &shown, serial)));
+        }
+    }
+}
+
+/// Its comments go with the branch by the name that has now, whether its commits are others too.
+#[gpui::test]
+fn a_commit_shown_is_of_its_branch_as_that_is_called_by_now(cx: &mut TestAppContext) {
+    for more in [false, true] {
+        let repo = commits_repo();
+        let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+        let review = active(&ws, cx);
+        let first = nth_of(&review, cx, 0);
+        review.update(cx, |r, cx| r.select(first.clone(), cx));
+        cx.run_until_parked();
+        assert_eq!(review.read_with(cx, |r, _| r.branch_shown.clone()).as_deref(), Some("feature"));
+        git(&repo.path, &["branch", "-m", "feature", "renamed"]);
+        if more {
+            git(&repo.path, &["commit", "-q", "--allow-empty", "-m", "more"]);
+        }
+        refresh(&review, cx);
+        review.read_with(cx, |r, _| assert_eq!((&r.shown, r.branch_shown.as_deref()), (&first, Some("renamed")), "more: {more}"));
+        cx.update(|window, _| window.remove_window());
+    }
 }

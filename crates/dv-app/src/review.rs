@@ -36,6 +36,7 @@ use gpui_component::Icon;
 use gpui_component::input::{InputEvent, InputState};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 /// Matches a search stops at: no one steps through more, and one letter can be everywhere.
@@ -56,8 +57,8 @@ pub enum MenuTarget {
     Dir { path: String },
     /// A file of the version beside which the explorer is.
     Listed { path: String },
-    /// A commit in the list.
-    Commit(usize),
+    /// A commit in the list, by its sha.
+    Commit(Arc<str>),
     /// A comment in the list, and the message of it under the pointer, if one is.
     Comment { id: u32, message: Option<u32> },
 }
@@ -207,9 +208,8 @@ pub struct Review {
     pub patches: Option<(crate::commit_search::Range, crate::commit_search::Patches)>,
     /// The patches being read for the search, and of which range.
     pub patches_loading: Option<(crate::commit_search::Range, crate::commit_search::PatchRead)>,
-    /// Match to show once the commit being loaded is shown: of the selection with that
-    /// generation, whose document it is in.
-    pub pending_match: Option<(u64, Match)>,
+    /// Match to show once the commit being loaded, whose document it is in, is shown.
+    pub pending_match: Option<(Selection, Match)>,
     /// Bumped whenever another document is shown (file indices change meaning).
     pub doc_serial: u64,
     /// Bumped whenever what is shown was read from others than before, also when it is the same
@@ -1283,12 +1283,12 @@ impl Review {
         // anything is still uncommitted.
         if self.selection == Selection::Wip && self.shown != Selection::Wip {
             self.select_generation += 1;
-            self.selection = self.shown;
+            self.selection = self.shown.clone();
             if self.dirty > 0 {
                 self.select(Selection::Wip, cx);
             }
         }
-        let shown = self.shown;
+        let shown = self.shown.clone();
         // The whole comparison is read again when it is shown.
         self.refresh_all |= shown != Selection::All;
         let spec = match shown {
@@ -1309,7 +1309,7 @@ impl Review {
     /// Reads what is shown again, which is `spec` now, with the comparison's commits. `from`:
     /// [`crate::commits_view::Part::from`].
     pub(crate) fn read_again(&mut self, spec: DiffSpec, from: Option<String>, cx: &mut Context<Self>) {
-        let (Some(whole), shown) = (self.loaded_spec.clone(), self.shown) else { return };
+        let (Some(whole), shown) = (self.loaded_spec.clone(), self.shown.clone()) else { return };
         self.diff_reads += 1;
         self.diff_reading = true;
         self.state_read = None;
@@ -1395,7 +1395,7 @@ impl Review {
                         this.shown_spec = Some(whole.clone());
                         was != (this.old_side.clone(), this.new_side.clone())
                     } else {
-                        this.part_read(shown, &read, from)
+                        this.part_read(shown.clone(), &read, from)
                     };
                     if !same || moved {
                         this.finder.refreshed();
@@ -1637,6 +1637,7 @@ impl Review {
         self.state = LoadState::Loading;
         self.selection = Selection::All;
         self.shown = Selection::All;
+        self.pending_match = None;
         if let Some(stash) = self.stash.take() {
             self.previews.drop_pictures(stash.previews);
         }
@@ -2079,7 +2080,7 @@ impl Review {
         self.wrapped_w = if cols.is_some() { self.area_w } else { 0. };
         self.file_cols.clear();
         if let Some(doc) = &self.doc {
-            self.comments.place(doc, self.shown, self.stash.as_ref());
+            self.comments.place(doc, &self.shown, self.stash.as_ref());
         }
         self.measure_previews();
         self.ruler.invalidate();
@@ -2545,7 +2546,7 @@ impl Review {
             Some(r) => subject.checked_out && (r == subject.revs.branch && !info.rebasing || r == "HEAD"),
         };
         // A single commit's lines needn't match the file on disk.
-        let on_disk = !matches!(self.before().map_or(self.shown, |b| b.sel()), Selection::Commit(_));
+        let on_disk = !matches!(self.on_screen(), Selection::Commit(_));
         (on_disk && target_is_checkout).then_some(info.root.as_path())
     }
 

@@ -11,12 +11,13 @@ use crate::model::{Diff, FileStatus};
 use crate::parse;
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// One commit of a range.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Commit {
-    /// Full object name.
-    pub sha: String,
+    /// Full object name: what the commit is known by.
+    pub sha: Arc<str>,
     /// Parent shas; `files` compare against the first. Empty for a root commit.
     pub parents: Vec<String>,
     /// Author name, `.mailmap` applied.
@@ -84,7 +85,7 @@ pub fn read_files<'a>(repo: &Repo, commits: impl IntoIterator<Item = &'a mut Com
     args.extend(PATCH_ARGS);
     args.extend(["-z", "--raw", "--numstat", FORMAT, "--no-walk=unsorted", "--stdin"]);
     let out = repo.run_with(&args, input.as_bytes())?;
-    let mut files: HashMap<String, Vec<CommitFile>> = parsed(&args, &out)?.into_iter().map(|c| (c.sha, c.files)).collect();
+    let mut files: HashMap<Arc<str>, Vec<CommitFile>> = parsed(&args, &out)?.into_iter().map(|c| (c.sha, c.files)).collect();
     for c in &mut commits {
         c.files = files.remove(&c.sha).unwrap_or_default();
     }
@@ -179,12 +180,12 @@ pub fn unpushed(repo: &Repo, base: &str, target: &str) -> Result<Option<std::col
     Ok(Some(String::from_utf8_lossy(&out).lines().map(str::to_owned).collect()))
 }
 
-/// One diff per commit of [`list`] (same order), from a single `git log -p` run, with
+/// The diff of each commit of [`list`], by its sha, from a single `git log -p` run, with
 /// `context` lines of context.
-pub fn patches(repo: &Repo, base: &str, target: &str, context: u32) -> Result<Vec<Diff>, LoadError> {
+pub fn patches(repo: &Repo, base: &str, target: &str, context: u32) -> Result<Vec<(Arc<str>, Diff)>, LoadError> {
     let range = format!("{base}..{target}");
     let out = log_patches(repo, &[], &range, context)?;
-    let diffs = split_patches(&out).par_iter().map(|p| parse::parse(p)).collect::<Result<Vec<_>, _>>()?;
+    let diffs = split_patches(&out).par_iter().map(|(sha, p)| Ok((String::from_utf8_lossy(sha).into(), parse::parse(p)?))).collect::<Result<Vec<_>, LoadError>>()?;
     Ok(diffs)
 }
 
@@ -200,9 +201,9 @@ pub(crate) fn log_patches(repo: &Repo, extra: &[&str], rev: &str, context: u32) 
     repo.run(&args)
 }
 
-/// The patch of each commit in [`log_patches`] output. Its header is the only kind of line
-/// that starts with NUL: patch lines start with a marker (` `, `+`, `-`, `\`) or a keyword.
-pub(crate) fn split_patches(out: &[u8]) -> Vec<&[u8]> {
+/// The sha and the patch of each commit in [`log_patches`] output. Its header is the only kind of
+/// line that starts with NUL: patch lines start with a marker (` `, `+`, `-`, `\`) or a keyword.
+pub(crate) fn split_patches(out: &[u8]) -> Vec<(&[u8], &[u8])> {
     let mut starts = Vec::new();
     let mut from = 0;
     while let Some(p) = out[from..].iter().position(|&b| b == 0) {
@@ -217,8 +218,8 @@ pub(crate) fn split_patches(out: &[u8]) -> Vec<&[u8]> {
         .enumerate()
         .map(|(k, &start)| {
             let chunk = &out[start..starts.get(k + 1).copied().unwrap_or(out.len())];
-            let body = chunk.iter().position(|&b| b == b'\n').map_or(chunk.len(), |n| n + 1);
-            &chunk[body..]
+            let header = chunk.iter().position(|&b| b == b'\n').unwrap_or(chunk.len());
+            (&chunk[1..header], chunk.get(header + 1..).unwrap_or_default())
         })
         .collect()
 }
@@ -314,7 +315,7 @@ fn parse_log(out: &[u8]) -> Option<Vec<Commit>> {
                 k += 1;
             }
         }
-        commits.push(Commit { sha, parents, author, time, subject, files });
+        commits.push(Commit { sha: sha.into(), parents, author, time, subject, files });
     }
 }
 
@@ -332,7 +333,7 @@ mod tests {
         let commits = parse_log(out).unwrap();
         assert_eq!(commits.len(), 2);
         let c = &commits[0];
-        assert_eq!((c.sha.as_str(), c.parents.len(), c.author.as_str(), c.time), ("aaa", 2, "Ann", 100));
+        assert_eq!((&*c.sha, c.parents.len(), c.author.as_str(), c.time), ("aaa", 2, "Ann", 100));
         let file = |path: &str, old: Option<&str>, status, additions, deletions, binary| CommitFile {
             path: path.into(),
             old_path: old.map(Into::into),
@@ -370,7 +371,8 @@ mod tests {
     fn splits_patches_at_header_lines_only() {
         let out = b"\0aaa\n\ndiff --git a/x b/x\n+a\0b\n\0bbb\n\0ccc\n\ndiff --git a/y b/y\n";
         let parts = split_patches(out);
-        assert_eq!(parts, vec![&b"\ndiff --git a/x b/x\n+a\0b\n"[..], b"", b"\ndiff --git a/y b/y\n"]);
+        let of = |sha: &'static str, patch: &'static str| (sha.as_bytes(), patch.as_bytes());
+        assert_eq!(parts, [of("aaa", "\ndiff --git a/x b/x\n+a\0b\n"), of("bbb", ""), of("ccc", "\ndiff --git a/y b/y\n")]);
         assert!(split_patches(b"").is_empty());
     }
 }

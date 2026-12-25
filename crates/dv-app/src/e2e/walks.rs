@@ -7,7 +7,7 @@
 
 use super::comments::{comment_on, start_again, store, write};
 use super::reader::change;
-use super::state::{ask, check, commit_shown};
+use super::state::{ask, check, commit_shown, part};
 use super::*;
 use crate::commits_view::{CommitsState, Selection};
 use crate::selection::{SelSide, TextPos, TextSelection};
@@ -30,8 +30,8 @@ impl Dice {
         (self.0 >> 16) as usize % n.max(1)
     }
 
-    fn of<T: Copy>(&mut self, all: &[T]) -> Option<T> {
-        (!all.is_empty()).then(|| all[self.below(all.len())])
+    fn of<T: Clone>(&mut self, all: &[T]) -> Option<T> {
+        (!all.is_empty()).then(|| all[self.below(all.len())].clone())
     }
 }
 
@@ -118,8 +118,9 @@ fn step(repo: &Fixture, ws: &Entity<Workspace>, dice: &mut Dice, cx: &mut Visual
         0..=5 => {
             let rows = review.read_with(cx, |r, _| if let CommitsState::Ready(c) = &r.commits { c.rows.clone() } else { Vec::new() });
             let sel = dice.of(&rows).filter(|_| !n.is_multiple_of(4)).unwrap_or(Selection::All);
+            let said = format!("select {}", review.read_with(cx, |r, _| part(r, &sel)));
             review.update(cx, |r, cx| r.select(sel, cx));
-            format!("select {sel:?}")
+            said
         }
         6 => {
             let spec = [DiffSpec::working_tree("main", false), DiffSpec::merge_base("main", "feature"), DiffSpec::direct("main", "feature~1")][n % 3].clone();
@@ -289,7 +290,7 @@ fn walk(cx: &mut TestAppContext, start: u64) {
     let (was, sel, spec) = review.read_with(cx, |r, cx| {
         check(r, true);
         check_around(&repo, r);
-        (facts(r), r.shown, TabSpec { look: None, ..r.tab_spec(cx) })
+        (facts(r), r.shown.clone(), TabSpec { look: None, ..r.tab_spec(cx) })
     });
     let (split, one_file) = ws.read_with(cx, |w, _| (w.split, w.one_file));
     let text = review.read_with(cx, |r, _| r.filter.text.clone());

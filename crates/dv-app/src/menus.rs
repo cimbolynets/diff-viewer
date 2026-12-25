@@ -253,12 +253,12 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                 path_items(menu, path)
             }
             MenuTarget::Listed { path } => path_items(menu, path),
-            MenuTarget::Commit(i) => {
-                let Some((sha, subject)) = r.commit_text(i) else { return menu };
-                let version = Version::of(sha.clone(), &sha, false);
+            MenuTarget::Commit(sha) => {
+                let Some(subject) = r.subject_of(&sha) else { return menu };
+                let version = Version::of(sha.to_string(), &sha, false);
                 menu.item(item("Browse Files", None, Box::new(move |this, cx| this.browse(version.clone(), cx))))
                     .separator()
-                    .item(item("Copy Hash", None, Box::new(move |_, cx| copy(sha.clone(), cx))))
+                    .item(item("Copy Hash", None, Box::new(move |_, cx| copy(sha.to_string(), cx))))
                     .item(item("Copy Subject", None, Box::new(move |_, cx| copy(subject.clone(), cx))))
             }
             MenuTarget::Comment { id, message } => comment_menu(menu, &review, r, id, message, cx),

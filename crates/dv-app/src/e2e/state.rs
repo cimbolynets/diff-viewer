@@ -38,11 +38,10 @@ pub(super) struct Reading {
 }
 
 /// What `sel` is: a commit by its subject.
-pub(super) fn part(r: &Review, sel: Selection) -> String {
-    match (sel, &r.commits) {
-        (Selection::Commit(i), CommitsState::Ready(c)) => format!("commit {}", c.list[i].subject),
-        (Selection::Commit(_), _) => "a commit of no list".into(),
-        (sel, _) => format!("{sel:?}"),
+pub(super) fn part(r: &Review, sel: &Selection) -> String {
+    match sel {
+        Selection::Commit(sha) => format!("commit {}", r.subject_of(sha).unwrap_or("of no list".into())),
+        sel => format!("{sel:?}"),
     }
 }
 
@@ -70,7 +69,7 @@ pub(super) fn reading(r: &Review) -> Reading {
     };
     let (scrolled, tree_h) = (-f32::from(r.tree_scroll.offset().y), f32::from(r.tree_scroll.bounds().size.height));
     Reading {
-        of: part(r, r.shown),
+        of: part(r, &r.shown),
         rows: rows(r),
         file: r.current_file().map(|f| path_of(r, f)),
         selected: r.selection_text(),
@@ -92,12 +91,12 @@ pub(super) fn reading(r: &Review) -> Reading {
 /// it speaks of is there. With `settled`, nothing is on its way either.
 pub(super) fn check(r: &Review, settled: bool) {
     if settled {
-        assert_eq!(part(r, r.selection), part(r, r.shown), "what was picked is shown");
+        assert_eq!(part(r, &r.selection), part(r, &r.shown), "what was picked is shown");
         assert!(!r.is_reading(), "nothing is being read");
         assert!(r.pending_match.is_none() && r.pending_reveals.is_empty() && r.texts_reading.is_empty(), "nothing is waited for");
     }
-    if let (Selection::Commit(i), CommitsState::Ready(c)) = (r.shown, &r.commits) {
-        assert!(i < c.list.len(), "the commit shown is listed");
+    if matches!((&r.shown, &r.commits), (Selection::Commit(_), CommitsState::Ready(_))) {
+        assert!(r.is_listed(&r.shown), "the commit shown is listed");
     }
     assert!(r.stash.is_none() || r.shown != Selection::All, "all of the changes are kept once");
     let Some(doc) = &r.doc else { return };
@@ -134,16 +133,13 @@ pub(super) fn check(r: &Review, settled: bool) {
 
 /// The commit listed whose subject is `subject`.
 pub(super) fn listed(r: &Review, subject: &str) -> Selection {
-    let CommitsState::Ready(c) = &r.commits else { panic!("no commits listed") };
-    Selection::Commit(c.list.iter().position(|c| c.subject == subject).unwrap_or_else(|| panic!("no {subject}")))
+    let commit = commit_list(r).list.iter().find(|c| c.subject == subject).unwrap_or_else(|| panic!("no {subject}"));
+    Selection::Commit(commit.sha.clone())
 }
 
 /// Which commit is shown, by its hash.
 pub(super) fn commit_shown(r: &Review) -> Option<String> {
-    match (r.shown, &r.commits) {
-        (Selection::Commit(i), CommitsState::Ready(c)) => Some(c.list[i].sha.clone()),
-        _ => None,
-    }
+    if let Selection::Commit(sha) = &r.shown { Some(sha.to_string()) } else { None }
 }
 
 /// What git says about the repository, by itself.

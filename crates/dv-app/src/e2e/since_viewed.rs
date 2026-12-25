@@ -183,13 +183,13 @@ fn it_stays_while_the_reader_goes_elsewhere(cx: &mut TestAppContext) {
     press(cx, a);
     holds(cx, "one file");
     ws.update(cx, |w, cx| w.set_one_file(false, cx));
-    for to in [Selection::Commit(0), Selection::All] {
+    for to in [nth_of(&review, cx, 0), Selection::All] {
         review.update(cx, |r, cx| r.select(to, cx));
         cx.run_until_parked();
     }
     holds(cx, "a commit and back");
     // A read that comes while a commit is shown is made once all is again.
-    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
     commit(&repo, "z.ts", &text(&[(6, "zz")]));
     refresh(&review, cx);
@@ -473,7 +473,7 @@ fn it_is_of_the_part_shown(cx: &mut TestAppContext) {
     write(&repo, "a.ts", &text(&[VIEWED, &[(60, "uncommitted"), (70, "more")]].concat()));
     refresh(&review, cx);
     press(cx, a);
-    review.read_with(cx, |r, _| assert_eq!((r.shown, shown(r, "a.ts"), state(r, "a.ts")), (Selection::Wip, vec!["-line 70".into(), "+more".into()], ALONE)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), shown(r, "a.ts"), state(r, "a.ts")), (Selection::Wip, vec!["-line 70".into(), "+more".into()], ALONE)));
     refresh(&review, cx);
     review.read_with(cx, |r, _| assert_eq!(state(r, "a.ts"), ALONE));
     review.update(cx, |r, cx| r.select(Selection::All, cx));
@@ -490,7 +490,7 @@ fn pressed_while_something_else_is_read(cx: &mut TestAppContext) {
     // The whole again, but a commit comes first.
     let refreshing = hold("refresh");
     press(cx, a);
-    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
     release(refreshing, cx);
     review.update(cx, |r, cx| r.select(Selection::All, cx));
@@ -621,7 +621,7 @@ fn what_is_asked_for_isnt_of_another_part(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.select(Selection::Wip, cx));
     cx.run_until_parked();
     release(refreshing, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown, r.doc.as_ref().unwrap().diff.files.len()), (Selection::Wip, 1)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), r.doc.as_ref().unwrap().diff.files.len()), (Selection::Wip, 1)));
     write(&repo, "m00.ts", &text(&[(5, "m"), (6, "uncommitted"), (7, "more")]));
     refresh(&review, cx);
     review.read_with(cx, |r, _| assert_eq!(shown(r, "m00.ts").len(), 4));
@@ -661,7 +661,8 @@ fn a_part_shown_again_shows_all_of_its_files(cx: &mut TestAppContext) {
     refresh(&review, cx);
     press_key(&review, cx, 0);
     review.read_with(cx, |r, _| assert_eq!(state(r, "m00.ts"), ALONE));
-    show(cx, Selection::Commit(0));
+    let commit = nth_of(&review, cx, 0);
+    show(cx, commit);
     show(cx, Selection::Wip);
     for _ in 0..2 {
         review.read_with(cx, |r, _| assert_eq!(state(r, "m00.ts"), ALL));

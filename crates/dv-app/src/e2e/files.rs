@@ -420,7 +420,7 @@ fn the_editor_isnt_offered_for_a_commit_still_shown(cx: &mut TestAppContext) {
     let repo = commits_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    review.update(cx, |r, cx| r.select(crate::commits_view::Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
     let offered = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.editor_path(file_index(r, "a.ts")).is_some());
     assert!(!offered(cx));

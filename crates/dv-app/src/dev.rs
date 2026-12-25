@@ -378,8 +378,9 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                                 "since" => Selection::Since,
                                 "wip" => Selection::Wip,
                                 n => {
-                                    let all = if let CommitsState::Ready(c) = &r.commits { c.list.len() } else { 0 };
-                                    Selection::Commit(all.saturating_sub(n.parse::<usize>().unwrap_or(1).max(1)))
+                                    let nth = n.parse::<usize>().unwrap_or(1).max(1) - 1;
+                                    let commit = if let CommitsState::Ready(c) = &r.commits { c.list.iter().rev().nth(nth) } else { None };
+                                    commit.map_or(Selection::All, |c| Selection::Commit(c.sha.clone()))
                                 }
                             };
                             r.select(sel, cx)

@@ -131,11 +131,8 @@ impl Review {
         if let Some(b) = self.before() {
             return b.new_read();
         }
-        Some(match self.shown {
-            Selection::Commit(i) => match &self.commits {
-                crate::commits_view::CommitsState::Ready(c) => Some(c.list.get(i)?.sha.clone()),
-                _ => return None,
-            },
+        Some(match &self.shown {
+            Selection::Commit(sha) => Some(sha.to_string()),
             sel @ (Selection::Since | Selection::Wip) => self.part(sel)?.new.clone(),
             Selection::All => self.new_side.clone()?,
         })
@@ -213,7 +210,7 @@ impl Review {
     /// there after the diff was read.
     fn old_source(&self, file: usize) -> Option<(String, String)> {
         // Of the diff shown: another comparison may be on its way.
-        let rev = match self.before().map_or(self.shown, |b| b.sel()) {
+        let rev = match self.on_screen() {
             sel @ (Selection::Since | Selection::Wip) => self.part(sel)?.old.clone(),
             _ => self.old_side.clone()?,
         };

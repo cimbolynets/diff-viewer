@@ -596,7 +596,7 @@ impl Comments {
     /// Finds the rows the cards go under, and which comments have none for want of their file.
     /// Where a file is folded (or hidden by the filter) its cards aren't shown. `whole`: the
     /// comparison, while `doc` is a part of it.
-    pub fn place(&mut self, doc: &DiffDocument, view: Selection, whole: Option<&crate::review::Stash>) {
+    pub fn place(&mut self, doc: &DiffDocument, view: &Selection, whole: Option<&crate::review::Stash>) {
         self.slots.clear();
         self.end.clear();
         self.bars.clear();
@@ -608,7 +608,7 @@ impl Comments {
         if !self.placed {
             return;
         }
-        let before = self.placed_in.replace(view);
+        let before = self.placed_in.replace(view.clone());
         struct Want {
             card: CardId,
             side: Side,
@@ -625,7 +625,7 @@ impl Comments {
         let typed_in = self.focused.and_then(|d| if let CardId::Thread(id) = self.card_of(d)? { Some(id) } else { None });
         // Those answered in the list stay there until that is done, also when a later read of the
         // diff has their file.
-        let stays: HashSet<u32> = match before == Some(view) {
+        let stays: HashSet<u32> = match before.as_ref() == Some(view) {
             true => self.away.iter().copied().filter(|&id| self.written_in(id).next().is_some()).collect(),
             false => HashSet::new(),
         };
@@ -795,16 +795,15 @@ impl Review {
         if !matches!(self.state, LoadState::Ready) {
             return None;
         }
-        Some(match self.shown {
+        Some(match &self.shown {
             Selection::All => Versions { old: self.old_side.clone(), new: self.new_side.clone()? },
             sel @ (Selection::Since | Selection::Wip) => {
                 let part = self.part(sel)?;
                 Versions { old: Some(part.old.clone()), new: part.new.clone() }
             }
-            Selection::Commit(i) => {
+            Selection::Commit(sha) => {
                 let CommitsState::Ready(c) = &self.commits else { return None };
-                let commit = c.list.get(i)?;
-                Versions { old: commit.parents.first().cloned(), new: Some(commit.sha.clone()) }
+                Versions { old: c.commit(sha)?.parents.first().cloned(), new: Some(sha.to_string()) }
             }
         })
     }
@@ -825,7 +824,7 @@ impl Review {
     /// read. None for a working tree read while another branch was checked out (the repository
     /// not read again yet): its lines are none of this one's.
     fn comment_branch(&self) -> Option<String> {
-        let read_on = match self.shown {
+        let read_on = match &self.shown {
             Selection::All => self.read_on.as_ref(),
             sel => self.part(sel).and_then(|p| p.checkout.as_ref()),
         };
@@ -836,7 +835,7 @@ impl Review {
     /// The last commit of what is reviewed, as it was read: that under the working tree, and all
     /// of them where one is shown.
     fn last_commit(&self) -> Option<String> {
-        match self.shown {
+        match &self.shown {
             Selection::All => self.target_commit.clone(),
             Selection::Commit(_) => match &self.commits {
                 CommitsState::Ready(c) => Some(c.target_sha.clone()),
@@ -931,7 +930,7 @@ impl Review {
     pub(crate) fn comments_go_with_commits(&self) -> bool {
         let c = &self.comments;
         let (CommitsState::Ready(list), Some(branch), true) = (&self.commits, self.comment_branch(), c.placed && !c.reading) else { return true };
-        let own: HashSet<String> = list.list.iter().map(|c| c.sha.clone()).collect();
+        let own: HashSet<String> = list.list.iter().map(|c| c.sha.to_string()).collect();
         !c.drafts.is_empty() || !c.kept.is_empty() || c.shown.iter().any(|s| !s.thread.is_about(&branch, &own)) || c.others.iter().any(|t| t.is_about(&branch, &own))
     }
 
@@ -955,7 +954,7 @@ impl Review {
         let generation = self.comments.generation;
         let (store, state_dir, repo) = (self.comments.store.clone(), crate::persist::dir(), self.repo.clone());
         let own: HashSet<String> = match &self.commits {
-            CommitsState::Ready(c) => c.list.iter().map(|c| c.sha.clone()).collect(),
+            CommitsState::Ready(c) => c.list.iter().map(|c| c.sha.to_string()).collect(),
             _ => HashSet::new(),
         };
         let base = self.old_side.clone();
@@ -1936,11 +1935,7 @@ impl Review {
         }
         // Among the earlier ones, which the card hides.
         let earlier = s.thread.messages.iter().take(self.comments.first_shown(&s.thread)).any(|m| m.id == message);
-        if self.selection != self.shown {
-            self.select_generation += 1;
-            self.selection = self.shown;
-            self.pending_match = None;
-        }
+        self.select(self.shown.clone(), cx);
         if earlier {
             self.comments.whole.insert(id);
         }

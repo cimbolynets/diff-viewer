@@ -65,11 +65,11 @@ fn what_an_agent_changed_after_the_comments_is_one_entry(cx: &mut TestAppContext
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     focus_diff(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!(rows(r), [Selection::All, Selection::Commit(0)], "nothing changed yet"));
+    review.read_with(cx, |r, _| assert_eq!(rows(r), [Selection::All, nth(r, 0)], "nothing changed yet"));
     change(&repo, "src/b.ts", 5, "fixed", Some("fix"));
     change(&repo, "src/b.ts", 6, "fixed more", Some("fix more"));
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!(rows(r), [Selection::All, Selection::Since, Selection::Commit(2), Selection::Commit(1), Selection::Commit(0)]));
+    review.read_with(cx, |r, _| assert_eq!(rows(r), [Selection::All, Selection::Since, nth(r, 2), nth(r, 1), nth(r, 0)]));
     cx.simulate_keystrokes("alt-down");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
@@ -81,7 +81,7 @@ fn what_an_agent_changed_after_the_comments_is_one_entry(cx: &mut TestAppContext
     assert!(cx.debug_bounds("commit-bar").is_some());
     cx.simulate_keystrokes("alt-down");
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::Commit(2)));
+    review.read_with(cx, |r, _| assert_eq!(r.shown, nth(r, 2)));
     cx.simulate_keystrokes("alt-up alt-up");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::All));
@@ -101,12 +101,12 @@ fn the_next_round_begins_with_what_changes_after_the_last_comment(cx: &mut TestA
     let read = tip(&repo);
     assert_eq!(threads(&repo)[1].commit, read);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown, added(r)), (Selection::Since, one("src/b.ts", "fixed"))));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), added(r)), (Selection::Since, one("src/b.ts", "fixed"))));
     change(&repo, "src/b.ts", 9, "better", Some("better"));
     refresh(&review, cx);
     review.read_with(cx, |r, _| {
-        assert_eq!((r.shown, added(r)), (Selection::Since, one("src/b.ts", "better")));
-        assert_eq!(r.part(Selection::Since).unwrap().old, read);
+        assert_eq!((r.shown.clone(), added(r)), (Selection::Since, one("src/b.ts", "better")));
+        assert_eq!(r.part(&Selection::Since).unwrap().old, read);
     });
     // More of the same round.
     change(&repo, "src/a.ts", 1, "again", Some("again"));
@@ -144,7 +144,7 @@ fn a_comment_on_one_commit_is_written_reviewing_them_all(cx: &mut TestAppContext
     change(&repo, "src/b.ts", 5, "second", Some("second"));
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    review.update(cx, |r, cx| r.select(Selection::Commit(0), cx));
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
     cx.run_until_parked();
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     send(cx, "Why?");
@@ -165,8 +165,8 @@ fn a_round_that_is_undone_gives_way_to_the_whole(cx: &mut TestAppContext) {
     git(&repo.path, &["reset", "-q", "--hard", "HEAD~1"]);
     refresh(&review, cx);
     review.read_with(cx, |r, _| {
-        assert_eq!((r.shown, r.selection), (Selection::All, Selection::All));
-        assert_eq!(rows(r), [Selection::All, Selection::Commit(0)]);
+        assert_eq!((r.shown.clone(), r.selection.clone()), (Selection::All, Selection::All));
+        assert_eq!(rows(r), [Selection::All, nth(r, 0)]);
         assert!(!contents(r).contains("fixed"), "all changes are read again too");
     });
 }
@@ -237,8 +237,8 @@ fn a_rebased_round_leaves_out_what_the_base_changed(cx: &mut TestAppContext) {
             refresh(&review, cx);
         }
         review.read_with(cx, |r, _| {
-            assert_eq!((r.shown, added(r), r.view(0)), (Selection::Since, one("src/b.ts", "fixed"), View::Yes));
-            let (part, version) = (r.part(Selection::Since).unwrap(), r.version(true).unwrap());
+            assert_eq!((r.shown.clone(), added(r), r.view(0)), (Selection::Since, one("src/b.ts", "fixed"), View::Yes));
+            let (part, version) = (r.part(&Selection::Since).unwrap(), r.version(true).unwrap());
             assert_eq!((&part.from, &*version.label), (&start, &start[..7]));
             assert!(part.old != start && version.rev.as_ref() == Some(&part.old));
         });
@@ -281,7 +281,7 @@ fn a_round_from_another_commit_has_marks_of_its_own_at_once(cx: &mut TestAppCont
     cx.simulate_keystrokes("v");
     let old = review.read_with(cx, |r, _| {
         assert_eq!(r.view(0), View::Yes);
-        r.part(Selection::Since).unwrap().old.clone()
+        r.part(&Selection::Since).unwrap().old.clone()
     });
     review.update(cx, |r, cx| {
         r.delete_message(id, 1, cx);
@@ -289,7 +289,7 @@ fn a_round_from_another_commit_has_marks_of_its_own_at_once(cx: &mut TestAppCont
     });
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        let part = r.part(Selection::Since).unwrap();
+        let part = r.part(&Selection::Since).unwrap();
         assert_eq!((&part.from, &part.old), (&first, &old));
         assert_eq!((r.view(0), r.doc.as_ref().unwrap().is_folded(0)), (View::No, false));
     });
@@ -368,12 +368,12 @@ fn an_answer_without_a_change_is_in_the_round_too(cx: &mut TestAppContext) {
     tell(&ws, cx, &repo);
     cx.simulate_keystrokes("u");
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!((r.shown, r.is_opened_here(id)), (Selection::Since, true)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), r.is_opened_here(id)), (Selection::Since, true)));
     click(cx, &format!("comment-way-{id}"));
-    review.read_with(cx, |r, cx| assert_eq!((r.shown, r.comment_in_view(id, cx), r.is_opened_here(id)), (Selection::All, true, false)));
+    review.read_with(cx, |r, cx| assert_eq!((r.shown.clone(), r.comment_in_view(id, cx), r.is_opened_here(id)), (Selection::All, true, false)));
     cx.simulate_keystrokes("cmd-[");
     cx.run_until_parked();
-    review.read_with(cx, |r, _| assert_eq!((r.shown, added(r)), (Selection::Since, one("src/b.ts", "fixed"))));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), added(r)), (Selection::Since, one("src/b.ts", "fixed"))));
 }
 
 /// Which branch is compared can be known only after its commits are.
@@ -451,7 +451,7 @@ fn a_round_on_its_way_is_the_latest(cx: &mut TestAppContext) {
     release(held, cx);
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        assert_eq!((r.shown, r.selection), (Selection::Since, Selection::Since));
+        assert_eq!((r.shown.clone(), r.selection.clone()), (Selection::Since, Selection::Since));
         assert!(contents(r).contains("and more"));
     });
 }
@@ -544,7 +544,7 @@ fn a_round_shown_follows_its_branch_renamed(cx: &mut TestAppContext) {
     show_since(&review, cx);
     git(&repo.path, &["branch", "-m", "feature", "better"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown, r.branch_shown.as_deref()), (Selection::Since, Some("better"))));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), r.branch_shown.as_deref()), (Selection::Since, Some("better"))));
     comment_on(&review, cx, "src/b.ts", Side::New, (5, 5));
     send(cx, "Hm");
     let found = threads(&repo);
@@ -586,20 +586,20 @@ fn commits_are_listed_before_what_changed_is_found(cx: &mut TestAppContext) {
     change(&repo, "src/b.ts", 5, "fixed", Some("fix"));
     let (ws, cx) = start(cx, &repo.path, DiffSpec::merge_base("main", "feature"));
     let review = active(&ws, cx);
-    review.read_with(cx, |r, _| assert_eq!(rows(r), [Selection::All, Selection::Since, Selection::Commit(1), Selection::Commit(0)]));
+    review.read_with(cx, |r, _| assert_eq!(rows(r), [Selection::All, Selection::Since, nth(r, 1), nth(r, 0)]));
     // The comments were read once, with the commits listed.
     review.read_with(cx, |r, _| assert_eq!((r.comments.shown.len(), r.comments.reads()), (1, 1)));
     let found = hold("commits-found");
     review.update(cx, |r, cx| r.load_doc(DiffSpec::merge_base("main", "feature"), cx));
     cx.run_until_parked();
-    let last = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (rows(r), commit_list(r).stats(commit_list(r).list.len() - 1)));
-    assert_eq!(last(cx), (vec![Selection::All, Selection::Commit(1), Selection::Commit(0)], None));
+    let last = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (rows(r), commit_list(r).stats(commit_list(r).list.last().unwrap())));
+    assert_eq!(last(cx), (vec![Selection::All, nth_of(&review, cx, 1), nth_of(&review, cx, 0)], None));
     release(found, cx);
-    assert_eq!(last(cx), (vec![Selection::All, Selection::Since, Selection::Commit(1), Selection::Commit(0)], Some((1, 1))));
+    assert_eq!(last(cx), (vec![Selection::All, Selection::Since, nth_of(&review, cx, 1), nth_of(&review, cx, 0)], Some((1, 1))));
     // Another commit: it is counted too.
     change(&repo, "src/b.ts", 6, "more", Some("more"));
     refresh(&review, cx);
-    assert_eq!(last(cx), (vec![Selection::All, Selection::Since, Selection::Commit(2), Selection::Commit(1), Selection::Commit(0)], Some((1, 1))));
+    assert_eq!(last(cx), (vec![Selection::All, Selection::Since, nth_of(&review, cx, 2), nth_of(&review, cx, 1), nth_of(&review, cx, 0)], Some((1, 1))));
 }
 
 /// Not committed, it is of what is on disk by the time it is shown.
@@ -619,7 +619,7 @@ fn a_round_on_its_way_has_what_is_on_disk_by_then(cx: &mut TestAppContext) {
     held.send(()).ok();
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
-        assert_eq!((r.shown, r.selection), (Selection::Since, Selection::Since));
+        assert_eq!((r.shown.clone(), r.selection.clone()), (Selection::Since, Selection::Since));
         assert!(contents(r).contains("still at work"));
     });
 }
@@ -637,7 +637,7 @@ fn a_round_is_shown_again_by_the_app_started_again(cx: &mut TestAppContext) {
     let (ws, cx) = start_again(state, cx);
     let review = active(&ws, cx);
     release(first, cx);
-    review.read_with(cx, |r, _| assert_eq!((r.shown, rows(r).contains(&Selection::Since)), (Selection::All, false)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), rows(r).contains(&Selection::Since)), (Selection::All, false)));
     release(all, cx);
     review.read_with(cx, |r, _| assert_eq!(r.shown, Selection::Since));
 }

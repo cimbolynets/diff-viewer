@@ -358,7 +358,7 @@ impl Review {
         let commit = placed.as_ref().filter(|_| diff.is_none()).and_then(|p| p.line.commit(p.on()?));
         let of = match (&diff, commit) {
             (Some((diff, base)), _) => Some(Marked::Side(diff.entity_id(), diff.read(cx).doc_serial, *base)),
-            (None, commit) => commit.map(|c| Marked::Commit(c.sha.clone())),
+            (None, commit) => commit.map(|c| Marked::Commit(c.sha.to_string())),
         };
         let Some(e) = self.explorer.as_mut().filter(|e| e.marks.of != of) else { return };
         e.marks = Marks { of, status: HashMap::new() };

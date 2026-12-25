@@ -41,8 +41,8 @@ pub enum CommitScope {
 }
 
 pub struct CommitHits {
-    /// Index into the commit list.
-    pub commit: usize,
+    /// Its sha.
+    pub commit: Arc<str>,
     pub diff: Arc<Diff>,
     pub result: SearchResult,
 }
@@ -76,8 +76,8 @@ pub struct AllHits {
 /// The base and target commits a range's patches were read for.
 pub type Range = (String, String);
 
-/// Every commit's patch in the range, oldest first.
-pub type Patches = Arc<Vec<Arc<dv_core::model::Diff>>>;
+/// Every commit's patch in the range, by its sha, oldest first.
+pub type Patches = Arc<Vec<(Arc<str>, Arc<dv_core::model::Diff>)>>;
 
 /// [`Patches`] being read, shared by every search waiting for them.
 pub type PatchRead = futures::future::Shared<gpui::Task<Result<Patches, String>>>;
@@ -127,7 +127,7 @@ fn search_commits(patches: &Patches, re: &dv_core::search::Regex, opts: SearchOp
     let mut hits: Vec<CommitHits> = Vec::new();
     let mut left = opts.limit;
     // As listed, newest first: what there is room for is the latest.
-    for (commit, diff) in patches.iter().enumerate().rev() {
+    for (commit, diff) in patches.iter().rev() {
         if !current() {
             return None;
         }
@@ -140,7 +140,7 @@ fn search_commits(patches: &Patches, re: &dv_core::search::Regex, opts: SearchOp
         left -= result.matches.len();
         let more = result.more;
         if !result.matches.is_empty() {
-            hits.push(CommitHits { commit, diff: diff.clone(), result });
+            hits.push(CommitHits { commit: commit.clone(), diff: diff.clone(), result });
         } else if more && let Some(last) = hits.last_mut() {
             last.result.more = true;
         }
@@ -187,7 +187,7 @@ impl Review {
                     .spawn(async move {
                         let mut p = commits::patches(&repo, &base, &target, 3).map_err(|e| e.to_string())?;
                         p.reverse();
-                        Ok::<Patches, String>(Arc::new(p.into_iter().map(Arc::new).collect()))
+                        Ok::<Patches, String>(Arc::new(p.into_iter().map(|(sha, diff)| (sha, Arc::new(diff))).collect()))
                     })
                     .shared();
                 self.patches_loading = Some((range.clone(), read.clone()));
@@ -215,6 +215,7 @@ impl Review {
                     Ok::<_, String>((patches, hits))
                 })
                 .await;
+            crate::pause("hits").await;
             this.update(cx, |this, cx| {
                 if this.hits_generation != token {
                     return;
@@ -278,18 +279,17 @@ impl Review {
         let generation = self.hits_generation;
         let Some(all) = self.all_hits.as_mut().filter(|a| a.token == generation) else { return };
         let Some(ch) = all.hits.get(k) else { return };
-        let (commit, target) = (ch.commit, ch.result.matches[m]);
+        let (commit, target) = (Selection::Commit(ch.commit.clone()), ch.result.matches[m]);
         all.current = Some((k, m));
         // Browsing these results: keep them when the hit's commit gets selected.
         self.commit_scope = CommitScope::All;
-        if self.shown == Selection::Commit(commit) {
-            // Another commit may be on its way: this one stays.
-            self.select(self.shown, cx);
+        // Another commit may be on its way.
+        self.select(commit.clone(), cx);
+        // The commit's document has the same lines as its patch.
+        if self.shown == commit {
             self.go_to_match(target, cx);
         } else {
-            // The commit's document has the same lines as its patch.
-            self.select(Selection::Commit(commit), cx);
-            self.pending_match = Some((self.select_generation, target));
+            self.pending_match = Some((commit, target));
         }
         self.reveal_hit_row(k, m);
         cx.notify();
@@ -367,8 +367,8 @@ impl Review {
         if self.panel != Panel::Commits || !self.showing_results() || cs.list.is_empty() {
             return None;
         }
-        let selected = match self.selection {
-            Selection::Commit(i) => cs.list.get(i).map(|c| short(&c.sha).to_owned()),
+        let selected = match &self.selection {
+            Selection::Commit(sha) => Some(short(sha).to_owned()),
             _ => None,
         };
         let all = self.searching_all_commits();
@@ -421,8 +421,8 @@ impl Review {
             match all.rows[ix] {
                 HitRow::Commit(k) => {
                     let ch = &all.hits[k];
-                    let cm = &cs.list[ch.commit];
-                    let on = self.shown == Selection::Commit(ch.commit);
+                    let Some(cm) = cs.commit(&ch.commit) else { return div().into_any_element() };
+                    let on = matches!(&self.shown, Selection::Commit(sha) if *sha == ch.commit);
                     div()
                         .id(eid("hit-commit", ix))
                         .size_full()
@@ -435,7 +435,7 @@ impl Review {
                         .cursor_pointer()
                         .child(
                             div().relative().w(px(16.)).flex_none().h_full().flex().justify_center().child(
-                                div().mt(px(11.)).size(px(10.)).rounded(px(5.)).border_2().border_color(c(if cs.is_unpushed(ch.commit) { WIP } else { PUSHED })),
+                                div().mt(px(11.)).size(px(10.)).rounded(px(5.)).border_2().border_color(c(if cs.is_unpushed(cm) { WIP } else { PUSHED })),
                             ),
                         )
                         .child(
@@ -577,12 +577,12 @@ mod tests {
             let patch = format!("diff --git a/f{n} b/f{n}\n--- a/f{n}\n+++ b/f{n}\n@@ -1 +1 @@\n-a\n+needle {n}\n");
             Arc::new(dv_core::parse::parse(patch.as_bytes()).unwrap())
         };
-        let patches: Patches = Arc::new((0..4).map(one).collect());
+        let patches: Patches = Arc::new((0..4).map(|n| (n.to_string().into(), one(n))).collect());
         let opts = SearchOptions { limit: 100, ..Default::default() };
         let re = matcher("needle", opts).unwrap().unwrap();
         let filter = FileFilter::default();
         let hits = search_commits(&patches, &re, opts, &filter, || true).unwrap();
-        assert_eq!(hits.iter().map(|h| h.commit).collect::<Vec<_>>(), [3, 2, 1, 0]);
+        assert_eq!(hits.iter().map(|h| &*h.commit).collect::<Vec<_>>(), ["3", "2", "1", "0"]);
         // Another began while the second was searched.
         let asked = AtomicUsize::new(0);
         assert!(search_commits(&patches, &re, opts, &filter, || asked.fetch_add(1, Relaxed) < 6).is_none());

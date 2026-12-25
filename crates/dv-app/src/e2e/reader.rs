@@ -172,15 +172,15 @@ fn everything_stays_on_its_lines_when_others_change(cx: &mut TestAppContext) {
 fn everything_stays_while_a_part_is_shown(cx: &mut TestAppContext) {
     in_every_layout(cx, |_, ws, cx, was, layout| {
         let review = active(&ws, cx);
-        let parts = [Selection::Commit(1), Selection::Commit(2), Selection::Wip, Selection::Commit(0)];
+        let parts = [nth_of(&review, cx, 1), nth_of(&review, cx, 2), Selection::Wip, nth_of(&review, cx, 0)];
         for (sel, path) in parts.into_iter().zip(["src/a.ts", "src/b.ts", "src/c.ts", "src/a.ts"]) {
-            review.update(cx, |r, cx| r.select(sel, cx));
+            review.update(cx, |r, cx| r.select(sel.clone(), cx));
             cx.run_until_parked();
             review.read_with(cx, |r, _| {
                 check(r, true);
                 let now = reading(r);
                 // Nothing done in all of the changes is done in it.
-                assert_eq!((r.shown, now.selected.as_ref(), now.sideways.len(), now.around.len(), now.viewed.len(), now.found.1.as_ref()), (sel, None, 0, 0, 0, None), "{layout}");
+                assert_eq!((r.shown.clone(), now.selected.as_ref(), now.sideways.len(), now.around.len(), now.viewed.len(), now.found.1.as_ref()), (sel, None, 0, 0, 0, None), "{layout}");
                 assert_eq!(r.scroll_y(), 0., "{layout}");
                 assert!(r.doc.as_ref().unwrap().diff.files.iter().any(|f| f.path() == path));
             });

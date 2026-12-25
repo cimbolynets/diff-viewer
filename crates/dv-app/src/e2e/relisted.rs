@@ -60,11 +60,11 @@ impl Change {
     }
 }
 
-/// Where the commit `subject` was listed, and where `sha` is now.
-fn moved(was: Selection, sha: &str, repo: &Fixture) -> bool {
+/// Whether `sha`, which was the `was`th commit listed, is another one now.
+fn moved(was: usize, sha: &str, repo: &Fixture) -> bool {
     let now = ask(repo, &["rev-list", "--reverse", "main..feature"]);
     let at = now.lines().position(|l| l == sha);
-    at.is_some_and(|at| was != Selection::Commit(at))
+    at.is_some_and(|at| was != at)
 }
 
 /// How the reader gets to `third`.
@@ -78,6 +78,8 @@ enum Way {
     OpenedInAnother,
     /// It is on its way for what was found in it.
     Found,
+    /// It was read far down, and is on its way to be read on.
+    GoneBackTo,
 }
 
 fn follow(cx: &mut TestAppContext, way: Way) {
@@ -91,7 +93,7 @@ fn follow(cx: &mut TestAppContext, way: Way) {
             let (ws, cx) = open(cx, &repo.path);
             let review = active(&ws, cx);
             let told = format!("{change:?}, the list {}", if list_last { "last" } else { "first" });
-            let at = review.read_with(cx, |r, _| listed(r, "third"));
+            let at = review.read_with(cx, |r, _| commit_list(r).list.iter().position(|c| c.subject == "third")).unwrap();
             let read_down = |cx: &mut VisualTestContext, name: &str| {
                 review.update(cx, |r, cx| r.select(listed(r, name), cx));
                 cx.run_until_parked();
@@ -101,6 +103,13 @@ fn follow(cx: &mut TestAppContext, way: Way) {
             let was = match way {
                 Way::Shown => Some(read_down(cx, "third")),
                 Way::OpenedInAnother => Some(read_down(cx, "second")),
+                Way::GoneBackTo => {
+                    let was = read_down(cx, "third");
+                    ws.update(cx, |w, cx| w.leave(cx));
+                    review.update(cx, |r, cx| r.select(Selection::All, cx));
+                    cx.run_until_parked();
+                    Some(was)
+                }
                 Way::Found => {
                     search_commits(&review, cx, "third 90");
                     cx.run_until_parked();
@@ -111,8 +120,9 @@ fn follow(cx: &mut TestAppContext, way: Way) {
             let held = (way != Way::Shown).then(|| hold("select"));
             match way {
                 Way::Shown => {}
-                Way::Opened | Way::OpenedInAnother => review.update(cx, |r, cx| r.select(at, cx)),
+                Way::Opened | Way::OpenedInAnother => review.update(cx, |r, cx| r.select(listed(r, "third"), cx)),
                 Way::Found => review.update(cx, |r, cx| r.step_hit(true, cx)),
+                Way::GoneBackTo => cx.simulate_keystrokes("cmd-["),
             }
             cx.run_until_parked();
             change.make(&repo);
@@ -137,7 +147,7 @@ fn follow(cx: &mut TestAppContext, way: Way) {
                     assert_eq!(shown.as_ref(), Some(&third), "{told}");
                     assert!(contents(r).lines().all(|l| l.starts_with("third ")), "{told}");
                     match way {
-                        Way::Shown => assert_eq!(Some(now), was, "{told}"),
+                        Way::Shown | Way::GoneBackTo => assert_eq!(Some(now), was, "{told}"),
                         Way::Found => {
                             assert_eq!(current_text(r).as_deref(), Some("third 90"), "{told}");
                             assert!(on_screen(r, row_of(r, "third.ts", 90)), "{told}");
@@ -178,4 +188,9 @@ fn a_commit_on_its_way_leaves_the_one_read_only_for_itself(cx: &mut TestAppConte
 #[gpui::test]
 fn what_was_found_is_gone_to_in_its_commit(cx: &mut TestAppContext) {
     follow(cx, Way::Found);
+}
+
+#[gpui::test]
+fn a_commit_gone_back_to_is_where_it_was_read(cx: &mut TestAppContext) {
+    follow(cx, Way::GoneBackTo);
 }

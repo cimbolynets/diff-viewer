@@ -361,7 +361,7 @@ impl DiffDocument {
         let raw = commits::log_patches(repo, &["--no-walk"], sha, context)?;
         let t1 = Instant::now();
         let diff = match commits::split_patches(&raw).first() {
-            Some(patch) => parse::parse(patch)?,
+            Some((_, patch)) => parse::parse(patch)?,
             None => Diff::default(),
         };
         drop(raw);

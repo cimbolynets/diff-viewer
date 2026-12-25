@@ -1,7 +1,7 @@
 //! A tab that shows one whole file, as a version of the repository has it: the diff's view
 //! without a diff, so selecting, finding, wrapping and scrolling are the same.
 
-use crate::commits_view::{CommitsState, Panel, Selection};
+use crate::commits_view::{Panel, Selection};
 use crate::entrance::Arrival;
 use crate::review::{LoadState, Review, ReviewEvent, app_icon};
 use crate::theme::*;
@@ -101,11 +101,6 @@ impl ShownBefore {
     pub(crate) fn new_read(&self) -> Option<Option<String>> {
         self.new_read.clone()
     }
-
-    /// Which of the comparison it is: all of it, a commit, or the uncommitted changes.
-    pub(crate) fn sel(&self) -> Selection {
-        self.sel
-    }
 }
 
 impl Review {
@@ -117,17 +112,23 @@ impl Review {
         }
         match self.before() {
             Some(b) => b.sides[base as usize].clone(),
-            None => self.version_of(self.shown, base),
+            None => self.version_of(&self.shown, base),
         }
+    }
+
+    /// Which of its comparison the diff on screen is, while another one is on its way too: all of it,
+    /// a commit, or the uncommitted changes.
+    pub(crate) fn on_screen(&self) -> &Selection {
+        self.before().map_or(&self.shown, |b| &b.sel)
     }
 
     /// Keeps what the diff shown is, as another comparison is loaded in its place.
     pub(crate) fn hold_what_is_shown(&mut self) {
         if self.doc.is_some() && self.before().is_none() {
-            let sides = [self.version_of(self.shown, false), self.version_of(self.shown, true)];
+            let sides = [self.version_of(&self.shown, false), self.version_of(&self.shown, true)];
             let new_read = self.new_side_of_shown();
             let viewed = self.viewed_key();
-            self.shown_before = Some(ShownBefore { serial: self.doc_serial, sel: self.shown, sides, new_read, viewed });
+            self.shown_before = Some(ShownBefore { serial: self.doc_serial, sel: self.shown.clone(), sides, new_read, viewed });
         }
     }
 
@@ -137,15 +138,12 @@ impl Review {
     }
 
     /// The version of what `sel` shows of the diff: of all changes, a commit, or the uncommitted ones.
-    pub fn version_of(&self, sel: Selection, base: bool) -> Option<Version> {
+    pub fn version_of(&self, sel: &Selection, base: bool) -> Option<Version> {
         let named = |rev: String, label: &str| Version::of(rev, label, base);
         let working_tree = || Version::working_tree(base);
         Some(match sel {
-            Selection::Commit(i) => {
-                let CommitsState::Ready(c) = &self.commits else { return None };
-                let sha = &c.list.get(i)?.sha;
-                if base { named(format!("{sha}^"), &format!("{}^", dv_core::commits::short(sha))) } else { named(sha.clone(), sha) }
-            }
+            Selection::Commit(sha) if base => named(format!("{sha}^"), &format!("{}^", dv_core::commits::short(sha))),
+            Selection::Commit(sha) => named(sha.to_string(), sha),
             Selection::Wip if base => named(self.part(sel)?.old.clone(), "HEAD"),
             Selection::Wip => working_tree(),
             Selection::Since if base => {
@@ -165,10 +163,10 @@ impl Review {
 
     /// What to read `version` from: the commit it was when it was read, if known.
     pub fn read_rev(&self, version: &Version) -> Option<String> {
-        let side = match self.before().map_or(self.shown, |b| b.sel) {
+        let side = match self.on_screen() {
             _ if self.file.is_some() => self.new_side.clone(),
             Selection::All => self.new_side.clone(),
-            Selection::Since => self.part(Selection::Since).map(|p| p.new.clone()),
+            Selection::Since => self.part(&Selection::Since).map(|p| p.new.clone()),
             _ => None,
         };
         match side {

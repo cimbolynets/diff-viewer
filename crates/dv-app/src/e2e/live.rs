@@ -228,13 +228,13 @@ fn a_commit_leaves_the_reader_where_they_are(cx: &mut TestAppContext) {
         (doc.diff.line_text(&doc.diff.lines[line as usize]).to_owned(), r.layout.top(row) - r.scroll_y())
     };
     scroll_to(&review, cx, |r| r.layout.top(row_of(r, "new.ts", 120)));
-    let was = review.read_with(cx, |r, _| (r.shown, top(r)));
+    let was = review.read_with(cx, |r, _| (r.shown.clone(), top(r)));
     assert_eq!(was.0, Selection::Wip);
     git(&repo.path, &["add", "-A"]);
     git(&repo.path, &["commit", "-q", "-m", "second"]);
     changed(&ws, cx);
     after(cx, 1_100);
-    review.read_with(cx, |r, _| assert_eq!((r.shown, top(r)), (Selection::All, was.1)));
+    review.read_with(cx, |r, _| assert_eq!((r.shown.clone(), top(r)), (Selection::All, was.1)));
 }
 
 /// Slow reads have a pause between them, however much is written meanwhile.
