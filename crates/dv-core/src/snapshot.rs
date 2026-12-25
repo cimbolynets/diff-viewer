@@ -449,8 +449,8 @@ pub struct Hit {
     pub text: String,
 }
 
-/// Searches each line for what `matcher` finds in it (see [`crate::search::matcher`]), while
-/// `wanted`. Whole-word mode treats Unicode word characters, including `_`, and JavaScript's `$`
+/// Searches each line of the files to `include` for what `matcher` finds in it (see
+/// [`crate::search::matcher`]), while `wanted`. Whole-word mode treats Unicode word characters, including `_`, and JavaScript's `$`
 /// as identifier characters.
 pub fn occurrences(
     repo: &Repo,
@@ -458,12 +458,13 @@ pub fn occurrences(
     matcher: &Regex,
     whole_word: bool,
     limit: usize,
+    include: impl Fn(&str) -> bool,
     wanted: impl Fn() -> bool,
 ) -> Result<Occurrences, GitError> {
     let mut result = Occurrences::default();
     let limit = limit.min(MAX_HITS);
     let mut bytes_left = MAX_HIT_BYTES;
-    result.incomplete = visit(repo, rev, |_| true, |path, text| {
+    result.incomplete = visit(repo, rev, include, |path, text| {
         for (index, line) in text.lines().enumerate() {
             let mut from = 0;
             while let Some(m) = matcher.find_at(line, from) {

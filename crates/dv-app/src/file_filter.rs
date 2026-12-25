@@ -22,7 +22,7 @@ use gpui_component::{Icon, IconName};
 use std::collections::HashSet;
 
 /// Which files a tab shows.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileFilter {
     /// As typed.
     pub text: String,
@@ -40,6 +40,11 @@ impl FileFilter {
 
     pub fn shows(&self, file: &FileDiff) -> bool {
         self.paths.matches(file) && (!self.hides_kind_of(file.path()) || self.asked_for.contains(file.path()))
+    }
+
+    /// [`FileFilter::shows`] of a file that has the same path on both sides, or isn't in the diff.
+    pub(crate) fn shows_path(&self, path: &str) -> bool {
+        self.paths.matches_path(path) && (!self.hides_kind_of(path) || self.asked_for.contains(path))
     }
 
     /// Whether a path is looked for, not only some left out.

@@ -259,3 +259,31 @@ fn a_commits_files_and_the_search_of_all_commits_leave_tests_out(cx: &mut TestAp
     cx.run_until_parked();
     assert_eq!(review.read_with(cx, |r, _| shown(r).len()), 6);
 }
+
+#[gpui::test]
+fn files_of_a_hidden_kind_arent_found_in_the_repository(cx: &mut TestAppContext) {
+    let repo = shop();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::direct("main", "feature"));
+    let diff = active(&ws, cx);
+    let found = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        diff.read_with(cx, |r, _| {
+            let mut paths: Vec<_> = r.found().unwrap().hits.iter().map(|h| h.path.clone()).collect();
+            paths.sort();
+            paths.dedup();
+            paths
+        })
+    };
+    hide_tests(cx);
+    diff.update_in(cx, |r, window, cx| r.search_repository_for(Some("total 7".into()), window, cx));
+    super::navigation::wait(cx, 200);
+    let shown = diff.read_with(cx, |r, _| r.search.matches.len());
+    assert_eq!((found(cx).len(), shown), (3, 3));
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_files.clear()));
+    super::navigation::wait(cx, 200);
+    assert_eq!(found(cx).len(), 6);
+    cx.update(|window, cx| diff.update(cx, |r, cx| r.set_filter_for_script("checkout", window, cx)));
+    super::navigation::wait(cx, 200);
+    let paths = found(cx);
+    assert!(!paths.is_empty() && paths.iter().all(|p| p.contains("checkout")), "{paths:?}");
+}

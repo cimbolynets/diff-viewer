@@ -178,7 +178,7 @@ fn reports_only_wanted_unavailable_sources_and_keeps_reading_other_blobs() {
 /// [`occurrences`] of a literal.
 fn find(repo: &Repo, rev: Option<&str>, query: &str, case_sensitive: bool, whole_word: bool, limit: usize) -> Result<Occurrences, GitError> {
     let re = matcher(query, SearchOptions { case_sensitive, ..SearchOptions::default() }).unwrap().unwrap();
-    occurrences(repo, rev, &re, whole_word, limit, || true)
+    occurrences(repo, rev, &re, whole_word, limit, |_| true, || true)
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn a_repository_is_searched_with_a_regex_until_it_isnt_wanted_any_more() {
     }
     let repo = Repo::new(r);
     let re = |query: &str| matcher(query, SearchOptions { regex: true, ..SearchOptions::default() }).unwrap().unwrap();
-    let all = |re: &regex::Regex| occurrences(&repo, None, re, false, usize::MAX, || true).unwrap().hits;
+    let all = |re: &regex::Regex| occurrences(&repo, None, re, false, usize::MAX, |_| true, || true).unwrap().hits;
     let found: Vec<_> = all(&re(r"ID_\d$|\d$")).iter().map(|h| (h.path.clone(), h.line, h.start, h.end)).collect();
     assert_eq!(found, (0..5).map(|n| (format!("{n}.txt"), 1, 7, 8)).collect::<Vec<_>>());
     assert_eq!(all(&re("=|x*")).len(), 5, "nothing is no match");
@@ -199,7 +199,7 @@ fn a_repository_is_searched_with_a_regex_until_it_isnt_wanted_any_more() {
         asked.set(asked.get() + 1);
         asked.get() < 5
     };
-    assert_eq!(occurrences(&repo, None, &re("id"), false, usize::MAX, wanted).unwrap().hits.len(), 3, "a file, and one in the next");
+    assert_eq!(occurrences(&repo, None, &re("id"), false, usize::MAX, |_| true, wanted).unwrap().hits.len(), 3, "a file, and one in the next");
 }
 
 #[test]

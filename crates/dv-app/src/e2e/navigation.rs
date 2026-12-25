@@ -83,7 +83,7 @@ fn hover(cx: &mut VisualTestContext, at: Point<Pixels>, modifiers: Modifiers) {
     wait(cx, 500);
 }
 
-fn wait(cx: &mut VisualTestContext, ms: u64) {
+pub(super) fn wait(cx: &mut VisualTestContext, ms: u64) {
     cx.executor().advance_clock(Duration::from_millis(ms));
     cx.run_until_parked();
 }

@@ -2,6 +2,7 @@
 //! repository. Both are of one version of it, and the hits in files of the diff come first.
 
 use crate::commits_view::Panel;
+use crate::file_filter::FileFilter;
 use crate::file_tab::Version;
 use crate::navigation::{Locations, Name, spot_of};
 use crate::review::{Review, ReviewEvent, count};
@@ -134,6 +135,8 @@ struct Searched {
     case_sensitive: bool,
     regex: bool,
     rev: Option<String>,
+    /// The files it is searched in.
+    filter: FileFilter,
     /// The document and the last read of the working tree.
     serial: (u64, u64),
 }
@@ -371,7 +374,7 @@ impl Review {
         let o = self.search_opts;
         let rev = self.read_rev(&version);
         let serial = (self.doc_serial, if rev.is_none() { self.finder.refreshes } else { 0 });
-        let search = Searched { query: self.query.clone(), case_sensitive: o.case_sensitive, regex: o.regex, rev: rev.clone(), serial };
+        let search = Searched { query: self.query.clone(), case_sensitive: o.case_sensitive, regex: o.regex, rev: rev.clone(), filter: self.filter.clone(), serial };
         if self.finder.searched.as_ref() == Some(&search) {
             return;
         }
@@ -397,6 +400,11 @@ impl Review {
         };
         self.finder.repository.get_or_insert_with(|| List::new(version.clone(), rev.clone(), Progress::Looking)).progress = Progress::Looking;
         let (token, wanted, repo) = (self.finder.searches, self.finder.wanted.clone(), self.repo.clone());
+        // A renamed file is found by either name, as in the diff.
+        let changed = self.doc.iter().flat_map(|d| &d.diff.files).filter(|f| f.old_path.is_some() && f.old_path != f.new_path);
+        let renamed: HashMap<String, bool> = changed.filter_map(|f| Some((f.new_path.clone()?, self.filter.shows(f)))).collect();
+        let filter = self.filter.clone();
+        let include = move |path: &str| renamed.get(path).copied().unwrap_or_else(|| filter.shows_path(path));
         cx.spawn(async move |this, cx| {
             if !again {
                 cx.background_executor().timer(PAUSE).await;
@@ -404,7 +412,7 @@ impl Review {
             if !wanted.load(Relaxed) {
                 return;
             }
-            let found = cx.background_executor().spawn(async move { occurrences(&repo, rev.as_deref(), &re, false, LIMIT, || wanted.load(Relaxed)) }).await;
+            let found = cx.background_executor().spawn(async move { occurrences(&repo, rev.as_deref(), &re, false, LIMIT, include, || wanted.load(Relaxed)) }).await;
             crate::pause("repository").await;
             this.update(cx, |this, cx| {
                 if this.finder.searches != token {
