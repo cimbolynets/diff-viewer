@@ -200,6 +200,14 @@ fn identifier_at(text: &str, offset: usize, dollar: bool) -> Option<Range<usize>
     Some(name)
 }
 
+/// Whether `line`, indented as the definition it comes after, is still part of it: it closes a
+/// list or the body, or opens the body. A block after a finished statement is not its body.
+fn goes_on(line: &str, above: &str) -> bool {
+    let (line, above) = (line.trim(), above.trim_end());
+    let opens = line.starts_with('{') || line == "where" || line.starts_with("where ");
+    line.starts_with([')', ']', '}', '>']) || opens && !above.is_empty() && !above.ends_with([';', '}'])
+}
+
 /// The lines of `text` (from 0) to show for the definition in line `at`: the end of the comment
 /// over it, and down to where its block ends.
 fn peek_lines(text: &[&str], at: u32) -> Range<u32> {
@@ -214,8 +222,8 @@ fn peek_lines(text: &[&str], at: u32) -> Range<u32> {
     while let Some(l) = line(to).filter(|_| to - from < PEEK_MOST) {
         if !l.trim().is_empty() {
             let deeper = indent(l) > indent(own);
-            let closes = indent(l) == indent(own) && l.trim_start().starts_with([')', ']', '}']);
-            if !deeper && !closes {
+            let level = indent(l) == indent(own);
+            if !deeper && !(level && goes_on(l, text[to as usize - 1])) {
                 break;
             }
             last = to + 1;
@@ -1235,13 +1243,14 @@ mod tests {
         assert_eq!(name("", 3, false), None);
     }
 
+    fn show(text: &str, at: u32) -> String {
+        let lines: Vec<&str> = text.split('\n').collect();
+        let r = peek_lines(&lines, at);
+        lines[r.start as usize..r.end as usize].join("\n")
+    }
+
     #[test]
     fn a_definition_is_shown_with_its_comment_until_its_block_ends() {
-        let show = |text: &str, at: u32| {
-            let lines: Vec<&str> = text.split('\n').collect();
-            let r = peek_lines(&lines, at);
-            lines[r.start as usize..r.end as usize].join("\n")
-        };
         let class = "class A {\n  /** Drops. */\n  drop(id) {\n    this.ids.delete(id)\n\n    go()\n  }\n\n  next() {}\n}";
         assert_eq!(show(class, 2), "  /** Drops. */\n  drop(id) {\n    this.ids.delete(id)\n\n    go()\n  }");
         assert_eq!(show(class, 8), "  next() {}", "one line");
@@ -1253,6 +1262,23 @@ mod tests {
         let longer = format!("fn a() {{\n{}}}", "    x();\n".repeat(2000));
         assert_eq!(show(&longer, 0).lines().count(), PEEK_MOST as usize, "up to a limit");
         assert_eq!(peek_lines(&["a"], 9), 9..9);
+    }
+
+    #[test]
+    fn a_definition_goes_on_after_a_head_of_several_lines() {
+        for whole in [
+            "export interface A<\n  T = Record<string, unknown> | null,\n  U = T,\n> {\n  data: T;\n}",
+            "function a<\n  T,\n>(\n  b: T,\n): T {\n  return b;\n}",
+            "type A<\n  T,\n> = T | null;",
+            "fn a<T>(b: T)\nwhere\n    T: Copy,\n{\n    b\n}",
+            "struct A<T>(T)\nwhere\n    T: Copy;",
+            "int A()\n{\n    return 1;\n}",
+        ] {
+            assert_eq!(show(&format!("{whole}\nnext"), 0), whole);
+        }
+        for (text, own) in [("let a = 1;\n{\n    b();\n}", "let a = 1;"), ("a = 1\n\n{\n    b();\n}", "a = 1")] {
+            assert_eq!(show(text, 0), own, "a block after it is not its body");
+        }
     }
 
     #[test]
