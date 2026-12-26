@@ -1,9 +1,9 @@
 //! What lies behind the glass: a pattern of the app's or an image of the user's, filling the
-//! window, and a blurred copy of it, which is what shows through a pane of glass (GPUI can't
-//! blur what it has drawn). Both are made off the main thread, and kept on disk for the next
-//! start: some patterns take seconds of computing. The light and the dark look have a background
-//! each; the user's images are toned for the look they are in, so that text on the glass stays
-//! readable.
+//! window, and two copies of it, which are what shows through a pane of glass: one as clear
+//! glass lets it through, one blurred (GPUI can't blur what it has drawn). All are made off the
+//! main thread, and kept on disk for the next start: some patterns take seconds of computing.
+//! The light and the dark look have a background each; the user's images are toned for the look
+//! they are in, so that text on the glass stays readable.
 
 use crate::patterns::{self, ASPECT, Painter, Pattern, Tone};
 use gpui::{App, Bounds, Global, Pixels, RenderImage, Window, WindowBackgroundAppearance, point, size};
@@ -52,9 +52,9 @@ const WIDTH: usize = if cfg!(test) { 96 } else { 2560 };
 const FROST_WIDTH: usize = if cfg!(test) { 48 } else { FROST_FULL };
 const FROST_FULL: usize = 640;
 const FROST_BLUR: usize = 4;
-/// The same for the softened copy, which the rim of a pane bends.
-const SOFT_WIDTH: usize = if cfg!(test) { 48 } else { 1280 };
-const SOFT_BLUR: usize = 2;
+/// The same for the copy that shows through clear glass.
+const CLEAR_WIDTH: usize = if cfg!(test) { 48 } else { 1280 };
+const CLEAR_BLUR: usize = 1;
 const THUMB_WIDTH: usize = if cfg!(test) { 16 } else { 224 };
 /// The most pixels kept of an image, either way.
 const LARGEST: u32 = if cfg!(test) { 800 } else { WIDTH as u32 };
@@ -67,9 +67,9 @@ type Key = (Background, bool);
 #[derive(Clone)]
 pub struct Images {
     pub sharp: Arc<RenderImage>,
-    /// A little blurred: bent in steps, it shows none.
-    pub soft: Arc<RenderImage>,
-    /// As it shows through a pane.
+    /// As it shows through clear glass: a little soft, so that bent in steps it shows none.
+    pub clear: Arc<RenderImage>,
+    /// As it shows through frosted glass.
     pub frost: Arc<RenderImage>,
 }
 
@@ -87,6 +87,15 @@ pub struct Backdrop {
 }
 
 impl Global for Backdrop {}
+
+thread_local! {
+    static IS_SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether there are images behind the glass, for what is styled without an `App` (see [`shown`]).
+pub fn is_shown() -> bool {
+    IS_SHOWN.get()
+}
 
 /// The background's images, when there is one (not over the desktop, and not before it is
 /// drawn).
@@ -157,11 +166,11 @@ pub fn follow(background: &Background, light: bool, cx: &mut App) {
         };
         cx.update(|cx| {
             if shown(cx).is_none() {
-                show(&key, Some(Images { sharp: frost.clone(), soft: frost.clone(), frost: frost.clone() }), cx);
+                show(&key, Some(Images { sharp: frost.clone(), clear: frost.clone(), frost: frost.clone() }), cx);
                 cx.global_mut::<Backdrop>().drawing = true;
             }
         });
-        let images = cx.background_executor().spawn(async move { Images { frost, soft: source.soft(light), sharp: source.sharp(light) } }).await;
+        let images = cx.background_executor().spawn(async move { Images { frost, clear: source.clear(light), sharp: source.sharp(light) } }).await;
         crate::pause("backdrop").await;
         cx.update(|cx| show(&key, Some(images.clone()), cx));
         let written = cx.background_executor().spawn(async move { images.write(&file, stamp(&key)) });
@@ -180,6 +189,7 @@ fn show(key: &Key, images: Option<Images>, cx: &mut App) {
     }
     b.drawing = false;
     b.pattern = matches!(key.0, Background::Pattern(_));
+    IS_SHOWN.set(images.is_some());
     let now: Vec<_> = images.iter().flat_map(Images::all).cloned().collect();
     if let Some(old) = std::mem::replace(&mut b.images, images) {
         for image in old.all().into_iter().filter(|i| !now.iter().any(|n| Arc::ptr_eq(i, n))) {
@@ -211,7 +221,7 @@ fn stamp((background, light): &Key) -> u64 {
 
 impl Images {
     fn all(&self) -> [&Arc<RenderImage>; 3] {
-        [&self.sharp, &self.soft, &self.frost]
+        [&self.sharp, &self.clear, &self.frost]
     }
 
     /// Keeps them in `file`: the stamp, then each image's size and its pixels, as they are drawn.
@@ -243,7 +253,7 @@ impl Images {
             (&mut file).take(len).read_to_end(&mut pixels).ok()?;
             Some(render(RgbaImage::from_raw(w, h, pixels).filter(|i| i.width() > 0)?))
         };
-        Some(Images { sharp: next()?, soft: next()?, frost: next()? })
+        Some(Images { sharp: next()?, clear: next()?, frost: next()? })
     }
 }
 
@@ -419,8 +429,9 @@ impl Source {
         }
     }
 
-    fn soft(&self, light: bool) -> Arc<RenderImage> {
-        self.draw(SOFT_WIDTH, light).blurred(SOFT_BLUR).image()
+    /// The copy clear glass shows.
+    fn clear(&self, light: bool) -> Arc<RenderImage> {
+        self.draw(CLEAR_WIDTH, light).cleared(light).image()
     }
 
     /// The blurred copy.
@@ -430,6 +441,7 @@ impl Source {
 }
 
 /// Pixels in linear RGB.
+#[cfg_attr(test, derive(Clone))]
 struct Picture {
     w: usize,
     h: usize,
@@ -464,6 +476,13 @@ impl Picture {
             p.blur_across_into(r, &mut to);
             std::mem::swap(&mut p, &mut to);
         }
+        p
+    }
+
+    /// As it shows through clear glass.
+    fn cleared(self, light: bool) -> Picture {
+        let mut p = self.blurred(CLEAR_BLUR);
+        p.rgb.iter_mut().for_each(|c| *c = patterns::held(*c, light));
         p
     }
 
@@ -515,15 +534,19 @@ fn render(image: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
 }
 
-/// The darkest and the lightest of a pattern, or of any image, behind glass: `0xRRGGBB`.
+/// The darkest and the lightest of a pattern, or of any image, through clear and through frosted
+/// glass: `0xRRGGBB`.
 #[cfg(test)]
-pub fn behind_glass(p: Option<Pattern>, light: bool) -> [u32; 2] {
-    let mut all = match p {
-        Some(p) => Source::Pattern(p.painter()).draw(FROST_FULL / 2, light).frosted(FROST_BLUR / 2, light).rgb,
-        None => [0., 1.].map(|l| patterns::frosted(patterns::linear(Tone::image(light).fit([l, 0., 0.])), light)).to_vec(),
+pub fn behind_glass(p: Option<Pattern>, light: bool) -> [[u32; 2]; 2] {
+    let drawn = match p {
+        Some(p) => Source::Pattern(p.painter()).draw(FROST_FULL, light),
+        // Two plain halves, wide enough for the blur to leave some of each.
+        None => Picture::new(64, 1, |x, _| patterns::linear(Tone::image(light).fit([(x / 32) as f32, 0., 0.]))),
     };
-    all.sort_by(|a, b| patterns::luminance(*a).total_cmp(&patterns::luminance(*b)));
-    [all[0], all[all.len() - 1]].map(|c| c.iter().fold(0, |hex, &v| (hex << 8) | (patterns::from_linear(v) * 255.) as u32))
+    [drawn.clone().cleared(light), drawn.frosted(FROST_BLUR, light)].map(|p| {
+        let by_light = |a: &&[f32; 3], b: &&[f32; 3]| patterns::luminance(**a).total_cmp(&patterns::luminance(**b));
+        [p.rgb.iter().min_by(by_light), p.rgb.iter().max_by(by_light)].map(|c| c.unwrap().iter().fold(0, |hex, &v| (hex << 8) | (patterns::from_linear(v) * 255.) as u32))
+    })
 }
 
 #[cfg(test)]
@@ -557,7 +580,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         crate::persist::TEST_DIR.set(Some(dir.path().to_owned()));
         let source = Source::load(&Background::Pattern(Pattern::Koi)).unwrap();
-        let drawn = Images { sharp: source.sharp(true), soft: source.soft(true), frost: source.frost(true) };
+        let drawn = Images { sharp: source.sharp(true), clear: source.clear(true), frost: source.frost(true) };
         let key = |p, light| stamp(&(Background::Pattern(p), light));
         let (file, koi) = (kept_dir().join("light"), key(Pattern::Koi, true));
         assert!(Images::read(&file, koi).is_none());

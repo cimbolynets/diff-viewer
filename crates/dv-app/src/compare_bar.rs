@@ -86,7 +86,7 @@ impl Review {
                 .debug_selector(move || format!("preset-{}", p as usize))
                 .flex_none()
                 .px(px(pad))
-                .when(p == Preset::Uncommitted && uncommitted_files > 0, |d| d.child(uncommitted(uncommitted_files).debug_selector(|| "preset-uncommitted-count".into())))
+                .when(p == Preset::Uncommitted && uncommitted_files > 0, |d| d.child(uncommitted(uncommitted_files).text_color(c(if on { FG_ON } else { WIP_ON_CLEAR })).debug_selector(|| "preset-uncommitted-count".into())))
                 .when(enabled, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_preset(p, cx))))
         }));
         let presets = presets.child(
@@ -161,8 +161,9 @@ impl Review {
             let open = self.ref_picker.as_ref().is_some_and(|p| p.side == side);
             let after = if loc.is_some() { LOC_W + LOC_GAPS } else { 0. };
             picker_button(id, open)
+                .on_clear(open)
                 .debug_selector(move || id.into())
-                .when(!two_lines, |d| d.child(heading(title)))
+                .when(!two_lines, |d| d.child(heading(title).font_weight(FontWeight::NORMAL).text_color(c(FG_MUTED))))
                 .when(two_lines && !open, |d| d.tip(title))
                 .child(
                     div()
@@ -219,7 +220,7 @@ impl Review {
         };
         let can_swap = self.can_swap();
         let presets = glass::capsule(presets);
-        let wip = wip.then(|| uncommitted(self.dirty).into_any_element());
+        let wip = wip.then(|| uncommitted(self.dirty).text_color(c(WIP_ON_CLEAR)).into_any_element());
         let behind = behind.map(|b| {
             let shown = plural(b.commits, "commit", "commits") + &if b.files > 0 { format!(" and {}", plural(b.files, "file", "files")) } else { String::new() };
             let are = if b.commits == 1 && b.files == 0 { "is" } else { "are" };
@@ -229,7 +230,7 @@ impl Review {
                 .flex_none()
                 .font_family(MONO_FONT)
                 .text_size(tx(SECONDARY))
-                .text_color(c(OUTDATED_FG))
+                .text_color(c(WIP_ON_CLEAR))
                 .child(format!("↓{}", b.commits))
                 .tip(format!("{base_label} is behind: {shown} here {are} in {} already", b.upstream))
                 .into_any_element()

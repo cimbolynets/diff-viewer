@@ -5,7 +5,7 @@
 use crate::diff_pane::eid;
 use crate::review::{Review, app_icon, kbd};
 use crate::shown::{ShownDiff, Source};
-use crate::glass;
+use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::ui::{
     CONTROL_H, PANEL_GAP, PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, UNDER_PANEL_HEAD, RowExt, TipExt, button, equal, icon_button, icon_button_if,
@@ -678,7 +678,8 @@ impl Review {
         let open = self.comments.open_count();
         // All as wide, whatever the counts are; a narrow panel has room for the words only.
         let narrow = crate::ui::panels(cx).side_w < ux(295.);
-        let commits_count = (!count.is_empty() && !narrow).then(|| div().ml(px(2.)).text_size(tx(SMALL)).text_color(c(FG_DIM)).child(count).into_any_element());
+        let count_color = |panel: Panel| c(if self.panel == panel { FG_ON } else { FG_MUTED });
+        let commits_count = (!count.is_empty() && !narrow).then(|| div().ml(px(2.)).text_size(tx(SMALL)).text_color(count_color(Panel::Commits)).child(count).into_any_element());
         // The count of open comments, if any is, in a box as wide as the counter it becomes while some
         // have answers not seen yet: the words don't move. A narrow panel shows the counter only.
         let new = self.unseen.len();
@@ -688,7 +689,7 @@ impl Review {
             Some(counter.tip_keys(crate::unseen::says_new(self.new_answers_here()), Some("U")).into_any_element())
         } else {
             let says = crate::file_filter::in_thousands(open as u64);
-            (open > 0 && !narrow).then(|| crate::ui::count_box("panel-comments".into(), false, says, false, room).text_color(c(FG_DIM)).into_any_element())
+            (open > 0 && !narrow).then(|| crate::ui::count_box("panel-comments".into(), false, says, false, room).text_color(count_color(Panel::Comments)).into_any_element())
         };
         let tab = |id: &'static str, label: &'static str, keys: &'static str, count: Option<AnyElement>, on: bool| {
             // Too narrow for both, the words give way, not the count.
@@ -996,6 +997,7 @@ impl Review {
         };
         let in_commits = self.panel == Panel::Commits;
         let back = button("commit-back")
+            .on_clear(false)
             .debug_selector(|| "commit-back".into())
             .pl(px(8.))
             .child(Icon::new(IconName::ChevronLeft).size(px(14.)))
@@ -1130,6 +1132,7 @@ impl Review {
                 .when(!pos.is_empty(), |d| d.child(div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(pos)))
                 .child(
                     text_button("commit-all", "All changes")
+                        .on_clear(false)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_commits(Selection::All, cx))),
                 )).into_any_element(),
         )

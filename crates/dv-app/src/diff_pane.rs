@@ -3,7 +3,7 @@
 use crate::actions::DIFF;
 use crate::comments::{Slot, takes_comments};
 use crate::review::{LoadState, Review, app_icon};
-use crate::glass;
+use crate::glass::{self, Glass};
 use crate::no_file::{no_file, no_lines};
 use crate::ruler::ruler_space;
 use crate::theme::*;
@@ -778,10 +778,10 @@ impl Review {
                     1 => "1 file hidden".to_owned(),
                     n => format!("{} files hidden", dv_core::doc::fmt_thousands(n as u64)),
                 }))
-                .child(div().debug_selector(|| "show-hidden".into()).child(text_button("show-hidden", "Show").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                .child(div().debug_selector(|| "show-hidden".into()).child(glass::capsule(text_button("show-hidden", "Show").on_clear(false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     let all = this.shown.doc.as_ref().map_or(0, |d| d.diff.files.len());
                     this.show_hidden(&(0..all).collect::<Vec<_>>(), cx);
-                }))));
+                })))));
             if self.comments.end.is_empty() {
                 return pane.child(hidden);
             }

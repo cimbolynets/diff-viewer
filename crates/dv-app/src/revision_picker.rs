@@ -4,7 +4,7 @@
 use crate::actions::*;
 use dv_core::commits::short;
 use crate::file_tab::{FileRef, Version};
-use crate::glass;
+use crate::glass::{self, Glass};
 use crate::popup;
 use crate::ref_picker::{disk_icon, ref_arg, ref_icon};
 use crate::review::{Review, ReviewEvent, app_icon};
@@ -288,10 +288,11 @@ impl Review {
         let open = self.revision_picker.is_some();
         let says = |d: gpui::Div| d.min_w_0().overflow_hidden().text_ellipsis().text_size(tx(SECONDARY));
         let chip = picker_button("revision", open)
+            .on_clear(open)
             .debug_selector(|| "revision".into())
             .when(in_panel, |d| d.flex_1())
             .when(!in_panel, |d| d.max_w(px(ux(CHIP_W))))
-            .children(end.map(heading))
+            .children(end.map(|end| heading(end).text_color(c(FG_MUTED))))
             .child(says(div()).font_family(MONO_FONT).map(|d| if subject.is_some() { d.flex_none() } else { d.when(in_panel, |d| d.flex_1()) }).child(name))
             .children(subject.map(|s| says(div()).flex_1().text_color(c(FG_MUTED)).child(s)))
             .child(arrow())

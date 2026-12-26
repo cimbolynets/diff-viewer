@@ -327,7 +327,7 @@ impl Review {
                     .min_w_0()
                     .flex()
                     // Too long for the head, its folders give way: the file's name stays.
-                    .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_DIM)).child(dir))
+                    .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_MUTED)).child(dir))
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c(FG)).child(name)),
             )
             .child(div().flex_1())

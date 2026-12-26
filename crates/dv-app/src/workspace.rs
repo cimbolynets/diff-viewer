@@ -1239,7 +1239,7 @@ impl Workspace {
                 (Some(f), _) => f.name().to_owned().into(),
                 _ => r.branch.clone(),
             };
-            let repo_text = if on { FG_MUTED } else if solstice { TAB_REPO } else { FG_DIM };
+            let repo_text = if on { TAB_REPO_ON } else { FG_MUTED };
             let temporary = r.temporary;
             let just_kept = self.kept == Some(t.entity_id());
             let file = r.file.as_ref().map(|f| f.path.clone());
@@ -1295,8 +1295,8 @@ impl Workspace {
                     d.child(div().absolute().inset_0().flex().items_center().justify_center().group_hover(group.clone(), |s| s.invisible()).child(count))
                 }).child(
                     inner_button(crate::diff_pane::eid("tab-close", i), Icon::new(IconName::Close))
-                        .text_color(if on { c(FG_DIM) } else { ca(CLEAR) })
-                        .group_hover(group, |s| s.text_color(c(FG_DIM)))
+                        .text_color(if on { c(FG_MUTED) } else { ca(CLEAR) })
+                        .group_hover(group, |s| s.text_color(c(FG_MUTED)))
                         .tip_keys("Close tab", Some("⌘W"))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1447,13 +1447,14 @@ impl Workspace {
         };
         let failed = matches!(fetch, FetchState::Failed(..));
         glass::capsule(button_if("fetch", enabled)
+            .on_clear(false)
             .debug_selector(|| "fetch".into())
             .w(fetch_width(window))
             .map(|d| if enabled { d.tip_keys("Fetch", Some("⌘R")) } else { d.tip("No remote") })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(app_icon("download").size(px(14.)).text_color(c(if enabled { FG_MUTED } else { FG_DISABLED })))
             .child(div().debug_selector(|| "fetch-label".into()).child(label))
-            .when(!note.is_empty(), |d| d.child(div().debug_selector(|| "fetch-note".into()).ml_auto().text_color(c(if failed { FG_DEL } else { FG_MUTED })).child(note)))
+            .when(!note.is_empty(), |d| d.child(div().debug_selector(|| "fetch-note".into()).ml_auto().text_color(c(if failed { DEL_ON_CLEAR } else { FG_MUTED })).child(note)))
             .when(enabled, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 if let Some(r) = this.active_review().cloned() {
                     r.update(cx, |r, cx| r.fetch(cx));
@@ -1474,6 +1475,7 @@ impl Workspace {
             .text_color(c(FG_DIM))
             .child(
                 glass::capsule(button("empty-add")
+                    .on_clear(false)
                     .child(Icon::new(IconName::Plus).size(px(14.)))
                     .child("Add repository…")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.prompt_add_repo(window, cx)))),

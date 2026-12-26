@@ -190,6 +190,21 @@ pub fn frosted(rgb: [f32; 3], light: bool) -> [f32; 3] {
     rgb.map(|v| (y + (v - y) * colour).clamp(0., 1.))
 }
 
+/// What clear glass lets through: all as it is, but for the bright in the dark look and the dark
+/// in the light one, which it holds back, so that text on it can be read.
+pub fn held(rgb: [f32; 3], light: bool) -> [f32; 3] {
+    let (y, (knee, most)) = (luminance(rgb), if light { (0.45, 0.70) } else { (0.05, 0.135) });
+    let hold = |v: f32| if v <= knee { v } else { knee + (most - knee) * (1. - (-(v - knee) / (most - knee)).exp()) };
+    if light {
+        let dark = 1. - y;
+        let k = hold(dark) / dark.max(1e-4);
+        rgb.map(|v| 1. - (1. - v) * k)
+    } else {
+        let k = hold(y) / y.max(1e-4);
+        rgb.map(|v| v * k)
+    }
+}
+
 pub fn luminance([r, g, b]: [f32; 3]) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
@@ -554,7 +569,8 @@ impl Painter {
                     let glow = noise((x + ripple) * 7., y * 1.5);
                     let reflection = mix(c[5], c[3], smooth(0.20, 0.80, glow));
                     let water = mix(reflection, c[1], 0.34 + 0.50 * noise(x * 3., y * 5.));
-                    return mix(water, c[0], 0.24 * smooth(0.1, 0.38, y));
+                    let col = mix(water, c[0], 0.24 * smooth(0.1, 0.38, y));
+                    return mix(col, c[0], 0.66 * smooth(0.16, 0.10, y));
                 }
                 let street = x / 0.054;
                 let id = street.floor() as usize;
@@ -567,7 +583,8 @@ impl Painter {
                     let face = (u * u + (y - 0.056).powi(2)).sqrt();
                     let dial = mix(tower, c[1], smooth(0.011 + e, 0.011 - e, face));
                     let hands = segment(u, y, (0., 0.056), (-0.004, 0.053)).0.min(segment(u, y, (0., 0.056), (0.006, 0.051)).0);
-                    return mix(dial, c[6], smooth(0.001 + e, 0.001 - e, hands).max(smooth(0.092, 0.096, y)));
+                    let col = mix(dial, c[6], smooth(0.001 + e, 0.001 - e, hands).max(smooth(0.092, 0.096, y)));
+                    return mix(col, c[0], 0.66 * smooth(0.043, 0.064, y));
                 }
                 let height = 0.013 + 0.027 * hash(id as i32, 1);
                 let peak = match id % 3 {
@@ -584,7 +601,8 @@ impl Painter {
                 let chimney = (0.003 - (u - 0.016).abs()).min(y - height - 0.003);
                 let col = mix(sky, c[6], smooth(-e, e, chimney));
                 let col = mix(col, house, smooth(-e, e, y - roof));
-                mix(col, c[6], smooth(0.092, 0.096, y))
+                // Mist over the quay: the houses stand out by their gables, for what lies on them to be read.
+                mix(mix(col, c[6], smooth(0.092, 0.096, y)), c[0], 0.66 * smooth(0.043, 0.064, y))
             }
             Pattern::Orrery => {
                 // A gilded planetarium on ivory. Wide orbital paths sweep down the left.
@@ -710,7 +728,9 @@ impl Painter {
                     let arch = (x - 0.77).rem_euclid(0.056) - 0.028;
                     let opening = (arch * arch + (0.070 - y).max(0.).powi(2)).sqrt();
                     let stone = (opening - 0.023).min(y - 0.039);
-                    col = mix(col, c[4], smooth(-e, e, stone) * smooth(0.13, 0.080, y));
+                    // Mist in the valley: the piers stand out only near the rails, for what lies on them to be read.
+                    let mist = 0.80 * smooth(0.046, 0.062, y);
+                    col = mix(col, c[4], smooth(-e, e, stone) * smooth(0.13, 0.080, y) * (1. - mist));
                     if (0.77..1.075).contains(&x) && y < 0.039 {
                         let carriage = (x - 0.77) % 0.061;
                         let nose = 1.075 - x - 0.72 * (0.036 - y);
@@ -892,7 +912,7 @@ impl Painter {
                 let ring = [0.94, 0.68, 0.42].iter().map(|&at| smooth(0.045 + e, 0.045 - e, (r - at).abs())).fold(0., f32::max);
                 // Deep at the top and on the left.
                 let deep = smooth(0.55, 0., cy).max(smooth(0.8, 0., cx)) * (0.45 + 0.75 * noise(cx * 4., cy * 2. + 4.));
-                mix(mix(c[0], c[2], (0.25 + 0.75 * deep) * (0.4 + 0.6 * smooth(1., 0.1, r))), c[1], ring * (0.25 + 0.6 * deep) * (0.12 + 0.88 * smooth(0.19, 0.08, cy)))
+                mix(mix(c[0], c[2], (0.25 + 0.75 * deep) * (0.4 + 0.6 * smooth(1., 0.1, r))), c[1], ring * (0.25 + 0.6 * deep) * (0.12 + 0.88 * smooth(0.095, 0.03, cy)))
             }
         }
     }
