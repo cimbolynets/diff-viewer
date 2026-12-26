@@ -172,36 +172,32 @@ impl Tone {
     }
 }
 
-/// What frosted glass makes of the light behind it (linear RGB): more colour, and for the dark
-/// look the faint brought up and the bright held back, for the light one the dark held back.
-/// So there is something to see in a pane, and text on it can be read whatever is behind.
-pub fn frosted(rgb: [f32; 3], light: bool) -> [f32; 3] {
-    let y = luminance(rgb);
-    // Towards `most`, and never past it.
-    let hold = |v: f32, gain: f32, most: f32| most * (1. - (-v * gain / most).exp());
-    let (rgb, y, colour) = if light {
-        let dark = 1. - y;
-        let held = hold(dark, 1., 0.55);
-        (rgb.map(|v| 1. - (1. - v) * held / dark.max(1e-4)), 1. - held, 1.15)
-    } else {
-        let held = hold(y, 2.4, 0.05);
-        (rgb.map(|v| v * held / y.max(1e-4)), held, 1.25)
-    };
-    rgb.map(|v| (y + (v - y) * colour).clamp(0., 1.))
+/// How glass holds back the light behind it, so that text on it can be read: the bright in the
+/// dark look and the dark, counted from white, in the light one. Luminance is as it is up to
+/// `knee`, and comes near to `most` but never passes it.
+#[derive(Clone, Copy)]
+pub struct Hold {
+    pub knee: f32,
+    pub most: f32,
 }
 
-/// What clear glass lets through: all as it is, but for the bright in the dark look and the dark
-/// in the light one, which it holds back, so that text on it can be read.
-pub fn held(rgb: [f32; 3], light: bool) -> [f32; 3] {
-    let (y, (knee, most)) = (luminance(rgb), if light { (0.45, 0.70) } else { (0.05, 0.135) });
-    let hold = |v: f32| if v <= knee { v } else { knee + (most - knee) * (1. - (-(v - knee) / (most - knee)).exp()) };
-    if light {
-        let dark = 1. - y;
-        let k = hold(dark) / dark.max(1e-4);
-        rgb.map(|v| 1. - (1. - v) * k)
-    } else {
-        let k = hold(y) / y.max(1e-4);
-        rgb.map(|v| v * k)
+impl Hold {
+    /// Of glass with little on it, which can be read on more: panels and controls.
+    pub fn clear(light: bool) -> Hold {
+        if light { Hold { knee: 0.45, most: 0.70 } } else { Hold { knee: 0.05, most: 0.135 } }
+    }
+
+    /// Of dialogs and menus: more, as there is much small text on them, and any behind.
+    pub fn regular(light: bool) -> Hold {
+        if light { Hold { knee: 0.2, most: 0.45 } } else { Hold { knee: 0.02, most: 0.05 } }
+    }
+
+    /// What is seen of `rgb` (linear); the shader of the live blur does the same.
+    pub fn of(self, rgb: [f32; 3], light: bool) -> [f32; 3] {
+        let rgb = if light { rgb.map(|v| 1. - v) } else { rgb };
+        let y = luminance(rgb);
+        let k = if y <= self.knee { 1. } else { (self.knee + (self.most - self.knee) * (1. - (-(y - self.knee) / (self.most - self.knee)).exp())) / y };
+        rgb.map(|v| (if light { 1. - v * k } else { v * k }).clamp(0., 1.))
     }
 }
 
@@ -1115,6 +1111,12 @@ pub fn to_linear(v: f32) -> f32 {
 
 pub fn from_linear(v: f32) -> f32 {
     if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1. / 2.4) - 0.055 }
+}
+
+/// `0xRRGGBB` of a color in linear RGB.
+#[cfg(test)]
+pub fn hex(rgb: [f32; 3]) -> u32 {
+    rgb.iter().fold(0, |hex, &v| (hex << 8) | (from_linear(v) * 255.) as u32)
 }
 
 fn lab(hex: u32) -> Lab {

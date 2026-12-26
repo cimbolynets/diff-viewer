@@ -3018,7 +3018,7 @@ impl Review {
             .gap(px(14.))
             .px(px(12.))
             .text_size(tx(SECONDARY))
-            .text_color(c(FG_DIM))
+            .text_color(c(FG_MUTED))
             .whitespace_nowrap()
             .child(div().child(left))
             .child(div().min_w(px(120.)).child(pos))

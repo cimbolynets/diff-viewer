@@ -166,11 +166,13 @@ pub const SELECTION: Tone = role(|r| r.selection);
 pub const GROUND: Tone = role(|r| alpha(r.ground, 0.8));
 /// The panels.
 pub const SHEET: Tone = role(|r| if r.light { alpha(r.base, 0.5) } else { alpha(mix(r.panel, 0xffffff, 0.06), 0.5) });
-/// Over the background, in a panel, around a control on it, in what floats, and in a bar with text.
+/// Over what is behind the glass: in a panel, around a control, in what floats, in a message of a
+/// failure, and in a bar with text.
 pub const TINT_PANEL: Tone = role(|r| if r.light { alpha(r.base, 0.72) } else { alpha(r.panel, 0.66) });
 pub const TINT_CAPSULE: Tone = role(|r| alpha(if r.light { r.base } else { r.panel }, 0.3));
-pub const TINT_POPOVER: Tone = role(|r| alpha(r.popover, if r.light { 0.62 } else { 0.56 }));
-pub const TINT_STRIP: Tone = role(|r| if r.light { alpha(r.base, 0.44) } else { alpha(r.panel, 0.34) });
+pub const TINT_POPOVER: Tone = role(|r| alpha(r.popover, if r.light { 0.48 } else { 0.42 }));
+pub const TINT_ALERT: Tone = role(|r| alpha(mix(r.popover, r.red, if r.light { 0.08 } else { 0.15 }), if r.light { 0.48 } else { 0.42 }));
+pub const TINT_STRIP: Tone = role(|r| if r.light { alpha(r.base, 0.44) } else { alpha(r.panel, 0.42) });
 /// The dark line around a pane.
 pub const GLASS_LINE: Tone = t(0x00000066, 0x00000029);
 /// The bright edge of a panel over the desktop, and of a tab.
@@ -198,7 +200,6 @@ pub const TAB_REPO_ON: Tone = role(|r| if r.light { r.fg_soft } else { r.fg });
 pub const GLASS_ON: Tone = t(0xffffff22, 0xfffffff2);
 pub const GLASS_KEY: Tone = t(0xffffff14, 0xffffff8c);
 pub const GLASS_KEY_EDGE: Tone = role(|r| if r.light { alpha(r.fg, 0.1) } else { 0xffffff1a });
-pub const POPOVER_EDGE: Tone = t(0xffffff29, 0xffffffe6);
 /// Lines between things: on glass, on cards and in popovers.
 pub const HAIRLINE: Tone = role(|r| alpha(r.fg, if r.light { 0.1 } else { 0.11 }));
 /// The commit graph's line.
@@ -657,7 +658,7 @@ pub fn set_mode(theme: ColorTheme, light: bool, ui: f32, code: f32, cx: &mut App
         k.input = c(BORDER);
         k.ring = c(ACCENT);
         k.muted_foreground = c(FG_DIM);
-        k.popover = c(POPOVER_BG);
+        k.popover = ca(TINT_POPOVER);
         k.popover_foreground = c(FG);
         k.list = c(PANEL_BG);
         k.list_hover = ca(HOVER);
@@ -670,6 +671,7 @@ pub fn set_mode(theme: ColorTheme, light: bool, ui: f32, code: f32, cx: &mut App
         k.title_bar_border = c(BORDER);
         t.radius = px(9.);
     });
+    crate::glass::paint_kit_menus(cx);
 }
 
 #[cfg(test)]
@@ -850,17 +852,14 @@ mod tests {
         assert!(weak.is_empty(), "{weak:#?}");
     }
 
-    /// The darkest and then the lightest of each pattern for a look, and of any image: through
-    /// clear glass and through frosted.
-    fn behind(light: bool) -> &'static [(Option<crate::patterns::Pattern>, [u32; 2])] {
-        type Behind = Vec<(Option<crate::patterns::Pattern>, [u32; 2])>;
+    /// The darkest and then the lightest of each pattern for a look, and of any image, through
+    /// glass.
+    fn behind(light: bool) -> &'static [(Option<crate::patterns::Pattern>, u32)] {
+        type Behind = Vec<(Option<crate::patterns::Pattern>, u32)>;
         static BEHIND: [std::sync::OnceLock<Behind>; 2] = [const { std::sync::OnceLock::new() }; 2];
         BEHIND[usize::from(light)].get_or_init(|| {
             let patterns = crate::backdrop::Background::patterns(light).iter().map(|&p| Some(p)).chain([None]);
-            patterns.flat_map(|p| {
-                let [clear, frosted] = crate::backdrop::behind_glass(p, light);
-                [0, 1].map(|end| (p, [clear[end], frosted[end]]))
-            }).collect()
+            patterns.flat_map(|p| crate::backdrop::behind_glass(p, light).map(|end| (p, end))).collect()
         })
     }
 
@@ -870,9 +869,8 @@ mod tests {
         let mut weak = Vec::new();
         for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
             set_roles(theme, light);
-            for &(what, [clear, frosted]) in behind(light) {
-                let [panel, capsule] = [TINT_PANEL, TINT_CAPSULE].map(|t| over(t.get(), clear));
-                let [popover, strip] = [TINT_POPOVER, TINT_STRIP].map(|t| over(t.get(), frosted));
+            for &(what, clear) in behind(light) {
+                let [panel, capsule, strip] = [TINT_PANEL, TINT_CAPSULE, TINT_STRIP].map(|t| over(t.get(), clear));
                 let [on, button, track] = [GLASS_ON, CLEAR_BUTTON, GLASS_TRACK].map(|g| over(g.get(), capsule));
                 let [chip, segments] = [CLEAR_BUTTON, GLASS_TRACK].map(|g| over(g.get(), panel));
                 let tab = over(TAB_WASH.get(), capsule);
@@ -888,7 +886,6 @@ mod tests {
                     ("a segment", FG_MUTED, track),
                     ("soft text on a panel", FG_MUTED, panel),
                     ("dim text on a panel", FG_DIM, panel),
-                    ("dim text in a dialog", FG_DIM, popover),
                     ("a button's caption", FG_MUTED, button),
                     ("a tab's branch", FG, capsule),
                     ("the active tab's repository", TAB_REPO_ON, on),
@@ -903,7 +900,8 @@ mod tests {
                     ("a segment in a panel", FG_MUTED, segments),
                     ("a selected segment in a panel", FG_ON, over(GLASS_ON.get(), segments)),
                     ("a field in a panel", FG, over(GLASS_FIELD.get(), panel)),
-                    ("a bar's text", FG_DIM, strip),
+                    ("a bar's text", FG_MUTED, strip),
+                    ("a key in it", FG_MUTED, over(GLASS_KEY.get(), strip)),
                     ("added", FG_ADD, panel),
                     ("deleted", FG_DEL, panel),
                     ("modified", WIP, panel),
@@ -922,13 +920,47 @@ mod tests {
         assert!(weak.is_empty(), "{weak:#?}");
     }
 
+    /// Whatever is behind the glass that floats, text on it is readable: a line of code, an
+    /// image in a preview, another dialog.
+    #[test]
+    fn glass_that_floats_is_readable_over_anything() {
+        use crate::patterns::{Hold, hex};
+        let mut weak = Vec::new();
+        for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
+            set_roles(theme, light);
+            for rgb in (0..8).map(|i| [i & 1, i >> 1 & 1, i >> 2].map(|v| v as f32)) {
+                let [clear, regular] = [Hold::clear(light), Hold::regular(light)].map(|h| hex(h.of(rgb, light)));
+                let (control, popover, alert) = (over(TINT_CAPSULE.get(), clear), over(TINT_POPOVER.get(), regular), over(TINT_ALERT.get(), regular));
+                for (which, text, ground, least) in [
+                    ("a control's icon", FG_MUTED, control, 4.5),
+                    ("text in the find bar", FG, control, 4.5),
+                    ("no results", DEL_ON_CLEAR, control, 4.5),
+                    ("text in a dialog", FG, popover, 4.5),
+                    ("soft text in a dialog", FG_MUTED, popover, 4.5),
+                    ("dim text in a dialog", FG_DIM, popover, 4.5),
+                    ("added", FG_ADD, popover, 4.5),
+                    ("deleted", FG_DEL, popover, 4.5),
+                    ("text on a selected row", FG, over(SELECTION.get(), popover), 4.5),
+                    ("a message", FG, alert, 4.5),
+                    ("its icon", ERROR_FG, alert, 3.),
+                ] {
+                    let got = contrast(text.get(), ground);
+                    if got < least {
+                        weak.push(format!("{theme:?} light={light}, {rgb:?}: {which} {got:.2}"));
+                    }
+                }
+            }
+        }
+        assert!(weak.is_empty(), "{} of them: {weak:#?}", weak.len());
+    }
+
     /// Whatever the background, what the pointer is on stands out from what it is not.
     #[test]
     fn what_is_hovered_stands_out_over_any_background() {
         let mut weak = Vec::new();
         for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
             set_roles(theme, light);
-            for &(p, [clear, _]) in behind(light) {
+            for &(p, clear) in behind(light) {
                 let capsule = over(TINT_CAPSULE.get(), clear);
                 let edge = contrast(over(HOVER_EDGE.get(), over(HOVER_STRONG.get(), capsule)), capsule);
                 if edge < 2. {

@@ -1,7 +1,7 @@
 //! What lies behind the glass: a pattern of the app's or an image of the user's, filling the
-//! window, and two copies of it, which are what shows through a pane of glass: one as clear
-//! glass lets it through, one blurred (GPUI can't blur what it has drawn). All are made off the
-//! main thread, and kept on disk for the next start: some patterns take seconds of computing.
+//! window, and blurred copies of it, which are what shows through the glass that lies on it: a
+//! frame then has nothing to blur. All are made off the main thread, and kept on disk for the
+//! next start: some patterns take seconds of computing.
 //! The light and the dark look have a background each; the user's images are toned for the look
 //! they are in, so that text on the glass stays readable.
 
@@ -48,13 +48,14 @@ impl Background {
 
 /// Pixels across a background; tests draw small ones.
 const WIDTH: usize = if cfg!(test) { 96 } else { 2560 };
-/// Pixels across its blurred copy, and how far that is blurred.
-const FROST_WIDTH: usize = if cfg!(test) { 48 } else { FROST_FULL };
-const FROST_FULL: usize = 640;
-const FROST_BLUR: usize = 4;
-/// The same for the copy that shows through clear glass.
-const CLEAR_WIDTH: usize = if cfg!(test) { 48 } else { 1280 };
-const CLEAR_BLUR: usize = 1;
+/// How far glass blurs what is behind it, in points (a Gaussian's deviation): what lies on the
+/// background as much as what floats over the code.
+pub const BLUR: f32 = 6.;
+/// Pixels across a blurred copy, and how wide the windows are that the copies are blurred for:
+/// one drawn larger is blurred further. In other windows the nearest is off by a fifth at most.
+const BLURRED_WIDTH: usize = if cfg!(test) { 48 } else { BLURRED_FULL };
+const BLURRED_FULL: usize = 640;
+const WINDOWS: [f32; 4] = [960., 1360., 1920., 2720.];
 const THUMB_WIDTH: usize = if cfg!(test) { 16 } else { 224 };
 /// The most pixels kept of an image, either way.
 const LARGEST: u32 = if cfg!(test) { 800 } else { WIDTH as u32 };
@@ -67,10 +68,26 @@ type Key = (Background, bool);
 #[derive(Clone)]
 pub struct Images {
     pub sharp: Arc<RenderImage>,
-    /// As it shows through clear glass: a little soft, so that bent in steps it shows none.
-    pub clear: Arc<RenderImage>,
-    /// As it shows through frosted glass.
-    pub frost: Arc<RenderImage>,
+    /// As it shows through glass, for each of [`WINDOWS`].
+    blurred: [Arc<RenderImage>; WINDOWS.len()],
+}
+
+impl Images {
+    #[cfg(test)]
+    pub fn blurred_size(&self) -> gpui::Size<gpui::DevicePixels> {
+        self.blurred[0].size(0)
+    }
+
+    /// The copy that glass shows in `window`.
+    pub fn behind_glass(&self, window: &Window, cx: &App) -> &Arc<RenderImage> {
+        &self.blurred[nearest(cover(&self.blurred[0], window, cx).size.width.into())]
+    }
+}
+
+/// Which of [`WINDOWS`] is the nearest to one where the background is `wide` points.
+fn nearest(wide: f32) -> usize {
+    let off = |i: &usize| (wide / WINDOWS[*i]).ln().abs();
+    (0..WINDOWS.len()).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(0)
 }
 
 /// The background shown.
@@ -160,17 +177,17 @@ pub fn follow(background: &Background, light: bool, cx: &mut App) {
         }
         let wanted = key.0.clone();
         // None if its file is gone: plain ground.
-        let source = cx.background_executor().spawn(async move { Source::load(&wanted).map(|s| (s.frost(light), s)) });
-        let Some((frost, source)) = source.await else {
+        let source = cx.background_executor().spawn(async move { Source::load(&wanted).map(|s| (s.blurred(light), s)) });
+        let Some((blurred, source)) = source.await else {
             return cx.update(|cx| show(&key, None, cx));
         };
         cx.update(|cx| {
             if shown(cx).is_none() {
-                show(&key, Some(Images { sharp: frost.clone(), clear: frost.clone(), frost: frost.clone() }), cx);
+                show(&key, Some(Images { sharp: blurred[0].clone(), blurred: blurred.clone() }), cx);
                 cx.global_mut::<Backdrop>().drawing = true;
             }
         });
-        let images = cx.background_executor().spawn(async move { Images { frost, clear: source.clear(light), sharp: source.sharp(light) } }).await;
+        let images = cx.background_executor().spawn(async move { Images { blurred, sharp: source.sharp(light) } }).await;
         crate::pause("backdrop").await;
         cx.update(|cx| show(&key, Some(images.clone()), cx));
         let written = cx.background_executor().spawn(async move { images.write(&file, stamp(&key)) });
@@ -192,7 +209,7 @@ fn show(key: &Key, images: Option<Images>, cx: &mut App) {
     IS_SHOWN.set(images.is_some());
     let now: Vec<_> = images.iter().flat_map(Images::all).cloned().collect();
     if let Some(old) = std::mem::replace(&mut b.images, images) {
-        for image in old.all().into_iter().filter(|i| !now.iter().any(|n| Arc::ptr_eq(i, n))) {
+        for image in old.all().filter(|i| !now.iter().any(|n| Arc::ptr_eq(i, n))) {
             cx.drop_image(image.clone(), None);
         }
     }
@@ -220,8 +237,8 @@ fn stamp((background, light): &Key) -> u64 {
 }
 
 impl Images {
-    fn all(&self) -> [&Arc<RenderImage>; 3] {
-        [&self.sharp, &self.clear, &self.frost]
+    fn all(&self) -> impl Iterator<Item = &Arc<RenderImage>> {
+        std::iter::once(&self.sharp).chain(&self.blurred)
     }
 
     /// Keeps them in `file`: the stamp, then each image's size and its pixels, as they are drawn.
@@ -253,7 +270,9 @@ impl Images {
             (&mut file).take(len).read_to_end(&mut pixels).ok()?;
             Some(render(RgbaImage::from_raw(w, h, pixels).filter(|i| i.width() > 0)?))
         };
-        Some(Images { sharp: next()?, clear: next()?, frost: next()? })
+        let sharp = next()?;
+        let blurred: Vec<_> = WINDOWS.iter().map_while(|_| next()).collect();
+        Some(Images { sharp, blurred: blurred.try_into().ok()? })
     }
 }
 
@@ -429,14 +448,10 @@ impl Source {
         }
     }
 
-    /// The copy clear glass shows.
-    fn clear(&self, light: bool) -> Arc<RenderImage> {
-        self.draw(CLEAR_WIDTH, light).cleared(light).image()
-    }
-
-    /// The blurred copy.
-    fn frost(&self, light: bool) -> Arc<RenderImage> {
-        self.draw(FROST_WIDTH, light).frosted(FROST_BLUR, light).image()
+    /// The copies glass shows.
+    fn blurred(&self, light: bool) -> [Arc<RenderImage>; WINDOWS.len()] {
+        let drawn = self.draw(BLURRED_WIDTH, light).encoded();
+        WINDOWS.map(|wide| drawn.behind_glass(wide, light).image())
     }
 }
 
@@ -467,47 +482,42 @@ impl Picture {
         Picture { w, h, rgb }
     }
 
-    fn blurred(self, r: usize) -> Picture {
-        // Three box blurs are as good as a Gaussian one: six passes, each across and turned,
-        // from one buffer to the other.
-        let mut to = Picture { w: self.h, h: self.w, rgb: vec![[0.; 3]; self.rgb.len()] };
-        let mut p = self;
-        for _ in 0..6 {
-            p.blur_across_into(r, &mut to);
-            std::mem::swap(&mut p, &mut to);
-        }
+    /// Itself, its colors as a screen has them.
+    fn encoded(mut self) -> Picture {
+        self.rgb.iter_mut().for_each(|c| *c = c.map(patterns::from_linear));
+        self
+    }
+
+    /// As it shows through glass in a window where it is `wide` points; it is [`Self::encoded`], as
+    /// what is blurred in a frame is.
+    fn behind_glass(&self, wide: f32, light: bool) -> Picture {
+        let mut p = self.blurred(BLUR * self.w as f32 / wide);
+        let hold = patterns::Hold::clear(light);
+        p.rgb.iter_mut().for_each(|c| *c = hold.of(c.map(patterns::to_linear), light));
         p
     }
 
-    /// As it shows through clear glass.
-    fn cleared(self, light: bool) -> Picture {
-        let mut p = self.blurred(CLEAR_BLUR);
-        p.rgb.iter_mut().for_each(|c| *c = patterns::held(*c, light));
-        p
+    /// Blurred by a Gaussian of deviation `sigma`, in pixels.
+    fn blurred(&self, sigma: f32) -> Picture {
+        let weight = |i: usize| (-0.5 * (i as f32 / sigma).powi(2)).exp();
+        let half: Vec<f32> = (0..=(sigma * 3.).ceil() as usize).map(weight).collect();
+        let all = half[0] + 2. * half[1..].iter().sum::<f32>();
+        let half: Vec<f32> = half.iter().map(|w| w / all).collect();
+        self.blurred_across(&half).blurred_across(&half)
     }
 
-    /// As it shows through frosted glass.
-    fn frosted(self, r: usize, light: bool) -> Picture {
-        let mut p = self.blurred(r);
-        p.rgb.iter_mut().for_each(|c| *c = patterns::frosted(*c, light));
-        p
-    }
-
-    /// Each pixel averaged with the `r` on its left and right, into `to` (as large) on its side,
-    /// so that doing it twice blurs both ways.
-    fn blur_across_into(&self, r: usize, to: &mut Picture) {
-        let (w, h) = (self.w, self.h);
-        (to.w, to.h) = (h, w);
-        rows(&mut to.rgb, h, |x, column| {
-            for (y, p) in column.iter_mut().enumerate() {
-                let mut sum = [0.; 3];
-                for i in 0..=2 * r {
-                    let c = self.rgb[y * w + (x + i).saturating_sub(r).min(w - 1)];
-                    (0..3).for_each(|k| sum[k] += c[k]);
-                }
-                *p = sum.map(|v| v / (2 * r + 1) as f32);
+    /// Each pixel averaged with those on its left and right, by how far off they are, and all
+    /// turned on its side: doing it twice blurs both ways.
+    fn blurred_across(&self, weights: &[f32]) -> Picture {
+        Picture::new(self.h, self.w, |y, x| {
+            let at = |x: usize| self.rgb[y * self.w + x];
+            let mut sum = at(x).map(|v| v * weights[0]);
+            for (i, weight) in weights.iter().enumerate().skip(1) {
+                let (a, b) = (at(x.saturating_sub(i)), at((x + i).min(self.w - 1)));
+                (0..3).for_each(|k| sum[k] += (a[k] + b[k]) * weight);
             }
-        });
+            sum
+        })
     }
 
     fn image(&self) -> Arc<RenderImage> {
@@ -534,19 +544,27 @@ fn render(image: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
 }
 
-/// The darkest and the lightest of a pattern, or of any image, through clear and through frosted
-/// glass: `0xRRGGBB`.
+/// The darkest and the lightest of a pattern, or of any image, through glass: `0xRRGGBB`.
 #[cfg(test)]
-pub fn behind_glass(p: Option<Pattern>, light: bool) -> [[u32; 2]; 2] {
+pub fn behind_glass(p: Option<Pattern>, light: bool) -> [u32; 2] {
     let drawn = match p {
-        Some(p) => Source::Pattern(p.painter()).draw(FROST_FULL, light),
+        Some(p) => Source::Pattern(p.painter()).draw(BLURRED_FULL, light),
         // Two plain halves, wide enough for the blur to leave some of each.
         None => Picture::new(64, 1, |x, _| patterns::linear(Tone::image(light).fit([(x / 32) as f32, 0., 0.]))),
     };
-    [drawn.clone().cleared(light), drawn.frosted(FROST_BLUR, light)].map(|p| {
-        let by_light = |a: &&[f32; 3], b: &&[f32; 3]| patterns::luminance(**a).total_cmp(&patterns::luminance(**b));
-        [p.rgb.iter().min_by(by_light), p.rgb.iter().max_by(by_light)].map(|c| c.unwrap().iter().fold(0, |hex, &v| (hex << 8) | (patterns::from_linear(v) * 255.) as u32))
-    })
+    let p = drawn.encoded().behind_glass(WINDOWS[3], light);
+    let by_light = |a: &&[f32; 3], b: &&[f32; 3]| patterns::luminance(**a).total_cmp(&patterns::luminance(**b));
+    [p.rgb.iter().min_by(by_light), p.rgb.iter().max_by(by_light)].map(|c| patterns::hex(*c.unwrap()))
+}
+
+/// Puts up a background that is `at` (linear RGB) of a place in it, both ways from 0 to 1.
+#[cfg(test)]
+pub fn show_test(at: impl Fn(f32, f32) -> [f32; 3] + Sync, light: bool, cx: &mut App) {
+    let drawn = Picture::new(WINDOWS[0] as usize, 540, |x, y| at((x as f32 + 0.5) / WINDOWS[0], (y as f32 + 0.5) / 540.));
+    let sharp = drawn.image();
+    let drawn = drawn.encoded();
+    let images = Images { sharp, blurred: WINDOWS.map(|wide| drawn.behind_glass(wide, light).image()) };
+    cx.set_global(Backdrop { images: Some(images), ..Default::default() });
 }
 
 #[cfg(test)]
@@ -567,9 +585,10 @@ mod tests {
             assert!(drawn.rgb.iter().any(|c| c != &drawn.rgb[0]), "{p:?} isn't plain");
             let small = source.thumb(light);
             assert!(bytes(&small).chunks(4).any(|c| c != &bytes(&small)[..4]), "{p:?} can be told in small");
-            let frost = source.frost(light);
-            assert_eq!(frost.size(0).width.0, FROST_WIDTH as i32, "upright after blurring");
-            assert!(bytes(&frost).chunks(4).all(|c| c[3] == 255));
+            for blurred in source.blurred(light) {
+                assert_eq!(blurred.size(0).width.0, BLURRED_WIDTH as i32, "upright after blurring");
+                assert!(bytes(&blurred).chunks(4).all(|c| c[3] == 255));
+            }
             let here = Background::Pattern(p);
             assert_eq!((here.clone().fitting(light), here.fitting(!light)), (Background::Pattern(p), Background::default_for(!light)));
         }
@@ -580,13 +599,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         crate::persist::TEST_DIR.set(Some(dir.path().to_owned()));
         let source = Source::load(&Background::Pattern(Pattern::Koi)).unwrap();
-        let drawn = Images { sharp: source.sharp(true), clear: source.clear(true), frost: source.frost(true) };
+        let drawn = Images { sharp: source.sharp(true), blurred: source.blurred(true) };
         let key = |p, light| stamp(&(Background::Pattern(p), light));
         let (file, koi) = (kept_dir().join("light"), key(Pattern::Koi, true));
         assert!(Images::read(&file, koi).is_none());
         drawn.write(&file, koi).unwrap();
         let read = Images::read(&file, koi).expect("kept");
-        for (a, b) in drawn.all().into_iter().zip(read.all()) {
+        assert_eq!(drawn.all().count(), read.all().count());
+        for (a, b) in drawn.all().zip(read.all()) {
             assert_eq!((a.size(0), bytes(a)), (b.size(0), bytes(b)));
         }
         for other in [key(Pattern::Koi, false), key(Pattern::Mist, true)] {
@@ -607,25 +627,26 @@ mod tests {
 
     #[test]
     fn blurring_keeps_the_light_and_loses_the_edges() {
-        let p = Picture::new(40, 10, |x, _| if x < 20 { [0.; 3] } else { [1.; 3] });
-        let b = p.blurred(3);
-        assert_eq!((b.w, b.h), (40, 10));
-        let row: Vec<f32> = b.rgb[..40].iter().map(|c| c[0]).collect();
-        assert!((row.iter().sum::<f32>() - 20.).abs() < 0.01 && row[0] == 0. && row[39] == 1.);
-        assert!(row.windows(2).all(|w| w[1] - w[0] < 0.2), "{row:?}");
+        let p = Picture::new(60, 10, |x, _| if x < 30 { [0.; 3] } else { [1.; 3] });
+        let b = p.blurred(4.);
+        assert_eq!((b.w, b.h), (60, 10));
+        let row: Vec<f32> = b.rgb[..60].iter().map(|c| c[0]).collect();
+        assert!((row.iter().sum::<f32>() - 30.).abs() < 0.01 && row[0] < 1e-4 && row[59] > 0.999);
+        // A Gaussian's share within its deviation.
+        assert!((row[33] - row[26] - 0.62).abs() < 0.02, "{row:?}");
     }
 
-    /// Blurring turns two buffers about, as it would with a new one for each pass.
+    /// In every window glass over the background blurs it as far as the glass that floats does
+    /// the code, or nearly.
     #[test]
-    fn blurring_in_two_buffers_is_blurring_in_new_ones() {
-        let p = || Picture::new(13, 7, |x, y| [x as f32, y as f32, (x * y % 5) as f32]);
-        let each_new = (0..6).fold(p(), |p, _| {
-            let mut to = Picture { w: 0, h: 0, rgb: vec![[0.; 3]; p.rgb.len()] };
-            p.blur_across_into(2, &mut to);
-            to
-        });
-        let b = p().blurred(2);
-        assert_eq!((b.w, b.h, b.rgb), (each_new.w, each_new.h, each_new.rgb));
+    fn a_blurred_copy_is_blurred_as_far_in_any_window() {
+        for wide in (860..3200).step_by(20).map(|w| w as f32) {
+            let blur = BLUR * wide / WINDOWS[nearest(wide)];
+            assert!((BLUR * 0.82..=BLUR * 1.22).contains(&blur), "{blur} in a window of {wide}");
+        }
+        for wide in WINDOWS {
+            assert_eq!(BLUR * wide / WINDOWS[nearest(wide)], BLUR);
+        }
     }
 
     #[test]

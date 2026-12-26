@@ -13,6 +13,7 @@ own licenses:
 | Syntax highlighting colors from [Primer](https://github.com/primer/primitives) | [MIT](../crates/dv-app/assets/LICENSE-PRIMER) |
 | [TypeScript](https://github.com/microsoft/TypeScript) compiler | [Apache 2.0](../crates/dv-navigation/vendor/typescript-LICENSE.txt), with [notices](../crates/dv-navigation/vendor/typescript-ThirdPartyNoticeText.txt) |
 | [syntect](https://github.com/trishume/syntect) (patched) | [MIT](../vendor/syntect/LICENSE.txt) |
+| [GPUI](https://github.com/zed-industries/gpui) (patched) | [Apache 2.0](../vendor/gpui/LICENSE-APACHE) |
 
 Rust dependencies are listed in `Cargo.lock` and are not part of this repository. One of them,
 [two-face](https://github.com/CosmicHorrorDev/two-face), provides the syntaxes from

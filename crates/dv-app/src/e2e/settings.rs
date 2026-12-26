@@ -97,7 +97,7 @@ fn each_look_has_its_own_background_behind_the_glass(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (_ws, cx) = open(cx, &repo.path);
     let pattern = Background::Pattern;
-    let drawn = |cx: &mut VisualTestContext| cx.update(|_, cx| backdrop::shown(cx).map(|b| (b.frost.size(0), b.sharp.size(0), b.sharp.as_bytes(0).map(<[u8]>::to_vec))));
+    let drawn = |cx: &mut VisualTestContext| cx.update(|_, cx| backdrop::shown(cx).map(|b| (b.blurred_size(), b.sharp.size(0), b.sharp.as_bytes(0).map(<[u8]>::to_vec))));
     set_appearance(cx, Appearance::Dark);
     let (light, dark) = (Background::default_for(true), Background::default_for(false));
     assert_eq!(backgrounds(cx), (light.clone(), dark));

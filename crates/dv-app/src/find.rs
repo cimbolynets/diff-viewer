@@ -11,8 +11,8 @@ use crate::theme::*;
 use crate::ui::{TipExt, icon_button, sign_toggle};
 use dv_core::search::{Match, SearchOptions, SearchResult, literal, matcher};
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, AppContext, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Icon, IconName};
@@ -238,8 +238,10 @@ impl Review {
             }
         };
         let button = |id: &'static str, icon: IconName, tip: &'static str, keys: &'static str| icon_button(id, Icon::new(icon)).tip_keys(tip, Some(keys));
+        // Fainter couldn't be read over some of the code.
+        let soft = |d: Stateful<Div>| d.text_color(c(FG_MUTED));
         Some(
-            glass::bar(div()
+            glass::over_code(div()
                 .id("find-bar")
                 .occlude()
                 .absolute()
@@ -263,15 +265,15 @@ impl Review {
                         .pr(px(4.))
                         .whitespace_nowrap()
                         .text_size(tx(SECONDARY))
-                        .text_color(c(if f.error || (n == 0 && !f.query.is_empty() && f.searching.is_none()) { FG_DEL } else { FG_DIM }))
+                        .text_color(c(if f.error || (n == 0 && !f.query.is_empty() && f.searching.is_none()) { DEL_ON_CLEAR } else { FG_MUTED }))
                         .child(count),
                 )
                 .child(
-                    sign_toggle("find-case", "Aa", f.opts.case_sensitive).tip("Match case")
+                    sign_toggle("find-case", "Aa", f.opts.case_sensitive).when(!f.opts.case_sensitive, soft).tip("Match case")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_find_opt(|o| o.case_sensitive = !o.case_sensitive, cx))),
                 )
                 .child(
-                    sign_toggle("find-regex", ".*", f.opts.regex).tip("Regular expression")
+                    sign_toggle("find-regex", ".*", f.opts.regex).when(!f.opts.regex, soft).tip("Regular expression")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_find_opt(|o| o.regex = !o.regex, cx))),
                 )
                 .child(

@@ -14,6 +14,9 @@ publish = false
 # syntect with parsing that can't go round at one place for good (vendor/syntect/Cargo.toml).
 [patch.crates-io]
 syntect = { path = "vendor/syntect" }
+# GPUI that can blur what is behind an element (vendor/gpui/Cargo.toml).
+gpui = { path = "vendor/gpui" }
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 
 [profile.release]
 debug = "line-tables-only"

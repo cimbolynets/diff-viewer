@@ -1213,7 +1213,7 @@ impl Review {
         };
         let fold = one("collapse-all", "list-chevrons-down-up", true, folded < files, "Collapse all files", "⌥⌘[");
         let unfold = one("expand-all", "list-chevrons-up-down", false, folded > 0, "Expand all files", "⌥⌘]");
-        glass::bar(
+        glass::over_code(
             div().block_mouse_except_scroll().absolute().bottom(px(TOOLS_BOTTOM)).right(px(30.)).h(px(TOOLS_H)).p(px(3.)).flex().gap(px(2.)).child(fold).child(unfold),
         )
     }

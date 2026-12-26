@@ -1,20 +1,25 @@
 //! The glass look: what the window's parts are made of. Over a background (`backdrop.rs`)
 //! lie panes of glass: panels, dialogs, and the capsules of the bars' controls. A [`Pane`]
-//! shows the background under a tint that keeps text readable: clear in panels and capsules,
-//! blurred in what floats. Its rim is a lens, which bends what is behind it, and its edge is
-//! lit from above. Code is on solid cards.
+//! shows what is behind it a little blurred, its brightest light held back, under a tint: so
+//! text on it can be read. Its rim is a lens, which bends what is behind it, and its edge is
+//! lit from above.
+//!
+//! There are two ways to paint it, which look the same. What lies on the background shows a
+//! picture of it that is blurred already, which costs a frame next to nothing. What floats
+//! (dialogs, menus, tooltips, the controls over the code) has anything behind it, and blurs
+//! what the frame has there.
 //!
 //! With the desktop as the background the window is see-through instead, over a blur macOS
-//! makes of it. Panels and controls are translucent then; what floats over the window is
-//! solid: its own content can't be blurred, so text would show through.
+//! makes of it, and what lies on it is translucent.
 //!
 //! Glass hides nothing, so what scrolls under a pinned row is clipped there instead.
 
-use crate::backdrop::{self, Images};
+use crate::backdrop::{self, BLUR, Images};
+use crate::patterns::Hold;
 use crate::theme::*;
 use gpui::{
-    AnyElement, App, Background, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, Element, ElementId, GlobalElementId,
-    Hsla, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, ScrollHandle, Styled, Window, canvas, div, fill,
+    AnyElement, App, BackdropGlass, BackdropLight, Background, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, Element, ElementId, GlobalElementId,
+    Hsla, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, ScrollHandle, SeeThroughSurfaces, Styled, Window, canvas, div, fill,
     linear_color_stop, linear_gradient, outline, point, px, size, white,
 };
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -76,10 +81,16 @@ enum Kind {
     Capsule,
     /// A capsule in a strip that scrolls: the strip would cut its shadow (see [`strip_shadows`]).
     Tab,
-    /// Floats over the window: dialogs, menus, pickers.
+    /// Floats over the window: dialogs, pickers.
     Popover,
-    /// One row high, floating: the find bar, a tooltip.
+    /// A menu of GPUI Kit's: smaller, so nearer to what is under it.
+    Menu,
+    /// One row high, floating: a tooltip, a message, a tab being dragged.
     Bar,
+    /// The same, saying that something went wrong.
+    Alert,
+    /// Around controls that float over the code: the find bar.
+    OverCode,
     /// From one side of the window to the other.
     Strip,
     /// The head of a card, rounded where the card is: the card's code under it is solid.
@@ -90,8 +101,9 @@ impl Kind {
     fn tint(self) -> Hsla {
         let mut tint = ca(match self {
             Kind::Panel => TINT_PANEL,
-            Kind::Capsule | Kind::Tab | Kind::Head => TINT_CAPSULE,
-            Kind::Popover | Kind::Bar => TINT_POPOVER,
+            Kind::Capsule | Kind::Tab | Kind::Head | Kind::OverCode => TINT_CAPSULE,
+            Kind::Popover | Kind::Menu | Kind::Bar => TINT_POPOVER,
+            Kind::Alert => TINT_ALERT,
             Kind::Strip => TINT_STRIP,
         });
         if SOLID.load(Relaxed) {
@@ -100,17 +112,17 @@ impl Kind {
         tint
     }
 
-    /// What is behind it is blurred.
-    fn is_frosted(self) -> bool {
-        matches!(self, Kind::Popover | Kind::Bar | Kind::Strip)
+    /// Anything may be behind it, not only the background.
+    fn floats(self) -> bool {
+        matches!(self, Kind::Popover | Kind::Menu | Kind::Bar | Kind::Alert | Kind::OverCode)
     }
 
     /// How wide the rim is that bends what is behind it. A head is too low and wide for one: all
     /// of it would be smeared.
     fn rim(self) -> f32 {
         match self {
-            Kind::Capsule | Kind::Tab | Kind::Bar => 11.,
-            Kind::Panel | Kind::Popover => 9.,
+            Kind::Capsule | Kind::Tab | Kind::Bar | Kind::Alert | Kind::OverCode => 11.,
+            Kind::Panel | Kind::Popover | Kind::Menu => 9.,
             Kind::Head | Kind::Strip => 0.,
         }
     }
@@ -119,9 +131,9 @@ impl Kind {
         let by = |dark: f32, light: f32| if is_light() { light } else { dark };
         let sheen = by(0.05, 0.2);
         match self {
-            Kind::Capsule | Kind::Tab | Kind::Bar => Light { top: by(0.2, 1.), reach: 0.7, bottom: by(0.07, 0.95), glow: by(0.035, 0.5), sheen },
+            Kind::Capsule | Kind::Tab | Kind::Bar | Kind::Alert | Kind::OverCode => Light { top: by(0.2, 1.), reach: 0.7, bottom: by(0.07, 0.95), glow: by(0.035, 0.5), sheen },
             // Fainter in the dark look: a long edge is seen more than a short one.
-            Kind::Popover => Light { top: by(0.12, 1.), reach: by(0.5, 0.7), bottom: by(0.04, 0.95), glow: by(0.015, 0.5), sheen },
+            Kind::Popover | Kind::Menu => Light { top: by(0.12, 1.), reach: by(0.5, 0.7), bottom: by(0.04, 0.95), glow: by(0.015, 0.5), sheen },
             Kind::Panel => Light { sheen: 0., ..Kind::Popover.light() },
             Kind::Head => Light { top: by(0.2, 1.), reach: 0.7, ..Light::default() },
             Kind::Strip => Light::default(),
@@ -131,17 +143,18 @@ impl Kind {
     fn shadows(self) -> Vec<BoxShadow> {
         match self {
             Kind::Panel => vec![shadow(6., 20., -6., SHADOW_CARD)],
-            Kind::Capsule => vec![shadow(2., 8., -1., SHADOW_CONTROL)],
+            Kind::Capsule | Kind::OverCode => vec![shadow(2., 8., -1., SHADOW_CONTROL)],
             Kind::Popover => vec![shadow(2., 8., 0., SHADOW_CONTROL), shadow(20., 56., -10., SHADOW_POPOVER)],
-            Kind::Bar => vec![shadow(3., 14., -2., SHADOW_POPOVER)],
+            Kind::Menu => vec![shadow(1., 4., 0., SHADOW_CONTROL), shadow(8., 24., -6., SHADOW_POPOVER)],
+            Kind::Bar | Kind::Alert => vec![shadow(3., 14., -2., SHADOW_POPOVER)],
             Kind::Strip | Kind::Tab | Kind::Head => Vec::new(),
         }
     }
 
     fn corners(self, bounds: &Bounds<Pixels>) -> Corners<Pixels> {
         match self {
-            Kind::Panel | Kind::Popover => Corners::all(px(SURFACE_RADIUS)),
-            Kind::Capsule | Kind::Tab | Kind::Bar => Corners::all(bounds.size.width.min(bounds.size.height) / 2.),
+            Kind::Panel | Kind::Popover | Kind::Menu => Corners::all(px(SURFACE_RADIUS)),
+            Kind::Capsule | Kind::Tab | Kind::Bar | Kind::Alert | Kind::OverCode => Corners::all(bounds.size.width.min(bounds.size.height) / 2.),
             Kind::Strip => Corners::all(px(0.)),
             Kind::Head => {
                 let r = px(crate::diff_pane::CARD_RADIUS - 1.);
@@ -223,14 +236,24 @@ fn shadow_clip(all: Bounds<Pixels>, strip: Bounds<Pixels>, offset: Pixels, max: 
     Bounds::from_corners(point(left, all.top()), point(right.max(left), all.bottom()))
 }
 
-/// What floats over the window: dialogs, menus, pickers.
+/// What floats over the window: dialogs, pickers.
 pub fn popover(el: impl Styled + IntoElement) -> Pane {
     Pane { kind: Kind::Popover, child: edged(el).rounded(px(SURFACE_RADIUS)).into_any_element() }
 }
 
-/// A floating bar one row high: the find bar, a tooltip.
+/// A floating bar one row high: a tooltip, a tab being dragged.
 pub fn bar(el: impl Styled + IntoElement) -> Pane {
     Pane { kind: Kind::Bar, child: edged(el).rounded_full().into_any_element() }
+}
+
+/// A message that floats over the window, of something that went wrong if it is an `alert`.
+pub fn message(el: impl Styled + IntoElement, alert: bool) -> Pane {
+    Pane { kind: if alert { Kind::Alert } else { Kind::Bar }, child: edged(el).rounded_full().into_any_element() }
+}
+
+/// Around controls that float over the code.
+pub fn over_code(el: impl Styled + IntoElement) -> Pane {
+    Pane { kind: Kind::OverCode, child: edged(el).rounded_full().into_any_element() }
 }
 
 /// A bar of the window with text in it.
@@ -257,12 +280,20 @@ fn edged<E: Styled>(el: E) -> E {
 /// and less and less further in, in so many steps.
 const BEND: f32 = 26.;
 const STEPS: usize = 18;
+/// The light on an edge comes from above, a little from the left, and some from below: what is left
+/// of the one at the other end, and how far the other reaches.
+const FROM_ABOVE: f32 = 172.;
+const REST: f32 = 0.12;
+const FROM_BELOW_REACH: f32 = 0.45;
 
 impl Pane {
     fn paint_glass(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
         let (kind, corners) = (self.kind, self.kind.corners(&bounds));
+        if kind.floats() {
+            return paint_floating(kind, bounds, corners, window);
+        }
         let Some(images) = backdrop::shown(cx) else { return self.paint_plain(bounds, window) };
-        let image = if kind.is_frosted() { &images.frost } else { &images.clear }.clone();
+        let image = images.behind_glass(window, cx).clone();
         let at = backdrop::cover(&image, window, cx);
         let show = |(shape, corners): Shape, at: Bounds<Pixels>, window: &mut Window| {
             let _ = window.paint_image(shape, at, corners, image.clone(), 0, false);
@@ -280,14 +311,9 @@ impl Pane {
 
         let Layers { rings, middle, inner } = layers(kind, bounds);
         let light = kind.light();
-        let lit = |angle: f32, from: f32, to: f32, reach: f32| {
-            let stop = |by: f32, at: f32| linear_color_stop(white().opacity(by), at);
-            linear_gradient(angle, stop(from, 0.), stop(to, reach))
-        };
         around(bounds, window, |window| {
             show((bounds, corners), bent(at, bounds, if rings.is_empty() { 0. } else { BEND }), window);
-            for ground in [tint.into(), lit(172., light.top, light.top * 0.12, light.reach), lit(352., light.bottom, 0., 0.45)] {
-                let ground: Background = ground;
+            for ground in [tint.into(), lit(FROM_ABOVE, light.top, light.top * REST, light.reach), lit(FROM_ABOVE + 180., light.bottom, 0., FROM_BELOW_REACH)] {
                 window.paint_quad(fill(bounds, ground).corner_radii(corners));
             }
             for &(ring, bend) in &rings {
@@ -296,36 +322,102 @@ impl Pane {
         });
         show(middle, at, window);
         window.paint_quad(fill(inner.0, tint).corner_radii(inner.1));
-        if light.sheen > 0. {
-            let reach = if kind == Kind::Popover { 0.25 } else { 0.6 };
-            window.paint_quad(fill(inner.0, lit(180., light.sheen, 0., reach)).corner_radii(inner.1));
-        }
-        if light.glow > 0. {
-            let glow = BoxShadow { color: white().opacity(light.glow), offset: point(px(0.), px(0.)), blur_radius: px(5.), spread_radius: px(0.5), inset: true };
-            around(bounds, window, |window| window.paint_inset_shadows(inner.0, inner.1, &[glow.clone()]));
-        }
+        paint_shine(kind, inner, bounds, window);
     }
 
-    /// Without an image to show, as over the desktop: solid if it floats, else the tint of a
-    /// panel. A control has a look of its own.
+    /// Without an image to show, as over the desktop: the tint of a panel. A control has a look of
+    /// its own.
     fn paint_plain(&self, bounds: Bounds<Pixels>, window: &mut Window) {
-        let (ground, edge) = match self.kind {
-            Kind::Popover | Kind::Bar => (c(POPOVER_BG), Some(POPOVER_EDGE)),
-            Kind::Panel => (ca(SHEET), Some(GLASS_EDGE)),
-            Kind::Head => (ca(SHEET), None),
-            Kind::Capsule | Kind::Tab | Kind::Strip => return,
-        };
-        let corners = self.kind.corners(&bounds);
-        if ground.a == 1. {
-            window.paint_drop_shadows(bounds, corners, &self.kind.shadows());
+        if !matches!(self.kind, Kind::Panel | Kind::Head) {
+            return;
         }
-        window.paint_quad(fill(bounds, ground).corner_radii(corners));
-        if let Some(edge) = edge {
+        let corners = self.kind.corners(&bounds);
+        window.paint_quad(fill(bounds, ca(SHEET)).corner_radii(corners));
+        if self.kind == Kind::Panel {
             let (inner, round) = inset(bounds, corners, 1.);
             window.paint_inset_shadows(inner, round, &[shine(GLASS_SHINE)]);
-            window.paint_quad(outline(bounds, ca(edge), BorderStyle::Solid).corner_radii(corners));
+            window.paint_quad(outline(bounds, ca(GLASS_EDGE), BorderStyle::Solid).corner_radii(corners));
         }
     }
+}
+
+/// The glass of what floats: blurs what is painted there already.
+fn paint_floating(kind: Kind, bounds: Bounds<Pixels>, corners: Corners<Pixels>, window: &mut Window) {
+    let (tint, light, is_light) = (kind.tint(), kind.light(), is_light());
+    // One lies under all of a pane, and would be blurred into it as a grey.
+    for strip in outside(bounds, corners.top_left, window.scale_factor()) {
+        window.with_content_mask(Some(ContentMask { bounds: strip }), |window| window.paint_drop_shadows(bounds, corners, &kind.shadows()));
+    }
+    if tint.a < 1. {
+        let Hold { knee, most } = if kind == Kind::OverCode { Hold::clear(is_light) } else { Hold::regular(is_light) };
+        let rim = kind.rim().min(f32::from(bounds.size.width.min(bounds.size.height)) / 2. - 3.).max(0.);
+        let light = BackdropLight { width: 1., angle: FROM_ABOVE, near: light.top, near_rest: REST, near_reach: light.reach, far: light.bottom, far_reach: FROM_BELOW_REACH };
+        window.paint_backdrop_glass(bounds, corners, px(BLUR), BackdropGlass { rim, bend: BEND, knee, most, holds_dark: is_light, tint, light });
+    } else {
+        // Blurring what isn't seen would cost a frame as much.
+        window.paint_quad(fill(bounds, tint).corner_radii(corners));
+    }
+    paint_shine(kind, inset(bounds, corners, 1.), bounds, window);
+    let line = if kind == Kind::Alert { TOAST_BORDER } else { GLASS_LINE };
+    let around = (bounds.dilate(px(0.5)), corners.map(|r| *r + px(0.5)));
+    window.paint_quad(outline(around.0, ca(line), BorderStyle::Solid).border_widths(px(0.5)).corner_radii(around.1));
+}
+
+/// The light on what is inside a pane's outermost pixel.
+fn paint_shine(kind: Kind, inner: Shape, bounds: Bounds<Pixels>, window: &mut Window) {
+    let light = kind.light();
+    if light.sheen > 0. {
+        let reach = if kind == Kind::Popover { 0.25 } else { 0.6 };
+        window.paint_quad(fill(inner.0, lit(180., light.sheen, 0., reach)).corner_radii(inner.1));
+    }
+    if light.glow > 0. {
+        let glow = BoxShadow { color: white().opacity(light.glow), offset: point(px(0.), px(0.)), blur_radius: px(5.), spread_radius: px(0.5), inset: true };
+        around(bounds, window, |window| window.paint_inset_shadows(inner.0, inner.1, &[glow.clone()]));
+    }
+}
+
+/// White from `from` to `to`, at `reach` of the way.
+fn lit(angle: f32, from: f32, to: f32, reach: f32) -> Background {
+    let stop = |by: f32, at: f32| linear_color_stop(white().opacity(by), at);
+    linear_gradient(angle, stop(from, 0.), stop(to, reach))
+}
+
+/// Makes GPUI Kit's own menus glass: they take only a color, and theirs is [`TINT_POPOVER`].
+pub fn paint_kit_menus(cx: &mut App) {
+    cx.set_global(SeeThroughSurfaces(|color, bounds, corners, window, _| {
+        let is_menu = color == ca(TINT_POPOVER);
+        if is_menu {
+            paint_floating(Kind::Menu, bounds, corners, window);
+        }
+        is_menu
+    }));
+}
+
+/// What is around `bounds` with corners of `round`: all that is beside it, and what its corners
+/// leave out, a row of the screen's pixels at a time.
+fn outside(bounds: Bounds<Pixels>, round: Pixels, scale: f32) -> Vec<Bounds<Pixels>> {
+    let snap = |p: Pixels| px((f32::from(p) * scale).round() / scale);
+    let (left, top, right, bottom) = (snap(bounds.left()), snap(bounds.top()), snap(bounds.right()), snap(bounds.bottom()));
+    let far = bounds.dilate(px(500.));
+    let part = |x: [Pixels; 2], y: [Pixels; 2]| Bounds::from_corners(point(x[0], y[0]), point(x[1], y[1]));
+    let mut parts = vec![
+        part([far.left(), far.right()], [far.top(), top]),
+        part([far.left(), far.right()], [bottom, far.bottom()]),
+        part([far.left(), left], [top, bottom]),
+        part([right, far.right()], [top, bottom]),
+    ];
+    let (r, row) = (f32::from(round), 1. / scale);
+    for i in 0..(r * scale) as usize {
+        let y = i as f32 * row;
+        let up = r - y - row / 2.;
+        let cut = snap(px(r - (r * r - up * up).max(0.).sqrt()));
+        if cut > px(0.) {
+            for y in [[top + px(y), top + px(y + row)], [bottom - px(y + row), bottom - px(y)]] {
+                parts.extend([part([left, left + cut], y), part([right - cut, right], y)]);
+            }
+        }
+    }
+    parts
 }
 
 /// How far in from the edge of a pane its rim, its corners and its glow are seen.
@@ -505,6 +597,7 @@ impl<T: Styled + Sized> Glass for T {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{AppContext, Context, Render, black};
 
     /// A pane's corners show one arc: none of its layers reaches past the pane's rounded edge
     /// (an inner shape is inside if its corners are at least as round as the edge's, less what
@@ -558,6 +651,150 @@ mod tests {
             }
         }
         assert!(super::strips(Bounds::new(point(px(0.), px(0.)), size(px(180.), px(28.)))).is_none(), "a control is painted whole");
+    }
+
+    #[test]
+    fn a_shadow_is_painted_once_around_a_pane_and_not_under_it() {
+        for (w, h, r) in [(120., 36., 18.), (480., 300., 14.)] {
+            let pane = Bounds::new(point(px(40.), px(60.)), size(px(w), px(h)));
+            let parts = outside(pane, px(r), 2.);
+            for (x, y) in (0..(w as usize + 20) * 2).flat_map(|x| (0..(h as usize + 20) * 2).map(move |y| (x, y))) {
+                let at = pane.origin + point(px(x as f32 / 2. - 9.75), px(y as f32 / 2. - 9.75));
+                let held = parts.iter().filter(|p| p.contains(&at)).count();
+                // How far out of the rounded shape it is.
+                let beyond = |at: Pixels, from: Pixels, to: Pixels| f32::from((from + px(r) - at).max(at - to + px(r)));
+                let (dx, dy) = (beyond(at.x, pane.left(), pane.right()), beyond(at.y, pane.top(), pane.bottom()));
+                let out = dx.max(0.).hypot(dy.max(0.)) - r;
+                assert!(held <= 1 && (out.abs() < 0.75 || (held == 1) == (out > 0.)), "{at:?}, {out} out of {pane:?}: painted {held} times");
+            }
+        }
+    }
+
+    /// A pane with a mark on it, over stripes as fine as letters.
+    struct OverStripes;
+
+    impl Render for OverStripes {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let stripes = (0..100).map(|i| div().w(px(3.)).h_full().bg(if i % 2 == 0 { black() } else { white() }));
+            let mark = div().absolute().left(px(100.)).top(px(20.)).w(px(4.)).h(px(20.)).bg(gpui::red());
+            div().size_full().relative().flex().children(stripes).child(over_code(div().absolute().left(px(50.)).top(px(20.)).w(px(200.)).h(px(60.)).child(mark)))
+        }
+    }
+
+    /// What `view` looks like in a window of so many points, with their number of pixels each way.
+    fn drawn<V: Render>(wide: f32, high: f32, setup: impl FnOnce(&mut App), view: V) -> (image::RgbaImage, f32) {
+        drawn_with(wide, high, setup, |_, _| view)
+    }
+
+    fn drawn_with<V: Render>(wide: f32, high: f32, setup: impl FnOnce(&mut App), view: impl FnOnce(&mut Window, &mut App) -> V) -> (image::RgbaImage, f32) {
+        let text = std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        let renderer = || Ok(Some(Box::new(gpui_platform_apple::metal_renderer::MetalHeadlessRenderer::new()?) as Box<dyn gpui::PlatformHeadlessRenderer>));
+        let mut cx = gpui::HeadlessAppContext::with_platform(text, std::sync::Arc::new(()), renderer);
+        cx.update(setup);
+        let window = cx.open_window(size(px(wide), px(high)), |window, cx| {
+            let view = view(window, cx);
+            cx.new(|_| view)
+        }).unwrap();
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(window.into()).unwrap();
+        let scale = image.width() as f32 / wide;
+        (image, scale)
+    }
+
+    #[test]
+    fn what_floats_over_the_code_blurs_it() {
+        let (image, scale) = drawn(300., 100., |_| (), OverStripes);
+        let at = |x: f32, y: f32| image.get_pixel((x * scale) as u32, (y * scale) as u32).0;
+        // How far apart the darkest and the lightest are along a line.
+        let sharp = |from: f32, to: f32, y: f32| {
+            let light: Vec<u8> = (0..(to - from) as usize * 2).map(|i| at(from + i as f32 / 2., y)[1]).collect();
+            light.iter().max().unwrap() - light.iter().min().unwrap()
+        };
+        assert!(sharp(80., 220., 65.) <= 6, "stripes show through it by {}", sharp(80., 220., 65.));
+        assert!(sharp(60., 240., 8.) > 200, "beside it, they are as they were");
+        let mark = at(152., 50.);
+        assert!(mark[0] > 240 && mark[1] < 20, "what is on it isn't blurred: {mark:?}");
+    }
+
+    /// A menu of GPUI Kit's, over the same stripes.
+    struct MenuOverStripes(gpui::Entity<gpui_component::menu::PopupMenu>);
+
+    impl Render for MenuOverStripes {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let stripes = (0..100).map(|i| div().w(px(3.)).h_full().bg(if i % 2 == 0 { black() } else { white() }));
+            div().size_full().relative().flex().children(stripes).child(div().absolute().left(px(50.)).top(px(20.)).child(self.0.clone()))
+        }
+    }
+
+    /// The Kit paints its menus itself, in a color that is see-through: they are blurred as long as
+    /// it paints them in that one.
+    #[test]
+    fn a_menu_of_the_kit_is_glass() {
+        let setup = |cx: &mut App| {
+            gpui_component::init(cx);
+            crate::theme::set_mode(crate::themes::ColorTheme::GitHub, false, 13., 13., cx);
+        };
+        let menu = |window: &mut Window, cx: &mut App| {
+            let menu = gpui_component::menu::PopupMenu::build(window, cx, |menu, _, _| menu.min_w(px(200.)).label("").label("").label(""));
+            MenuOverStripes(menu)
+        };
+        let (image, scale) = drawn_with(300., 140., setup, menu);
+        let line: Vec<u8> = (0..280).map(|i| image.get_pixel(((80. + i as f32 / 2.) * scale) as u32, (60. * scale) as u32).0[1]).collect();
+        let (dark, light) = (line.iter().min().unwrap(), line.iter().max().unwrap());
+        assert!(light - dark <= 6, "stripes show through it by {}", light - dark);
+        assert!(*light < 120 && *dark > 20, "and what is behind it does: {dark} to {light}");
+    }
+
+    /// A control on the background, or one that floats at the same place.
+    struct OnBackground(bool);
+
+    const CONTROL: [f32; 4] = [300., 100., 220., 40.];
+
+    impl Render for OnBackground {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let ground = canvas(
+                |_, _, _| (),
+                |bounds, _, window, cx| {
+                    let sharp = backdrop::shown(cx).unwrap().sharp.clone();
+                    let _ = window.paint_image(bounds, backdrop::cover(&sharp, window, cx), Corners::default(), sharp, 0, false);
+                },
+            );
+            let [x, y, w, h] = CONTROL.map(px);
+            let control = div().absolute().left(x).top(y).w(w).h(h);
+            div().size_full().relative().child(ground.size_full()).child(if self.0 { over_code(control) } else { capsule(control) })
+        }
+    }
+
+    /// Glass that blurs the frame can't be told from the glass that shows a blurred picture.
+    #[test]
+    fn what_floats_looks_as_what_lies_on_the_background() {
+        for light in [false, true] {
+            let look = |floats: bool| {
+                let setup = |cx: &mut App| {
+                    set_roles(crate::themes::ColorTheme::GitHub, light);
+                    // Waves of all colors, some finer than the blur is wide, from dark to light.
+                    let wave = |v: f32, n: f32| 0.5 + 0.5 * (v * n * std::f32::consts::TAU).sin();
+                    backdrop::show_test(|x, y| [wave(x, 24.) * wave(y, 9.), wave(x + y, 17.), wave(x, 60.)].map(|v| if light { 0.3 + 0.7 * v } else { 0.35 * v }), light, cx);
+                };
+                drawn(960., 540., setup, OnBackground(floats))
+            };
+            let ((still, scale), (live, _)) = (look(false), look(true));
+            let [x, y, w, h] = CONTROL.map(|v| (v * scale) as u32);
+            let (mut inside, mut edge) = (Vec::new(), Vec::new());
+            for (i, j) in (0..w).flat_map(|i| (0..h).map(move |j| (i, j))) {
+                let (a, b) = (still.get_pixel(x + i, y + j).0, live.get_pixel(x + i, y + j).0);
+                let off = (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap();
+                let deep = i.min(w - 1 - i).min(j).min(h - 1 - j) as f32 / scale;
+                // But for the round ends, where the steps of the still one's lens are seen.
+                if i > h / 2 && i < w - h / 2 && deep >= 2. {
+                    if deep >= 12. { inside.push(off) } else { edge.push(off) }
+                }
+            }
+            inside.sort();
+            edge.sort();
+            let of = |v: &[u8]| (v[v.len() / 2], v[v.len() * 95 / 100], v[v.len() - 1]);
+            assert!(of(&inside).1 <= 5 && of(&edge).1 <= 12, "light={light}: they differ by {:?} inside, by {:?} along the edge", of(&inside), of(&edge));
+        }
     }
 
     #[test]

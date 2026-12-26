@@ -182,7 +182,7 @@ fn the_window_does_not_wait_for_its_background(cx: &mut TestAppContext) {
     pass(cx, 20);
     assert!(!opening(cx));
     // What there is first is as blurred as behind glass.
-    let shown = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::backdrop::shown(cx).map(|b| b.sharp.size(0).width > b.frost.size(0).width));
+    let shown = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::backdrop::shown(cx).map(|b| b.sharp.size(0).width > b.blurred_size().width));
     assert_eq!(shown(cx), Some(false));
     release(drawn, cx);
     assert_eq!(shown(cx), Some(true));

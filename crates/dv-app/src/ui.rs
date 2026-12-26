@@ -559,11 +559,8 @@ pub fn uncommitted(files: usize) -> Div {
 /// appears, so that it is seen, and sinks away as it goes (`leaving`); one with another `key`
 /// rises again.
 pub fn toast(text: SharedString, done: bool, key: u64, leaving: bool, on_close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
-    let (bg, border, icon, tint) = match done {
-        true => (POPOVER_BG, ca(POPOVER_EDGE), "circle-check", FG_ADD),
-        false => (TOAST_BG, ca(TOAST_BORDER), "triangle-alert", ERROR_FG),
-    };
-    let toast = div()
+    let (icon, tint) = if done { ("circle-check", FG_ADD) } else { ("triangle-alert", ERROR_FG) };
+    let says = div()
         .debug_selector(|| "toast".into())
         .flex()
         .items_center()
@@ -572,17 +569,12 @@ pub fn toast(text: SharedString, done: bool, key: u64, leaving: bool, on_close: 
         .pl(px(14.))
         .pr(px(6.))
         .py(px(6.))
-        .rounded_full()
-        .border_1()
-        .border_color(border)
-        .bg(c(bg))
-        .shadow(glass::card_shadow())
         .text_size(tx(TEXT))
         .text_color(c(FG))
         .child(app_icon(icon).size(px(15.)).flex_none().text_color(c(tint)))
         .child(div().min_w_0().child(text))
-        .child(inner_button("toast-close", Icon::new(IconName::Close)).debug_selector(|| "toast-close".into()).on_click(on_close))
-        .relative();
+        .child(inner_button("toast-close", Icon::new(IconName::Close)).debug_selector(|| "toast-close".into()).on_click(on_close));
+    let toast = div().relative().child(glass::message(says, !done));
     if leaving {
         return toast
             .with_animation(
