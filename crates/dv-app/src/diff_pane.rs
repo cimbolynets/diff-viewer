@@ -232,6 +232,15 @@ pub struct HScrollDrag {
 /// Space after a line's text.
 const CODE_PAD: f32 = 16.;
 
+/// A few words in the middle of the area.
+fn message(text: impl Into<SharedString>) -> gpui::Div {
+    div().flex().items_center().justify_center().text_color(c(FG_DIM)).child(glass::label(text.into()))
+}
+
+pub fn loading() -> gpui::Div {
+    message("Loading…").debug_selector(|| "loading".into())
+}
+
 /// A file in its own tab is one card.
 pub fn file_card<E: Styled>(el: E) -> E {
     el.mx(px(CARD_INSET))
@@ -642,6 +651,20 @@ impl Review {
             .child(div().flex_1().min_h_0().flex().flex_col().opacity(shows).child(body))
     }
 
+    /// What has the place of the diff's list while there is none, for the first diff to be laid out
+    /// for the room it will have.
+    fn no_list(&self) -> gpui::Stateful<gpui::Div> {
+        div().id("no-diff").track_scroll(&self.diff_scroll)
+    }
+
+    /// The area's width, once something was drawn in it.
+    pub(crate) fn measure_area(&mut self) {
+        let w = f32::from(self.diff_scroll.bounds().size.width);
+        if w > 0. {
+            self.area_w = w;
+        }
+    }
+
     /// `shows`: how far a file's lines have faded in, in its card.
     pub fn render_diff_pane(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.shown.hl_after_frame) {
@@ -693,10 +716,7 @@ impl Review {
         }
         // Wrapped rows follow the area's width: wrap again when it changes.
         let measured = self.diff_scroll.bounds().size;
-        let area_w = f32::from(measured.width);
-        if area_w > 0. {
-            self.area_w = area_w;
-        }
+        self.measure_area();
         self.follow_previews(window, cx);
         if self.area_w > 0. && (self.wrap && (self.area_w - self.shown.wrapped_w).abs() >= 0.5 || self.previews_outdated()) {
             self.width_changed();
@@ -722,9 +742,6 @@ impl Review {
             .key_context(DIFF)
             .track_focus(&self.diff_focus)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.diff_focus, cx)));
-        let message = |text: SharedString| {
-            div().size_full().flex().items_center().justify_center().text_color(c(FG_DIM)).child(glass::label(text))
-        };
         let Some(doc) = &self.shown.doc else {
             let chosen = self.file.as_ref().is_none_or(|f| f.is_chosen());
             let (body, selector) = match &self.state {
@@ -753,19 +770,25 @@ impl Review {
                 }
                 LoadState::Ready if !chosen => (no_file().into_any_element(), "no-file"),
                 LoadState::Ready if let Some(f) = &self.file => (no_lines(format!("Not in {}", f.version.label)).into_any_element(), "no-lines"),
-                _ => (message("Loading…".into()).debug_selector(|| "loading".into()).into_any_element(), "file-card"),
+                _ => (loading().size_full().into_any_element(), "file-card"),
             };
             // A file's card has the room it has with lines, beside the ruler.
             return match self.file.is_some() {
-                true => pane.flex().child(self.file_tab_card(body, selector, shows, cx)).child(ruler_space()),
-                false => pane.child(body),
+                true => {
+                    let body = div().relative().flex_1().min_h_0().child(body).child(self.no_list().absolute().inset_0());
+                    pane.flex().child(self.file_tab_card(body, selector, shows, cx)).child(ruler_space())
+                }
+                false => {
+                    let room = div().absolute().inset_0().flex().child(self.no_list().flex_1().min_w_0().mb(px(PANEL_FOOT))).child(ruler_space());
+                    pane.child(body).child(room)
+                }
             };
         };
         if doc.diff.files.is_empty() {
             // What was said about changes that are gone is still there.
             let cards = self.render_end_cards(cx);
             if self.comments.end.is_empty() {
-                return pane.child(message("No changes".into()));
+                return pane.child(message("No changes").size_full());
             }
             return pane.child(
                 div().id("end-cards").size_full().overflow_y_scroll().track_scroll(&self.diff_scroll).children(cards).child(

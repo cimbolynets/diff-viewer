@@ -252,10 +252,11 @@ pub fn locate(repo: &Repo, comments: &[Code], at: &Versions) -> Result<Vec<Locat
         Ok(found)
     };
     let paths = |side: Side| distinct(comments.iter().filter(|t| t.side == side).map(|t| t.path.clone()).collect());
-    let mut now = files(Side::New, at.new.as_deref(), paths(Side::New))?;
-    if let Some(old) = &at.old {
-        now.extend(files(Side::Old, Some(old), paths(Side::Old))?);
-    }
+    let old = |paths: Vec<String>| at.old.as_deref().map_or_else(|| Ok(HashMap::new()), |old| files(Side::Old, Some(old), paths));
+    // git is slow to start: what doesn't need the other's answer is asked for beside it.
+    let (new, before) = rayon::join(|| files(Side::New, at.new.as_deref(), paths(Side::New)), || old(paths(Side::Old)));
+    let mut now = new?;
+    now.extend(before?);
     // Files that aren't there any more may have been renamed since. On disk, what is there can
     // also be another one that git doesn't have, or the same by a name with other capitals.
     let mut replaced: HashSet<String> = HashSet::new();
@@ -303,10 +304,14 @@ pub fn locate(repo: &Repo, comments: &[Code], at: &Versions) -> Result<Vec<Locat
 }
 
 /// Whether the files of `comments` aren't in `rev` any more, nor in the working tree if that is none.
-pub fn gone(repo: &Repo, comments: &[Code], rev: Option<&str>) -> Result<Vec<bool>, GitError> {
+/// `known`: where they are in `rev`, or in the last commit, if that was found already.
+pub fn gone(repo: &Repo, comments: &[Code], rev: Option<&str>, known: Option<Vec<Located>>) -> Result<Vec<bool>, GitError> {
     // Renames are looked for between commits: that takes git a while with the files on disk, of all of
     // which it would ask whether they changed.
-    let at = locate(repo, comments, &Versions { old: None, new: Some(rev.unwrap_or("HEAD").to_owned()) })?;
+    let at = match known {
+        Some(at) => at,
+        None => locate(repo, comments, &Versions { old: None, new: Some(rev.unwrap_or("HEAD").to_owned()) })?,
+    };
     if rev.is_some() {
         return Ok(at.iter().map(|l| l.place.is_none()).collect());
     }

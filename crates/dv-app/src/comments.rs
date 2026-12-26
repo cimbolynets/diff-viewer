@@ -821,8 +821,13 @@ impl Review {
             return None;
         }
         // One that only a remote has is as it was fetched, or as it is shown.
-        let known = |b: &dv_core::repo::Branch| b.name == branch;
-        info.branches.iter().find(|b| known(b)).map(|b| b.rev.clone()).or_else(|| self.whole()?.source.as_ref()?.new.clone())
+        self.latest_commit().or_else(|| self.whole()?.source.as_ref()?.new.clone())
+    }
+
+    /// The last commit of the branch reviewed, if it is a local one.
+    fn latest_commit(&self) -> Option<String> {
+        let (info, branch) = (self.info.as_ref()?, self.branch_compared()?);
+        info.branches.iter().find(|b| b.name == branch).map(|b| b.rev.clone())
     }
 
     /// The branch new comments belong to: the one that was compared when what is shown was
@@ -957,7 +962,7 @@ impl Review {
             _ => HashSet::new(),
         };
         let base = self.whole().and_then(|w| w.source.as_ref()?.old.clone());
-        let latest = Versions { old: None, new: self.latest() };
+        let latest = Latest { rev: self.latest(), commit: self.latest_commit() };
         // Kept texts' files are on disk: read for where their lines are, and let go.
         let drafts: Vec<(u32, Code, Option<Option<String>>)> = self
             .comments
@@ -1025,7 +1030,7 @@ impl Review {
                             Some(name) => Some((id, Code { text: kept_dir.source(&name?).ok()?, ..code })),
                         })
                         .collect();
-                    let found = read(&store, &repo, &branch, &own, base.as_deref(), &drafts, [&at, &latest]);
+                    let found = read(&store, &repo, &branch, &own, base.as_deref(), &drafts, (&at, &latest));
                     drop(drafts);
                     // The texts kept for the branch that no tab shows, as last written, and which
                     // of those sent are saved: none while what was asked for isn't written yet.
@@ -2226,26 +2231,39 @@ struct Found {
     others: Vec<Thread>,
 }
 
+/// The branch reviewed as it is now.
+struct Latest {
+    /// None: the working tree.
+    rev: Option<String>,
+    /// Its last commit, if it is a local one.
+    commit: Option<String>,
+}
+
 /// The comments of `branch` (or on one of its `own` commits), and where they and `drafts`
 /// are in `at`; `latest`: the branch as it is now.
-fn read(store: &Store, repo: &Repo, branch: &str, own: &HashSet<String>, base: Option<&str>, drafts: &[(u32, Code)], [at, latest]: [&Versions; 2]) -> Result<Found, CommentError> {
+fn read(store: &Store, repo: &Repo, branch: &str, own: &HashSet<String>, base: Option<&str>, drafts: &[(u32, Code)], (at, latest): (&Versions, &Latest)) -> Result<Found, CommentError> {
     let mut threads = store.threads()?;
     let all = threads.iter().map(|t| t.id).collect();
     let others = threads.extract_if(.., |t| !t.is_about(branch, own)).collect();
     let mut code = threads.iter().map(|t| Code::of(store, t)).collect::<Result<Vec<_>, _>>()?;
     code.extend(drafts.iter().map(|(_, c)| c.clone()));
-    let mut found = follow::locate(repo, &code, at)?;
+    let resolved: Vec<String> = threads.iter().filter(|t| !t.is_open()).map(|t| t.commit.clone()).collect();
+    let (found, behind) = std::thread::scope(|s| {
+        let behind = s.spawn(|| base.map(|b| follow::behind(repo, &resolved, b)).unwrap_or_default());
+        (follow::locate(repo, &code, at), behind.join().expect("git thread panicked"))
+    });
+    let mut found = found?;
     let found_drafts = found.split_off(threads.len());
     let drafts = drafts.iter().zip(found_drafts).map(|((id, c), at)| (*id, at, own.contains(&c.commit))).collect();
-    let resolved: Vec<String> = threads.iter().filter(|t| !t.is_open()).map(|t| t.commit.clone()).collect();
-    let behind = base.map(|b| follow::behind(repo, &resolved, b)).unwrap_or_default();
     // Not in what is shown, which may be older than them.
     let missing: Vec<usize> = (0..threads.len()).filter(|&i| found[i].place.is_none() && threads[i].side == Side::New).collect();
-    let deleted: HashSet<usize> = if latest.new == at.new || missing.is_empty() {
+    let deleted: HashSet<usize> = if latest.rev == at.new || missing.is_empty() {
         missing.into_iter().collect()
     } else {
+        // They were looked for in the last commit already, if that is what is shown.
+        let known = (latest.rev.is_none() && latest.commit == at.new).then(|| missing.iter().map(|&i| found[i].clone()).collect());
         // It is only what they are called: not known, they aren't.
-        let gone = follow::gone(repo, &missing.iter().map(|&i| code[i].clone()).collect::<Vec<_>>(), latest.new.as_deref()).unwrap_or_else(|_| vec![false; missing.len()]);
+        let gone = follow::gone(repo, &missing.iter().map(|&i| code[i].clone()).collect::<Vec<_>>(), latest.rev.as_deref(), known).unwrap_or_else(|_| vec![false; missing.len()]);
         missing.into_iter().zip(gone).filter(|&(_, gone)| gone).map(|(i, _)| i).collect()
     };
     let shown = threads

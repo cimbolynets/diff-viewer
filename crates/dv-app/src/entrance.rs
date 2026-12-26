@@ -1,7 +1,8 @@
-//! How the window comes up: with its diff. It stays off the screen until that is there, or for
-//! [`PATIENCE`], and fades in with what there is by then. What comes later (commits, comments,
-//! the sidebar's repositories, a background drawn for the first time) takes its place on its own
-//! ([`Arrival`]), also in tabs opened afterwards.
+//! How the window comes up: with its diff, where it was read, and with the comments on it, which
+//! would push the code down if they came later. It stays off the screen until that is there, but no
+//! longer than [`PATIENCE`] and then [`REST`], and fades in with what there is by then. What comes
+//! later (the sidebar's repositories, a background drawn for the first time, a slow diff) takes its
+//! place on its own ([`Arrival`]), also in tabs opened afterwards.
 
 use crate::workspace::Workspace;
 use gpui::{App, Entity, Global, Window};
@@ -9,6 +10,8 @@ use std::time::{Duration, Instant};
 
 /// How long the window waits for a slow diff: nothing may keep it away.
 const PATIENCE: Duration = Duration::from_millis(300);
+/// How long a diff that is there isn't shown yet, for what would still move the code in view.
+const REST: Duration = Duration::from_millis(800);
 const FADE: Duration = Duration::from_millis(160);
 /// How long a tab keeps the look of the one whose place it took while it comes: after that it is
 /// shown as it comes.
@@ -38,14 +41,19 @@ pub fn begin(ws: Entity<Workspace>, background: bool, window: &mut Window, cx: &
     window
         .spawn(cx, async move |cx| {
             let opened = cx.background_executor().now();
+            let mut came = None;
             // Looked at again and again instead of told: whatever goes wrong, it ends.
             loop {
                 let waited = cx.background_executor().now() - opened;
-                let there = cx.update(|_, cx| {
-                    let read = ws.update(cx, |ws, cx| ws.settle(cx));
-                    read && crate::backdrop::is_there(cx)
+                let come = cx.update(|_, cx| {
+                    let (read, whole) = ws.update(cx, |ws, cx| (ws.settle(cx), ws.is_whole(cx)));
+                    (read && crate::backdrop::is_there(cx), whole)
                 });
-                if waited >= PATIENCE || there.unwrap_or(true) {
+                let (there, whole) = come.unwrap_or((true, true));
+                if there {
+                    came.get_or_insert(waited);
+                }
+                if came.map_or(waited >= PATIENCE, |at| whole || waited - at >= REST) {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_millis(8)).await;
@@ -72,26 +80,49 @@ pub fn begin(ws: Entity<Workspace>, background: bool, window: &mut Window, cx: &
 
 /// When something came that the window was already waiting for: it fades in.
 #[derive(Default)]
-pub struct Arrival(Option<Instant>);
+pub struct Arrival {
+    came: Option<Instant>,
+    /// It isn't seen yet, for what is still to come in it.
+    waits: bool,
+}
 
 impl Arrival {
-    pub fn now() -> Arrival {
-        Arrival(Some(Instant::now()))
+    pub fn now(cx: &App) -> Arrival {
+        Arrival { came: Some(cx.background_executor().now()), waits: false }
+    }
+
+    /// It came, but is seen only once it is [`whole`](Arrival::opacity), or after [`REST`].
+    pub fn in_one_piece(cx: &App) -> Arrival {
+        Arrival { waits: true, ..Arrival::now(cx) }
     }
 
     /// Whether it is fading in still.
     #[cfg(test)]
     pub fn fading(&self) -> bool {
-        self.0.is_some()
+        self.came.is_some()
     }
 
-    /// How much of it shows in this frame (and asks for the next one until it all does).
-    pub fn opacity(&mut self, window: &Window, cx: &App) -> f32 {
-        let Some(came) = self.0 else { return 1. };
-        let t = came.elapsed().as_secs_f32() / FADE.as_secs_f32();
+    /// Whether it isn't seen yet.
+    pub fn waits(&self) -> bool {
+        self.waits
+    }
+
+    /// How much of it shows in this frame (and asks for the next one until it all does). `whole`:
+    /// nothing is still to come that would move what is seen of it.
+    pub fn opacity(&mut self, whole: bool, window: &Window, cx: &App) -> f32 {
+        let Some(came) = self.came else { return 1. };
+        let mut since = cx.background_executor().now() - came;
+        if self.waits && !opening(cx) {
+            if !whole && since < REST {
+                window.request_animation_frame();
+                return 0.;
+            }
+            (*self, since) = (Arrival::now(cx), Duration::ZERO);
+        }
+        let t = since.as_secs_f32() / FADE.as_secs_f32();
         // The window fades in with it.
         if t >= 1. || opening(cx) || cx.reduce_motion() {
-            self.0 = None;
+            *self = Arrival::default();
             return 1.;
         }
         window.request_animation_frame();

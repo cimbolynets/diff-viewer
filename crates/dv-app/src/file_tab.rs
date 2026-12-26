@@ -264,7 +264,7 @@ impl Review {
                             // None is chosen, or there is no such file.
                             None => {
                                 if matches!(this.state, LoadState::Loading) {
-                                    this.doc_came = Arrival::now();
+                                    this.doc_came = Arrival::now(cx);
                                 }
                                 this.state = LoadState::Ready;
                                 this.show(ShownDiff { source: Some(source), ..ShownDiff::default() }, cx);

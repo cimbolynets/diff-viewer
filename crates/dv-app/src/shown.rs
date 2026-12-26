@@ -201,6 +201,7 @@ impl Review {
     /// Shows `shown` from its top, laid out as the tab is now; with no document, that there is none.
     pub(crate) fn show(&mut self, mut shown: ShownDiff, cx: &mut Context<Self>) {
         self.keep_for_palette();
+        self.measure_area();
         shown.serial = self.next_serial();
         shown.source_serial = shown.serial;
         shown.of = self.generation;
@@ -208,8 +209,10 @@ impl Review {
         // The first screen came highlighted; the rest waits for it to be drawn.
         (shown.hl_running, shown.hl_after_frame) = (false, shown.doc.is_some());
         self.hl_job += 1;
-        if shown.doc.is_some() && self.shown.doc.is_none() {
-            self.doc_came = Arrival::now();
+        if shown.doc.is_some() && self.shown.doc.is_none() && !self.doc_came.waits() {
+            // What is picked of a diff that is there is seen at once.
+            let first = matches!(self.state, LoadState::Loading);
+            self.doc_came = if first { Arrival::in_one_piece(cx) } else { Arrival::now(cx) };
         }
         let was = std::mem::replace(&mut self.shown, shown);
         self.comments.placed = false;

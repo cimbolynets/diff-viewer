@@ -724,10 +724,26 @@ impl Review {
     pub fn settle(&mut self, cx: &mut Context<Self>) -> bool {
         let there = !matches!(self.state, LoadState::Loading);
         // Drawing does this otherwise.
-        if there && self.comments.stale {
-            self.load_comments(cx);
+        if there {
+            self.apply_pending_look(cx);
+            if self.comments.stale {
+                self.load_comments(cx);
+            }
+            if std::mem::take(&mut self.shown.hl_after_frame) {
+                self.highlight(cx);
+            }
         }
         there
+    }
+
+    /// Whether nothing is still to come that would move the code in view: what was read of the diff
+    /// (one of its commits, say), its comments, and which files were viewed, as they are folded.
+    pub(crate) fn has_all(&self) -> bool {
+        let Some(doc) = self.shown.doc.as_ref().filter(|_| self.file.is_none()) else { return true };
+        let c = &self.comments;
+        let comments = c.placed || !(c.stale || c.reading);
+        let views = self.views_known() || doc.diff.files.is_empty() || self.viewed_key().is_none();
+        self.pending_look.is_none() && comments && views
     }
 
     /// Re-targets an open tab: a new comparison and/or a file to show.
@@ -1013,7 +1029,7 @@ impl Review {
                         // The working tree can be another branch's by now.
                         this.cmp = this.cmp.fit(&subject.ref_context());
                         if this.subject.replace(subject).is_none() {
-                            this.repo_came = Arrival::now();
+                            this.repo_came = Arrival::now(cx);
                         }
                         this.follow_checkout(cx);
                         // Fetched since a fetch failed (from a terminal, say): that is over.
@@ -3114,7 +3130,7 @@ impl Render for Review {
             window.request_animation_frame();
         }
         let side_open = crate::ui::panels(cx).side_open;
-        let (doc_shows, repo_shows) = (self.doc_came.opacity(window, cx), self.repo_came.opacity(window, cx));
+        let (doc_shows, repo_shows) = (self.doc_came.opacity(self.has_all(), window, cx), self.repo_came.opacity(true, window, cx));
         // A comparison's versions are over its files; a file's are in the head of its card.
         let bar = self.file.is_none().then(|| self.render_compare_bar(window, cx).into_any_element());
         let body = div()
@@ -3131,6 +3147,8 @@ impl Render for Review {
                     .flex()
                     .flex_col()
                     .children(bar.map(|b| div().flex_none().opacity(repo_shows).child(b)))
+                    // Until the diff is seen, it is still loading.
+                    .children(self.doc_came.waits().then(|| div().relative().h_0().child(crate::diff_pane::loading().absolute().top_0().left_0().right_0().h(px(self.viewport_height())))))
                     .child(
                         div()
                             .flex_1()

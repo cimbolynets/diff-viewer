@@ -370,6 +370,11 @@ impl Workspace {
         self.active_review().is_none_or(|r| r.clone().update(cx, |r, cx| r.settle(cx)))
     }
 
+    /// Whether nothing is still to come that would move what is seen of it.
+    pub fn is_whole(&self, cx: &gpui::App) -> bool {
+        self.active_review().is_none_or(|r| r.read(cx).has_all())
+    }
+
     pub fn active_review(&self) -> Option<&Entity<Review>> {
         self.tabs.get(self.active)
     }
