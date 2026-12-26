@@ -2,21 +2,26 @@
 
 # Diff Viewer
 
-A fast, native, read-only git diff viewer.
+A fast, native, lean git diff viewer.
 
 - Organize and review the work across multiple different projects and worktrees
-- Rendered Markdown diffs
+- Filter out the noise, review what matters
+- Review markdown changes in a readable form
 - Go to definition and find references
-- Review comments that coding agents can read and answer from the command line
+- Powerful CLI for coding agents to interact with the application
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
   <img src="docs/images/light.png" alt="A commit side by side: the files it changed on the left, the changed words marked in the code">
 </picture>
 
+## Why another diff viewer?
+
+ There are a couple of other projects which are very close in terms of functionality and look, but they still didn't feel right for me. I wanted to make a tool that looks good, feels good and doesn't feel bloated, so no advanced features for AI agents are planned at the moment. The only way for AI agents to interact with the application is CLI - agents can figure out how to properly use it for themselves and you can create your own skills based on how you work.
+
 ## Supported platforms
 
-macOS 13 or later on Apple silicon.
+macOS 13 or later on Apple silicon. Windows and Linux support coming soon.
 
 ## Install
 
