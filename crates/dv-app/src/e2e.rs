@@ -32,6 +32,7 @@ mod left;
 mod live;
 mod named;
 mod navigation;
+mod popups;
 mod previews;
 mod reader;
 mod refresh;

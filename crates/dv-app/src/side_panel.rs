@@ -3,7 +3,9 @@
 use crate::diff_pane::{counts, eid};
 use crate::commits_view::Panel;
 use crate::review::Review;
-use crate::ui::{CONTROL_H, INNER_H, PANEL_GAP, PANEL_INSET, ROW_END, TipExt, UNDER_PANEL_HEAD, icon_button, inner_button, note, sign_toggle, tag};
+use crate::ui::{
+    CONTROL_H, INNER_H, PANEL_GAP, PANEL_INSET, ROW_END, UNDER_PANEL_HEAD, RowExt, TipExt, icon_button, inner_button, note, sign_toggle, tag,
+};
 use crate::review::MenuTarget;
 use crate::glass::{self, Glass};
 use crate::theme::*;
@@ -15,7 +17,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Entity, Focusable, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
     StatefulInteractiveElement, StyledText, Styled, TextRun, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use gpui_component::{Icon, IconName};
 use serde::{Deserialize, Serialize};
 
@@ -126,7 +128,7 @@ pub fn sticky_dirs(rows: &[dv_core::tree::TreeRow], y: f32, row_h: f32, max: usi
 }
 
 /// A folder of a tree: chevron, name, `count` and changes; `viewed`: all its files are, and it is
-/// faded as they are.
+/// faded as they are. To be given the look of a row.
 pub fn dir_row(id: gpui::ElementId, r: &dv_core::tree::TreeRow, open: bool, viewed: bool, count: Option<AnyElement>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -136,10 +138,8 @@ pub fn dir_row(id: gpui::ElementId, r: &dv_core::tree::TreeRow, open: bool, view
         .gap(px(6.))
         .pl(px(8. + r.depth as f32 * 14.))
         .pr(px(ROW_END))
-        .glass_row(false)
         .text_size(tx(TEXT))
         .whitespace_nowrap()
-        .cursor_pointer()
         .text_color(c(FG_FOLDER))
         .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(12.)).text_color(c(FG_DIM)))
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().when(viewed, |d| d.opacity(VIEWED_FADE)).child(r.label.clone()))
@@ -172,8 +172,7 @@ pub fn search_field(input: &Entity<InputState>, window: &Window, cx: &App) -> gp
         .child(
             div().size(px(INNER_H)).flex_none().flex().items_center().justify_center().text_color(c(FG_DIM)).child(Icon::new(IconName::Search).size(px(13.))),
         )
-        .child(crate::ui::faint_placeholder(input))
-        .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).px(px(0.)).font_family(MONO_FONT).text_size(tx(SECONDARY))))
+        .child(crate::ui::typed_in(input))
 }
 
 /// Empties a search field.
@@ -193,15 +192,11 @@ pub(crate) fn path_row(id: gpui::ElementId, status: Option<dv_core::model::FileS
         .items_center()
         .gap(px(6.))
         .px(px(8.))
-        .glass_row(false)
+        .list_row(false)
         .text_size(tx(SECONDARY))
         .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(|s| s.bg(ca(HOVER)))
         .map(|d| match status {
-            Some(s) => d.child(
-                div().font_family(MONO_FONT).text_size(tx(SMALL)).font_weight(FontWeight::BOLD).text_color(c(status_color(s))).child(s.letter().to_string()),
-            ),
+            Some(s) => d.child(crate::file_mark::letter(s)),
             None => d.child(crate::file_mark::glyph(path)),
         })
         .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
@@ -226,14 +221,11 @@ pub(crate) fn hit_row(
         .gap(px(6.))
         .pl(px(10.))
         .pr(px(8.))
-        .rounded(px(5.))
+        .list_row(selected)
         .font_family(MONO_FONT)
         .text_size(tx(SECONDARY))
         .whitespace_nowrap()
         .overflow_hidden()
-        .cursor_pointer()
-        .when(selected, |d| d.glass_row(true))
-        .when(!selected, |d| d.hover(|s| s.bg(ca(HOVER))))
         .child(div().w(px(26.)).flex_none().text_right().text_color(c(FG_LINE_NO)).when(no > 0, |d| d.child(no.to_string())))
         .child(div().w(px(10.)).flex_none().when_some(sign, |d, (sign, color)| d.text_color(color).child(sign)))
         .child(div().min_w_0().overflow_hidden().child(StyledText::new(SharedString::from(shown)).with_runs(runs)))
@@ -483,7 +475,7 @@ impl Review {
                 // Pushed up, the innermost slides under its parent: clipped there.
                 let push = if k == n - 1 { push } else { 0. };
                 let row = dir_row(eid("tree-pinned", ix), r, *open, self.row_viewed(r), None)
-                    .hover(|s| s.bg(ca(HOVER)))
+                    .list_row(false)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         // The folder's own row where its pinned copy was: its first rows below.
                         this.list_scroll().set_offset(gpui::point(px(0.), px(-(ix as f32 - k as f32) * h)));
@@ -612,10 +604,8 @@ impl Review {
                 .gap(px(6.))
                 .pl(px(pad))
                 .pr(px(ROW_END))
-                .glass_row(false)
                 .text_size(tx(TEXT))
-                .whitespace_nowrap()
-                .cursor_pointer();
+                .whitespace_nowrap();
             let target = match &r.kind {
                 TreeRowKind::Dir { path, .. } => MenuTarget::Dir { path: path.to_string() },
                 TreeRowKind::File { file } => MenuTarget::File { path: doc.diff.files[*file].path().to_owned(), file: *file, line: None, serial },
@@ -633,8 +623,7 @@ impl Review {
                     });
                     dir_row(eid("tree", ix), r, *open, self.row_viewed(r), count)
                         .debug_selector(move || format!("tree-row-{ix}"))
-                        .when(current == Some(ix), |d| d.glass_row(true))
-                        .when(current != Some(ix), |d| d.hover(|s| s.bg(ca(HOVER))))
+                        .list_row(current == Some(ix))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_dir(&path, cx)))
                         .into_any_element()
                 }
@@ -648,8 +637,7 @@ impl Review {
                     base.relative()
                         .debug_selector(move || format!("tree-row-{ix}"))
                         .text_color(c(FG))
-                        .when(current == Some(ix), |d| d.glass_row(true))
-                        .when(current != Some(ix), |d| d.hover(|s| s.bg(ca(HOVER))))
+                        .list_row(current == Some(ix))
                         .child(crate::file_mark::edge_bar(f.status, 5., 2.5))
                         .child(crate::file_mark::letter(f.status))
                         .when(viewed, |d| {

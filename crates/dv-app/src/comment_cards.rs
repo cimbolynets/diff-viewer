@@ -132,18 +132,9 @@ fn tag_w(says: &str, mono: bool) -> f32 {
 
 /// Asks whether to delete a message, or a comment `with_replies`: a click on it does.
 pub(crate) fn delete_pill(id: gpui::ElementId, with_replies: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .h(px(ux(20.)))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .border_1()
+    crate::ui::pill(id, c(ERROR_FG), ca(CLEAR))
         .border_color(ca(ERROR_BORDER))
         .text_size(tx(SECONDARY))
-        .text_color(c(ERROR_FG))
         .cursor_pointer()
         .hover(|s| s.bg(ca(HOVER_STRONG)))
         .child(if with_replies { "Delete with replies" } else { "Delete" })

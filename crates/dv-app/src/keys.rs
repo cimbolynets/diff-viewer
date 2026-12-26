@@ -7,7 +7,7 @@ use crate::smooth::Smooth;
 use crate::theme::*;
 use crate::{glass, ui};
 use gpui::{
-    Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
     ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
@@ -164,14 +164,7 @@ impl Render for Keys {
                         .child(ui::scrollbar("keys-list", &self.scroll)),
                 ),
         );
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_start()
-            .child(div().id("keys-backdrop").absolute().inset_0().on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Closed))))
-            .child(panel)
+        ui::dialog(ui::backdrop("keys-backdrop", cx.listener(|_, _, _, cx| cx.emit(Closed))), panel)
     }
 }
 

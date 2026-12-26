@@ -109,7 +109,8 @@ fn as_wide(base: &str, cx: &mut TestAppContext) {
         let bounds = |w: &f32| {
             cx.simulate_resize(size(px(*w), px(900.)));
             cx.run_until_parked();
-            (*w, ["base-side", "target-side", "swap", "compare-options"].map(|n| cx.debug_bounds(n).unwrap()))
+            // There may be no room for the swap: not with the other base either then.
+            (*w, ["base-side", "target-side", "compare-options"].map(|n| cx.debug_bounds(n).unwrap()), cx.debug_bounds("swap"))
         };
         widths.iter().map(bounds).collect()
     };

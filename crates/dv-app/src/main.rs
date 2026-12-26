@@ -31,6 +31,8 @@ mod find;
 mod flash;
 mod fonts;
 mod found;
+#[cfg(feature = "dev-tools")]
+mod gallery;
 mod glass;
 mod history;
 mod hold;

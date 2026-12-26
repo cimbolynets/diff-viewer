@@ -2045,6 +2045,12 @@ fn the_newest_comments_come_first_unless_the_oldest_are_chosen(cx: &mut TestAppC
     cx.simulate_keystrokes("down enter");
     cx.run_until_parked();
     assert_eq!(in_order(cx, 4), [3, 2, 1, 4]);
+    // Its button closes the menu too: the keys pick nothing then.
+    click(cx, "comment-order");
+    click(cx, "comment-order");
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    assert_eq!(in_order(cx, 4), [3, 2, 1, 4]);
 }
 
 #[gpui::test]

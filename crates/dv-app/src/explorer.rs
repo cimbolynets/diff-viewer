@@ -3,11 +3,10 @@
 
 use crate::diff_pane::eid;
 use crate::file_tab::{FileRef, Version};
-use crate::glass::Glass;
 use crate::review::{MenuTarget, Review, ReviewEvent, app_icon};
 use crate::side_panel::{TreeAt, dir_row, first_seen, tree_layout};
 use crate::theme::*;
-use crate::ui::{PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, ROW_END, TipExt, heading, icon_button_if, list_line};
+use crate::ui::{PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, ROW_END, RowExt, TipExt, heading, icon_button_if, list_line};
 use crate::vlist::Layout;
 use dv_core::Repo;
 use dv_core::model::FileStatus;
@@ -398,7 +397,7 @@ impl Review {
                     let (files, dir) = (files.clone(), path.clone());
                     let row = dir_row(eid("explorer", ix), r, *open, false, None)
                         .debug_selector(|| format!("explorer:{path}/"))
-                        .hover(|s| s.bg(ca(HOVER)))
+                        .list_row(false)
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                             files.update(cx, |f, cx| f.toggle(&dir, cx));
                             cx.emit(ReviewEvent::FoldersChanged);
@@ -423,12 +422,10 @@ impl Review {
                         .gap(px(6.))
                         .pl(px(8. + r.depth as f32 * 14.))
                         .pr(px(ROW_END))
-                        .glass_row(here)
+                        .list_row(here)
                         .text_size(tx(TEXT))
                         .text_color(c(FG))
                         .whitespace_nowrap()
-                        .cursor_pointer()
-                        .when(!here, |d| d.hover(|s| s.bg(ca(HOVER))))
                         .child(crate::file_mark::glyph(path))
                         .child(name.flex_1().min_w_0().overflow_hidden().text_ellipsis())
                         .children(status.map(crate::file_mark::letter))

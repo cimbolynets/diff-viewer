@@ -15,7 +15,8 @@
 //! `sweep:<px>` (scroll through the whole diff), `layout:file|scroll`, `come-back` (as
 //! when the app is activated again), `panel:files|commits`, `commit:all|wip|<n>` (1-based, as
 //! listed: newest first), `file:<path>[:<line>]`, `expand:<gap>|end[:all]` (more context in the current
-//! file), `shot:<path.png>`, `close` (the window), `quit`. Steps act on the active tab. The script starts once it
+//! file), `gallery` (every shared piece of the interface),
+//! `shot:<path.png>`, `close` (the window), `quit`. Steps act on the active tab. The script starts once it
 //! has loaded; steps that change the comparison or the commit wait for the new diff.
 //!
 //! `DV_FILM=<dir>` as well: how the window comes up. Prints when each of its parts arrives
@@ -26,7 +27,7 @@
 use crate::actions::*;
 use crate::review::{LoadState, Review};
 use crate::workspace::Workspace;
-use gpui::{Action, App, Entity, Focusable, Window};
+use gpui::{Action, App, AppContext, Entity, Focusable, Window};
 use std::time::Duration;
 
 fn action(name: &str) -> Option<Box<dyn Action>> {
@@ -397,6 +398,11 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                         "quit" => cx.quit(),
                         // As the window's close button does.
                         "close" => window.remove_window(),
+                        // Every shared piece of the interface (`gallery.rs`); again: closes it.
+                        "gallery" => ws.update(cx, |w, cx| {
+                            w.gallery = if w.gallery.is_some() { None } else { Some(cx.new(|cx| crate::gallery::Gallery::new(window, cx))) };
+                            cx.notify();
+                        }),
                         // Real input, as the platform delivers it (window coordinates).
                         "click" | "click2" | "click3" | "rclick" | "hover" | "drag" | "down" | "move" | "up" | "wheel" | "wheel-lines" | "key" => {
                             input(cmd, &arg, window, cx)?

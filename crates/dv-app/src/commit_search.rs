@@ -8,10 +8,9 @@ use crate::diff_pane::eid;
 use crate::file_filter::FileFilter;
 use crate::review::Review;
 use crate::side_panel::excerpt;
-use crate::glass::Glass;
 use crate::theme::*;
 use crate::vlist::Layout;
-use crate::ui::note;
+use crate::ui::{RowExt, equal, note, segment, segments};
 use dv_core::model::{Diff, LineKind};
 use dv_core::search::{SearchOptions, SearchResult, matcher, search_diff};
 use dv_core::tree::FileTree;
@@ -372,33 +371,15 @@ impl Review {
             _ => None,
         };
         let all = self.searching_all_commits();
-        let seg = |id: &'static str, label: String, on: bool, disabled: bool| {
-            div()
-                .id(id)
-                .flex_1()
-                .h(px(22.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .glass_segment(on)
-                .text_size(tx(SECONDARY))
-                .text_color(c(if on { FG_ON } else { FG_DIM }))
-                .when(disabled, |d| d.opacity(0.45))
-                .when(!disabled, |d| d.cursor_pointer())
-                .child(label)
-        };
+        let seg = |id: &'static str, label: String, on: bool, enabled: bool| equal(segment(id, label, on, enabled)).debug_selector(move || id.into());
         Some(
-            div()
-                .flex()
-                .gap(px(2.))
-                .p(px(2.))
-                .glass_track()
+            segments()
                 .child(
-                    seg("scope-commit", selected.clone().unwrap_or_else(|| "Selected commit".into()), !all, selected.is_none())
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_commit_scope(CommitScope::Selected, cx))),
+                    seg("scope-commit", selected.clone().unwrap_or_else(|| "Selected commit".into()), !all, selected.is_some())
+                        .when(selected.is_some(), |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_commit_scope(CommitScope::Selected, cx)))),
                 )
                 .child(
-                    seg("scope-all", "All commits".into(), all, false)
+                    seg("scope-all", "All commits".into(), all, true)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_commit_scope(CommitScope::All, cx))),
                 )
                 .into_any_element(),
@@ -430,9 +411,7 @@ impl Review {
                         .gap(px(10.))
                         .pl(px(8.))
                         .pr(px(10.))
-                        .glass_row(on)
-                        .when(!on, |d| d.hover(|s| s.bg(ca(HOVER))))
-                        .cursor_pointer()
+                        .list_row(on)
                         .child(
                             div().relative().w(px(16.)).flex_none().h_full().flex().justify_center().child(
                                 div().mt(px(11.)).size(px(10.)).rounded(px(5.)).border_2().border_color(c(if cs.is_unpushed(cm) { WIP } else { PUSHED })),
@@ -506,23 +485,11 @@ impl Review {
                         .gap(px(6.))
                         .pl(px(8.))
                         .pr(px(8.))
-                        .glass_row(false)
+                        .list_row(false)
                         .text_size(tx(SECONDARY))
                         .whitespace_nowrap()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca(HOVER)))
                         .child(rail())
-                        .child(
-                            div()
-                                .w(px(12.))
-                                .flex_none()
-                                .text_center()
-                                .font_family(MONO_FONT)
-                                .text_size(tx(SMALL))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(c(status_color(f.status)))
-                                .child(f.status.letter().to_string()),
-                        )
+                        .child(crate::file_mark::letter(f.status))
                         .child(div().flex_none().max_w(px(150.)).overflow_hidden().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
                         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(SMALL)).text_color(c(FG_DIM)).child(dir.to_owned()))
                         .child(div().text_size(tx(SMALL)).text_color(c(FG_HIT_COUNT)).child(fm.count.to_string()))
@@ -545,14 +512,11 @@ impl Review {
                         .gap(px(6.))
                         .pl(px(8.))
                         .pr(px(8.))
-                        .glass_row(false)
+                        .list_row(selected)
                         .font_family(MONO_FONT)
                         .text_size(tx(SECONDARY))
                         .whitespace_nowrap()
                         .overflow_hidden()
-                        .cursor_pointer()
-                        .when(selected, |d| d.glass_row(true))
-                        .when(!selected, |d| d.hover(|s| s.bg(ca(HOVER))))
                         .child(rail())
                         .child(div().w(px(34.)).flex_none().text_right().text_color(c(FG_LINE_NO)).child(no.to_string()))
                         .child(div().w(px(10.)).flex_none().text_color(c(colors.sign_color)).child(colors.sign))

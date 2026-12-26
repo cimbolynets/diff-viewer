@@ -296,7 +296,7 @@ pub const NOTE_COUNT: Tone = role(|r| r.accent);
 pub const RULER_NOTE: Tone = role(|r| r.accent);
 pub const CODE_SPAN_BG: Tone = role(|r| alpha(r.fg, if r.light { 0.08 } else { 0.12 }));
 
-/// Behind dialogs: the switcher, the command palette, the comparison options.
+/// Over the window behind the settings.
 pub const SCRIM_SOFT: Tone = t(0x00000033, 0x11182726);
 
 /// A repository's colour as shown: what's stored (`workspace.json`) identifies it in

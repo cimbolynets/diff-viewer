@@ -271,6 +271,8 @@ pub struct Review {
     pub(crate) revision_chip: crate::ui::Bounds,
     /// Where the comparison's options are, for what they open to be under them.
     pub(crate) compare_options_at: crate::ui::Bounds,
+    /// Those of the buttons that pick the base and the target.
+    pub(crate) ref_chips: [crate::ui::Bounds; 2],
     /// Settings that shape scrolling and the layout (copied from the global on change).
     pub wrap: bool,
     pub smooth: bool,
@@ -595,6 +597,7 @@ impl Review {
             revision_picker: None,
             revision_chip: Default::default(),
             compare_options_at: Default::default(),
+            ref_chips: Default::default(),
             wrap: crate::settings::settings(cx).word_wrap,
             smooth: crate::settings::settings(cx).smooth_scroll,
             hgrab: 0.,
@@ -1760,8 +1763,12 @@ impl Review {
         self.set_comparison(cmp, cx);
     }
 
-    pub fn toggle_compare(&mut self, cx: &mut Context<Self>) {
-        self.compare_open = !self.compare_open;
+    pub fn toggle_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.compare_open;
+        self.close_overlays(cx);
+        self.compare_open = open;
+        // Not left with a field that is gone.
+        window.focus(&self.diff_focus, cx);
         cx.notify();
     }
 
@@ -2734,6 +2741,7 @@ impl Review {
         let open = self.palette.take().is_some()
             | self.ref_picker.take().is_some()
             | self.revision_picker.take().is_some()
+            | std::mem::take(&mut self.compare_open)
             | std::mem::take(&mut self.filter_open);
         if open {
             cx.notify();
@@ -2871,7 +2879,7 @@ impl Review {
                 } else if this.filter_open {
                     this.close_filter(window, cx);
                 } else if this.compare_open {
-                    this.toggle_compare(cx);
+                    this.toggle_compare(window, cx);
                 } else if this.clear_selection() {
                     cx.notify();
                 } else {
@@ -2928,7 +2936,7 @@ impl Review {
             .on_action(cx.listener(|this, _: &NextCommit, _, cx| this.step_commit(true, cx)))
             .on_action(cx.listener(|this, _: &CompareOptions, window, cx| {
                 this.close_filter(window, cx);
-                this.toggle_compare(cx);
+                this.toggle_compare(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SwapSides, _, cx| this.swap(cx)))
             .on_action(cx.listener(|this, _: &PresetUncommitted, _, cx| this.pick_preset(Preset::Uncommitted, cx)))
@@ -3178,7 +3186,8 @@ impl Render for Review {
                     )
                 },
             )
-            .when(self.compare_open, |el| el.child(self.render_compare_popover(cx)))
+            .children(self.render_compare_popover(cx))
+            .children(self.render_ref_picker(cx))
             .children(self.render_filter_menu(cx))
             .children(self.render_revisions(window, cx))
             .when_some(self.palette.clone(), |el, p| el.child(p))

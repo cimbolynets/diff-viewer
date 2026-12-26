@@ -192,6 +192,7 @@ impl Review {
                             .debug_selector(|| "note-search".into())
                             .text_color(c(ICON_ACTIVE))
                             .cursor_pointer()
+                            .hover(|s| s.underline())
                             .child("Search repository")
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 let symbol = this.nav.beside.as_ref().map(|b| b.name.symbol().to_owned());

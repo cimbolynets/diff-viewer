@@ -7,16 +7,22 @@ use crate::ref_picker::PickSide;
 use crate::review::{Review, app_icon, kbd};
 use crate::glass::{self, Glass};
 use crate::theme::*;
-use crate::ui::{CONTROL_H, TipExt, button, heading, icon_button, icon_button_if, segment, segments, text_button, uncommitted};
+use crate::ui::{
+    CONTROL_H, UNAVAILABLE, RowExt, TipExt, arrow, button, check_box, heading, icon_button, icon_button_if, lit, picker_button, pill, radio, segment,
+    segments, text_button, uncommitted,
+};
 use dv_core::compare::{Comparison, Loc, Preset, Side};
 use gpui::{
     Anchor, AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, IconName};
 
 /// Advance of the mono font at 12 px, for widths reserved in characters.
 const MONO_CH: f32 = 7.25;
+/// How wide LOCAL and REMOTE are, and the room beside them in a ref's button.
+const LOC_W: f32 = 56.;
+const LOC_GAPS: f32 = 11.;
 
 fn loc_colors(loc: Loc) -> (Hsla, Hsla) {
     match loc {
@@ -117,8 +123,6 @@ impl Review {
             let extra = if loc == Some(Loc::Local) { ctx.remote.len() + 1 } else { 0 };
             (label.chars().count() + extra) as f32 * MONO_CH * metrics().ui
         };
-        let base_picker = self.render_ref_picker(PickSide::Base, cx).map(|p| deferred(p).with_priority(1));
-        let target_picker = self.render_ref_picker(PickSide::Target, cx).map(|p| deferred(p).with_priority(1));
         // A ref's width, its badge included: that sits in the width reserved for the remote
         // spelling when there is room, so it doesn't widen the chip.
         let ref_w = |label: &str, loc: Option<Loc>, max_w: f32, badge: f32| {
@@ -152,85 +156,66 @@ impl Review {
         // The base's badge is beside as much of the ref, but where there is no room at all for that.
         let with_badge = base_least + px(behind_room);
         let base_least = if two_lines && refs_w(with_badge) > room - edges { base_least } else { with_badge };
-        let chip = |id: &'static str, side: PickSide, title: &'static str, label: String, loc: Option<Loc>, max_w: f32, badge_w: f32, badge: Option<AnyElement>| {
-            let width = ref_w(&label, loc, max_w, badge_w);
-            div()
-                .flex()
-                .items_center()
-                .min_w_0()
-                .h(px(CONTROL_H))
-                .glass_button()
-                .overflow_hidden()
-                .hover(|s| s.border_color(ca(HOVER_EDGE)))
+        let (base_w, target_w) = (ref_w(&base_label, base_loc, 190., behind_w), ref_w(&target_label, target_loc, 210., wip_w));
+        let chip = |id: &'static str, side: PickSide, title: &'static str, label: String, loc: Option<AnyElement>, width: f32, max_w: f32, badge: Option<AnyElement>| {
+            let open = self.ref_picker.as_ref().is_some_and(|p| p.side == side);
+            let after = if loc.is_some() { LOC_W + LOC_GAPS } else { 0. };
+            picker_button(id, open)
+                .debug_selector(move || id.into())
+                .when(!two_lines, |d| d.child(heading(title)))
+                .when(two_lines && !open, |d| d.tip(title))
                 .child(
                     div()
-                        .id(id)
-                        .h_full()
+                        .w(px(width))
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(7.))
-                        .pl(px(10.))
-                        .pr(px(8.))
-                        .whitespace_nowrap()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca(HOVER)))
-                        .when(!two_lines, |d| d.child(heading(title)))
-                        .when(two_lines, |d| d.tip(title))
+                        .gap(px(6.))
                         .child(
                             div()
-                                .w(px(width))
+                                .max_w(px(max_w))
                                 .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(
-                                    div()
-                                        .max_w(px(max_w))
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .font_family(MONO_FONT)
-                                        .text_size(tx(SECONDARY))
-                                        .text_color(c(FG))
-                                        .child(label),
-                                )
-                                .children(badge),
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .font_family(MONO_FONT)
+                                .text_size(tx(SECONDARY))
+                                .text_color(c(FG))
+                                .child(label),
                         )
-                        .child(Icon::new(IconName::ChevronDown).size(px(12.)).flex_none().text_color(c(FG_MUTED)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_ref_picker(side, window, cx))),
+                        .children(badge),
                 )
+                .child(arrow())
+                .children(loc)
+                .when(after > 0., |d| d.pr(px(LOC_GAPS - 6.)))
+                // What a press on it opens the picker from: not the toggle in it.
+                .child(div().absolute().top_0().bottom_0().left_0().right(px(after)).child(crate::ui::measured(self.ref_chip(side), cx.entity_id())))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_ref_picker(side, window, cx)))
         };
         let loc_toggle = |id: &'static str, loc: Option<Loc>, base: bool| {
-            let Some(loc) = loc else { return div().into_any_element() };
+            let loc = loc?;
             let (bg, fg) = loc_colors(loc);
             let changes = self.has_loc(base, loc.toggled());
-            div()
-                .id(id)
-                .w(px(56.))
+            let toggle = pill(id, fg, bg)
+                .debug_selector(move || id.into())
+                .w(px(LOC_W))
                 .h(px(18.))
-                .mx(px(5.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                // Round as the capsule it is in.
-                .rounded_full()
-                .bg(bg)
-                .text_color(fg)
-                .text_size(tx(SMALL))
+                .px(px(0.))
+                .ml(px(6.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(loc.label())
-                .when(changes, |d| d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_loc(base, cx))))
-                .into_any_element()
+                .when(changes, |d| {
+                    d.cursor_pointer()
+                        .hover(move |s| s.border_color(fg.opacity(0.6)))
+                        // Not the button's click as well.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_loc(base, cx)))
+                });
+            Some(toggle.into_any_element())
         };
         let op = if explicit {
             self.explicit.as_ref().is_some_and(|s| s.merge_base)
         } else {
             cmp.merge_base && cmp.has_mode()
-        };
-        let toolbar_button = |id: &'static str, icon: &str, enabled: bool, tip: &'static str, keys: Option<&'static str>| {
-            icon_button_if(id, app_icon(icon), enabled).debug_selector(move || id.to_owned()).tip_keys(tip, keys)
         };
         let can_swap = self.can_swap();
         let presets = glass::capsule(presets);
@@ -253,8 +238,7 @@ impl Review {
                     .relative()
                     .debug_selector(|| "base-side".into())
                     .min_w(base_least)
-                    .child(glass::capsule(chip("base-chip", PickSide::Base, "Base", base_label, base_loc, 190., behind_w, behind).child(loc_toggle("base-loc", base_loc, true))))
-                    .children(base_picker);
+                    .child(glass::capsule(chip("base-chip", PickSide::Base, "Base", base_label, loc_toggle("base-loc", base_loc, true), base_w, 190., behind)));
         let range = glass::capsule(div()
                     .w(px(ux(34.)))
                     .rounded_full()
@@ -270,20 +254,24 @@ impl Review {
                     .relative()
                     .debug_selector(|| "target-side".into())
                     .min_w(target_least)
-                    .child(glass::capsule(chip("target-chip", PickSide::Target, "Target", target_label, target_loc, 210., wip_w, wip).child(loc_toggle("target-loc", target_loc, false))))
-                    .children(target_picker);
-        let swap = glass::capsule(toolbar_button("swap", "arrow-left-right", can_swap, "Swap base and target", None)
+                    .child(glass::capsule(chip("target-chip", PickSide::Target, "Target", target_label, loc_toggle("target-loc", target_loc, false), target_w, 210., wip)));
+        let swap = glass::capsule(icon_button_if("swap", app_icon("arrow-left-right"), can_swap)
+            .debug_selector(|| "swap".into())
+            .tip("Swap base and target")
             .when(can_swap, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.swap(cx)))));
-        let options = glass::capsule(toolbar_button("compare-options", "sliders-horizontal", true, "Compare options", Some("⌘L"))
+        let options = icon_button("compare-options", app_icon("sliders-horizontal"))
+            .debug_selector(|| "compare-options".into())
+            .when(!self.compare_open, |d| d.tip_keys("Compare options", Some("⌘L")));
+        let options = glass::capsule(lit(options, self.compare_open)
             .relative()
-            .when(self.compare_open, |d| d.bg(ca(HOVER_STRONG)))
             .child(crate::ui::measured(&self.compare_options_at, cx.entity_id()))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_compare(cx))));
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_compare(window, cx))));
         if two_lines {
-            // Swapping goes with what it swaps.
+            // Swapping goes with what it swaps, where there is room for it: it is among the options too.
+            let swap = (refs_w(base_least) <= room - 2. * crate::glass::GAP).then_some(swap);
             return bar
                 .child(line().child(presets).child(div().flex_1()).child(options))
-                .child(line().h(px(crate::glass::GAP + CONTROL_H)).child(base).child(range).child(target).child(swap));
+                .child(line().h(px(crate::glass::GAP + CONTROL_H)).child(base).child(range).child(target).children(swap));
         }
         bar.child(
             line()
@@ -297,21 +285,18 @@ impl Review {
         )
     }
 
-    pub fn render_compare_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(subject) = &self.subject else { return div() };
-        let Some(at) = self.compare_options_at.get() else { return div() };
+    pub fn render_compare_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (subject, at) = (self.subject.as_ref().filter(|_| self.compare_open)?, self.compare_options_at.get()?);
         let ctx = subject.ref_context();
         let cmp = self.cmp;
         let sides = cmp.sides(&ctx);
         let label = |t: &'static str| div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(t);
         let ref_box = |id: &'static str, side: PickSide, text: String| {
-            button(id)
+            picker_button(id, false)
                 .w_full()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_ref_picker(side, window, cx)))
-                .font_family(MONO_FONT)
-                .text_size(tx(SECONDARY))
-                .overflow_hidden()
-                .child(text)
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(MONO_FONT).text_size(tx(SECONDARY)).child(text))
+                .child(arrow())
         };
         // Custom refs have no local/remote spelling, but do have a mode.
         let explicit = self.explicit.as_ref();
@@ -327,7 +312,6 @@ impl Review {
         let loc_seg = |base: bool, current: Option<Loc>| {
             let on = |l: Loc| current == Some(l);
             segments()
-                .when(!has_locs, |d| d.opacity(0.4))
                 .child(
                     segment(eid(if base { "base-local" } else { "target-local" }, 0), "Local", on(Loc::Local), self.has_loc(base, Loc::Local))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_loc(base, Loc::Local, cx))),
@@ -352,19 +336,9 @@ impl Review {
                 .gap(px(10.))
                 .px(px(10.))
                 .py(px(6.))
-                .glass_row(on)
+                .map(|d| if enabled { d.list_row(on) } else { d.glass_row(on).opacity(UNAVAILABLE) })
                 .text_size(tx(TEXT))
-                .when(!enabled, |d| d.opacity(0.4))
-                .when(enabled && !on, |d| d.cursor_pointer().hover(|s| s.bg(ca(HOVER))))
-                .child(
-                    div()
-                        .size(px(14.))
-                        .flex_none()
-                        .rounded(px(glass::ROW_RADIUS))
-                        .border_1()
-                        .border_color(if on { c(ACCENT) } else { c(CHECK_BORDER) })
-                        .when(on, |d| d.border_4()),
-                )
+                .child(radio(on))
                 .child(div().w(px(96.)).flex_none().font_weight(FontWeight::SEMIBOLD).child(p.label()))
                 .child(
                     div()
@@ -392,25 +366,12 @@ impl Review {
         } else {
             format!("Base: {}", subject.base)
         };
-        let mode = segments()
-            .when(!has_mode, |d| d.opacity(0.4))
-            .child(
-                segment("mode-mb", "Merge-base a...b", has_mode && merge_base, has_mode)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_merge_base(true, cx))),
-            )
-            .child(
-                segment("mode-direct", "Direct a..b", has_mode && !merge_base, has_mode)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_merge_base(false, cx))),
-            );
-        let check = div()
-            .size(px(14.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(4.))
-            .border_1()
-            .border_color(if cmp.include_wip { c(ACCENT) } else { c(CHECK_BORDER) })
-            .when(cmp.include_wip, |d| d.bg(c(ACCENT)).child(Icon::new(IconName::Check).size(px(11.)).text_color(c(ON_ACCENT))));
+        let mode_seg = |id: &'static str, label: &'static str, from_merge_base: bool| {
+            segment(id, label, has_mode && merge_base == from_merge_base, has_mode)
+                .debug_selector(move || id.into())
+                .when(has_mode, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_merge_base(from_merge_base, cx))))
+        };
+        let mode = segments().child(mode_seg("mode-mb", "Merge-base a...b", true)).child(mode_seg("mode-direct", "Direct a..b", false));
         let panel = glass::popover(div()
             .id("compare-popover")
             .occlude()
@@ -430,7 +391,7 @@ impl Review {
                     .child(
                         icon_button("compare-close", Icon::new(IconName::Close))
                             .tip_keys("Close", Some("esc"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_compare(cx))),
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_compare(window, cx))),
                     ),
             )
             .child(preset_rows)
@@ -457,15 +418,17 @@ impl Review {
                             row("Working tree").child(
                                 div()
                                     .id("include-wip")
-                                    .h(px(26.))
-                                    .px(px(4.))
+                                    .h(px(CONTROL_H))
+                                    .px(px(8.))
+                                    .ml(px(-8.))
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
+                                    .rounded_full()
                                     .text_size(tx(TEXT))
-                                    .when(!can_wip, |d| d.opacity(0.45))
-                                    .when(can_wip, |d| d.cursor_pointer())
-                                    .child(check)
+                                    .when(!can_wip, |d| d.opacity(UNAVAILABLE))
+                                    .when(can_wip, |d| d.cursor_pointer().hover(|s| s.bg(ca(HOVER_STRONG))))
+                                    .child(check_box(cmp.include_wip))
                                     .child(wip_label)
                                     .when(can_wip, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_wip(cx)))),
                             ),
@@ -490,18 +453,9 @@ impl Review {
                             .child(text_button("popover-fetch", "Fetch").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fetch(cx)))),
                     ),
             ));
-        div()
-            .absolute()
-            .inset_0()
-            .child(
-                div()
-                    .id("compare-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.toggle_compare(cx))),
-            )
-            // Under the options, as far right as they are, in the window.
-            .child(anchored().anchor(Anchor::TopRight).position(at.bottom_right() + point(px(0.), px(4.))).snap_to_window_with_margin(px(8.)).child(panel))
+        // As far right as the button is.
+        let backdrop = crate::ui::backdrop("compare-backdrop", cx.listener(|this, _, window, cx| this.toggle_compare(window, cx)));
+        Some(crate::ui::under(at, Anchor::TopRight, backdrop, panel))
     }
 }
 

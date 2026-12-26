@@ -10,14 +10,14 @@ use crate::glass;
 use crate::review::app_icon;
 use crate::theme::*;
 use crate::themes::ColorTheme;
-use crate::ui::{TAG_RADIUS, TipExt, heading, icon_button, icon_button_if, inner_button, tag, text_button};
+use crate::ui::{TAG_RADIUS, UNAVAILABLE, RowExt, TipExt, button_if, heading, icon_button, inner_button, stepper, switch, tag};
 use dv_core::highlight::Style;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontFeatures, FontWeight, Global, HighlightStyle, Image,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Icon, IconName};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -469,7 +469,7 @@ impl SettingsView {
     }
 
     /// Everything but code navigation.
-    fn render_general(&self, s: &Settings, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_general(&self, s: &Settings, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let code_steps = sizes(&CODE_FONT_SIZES);
         let ui_steps = sizes(&UI_FONT_SIZES);
         let fmt_speed = |v: f32| format!("{}×", (v * 100.).round() / 100.);
@@ -535,29 +535,27 @@ impl SettingsView {
             .child({
                 // Kept, dimmed, with a font that has none: its value is there for the next one.
                 let has = s.code_font.has_ligatures();
-                row("Ligatures", toggle_if("ligatures", s.ligatures, has, |cx| update(cx, |s| s.ligatures = !s.ligatures))).when(!has, |d| d.opacity(0.4))
+                row("Ligatures", switch("ligatures", s.ligatures, has, |cx| update(cx, |s| s.ligatures = !s.ligatures))).when(!has, |d| d.opacity(UNAVAILABLE))
             })
             .child(row(
                 "Font size",
                 stepper(
                     "code",
                     format!("{}", s.code_font_size),
-                    s.code_font_size > *CODE_FONT_SIZES.start(),
-                    s.code_font_size < *CODE_FONT_SIZES.end(),
+                    [s.code_font_size > *CODE_FONT_SIZES.start(), s.code_font_size < *CODE_FONT_SIZES.end()],
                     move |up, cx| update(cx, |s| s.code_font_size = step(s.code_font_size, up, &code_steps)),
                 ),
             ))
-            .child(row("Word wrap", toggle("word-wrap", s.word_wrap, |cx| update(cx, |s| s.word_wrap = !s.word_wrap))))
+            .child(row("Word wrap", switch("word-wrap", s.word_wrap, true, |cx| update(cx, |s| s.word_wrap = !s.word_wrap))))
             .child(section("Markdown"))
-            .child(row("Preview by default", toggle("markdown-preview", s.markdown_preview, |cx| update(cx, |s| s.markdown_preview = !s.markdown_preview))))
+            .child(row("Preview by default", switch("markdown-preview", s.markdown_preview, true, |cx| update(cx, |s| s.markdown_preview = !s.markdown_preview))))
             .child(section("Interface"))
             .child(row(
                 "Font size",
                 stepper(
                     "ui",
                     format!("{}", s.ui_font_size),
-                    s.ui_font_size > *UI_FONT_SIZES.start(),
-                    s.ui_font_size < *UI_FONT_SIZES.end(),
+                    [s.ui_font_size > *UI_FONT_SIZES.start(), s.ui_font_size < *UI_FONT_SIZES.end()],
                     move |up, cx| update(cx, |s| s.ui_font_size = step(s.ui_font_size, up, &ui_steps)),
                 ),
             ))
@@ -567,22 +565,21 @@ impl SettingsView {
                 stepper(
                     "speed",
                     fmt_speed(s.scroll_speed),
-                    s.scroll_speed > *SCROLL_SPEEDS.start(),
-                    s.scroll_speed < *SCROLL_SPEEDS.end(),
+                    [s.scroll_speed > *SCROLL_SPEEDS.start(), s.scroll_speed < *SCROLL_SPEEDS.end()],
                     |up, cx| update(cx, |s| s.scroll_speed = step(s.scroll_speed, up, &SPEEDS)),
                 ),
             ))
-            .child(row("Smooth scrolling", toggle("smooth-scroll", s.smooth_scroll, |cx| update(cx, |s| s.smooth_scroll = !s.smooth_scroll))))
+            .child(row("Smooth scrolling", switch("smooth-scroll", s.smooth_scroll, true, |cx| update(cx, |s| s.smooth_scroll = !s.smooth_scroll))))
             .child(section("Editor"))
             .child(self.render_editors(s, cx))
             .child(row("Command", {
                 let on = Opener::of(s) == Opener::Command;
-                div().w(px(ux(320.))).when(!on, |d| d.opacity(0.6)).child(crate::ui::faint_placeholder(&self.editor)).child(Input::new(&self.editor))
+                crate::ui::text_field(&self.editor, window, cx).w(px(ux(320.))).when(!on, |d| d.opacity(0.6))
             }))
             .child(
                 div().pt(px(28.)).flex().child(
-                    text_button("settings-reset", "Restore defaults")
-                        .when(!reset_on, |d| d.opacity(0.4))
+                    button_if("settings-reset", reset_on)
+                        .child("Restore defaults")
                         .when(reset_on, |d| {
                             d.on_click(|_: &ClickEvent, _, cx| {
                                 update(cx, |s| {
@@ -744,9 +741,7 @@ fn choice_with(id: impl Into<SharedString>, picture: gpui::Div, label: gpui::Div
         .rounded(px(glass::ROW_RADIUS))
         .border_1()
         .border_color(if on { c(ACCENT) } else { ca(HAIRLINE) })
-        .when(on, |d| d.bg(ca(SELECTION)))
-        .when(!on, |d| d.hover(|s| s.bg(ca(HOVER))))
-        .cursor_pointer()
+        .list_row(on)
         .child(picture)
         .child(label)
 }
@@ -773,52 +768,6 @@ fn row(label: &'static str, control: impl IntoElement) -> gpui::Div {
         .border_color(ca(HAIRLINE))
         .child(div().flex_1().text_size(tx(TEXT)).child(label))
         .child(control)
-}
-
-/// `[−] value [+]`; the value column has a fixed width so stepping never shifts the row.
-fn stepper(
-    id: &'static str,
-    value: String,
-    can_down: bool,
-    can_up: bool,
-    on: impl Fn(bool, &mut App) + Clone + 'static,
-) -> impl IntoElement {
-    let down = on.clone();
-    div()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .child(
-            icon_button_if(if id == "code" { "code-down" } else if id == "ui" { "ui-down" } else { "speed-down" }, Icon::new(IconName::Minus), can_down)
-                .when(can_down, |d| d.on_click(move |_: &ClickEvent, _, cx| down(false, cx))),
-        )
-        .child(div().w(px(ux(52.))).text_center().font_family(MONO_FONT).text_size(tx(TEXT)).child(value))
-        .child(
-            icon_button_if(if id == "code" { "code-up" } else if id == "ui" { "ui-up" } else { "speed-up" }, Icon::new(IconName::Plus), can_up)
-                .when(can_up, |d| d.on_click(move |_: &ClickEvent, _, cx| on(true, cx))),
-        )
-}
-
-pub fn toggle(id: impl Into<SharedString>, on: bool, f: impl Fn(&mut App) + 'static) -> impl IntoElement {
-    toggle_if(id, on, true, f)
-}
-
-/// A switch that does nothing unless it is `enabled`.
-fn toggle_if(id: impl Into<SharedString>, on: bool, enabled: bool, f: impl Fn(&mut App) + 'static) -> impl IntoElement {
-    let id: SharedString = id.into();
-    div()
-        .id(id.clone())
-        .debug_selector(move || id.to_string())
-        .w(px(34.))
-        .h(px(20.))
-        .flex_none()
-        .rounded_full()
-        .p(px(2.))
-        .flex()
-        .when(on, |d| d.justify_end())
-        .bg(c(if on { ACCENT } else { SWITCH_OFF }))
-        .when(enabled, |d| d.cursor_pointer().on_click(move |_: &ClickEvent, _, cx| f(cx)))
-        .child(div().size(px(16.)).rounded_full().bg(c(ON_ACCENT)))
 }
 
 /// Between the settings and the window's edges, at least.
@@ -865,7 +814,7 @@ impl Render for SettingsView {
             ));
         let page = match (&self.navigation, self.page) {
             (Some(pane), Page::Navigation) => div().px(px(24.)).pb(px(28.)).child(pane.clone()),
-            _ => self.render_general(&s, cx),
+            _ => self.render_general(&s, window, cx),
         };
         let rows = div()
             .id("settings")

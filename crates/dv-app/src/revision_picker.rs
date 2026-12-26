@@ -11,12 +11,12 @@ use crate::review::{Review, ReviewEvent, app_icon};
 use crate::revisions::{Kind, Placed, Timeline};
 use crate::smooth::Smooth;
 use crate::theme::*;
-use crate::ui::{TipExt, button, heading, icon_button_if, measured};
+use crate::ui::{TipExt, arrow, heading, icon_button_if, measured, picker_button};
 use crate::vlist::Layout;
 use dv_core::repo::{self, RefEntry};
 use gpui::{
-    Anchor, AnyElement, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, anchored, div, point, prelude::FluentBuilder, px,
+    Anchor, AnyElement, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Icon, IconName};
@@ -287,20 +287,14 @@ impl Review {
         let (end, name, subject) = self.revision_said(file, placed.as_deref(), cx);
         let open = self.revision_picker.is_some();
         let says = |d: gpui::Div| d.min_w_0().overflow_hidden().text_ellipsis().text_size(tx(SECONDARY));
-        let chip = button("revision")
+        let chip = picker_button("revision", open)
             .debug_selector(|| "revision".into())
-            .relative()
-            .min_w_0()
-            .gap(px(7.))
-            .pl(px(10.))
-            .pr(px(8.))
             .when(in_panel, |d| d.flex_1())
             .when(!in_panel, |d| d.max_w(px(ux(CHIP_W))))
-            .when(open, |d| d.bg(ca(GLASS_BUTTON_HOVER)).border_color(ca(HOVER_EDGE)))
             .children(end.map(heading))
             .child(says(div()).font_family(MONO_FONT).map(|d| if subject.is_some() { d.flex_none() } else { d.when(in_panel, |d| d.flex_1()) }).child(name))
             .children(subject.map(|s| says(div()).flex_1().text_color(c(FG_MUTED)).child(s)))
-            .child(Icon::new(IconName::ChevronDown).size(px(12.)).flex_none().text_color(c(FG_MUTED)))
+            .child(arrow())
             .child(measured(&self.revision_chip, cx.entity_id()))
             .when(!open, |d| d.tip_keys("Revision", Some("⌘L")))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_revisions(window, cx)));
@@ -381,21 +375,8 @@ impl Review {
                 .children(rows)
                 .child(foot),
         );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .child(
-                    div()
-                        .id("revisions-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_revisions(window, cx))),
-                )
-                .child(anchored().anchor(Anchor::TopLeft).position(chip.bottom_left() + point(px(0.), px(4.))).snap_to_window_with_margin(px(8.)).child(menu))
-                .into_any_element(),
-        )
+        let backdrop = crate::ui::backdrop("revisions-backdrop", cx.listener(|this, _, window, cx| this.close_revisions(window, cx)));
+        Some(crate::ui::under(chip, Anchor::TopLeft, backdrop, menu))
     }
 }
 

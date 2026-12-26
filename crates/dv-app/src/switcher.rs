@@ -14,9 +14,9 @@ use crate::workspace::{Feature, display_path};
 use dv_core::Target;
 use crate::ui::uncommitted;
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px,
+    AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -193,7 +193,7 @@ impl Switcher {
                 .into_any_element()
             }
             SwitchEntry::Recent { color, recent, .. } => row
-                .child(popup::mark().child(div().size(px(8.)).rounded_full().bg(c(repo_display(*color)))))
+                .child(popup::mark().child(crate::ui::repo_dot(*color)))
                 .child(div().flex_none().child(recent.label.clone()))
                 .child(beside(compared(recent)))
                 .child(popup::aside(dv_core::when::short(recent.at as i64)))
@@ -231,19 +231,6 @@ impl Render for Switcher {
             .child(popup::search(&self.input, false, None))
             .child(rows.when(empty, |d| d.child(popup::note("No branch or worktree matches").absolute().top_0().left_0())))
             .child(popup::foot(keys)));
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_start()
-            .child(
-                div()
-                    .id("switcher-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss(cx))),
-            )
-            .child(panel)
+        crate::ui::dialog(crate::ui::backdrop("switcher-backdrop", cx.listener(|this, _, _, cx| this.dismiss(cx))), panel)
     }
 }

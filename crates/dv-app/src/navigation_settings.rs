@@ -6,9 +6,9 @@ use crate::language_servers::{self as servers, State};
 use crate::navigation::title;
 use crate::persist::{Navigation, Settings};
 use crate::review::app_icon;
-use crate::settings::{section, settings, toggle, update};
+use crate::settings::{section, settings, update};
 use crate::theme::*;
-use crate::ui::{TipExt, icon_button, text_button};
+use crate::ui::{TipExt, icon_button, quiet_button, switch, text_button};
 use crate::workspace::display_path;
 use dv_navigation::Server;
 use dv_navigation::servers::Known;
@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Icon, IconName};
 
 /// A server of the user's, as it is typed.
@@ -196,13 +196,13 @@ impl Pane {
                 .items_center()
                 .gap(px(12.))
                 .when(f.ours.is_some(), |d| d.child(remove_button(format!("uninstall-{language}"), "Uninstall").on_click(move |_: &ClickEvent, _, cx| servers::uninstall(known, cx))))
-                .child(toggle(format!("language-{language}"), on, move |cx| update(cx, |s| s.navigation.turn(language, !on)))),
+                .child(switch(format!("language-{language}"), on, true, move |cx| update(cx, |s| s.navigation.turn(language, !on)))),
         };
         entry(known.title().into(), Some(note.into_any_element()), control)
     }
 
     /// One of the user's servers, with its fields.
-    fn render_form(&self, ix: usize, s: &Navigation, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_form(&self, ix: usize, s: &Navigation, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let form = &self.forms[ix];
         let typed = form.language.read(cx).value().trim().to_lowercase();
         let name = if typed.is_empty() { "New language server".into() } else { title(&typed) };
@@ -215,7 +215,7 @@ impl Pane {
             .child(remove_button(format!("remove-server-{ix}"), "Remove").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.remove(ix, cx))))
             .when_some(language, |d, language| {
                 let on = s.is_on(&language);
-                d.child(toggle(format!("server-{ix}"), on, move |cx| update(cx, |s| s.navigation.turn(&language, !on))))
+                d.child(switch(format!("server-{ix}"), on, true, move |cx| update(cx, |s| s.navigation.turn(&language, !on))))
             });
         let field = |label: &'static str, input: &Entity<InputState>| {
             div()
@@ -223,8 +223,7 @@ impl Pane {
                 .flex()
                 .items_center()
                 .child(div().w(px(ux(118.))).flex_none().text_size(tx(TEXT)).text_color(c(FG_DIM)).child(label))
-                .child(crate::ui::faint_placeholder(input))
-                .child(div().flex_1().min_w_0().font_family(MONO_FONT).child(Input::new(input)))
+                .child(crate::ui::text_field(input, window, cx).flex_1().min_w_0())
         };
         div()
             .border_b_1()
@@ -267,11 +266,11 @@ fn remove_button(id: String, tip: &'static str) -> gpui::Stateful<gpui::Div> {
 }
 
 impl Render for Pane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = settings(cx).navigation;
         let typescript = s.is_on(Navigation::TYPESCRIPT);
         let known: Vec<_> = Known::ALL.into_iter().map(|k| self.render_known(k, &s, cx)).collect();
-        let forms: Vec<_> = (0..self.forms.len()).map(|i| self.render_form(i, &s, cx).into_any_element()).collect();
+        let forms: Vec<_> = (0..self.forms.len()).map(|i| self.render_form(i, &s, window, cx).into_any_element()).collect();
         let allowed: Vec<_> = s.allowed.iter().enumerate().map(|(i, r)| {
             let name = r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let gone = r.clone();
@@ -296,27 +295,17 @@ impl Render for Pane {
             .child(entry(
                 "TypeScript, JavaScript".into(),
                 Some("Built in".into_any_element()),
-                toggle("language-typescript", typescript, move |cx| update(cx, |s| s.navigation.turn(Navigation::TYPESCRIPT, !typescript))),
+                switch("language-typescript", typescript, true, move |cx| update(cx, |s| s.navigation.turn(Navigation::TYPESCRIPT, !typescript))),
             ))
             .children(known)
             .children(forms)
             .child(
-                div()
-                    .id("add-server")
+                quiet_button("add-server", Icon::new(IconName::Plus).size(px(14.)))
                     .debug_selector(|| "add-server".into())
                     .mt(px(8.))
-                    .ml(px(-8.))
-                    .px(px(8.))
-                    .h(px(ux(32.)))
+                    // Its icon under the text over it.
+                    .ml(px(-13.))
                     .self_start()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(px(crate::glass::ROW_RADIUS))
-                    .hover(|s| s.bg(ca(HOVER)))
-                    .text_size(tx(TEXT))
-                    .cursor_pointer()
-                    .child(Icon::new(IconName::Plus).size(px(14.)))
                     .child("Add language server…")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add(window, cx))),
             )

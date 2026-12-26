@@ -8,14 +8,14 @@ use crate::glass;
 use crate::popup;
 use crate::review::{Review, app_icon};
 use crate::theme::*;
-use crate::ui::{PANEL_INSET, PANEL_TEXT, ROW_END, TipExt, icon_button, inner_button, list_line};
+use crate::ui::{PANEL_INSET, PANEL_TEXT, ROW_END, TipExt, icon_button, inner_button, list_line, lit};
 use dv_core::DiffDocument;
 use dv_core::filter::PathFilter;
 use dv_core::model::FileDiff;
 use dv_core::tree::FileTree;
 use gpui::{
-    Anchor, AnyElement, ClickEvent, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, anchored, div, point, prelude::FluentBuilder, px,
+    Anchor, AnyElement, ClickEvent, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Icon, IconName};
@@ -290,7 +290,7 @@ impl Review {
     pub fn open_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlays(cx);
         self.show_files_panel(cx);
-        (self.filter_open, self.compare_open) = (true, false);
+        self.filter_open = true;
         focus_whole(&self.filter_input.clone(), window, cx);
     }
 
@@ -319,10 +319,9 @@ impl Review {
     pub(crate) fn render_funnel(&self, cx: &Context<Self>) -> AnyElement {
         let some_hidden = self.shown.doc.as_ref().is_some_and(|d| d.order.len() != d.diff.files.len());
         let on = some_hidden || !self.filter.text.is_empty();
-        icon_button("filter-files", app_icon("funnel"))
+        lit(icon_button("filter-files", app_icon("funnel")), self.filter_open)
             .debug_selector(|| "filter-files".into())
             .relative()
-            .when(self.filter_open, |d| d.bg(ca(HOVER_STRONG)))
             .when(on, |d| d.bg(ca(ACTIVE_SCOPE)).text_color(c(ICON_ACTIVE)))
             .child(crate::ui::measured(&self.filter_button, cx.entity_id()))
             .when(!self.filter_open, |d| d.tip("Filter files"))
@@ -427,21 +426,8 @@ impl Review {
                 .child(popup::menu_search(&self.filter_input, clear))
                 .child(div().flex().flex_col().p(px(6.)).children(rows)),
         );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .child(
-                    div()
-                        .id("filter-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_filter(window, cx))),
-                )
-                .child(anchored().anchor(Anchor::TopRight).position(button.bottom_right() + point(px(0.), px(4.))).snap_to_window().child(menu))
-                .into_any_element(),
-        )
+        let backdrop = crate::ui::backdrop("filter-backdrop", cx.listener(|this, _, window, cx| this.close_filter(window, cx)));
+        Some(crate::ui::under(button, Anchor::TopRight, backdrop, menu))
     }
 }
 

@@ -1,13 +1,15 @@
-//! Shared pieces: tooltips, the error panel, and the widths of the resizable panels.
+//! What the interface is made of: controls, fields, rows, tags, what opens over the window, scrollbars,
+//! and the widths of the resizable panels. `gallery.rs` shows them all.
 
 use crate::review::app_icon;
 use crate::glass::{self, Glass};
 use crate::theme::*;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, Context, Div, ElementId, FontWeight, Global, InteractiveElement, IntoElement,
+    Anchor, Animation, AnimationExt, AnyElement, App, AppContext, Context, Div, ElementId, FontWeight, Global, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
     px,
 };
+use gpui_component::input::{Input, InputState};
 use gpui_component::{Icon, IconName};
 use std::time::Duration;
 
@@ -41,7 +43,8 @@ pub fn faint_placeholder<M: gpui_base::input::InputModeKind>(input: &gpui::Entit
 /// Where a control was drawn last, for what opens under it.
 pub type Bounds = std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>;
 
-/// Goes into a control whose bounds are kept; `view` draws what is under it, before this.
+/// Goes into a control whose bounds are kept, inside its outline; `view` draws what is under it,
+/// before this.
 pub fn measured(bounds: &Bounds, view: gpui::EntityId) -> impl IntoElement + use<> {
     let bounds = bounds.clone();
     let measure = move |b, _: &mut Window, cx: &mut App| {
@@ -149,6 +152,9 @@ pub const UNDER_PANEL_HEAD: f32 = PANEL_GAP - (PANEL_HEAD_H - CONTROL_H - 2.) / 
 /// Of a tag's corners.
 pub const TAG_RADIUS: f32 = 5.;
 
+/// How much of a control that can't be used now is seen, where its text has no colour for that.
+pub const UNAVAILABLE: f32 = 0.4;
+
 fn round(id: impl Into<ElementId>, size: f32) -> Stateful<Div> {
     div().id(id.into()).size(px(size)).flex_none().flex().items_center().justify_center().rounded_full()
 }
@@ -157,6 +163,11 @@ fn round(id: impl Into<ElementId>, size: f32) -> Stateful<Div> {
 /// only have a fill.
 pub fn pointed(s: StyleRefinement) -> StyleRefinement {
     s.bg(ca(HOVER_STRONG)).border_color(ca(HOVER_EDGE))
+}
+
+/// An icon to click whose panel or menu is open.
+pub fn lit(el: Stateful<Div>, open: bool) -> Stateful<Div> {
+    el.when(open, |d| d.bg(ca(HOVER_STRONG)))
 }
 
 /// With room for the outline it has while the pointer is on it.
@@ -201,7 +212,11 @@ fn button_box(id: impl Into<ElementId>) -> Stateful<Div> {
 
 /// A button, to be given what it says.
 pub fn button(id: impl Into<ElementId>) -> Stateful<Div> {
-    button_box(id).glass_button().text_color(c(FG)).cursor_pointer().hover(|s| s.bg(ca(GLASS_BUTTON_HOVER)).border_color(ca(HOVER_EDGE)))
+    button_box(id).glass_button().text_color(c(FG)).cursor_pointer().hover(button_pointed)
+}
+
+fn button_pointed<S: Styled>(s: S) -> S {
+    s.bg(ca(GLASS_BUTTON_HOVER)).border_color(ca(HOVER_EDGE))
 }
 
 /// [`button`], or one that can't be used now.
@@ -211,6 +226,35 @@ pub fn button_if(id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
 
 pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     button(id).child(label.into())
+}
+
+/// A button that opens what to choose from under it, to be given what is chosen and, after that,
+/// the [`arrow`]; while it is `open` it looks as pointed at.
+pub fn picker_button(id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
+    button(id).relative().min_w_0().gap(px(7.)).pl(px(10.)).pr(px(8.)).when(open, button_pointed)
+}
+
+pub fn arrow() -> Icon {
+    Icon::new(IconName::ChevronDown).size(px(12.)).flex_none().text_color(c(FG_MUTED))
+}
+
+/// A small button in a line of text, or in another button.
+pub fn pill(id: impl Into<ElementId>, fg: Hsla, bg: Hsla) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex_none()
+        .h(px(ux(20.)))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(ca(CLEAR))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(tx(SMALL))
+        .whitespace_nowrap()
 }
 
 /// A button that opens a menu under it: `gpui_component`'s dropdown menus, on one of ours. Its tip
@@ -250,7 +294,7 @@ impl IntoElement for MenuButton {
 impl gpui_component::Selectable for MenuButton {
     /// Open, it looks as the funnel does with its menu.
     fn selected(self, open: bool) -> Self {
-        MenuButton { button: self.button.when(open, |d| d.bg(ca(HOVER_STRONG))), open, ..self }
+        MenuButton { button: lit(self.button, open), open, ..self }
     }
 
     fn is_selected(&self) -> bool {
@@ -267,15 +311,21 @@ pub fn quiet_button(id: impl Into<ElementId>, says: impl IntoElement) -> Statefu
 
 /// The one that does what is asked about, the last of them.
 pub fn main_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool) -> Stateful<Div> {
+    if !enabled {
+        return button_if(id, false).child(label.into());
+    }
     button_box(id)
         .glass_button()
         .bg(c(ACCENT))
         .border_color(c(ICON_ACTIVE))
         .text_color(c(ON_ACCENT))
-        .when(!enabled, |d| d.opacity(0.45))
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
+        .cursor_pointer()
+        .hover(|s| s.opacity(POINTED))
         .child(label.into())
 }
+
+/// How much is seen of a control filled with a colour of its own while the pointer is on it.
+pub const POINTED: f32 = 0.9;
 
 /// Around the segments of a control of which one is on.
 pub fn segments() -> Div {
@@ -307,7 +357,7 @@ pub fn segment(id: impl Into<ElementId>, says: impl IntoElement, on: bool, enabl
         .text_size(tx(TEXT))
         .whitespace_nowrap()
         .text_color(c(if on { FG_ON } else { FG_MUTED }))
-        .when(!enabled, |d| d.opacity(0.4))
+        .when(!enabled, |d| d.opacity(UNAVAILABLE))
         .when(enabled, |d| d.cursor_pointer())
         .when(enabled && !on, |d| d.hover(pointed))
         .child(says)
@@ -315,7 +365,18 @@ pub fn segment(id: impl Into<ElementId>, says: impl IntoElement, on: bool, enabl
 
 /// A segment as wide as the others, whatever it says.
 pub fn equal(segment: Stateful<Div>) -> Stateful<Div> {
-    segment.flex_1().flex_basis(px(0.)).min_w_0().px(px(3.)).overflow_hidden()
+    segment.flex_1().flex_basis(px(0.)).min_w_0().px(px(0.)).overflow_hidden()
+}
+
+pub trait RowExt: Sized {
+    /// A row of a list to click, chosen (`on`) or not.
+    fn list_row(self, on: bool) -> Self;
+}
+
+impl RowExt for Stateful<Div> {
+    fn list_row(self, on: bool) -> Self {
+        self.glass_row(on).cursor_pointer().when(!on, |d| d.hover(|s| s.bg(ca(HOVER))))
+    }
 }
 
 /// Over a list of the side panel: what is listed.
@@ -390,6 +451,68 @@ pub fn check_box(on: bool) -> Div {
         .border_1()
         .border_color(c(if on { ACCENT } else { CHECK_BORDER }))
         .when(on, |d| d.bg(c(ACCENT)).child(Icon::new(IconName::Check).size(px(11.)).text_color(c(ON_ACCENT))))
+}
+
+/// One of several of which one is on.
+pub fn radio(on: bool) -> Div {
+    div().size(px(14.)).flex_none().rounded_full().border_1().border_color(c(if on { ACCENT } else { CHECK_BORDER })).when(on, |d| d.border_4())
+}
+
+/// Turns something on and off; does nothing unless it is `enabled`.
+pub fn switch(id: impl Into<SharedString>, on: bool, enabled: bool, turn: impl Fn(&mut App) + 'static) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    div()
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
+        .w(px(34.))
+        .h(px(20.))
+        .flex_none()
+        .rounded_full()
+        .p(px(2.))
+        .flex()
+        .when(on, |d| d.justify_end())
+        .bg(c(if on { ACCENT } else { SWITCH_OFF }))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(POINTED)).on_click(move |_: &gpui::ClickEvent, _, cx| turn(cx)))
+        .child(div().size(px(16.)).rounded_full().bg(c(ON_ACCENT)))
+}
+
+/// `[−] value [+]`: the value has a width of its own, so stepping never shifts the row. `can` it go
+/// down, and up; `step` is told whether it is up.
+pub fn stepper(id: &'static str, value: String, can: [bool; 2], step: impl Fn(bool, &mut App) + Clone + 'static) -> Div {
+    let button = |up: bool| {
+        let (name, icon, step, can) = (if up { "up" } else { "down" }, if up { IconName::Plus } else { IconName::Minus }, step.clone(), can[usize::from(up)]);
+        let id = SharedString::from(format!("{id}-{name}"));
+        icon_button_if(id, Icon::new(icon), can).when(can, |d| d.on_click(move |_: &gpui::ClickEvent, _, cx| step(up, cx)))
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(button(false))
+        .child(div().w(px(ux(52.))).text_center().font_family(MONO_FONT).text_size(tx(TEXT)).child(value))
+        .child(button(true))
+}
+
+/// To type a line in, monospaced.
+pub fn text_field(input: &gpui::Entity<InputState>, window: &Window, cx: &App) -> Div {
+    div()
+        .h(px(CONTROL_H))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .glass_field(gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window))
+        .child(typed_in(input))
+}
+
+/// The text of a field that has a look of its own.
+pub fn typed_in(input: &gpui::Entity<InputState>) -> Div {
+    let text = Input::new(input).appearance(false).px(px(0.)).font_family(MONO_FONT).text_size(tx(SECONDARY));
+    div().flex_1().min_w_0().child(faint_placeholder(input)).child(text)
+}
+
+/// A repository's colour.
+pub fn repo_dot(color: u32) -> Div {
+    div().size(px(8.)).flex_none().rounded_full().bg(c(repo_display(color)))
 }
 
 /// A state, or what something is called, in a few letters.
@@ -488,6 +611,31 @@ fn overshoot(t: f32) -> f32 {
     const C: f32 = 1.70158;
     let u = t - 1.;
     1. + (C + 1.) * u * u * u + C * u * u
+}
+
+// ---- over the window --------------------------------------------------------------------
+//
+// One is open at a time. A press beside it closes it and does nothing else: so its own control closes
+// it too, instead of opening it again.
+
+/// Behind what is open, over all else in the window; `close` is told where the press was.
+pub fn backdrop(id: &'static str, close: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+    // Also over the title bar, which isn't in the view that has what is open.
+    div().id(id).absolute().inset_0().top(px(-TITLE_BAR_H)).block_mouse_except_scroll().on_any_mouse_down(close)
+}
+
+/// `panel` under the control that is at `at` ([`measured`]), in the window; `from` is the corner of both
+/// that are over each other.
+pub fn under(at: gpui::Bounds<gpui::Pixels>, from: Anchor, backdrop: Stateful<Div>, panel: impl IntoElement) -> AnyElement {
+    let at = at.dilate(px(1.));
+    let corner = if from == Anchor::TopRight { at.bottom_right() } else { at.bottom_left() };
+    let place = gpui::anchored().anchor(from).position(corner + gpui::point(px(0.), px(4.))).snap_to_window_with_margin(px(8.));
+    div().absolute().inset_0().child(backdrop).child(place.child(panel)).into_any_element()
+}
+
+/// `panel` in the middle, from its own top.
+pub fn dialog(backdrop: Stateful<Div>, panel: impl IntoElement) -> Div {
+    div().absolute().inset_0().flex().justify_center().items_start().child(backdrop).child(panel)
 }
 
 // ---- scrollbars -----------------------------------------------------------------------
@@ -591,7 +739,7 @@ pub fn scrollbar(id: &'static str, handle: &gpui::ScrollHandle) -> AnyElement {
 // ---- panel widths ---------------------------------------------------------------------
 
 pub const SIDEBAR_W: f32 = 256.;
-pub const SIDE_PANEL_W: f32 = 300.;
+pub const SIDE_PANEL_W: f32 = 320.;
 const SIDEBAR_MIN: f32 = 210.;
 const SIDEBAR_MAX: f32 = 520.;
 const SIDE_PANEL_MIN: f32 = 250.;

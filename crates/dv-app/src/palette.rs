@@ -13,8 +13,8 @@ use dv_core::model::FileStatus;
 use dv_core::{DiffDocument, Repo};
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, StyledText, Styled,
-    Subscription, TextRun, Window, div, font, point, prelude::FluentBuilder, px,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, StyledText, Styled, Subscription, TextRun,
+    Window, div, font, point, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use std::collections::HashMap;
@@ -367,7 +367,7 @@ impl Command {
             Command::ToggleWrap => window.dispatch_action(Box::new(ToggleWrap), cx),
             Command::CopyPath => review.copy_path(true, cx),
             Command::CopyRelativePath => review.copy_path(false, cx),
-            Command::CompareOptions => review.toggle_compare(cx),
+            Command::CompareOptions => review.toggle_compare(window, cx),
             Command::Fetch => review.fetch(cx),
             Command::Swap => review.swap(cx),
             Command::Preset(p) => review.pick_preset(p, cx),
@@ -883,20 +883,7 @@ impl Render for Palette {
             .child(popup::search(&self.input, false, None))
             .child(rows.when_some(nothing, |d, text| d.child(popup::note(text).absolute().top_0().left_0())))
             .child(popup::foot(keys)));
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .child(
-                div()
-                    .id("palette-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss(cx))),
-            )
-            .child(panel)
+        crate::ui::dialog(crate::ui::backdrop("palette-backdrop", cx.listener(|this, _, _, cx| this.dismiss(cx))), panel)
     }
 }
 

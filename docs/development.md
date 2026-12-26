@@ -24,6 +24,7 @@ DV_STATE_DIR=/tmp/dv cargo run -p dv-app -- open PATH --foreground
 
 Builds with `--features dev-tools` can be controlled by a script in `DV_SCRIPT`, for example to take
 screenshots. The available steps are documented in `crates/dv-app/src/dev.rs`.
+The step `gallery` shows every shared piece of the interface (`ui.rs`) in each of its states.
 
 ## Tests
 

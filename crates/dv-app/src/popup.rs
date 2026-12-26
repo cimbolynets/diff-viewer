@@ -2,10 +2,10 @@
 //! keys. Escape closes each of them.
 
 use crate::actions::PALETTE;
-use crate::glass::Glass;
 use crate::review::kbd;
 use crate::smooth::{self, Smooth};
 use crate::theme::*;
+use crate::ui::RowExt;
 use crate::vlist::Layout;
 use gpui::{
     AnyElement, Context, Div, ElementId, Entity, FontWeight, InteractiveElement, ParentElement, ScrollHandle,
@@ -27,9 +27,9 @@ pub const MENU_ASIDE: f32 = 11.5;
 /// Around the rows.
 const PAD: f32 = 6.;
 
-/// The box, to be given its keys and its parts.
+/// The box, to be given its keys and its parts. Its field keeps the keys, wherever it is clicked.
 pub fn frame(id: &'static str, width: f32) -> Stateful<Div> {
-    div().id(id).debug_selector(move || id.into()).occlude().w(px(width)).flex().flex_col().overflow_hidden().key_context(PALETTE).text_size(tx(TEXT))
+    div().on_any_mouse_down(|_, window, _| window.prevent_default()).id(id).debug_selector(move || id.into()).occlude().w(px(width)).flex().flex_col().overflow_hidden().key_context(PALETTE).text_size(tx(TEXT))
 }
 
 /// The field, with room for a control of its own after the text.
@@ -84,11 +84,9 @@ pub fn row(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
         .items_center()
         .gap(px(8.))
         .px(px(10.))
-        .glass_row(selected)
+        .list_row(selected)
         .whitespace_nowrap()
         .overflow_hidden()
-        .cursor_pointer()
-        .when(!selected, |d| d.hover(|s| s.bg(ca(HOVER))))
 }
 
 /// Before what a row says: room for the icon of any.

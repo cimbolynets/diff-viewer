@@ -1440,22 +1440,12 @@ impl Review {
     /// either way, that nothing beside it moves.
     fn since_viewed_button(&self, file: usize, sticky: bool, said: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let on = self.wants_since_viewed(file);
-        div()
-            .id(eid(if sticky { "since-viewed-sticky" } else { "since-viewed" }, file))
+        let (fg, bg) = if on { (c(ON_NEW), c(NEW_EDGE)) } else { (c(OUTDATED_FG), ca(OUTDATED_BG)) };
+        crate::ui::pill(eid(if sticky { "since-viewed-sticky" } else { "since-viewed" }, file), fg, bg)
             .debug_selector(move || format!("since-viewed-{file}"))
-            .flex_none()
-            .h(px(ux(20.)))
-            .px(px(8.))
-            .flex()
-            .items_center()
-            .rounded_full()
-            .border_1()
             .border_color(c(NEW_EDGE))
-            .text_size(tx(SMALL))
-            .map(|d| match on {
-                true => d.bg(c(NEW_EDGE)).text_color(c(ON_NEW)),
-                false => d.bg(ca(OUTDATED_BG)).text_color(c(OUTDATED_FG)).hover(|s| s.bg(ca(NEW_HOVER))),
-            })
+            .cursor_pointer()
+            .hover(move |s| if on { s.opacity(crate::ui::POINTED) } else { s.bg(ca(NEW_HOVER)) })
             .child(if said { "New since viewed" } else { "New" })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .tip_keys(if on { "Show the whole change" } else { "Show only what is new since you viewed it" }, Some("⌥V"))

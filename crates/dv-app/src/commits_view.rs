@@ -5,11 +5,11 @@
 use crate::diff_pane::eid;
 use crate::review::{Review, app_icon, kbd};
 use crate::shown::{ShownDiff, Source};
-use crate::glass::{self, Glass};
+use crate::glass;
 use crate::theme::*;
 use crate::ui::{
-    CONTROL_H, PANEL_GAP, PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, TipExt, UNDER_PANEL_HEAD, button, equal, icon_button, icon_button_if, list_line, note, segment, segments, tag,
-    text_button,
+    CONTROL_H, PANEL_GAP, PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, UNDER_PANEL_HEAD, RowExt, TipExt, button, equal, icon_button, icon_button_if,
+    list_line, note, segment, segments, tag, text_button,
 };
 use crate::vlist::Layout;
 use dv_core::behind::{self, Behind};
@@ -677,8 +677,8 @@ impl Review {
         };
         let open = self.comments.open_count();
         // All as wide, whatever the counts are; a narrow panel has room for the words only.
-        let narrow = crate::ui::panels(cx).side_w < ux(270.);
-        let commits_count = (!count.is_empty() && !narrow).then(|| div().text_size(tx(SMALL)).text_color(c(FG_DIM)).child(count).into_any_element());
+        let narrow = crate::ui::panels(cx).side_w < ux(295.);
+        let commits_count = (!count.is_empty() && !narrow).then(|| div().ml(px(2.)).text_size(tx(SMALL)).text_color(c(FG_DIM)).child(count).into_any_element());
         // The count of open comments, if any is, in a box as wide as the counter it becomes while some
         // have answers not seen yet: the words don't move. A narrow panel shows the counter only.
         let new = self.unseen.len();
@@ -693,7 +693,7 @@ impl Review {
         let tab = |id: &'static str, label: &'static str, keys: &'static str, count: Option<AnyElement>, on: bool| {
             // Too narrow for both, the words give way, not the count.
             let words = div().min_w_0().overflow_hidden().text_ellipsis().debug_selector(move || format!("{id}-label")).child(label);
-            let says = div().min_w_0().flex().items_center().gap(px(4.)).child(words).children(count);
+            let says = div().min_w_0().flex().items_center().gap(px(2.)).child(words).children(count);
             equal(segment(id, says, on, true))
                 .debug_selector(move || id.to_owned())
                 .when(narrow, |d| d.text_size(tx(SMALL)))
@@ -829,9 +829,7 @@ impl Review {
                 .gap(px(10.))
                 .pl(px(8.))
                 .pr(px(10.))
-                .glass_row(on)
-                .when(!on, |d| d.hover(|s| s.bg(ca(HOVER))))
-                .cursor_pointer()
+                .list_row(on)
                 .child(rail(line, Some(dot)))
                 .child(
                     div()

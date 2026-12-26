@@ -3,9 +3,9 @@
 use crate::assets::icon;
 use crate::diff_pane::eid;
 use crate::review::app_icon;
-use crate::glass::{self, Glass};
+use crate::glass;
 use crate::theme::*;
-use crate::ui::{Edge, PANEL_HEAD_H, TipExt, heading, icon_button, inner_button, panels, resize_handle, uncommitted};
+use crate::ui::{PANEL_HEAD_H, Edge, RowExt, TipExt, heading, icon_button, inner_button, panels, resize_handle, uncommitted};
 use crate::vlist::Layout;
 use crate::workspace::{Feature, RepoEntry, Workspace, display_path};
 use gpui::{
@@ -241,17 +241,15 @@ fn repo_row(workspace: &WeakEntity<Workspace>, ri: usize, repo: &RepoEntry, coun
         .gap(px(7.))
         .h(px(REPO_H))
         .px(px(8.))
-        .glass_row(false)
+        .list_row(false)
         .text_size(tx(TEXT))
         .font_weight(FontWeight::SEMIBOLD)
-        .cursor_pointer()
-        .hover(|s| s.bg(ca(HOVER)))
         .child(
             Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
                 .size(px(12.))
                 .text_color(c(FG_DIM)),
         )
-        .child(div().size(px(8.)).flex_none().rounded(px(4.)).bg(c(repo_display(repo.color))))
+        .child(crate::ui::repo_dot(repo.color))
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(repo.name.clone()))
         .child(
             div()
@@ -301,9 +299,7 @@ fn feature_row(workspace: &WeakEntity<Workspace>, ws: &Workspace, f: &Feature, f
         .pl(px(26.))
         .pr(px(8.))
         .py(px(FEATURE_PAD))
-        .glass_row(on)
-        .cursor_pointer()
-        .when(!on, |d| d.hover(|s| s.bg(ca(HOVER))))
+        .list_row(on)
         .child(
             div()
                 .debug_selector(move || format!("feature-name-{ri}-{fi}"))

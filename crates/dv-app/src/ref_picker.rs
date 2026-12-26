@@ -10,7 +10,7 @@ use crate::vlist::Layout;
 use dv_core::repo::{self, RefEntry, RefKind};
 use dv_core::{DiffSpec, Target};
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Anchor, AnyElement, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point, prelude::FluentBuilder,
     px,
 };
@@ -101,7 +101,7 @@ pub struct RefPicker {
 
 impl Review {
     pub fn open_ref_picker(&mut self, side: PickSide, window: &mut Window, cx: &mut Context<Self>) {
-        self.compare_open = false;
+        self.close_overlays(cx);
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(if side == PickSide::Base { "Base: branch, tag or commit" } else { "Target: branch, tag or commit" })
         });
@@ -280,9 +280,15 @@ impl Review {
         self.select(crate::commits_view::Selection::All, cx);
     }
 
-    /// The picker, to be placed under the chip of its side.
-    pub fn render_ref_picker(&self, side: PickSide, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let p = self.ref_picker.as_ref().filter(|p| p.side == side)?;
+    /// Where the button that picks `side` was drawn last.
+    pub(crate) fn ref_chip(&self, side: PickSide) -> &crate::ui::Bounds {
+        &self.ref_chips[side as usize]
+    }
+
+    /// The picker, under its side's button.
+    pub fn render_ref_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.ref_picker.as_ref()?;
+        let at = self.ref_chip(p.side).get()?;
         let status: Option<SharedString> = if let Some(e) = &p.error {
             Some(e.clone().into())
         } else if p.refs.is_none() {
@@ -310,22 +316,29 @@ impl Review {
         let height = ux(popup::ROW_H) * p.items.len().min(VISIBLE_ROWS) as f32;
         let rows = (!p.items.is_empty())
             .then(|| popup::rows("ref-list", (&layout, height), &p.scroll, |r: &mut Self| r.ref_picker.as_mut().map(|p| &mut p.wheel_input), cx, row));
-        Some(
+        let picker =
             glass::popover(popup::frame("ref-picker", ux(400.))
-                .absolute()
-                .top(px(36.))
-                .left_0()
                 .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_picker(-1, cx)))
                 .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_picker(1, cx)))
                 .on_action(cx.listener(|this, _: &PaletteConfirm, window, cx| this.confirm_picker(None, window, cx)))
                 .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.close_ref_picker(window, cx)))
-                .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_ref_picker(window, cx)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(popup::search(&p.input, false, None))
                 .when_some(status, |d, s| d.child(popup::note(s).when(p.error.is_some(), |d| d.text_color(c(FG_DEL)))))
-                .children(rows))
-            .into_any_element(),
-        )
+                .children(rows));
+        let side = p.side;
+        let backdrop = crate::ui::backdrop("ref-picker-backdrop", cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+            // On the other side's button: on to that one.
+            let other = if side == PickSide::Base { PickSide::Target } else { PickSide::Base };
+            match this.ref_chip(other).get().is_some_and(|b| b.contains(&ev.position)) {
+                true => {
+                    this.open_ref_picker(other, window, cx);
+                    // Its field keeps the keys.
+                    window.prevent_default();
+                }
+                false => this.close_ref_picker(window, cx),
+            }
+        }));
+        Some(crate::ui::under(at, Anchor::TopLeft, backdrop, picker))
     }
 }
 

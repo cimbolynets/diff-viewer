@@ -9,7 +9,7 @@ use crate::sidebar::Sidebar;
 use crate::switcher::{SwitchEntry, Switcher, SwitcherEvent};
 use crate::glass::{self, Glass};
 use crate::theme::*;
-use crate::ui::{TipExt, button, button_if, icon_button, icon_button_if, inner_button, segment, segments};
+use crate::ui::{TipExt, button, button_if, icon_button, icon_button_if, inner_button, lit, segment, segments};
 use dv_core::{DiffSpec, RepoInfo};
 use dv_core::compare::Preset;
 use dv_core::repo::{self, Head};
@@ -211,7 +211,9 @@ pub struct Workspace {
     pub(crate) repos_reading: bool,
     sidebar: Entity<Sidebar>,
     switcher: Option<Entity<Switcher>>,
-    keys: Option<Entity<crate::keys::Keys>>,
+    pub(crate) keys: Option<Entity<crate::keys::Keys>>,
+    #[cfg(feature = "dev-tools")]
+    pub(crate) gallery: Option<Entity<crate::gallery::Gallery>>,
     /// Tabs closed, the last one last.
     pub closed: Vec<crate::history::Closed>,
     /// The settings, while they are open over the window.
@@ -322,6 +324,8 @@ impl Workspace {
             live: Default::default(),
             closed: Vec::new(),
             keys: None,
+            #[cfg(feature = "dev-tools")]
+            gallery: None,
             kept: None,
             shown: None,
             _subscriptions: vec![activation, visible, bounds, quit, layout, gone, written, cx.observe_global::<crate::marks::Marks>(|_, cx| cx.notify())],
@@ -1319,8 +1323,8 @@ impl Workspace {
             })
             .on_double_click(|_, window, _| window.titlebar_double_click())
             .child(
-                glass::capsule(icon_button("toggle-sidebar", app_icon("panel-left")).tip_keys("Workspace sidebar", Some("⌥⌘B"))
-                    .when(crate::ui::panels(cx).sidebar_open, |d| d.bg(ca(HOVER_STRONG)))
+                glass::capsule(lit(icon_button("toggle-sidebar", app_icon("panel-left")), crate::ui::panels(cx).sidebar_open)
+                    .tip_keys("Workspace sidebar", Some("⌥⌘B"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_sidebar(cx)))),
             )
@@ -1416,6 +1420,7 @@ impl Workspace {
             .when(!self.tabs.is_empty(), |d| {
                 d.child(
                     glass::capsule(icon_button("go-to-file", Icon::new(IconName::Search)).tip_keys("Go to file", Some("⌘P"))
+                        .debug_selector(|| "go-to-file".into())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             if let Some(r) = this.active_review().cloned() {
@@ -1425,8 +1430,8 @@ impl Workspace {
                 )
             })
             .child(
-                glass::capsule(icon_button("open-settings", app_icon("settings")).tip_keys("Settings", Some("⌘,"))
-                    .when(self.settings.is_some(), |d| d.bg(ca(HOVER_STRONG)))
+                glass::capsule(lit(icon_button("open-settings", app_icon("settings")), self.settings.is_some())
+                    .tip_keys("Settings", Some("⌘,"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_settings(window, cx)))),
             )
@@ -1607,6 +1612,11 @@ impl Render for Workspace {
             .when_some(self.settings.clone(), |d, s| d.child(s))
             .when_some(self.switcher.clone(), |d, s| d.child(s))
             .when_some(self.keys.clone(), |d, k| d.child(k))
+            .map(|d| {
+                #[cfg(feature = "dev-tools")]
+                let d = d.children(self.gallery.clone());
+                d
+            })
     }
 }
 
@@ -1652,7 +1662,7 @@ fn tab_label(file: Option<&str>, color: u32, project: SharedString, name: Shared
     [
         match file {
             Some(path) => crate::file_tab::tab_glyph(path),
-            None => div().size(px(8.)).flex_none().rounded(px(4.)).bg(c(repo_display(color))).into_any_element(),
+            None => crate::ui::repo_dot(color).into_any_element(),
         },
         div()
             .flex_1()
