@@ -406,7 +406,7 @@ fn a_conflict_fetches_no_other_files() {
     let query = Query { target: Target::Rev("origin/feature".into()), bases: vec!["origin/main".into()], base: Some("origin/main".into()), ..on_main() };
     let since = find(&Repo::new(&clone), &[thread(1, &one, vec![said(1, 10, &one)])], &query).unwrap();
     assert_eq!(from(&since), Some((&*one, 1, 1, 1)));
-    let has = std::process::Command::new("git").arg("-C").arg(&clone).args(["cat-file", "-e", &other]).env("GIT_NO_LAZY_FETCH", "1").env("GIT_OBJECT_DIRECTORY", common::objects()).output().unwrap();
+    let has = std::process::Command::new("git").arg("-C").arg(&clone).args(["cat-file", "-e", &other]).env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none").env("GIT_OBJECT_DIRECTORY", common::objects()).output().unwrap();
     assert!(!has.status.success());
 }
 

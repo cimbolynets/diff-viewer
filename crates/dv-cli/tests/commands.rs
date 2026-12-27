@@ -442,6 +442,8 @@ fn log_without_commits_or_remotes() {
     assert!(fails(&env(&r), &["log", "--regex"], 2).contains("unknown option --regex"));
 }
 
+/// Where git keeps them composed. Elsewhere they are names of different files.
+#[cfg(target_os = "macos")]
 #[test]
 fn an_accented_path_is_found_however_it_is_spelled() {
     let sb = Sandbox::new();

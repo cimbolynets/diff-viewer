@@ -23,8 +23,8 @@ impl Differs for System {
         File::options().read(true).custom_flags(NOFOLLOW_ANY | libc::O_NONBLOCK).open(path)
     }
 
-    fn by_number(&self, beside: &Path, number: u64) -> Option<PathBuf> {
-        let disk = beside.metadata().ok()?.dev();
+    fn by_number(&self, was: &Path, number: u64) -> Option<PathBuf> {
+        let disk = was.ancestors().find_map(|a| a.metadata().ok())?.dev();
         Some(PathBuf::from(format!("/.vol/{disk}/{number}"))).filter(|p| p.exists())
     }
 

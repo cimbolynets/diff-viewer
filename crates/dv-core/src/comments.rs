@@ -313,7 +313,7 @@ impl Store {
     /// Whether the repository of `f` is still on this disk, whatever its path is by now.
     fn elsewhere(&self, f: &RepoFile) -> bool {
         let number = f.identity.as_deref().and_then(|i| i.split('-').next()?.parse().ok());
-        let found = number.and_then(|n| dv_platform::files().by_number(&self.common_dir, n));
+        let found = number.and_then(|n| dv_platform::files().by_number(&f.repository, n));
         found.is_some_and(|path| directory_identity(&path) == f.identity)
     }
 

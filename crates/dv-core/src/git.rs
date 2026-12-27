@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+/// The first version of git that has all the app uses: `git merge-tree -X` is the last of it.
+const NEEDED: (u32, u32) = (2, 43);
+
 /// Why a git operation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
@@ -22,6 +25,9 @@ pub enum GitError {
     /// git exited with an unexpected status (or printed unexpected output).
     #[error("git {args} failed ({status}): {stderr}")]
     Failed { args: String, status: String, stderr: String },
+    /// git lacks something that the app asks of it.
+    #[error("git {major}.{minor} or newer is needed, and this is {0}", major = NEEDED.0, minor = NEEDED.1)]
+    TooOld(String),
     /// A working-tree file could not be read.
     #[error("failed to read {}: {source}", path.display())]
     Read { path: PathBuf, source: std::io::Error },
@@ -323,7 +329,8 @@ impl Repo {
             cmd.env_remove(name);
         }
         if self.offline {
-            cmd.env("GIT_NO_LAZY_FETCH", "1");
+            // Before git 2.45 the first says nothing to it: with no protocol allowed, it can't either.
+            cmd.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
         }
         // Not for a fetch: it leaves out what it finds there, which the repository would then lack.
         if args.first() != Some(&"fetch")
@@ -882,7 +889,22 @@ impl Drop for Making {
     }
 }
 
+/// git's version if it is older than what is [`NEEDED`], as `git --version` says it (`git version
+/// 2.39.5 (Apple Git-154)`).
+fn too_old(says: &str) -> Option<String> {
+    let version = says.trim().strip_prefix("git version ")?.split(' ').next()?;
+    let mut parts = version.split('.').map_while(|p| p.parse::<u32>().ok());
+    ((parts.next()?, parts.next()?) < NEEDED).then(|| version.to_owned())
+}
+
 fn failed(args: &[&str], out: &Output) -> GitError {
+    // An option it doesn't know, or a field of a format.
+    if out.status.code() == Some(129) || out.stderr.starts_with(b"fatal: unknown field name") {
+        let says = Command::new(tools().git()).arg("--version").output();
+        if let Some(version) = says.ok().and_then(|out| too_old(&String::from_utf8_lossy(&out.stdout))) {
+            return GitError::TooOld(version);
+        }
+    }
     GitError::Failed {
         args: args.join(" "),
         status: out.status.to_string(),
@@ -1241,5 +1263,13 @@ mod tests {
         );
         assert!(untracked_patch(&dir, b"missing", DiffAttr::Auto, BIG_FILE_THRESHOLD).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_git_that_is_too_old_is_known_by_its_version() {
+        for (says, old) in [("git version 2.34.1\n", Some("2.34.1")), ("git version 2.39.5 (Apple Git-154)\n", Some("2.39.5")), ("git version 2.43.0", None), ("git version 3.0.rc1", None), ("hub 1", None)] {
+            assert_eq!(too_old(says).as_deref(), old, "{says}");
+        }
+        assert_eq!(GitError::TooOld("2.34.1".into()).reason(), "git 2.43 or newer is needed, and this is 2.34.1");
     }
 }

@@ -83,17 +83,16 @@ fn a_file_is_known_by_its_id_whatever_its_path() {
 }
 
 #[test]
-fn a_moved_folder_is_found_by_its_number_or_not_at_all() {
+fn a_folder_moved_nearby_is_found_by_its_number() {
     let d = dir();
     let at = |name: &str| d.path.join(name);
     fs::create_dir(at("before")).unwrap();
     let id = files().id(&at("before")).unwrap();
     fs::rename(at("before"), at("after")).unwrap();
-    if let Some(found) = files().by_number(&d.path, id.number) {
-        assert_eq!(files().id(&found), Some(id));
-    }
+    let found = files().by_number(&at("before"), id.number).unwrap();
+    assert_eq!(files().id(&found), Some(id));
     fs::remove_dir(at("after")).unwrap();
-    assert_eq!(files().by_number(&d.path, id.number), None);
+    assert_eq!(files().by_number(&at("before"), id.number), None);
 }
 
 #[test]

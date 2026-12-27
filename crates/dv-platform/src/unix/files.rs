@@ -29,8 +29,8 @@ impl<S: Differs> Files for S {
         link_id(path)
     }
 
-    fn by_number(&self, beside: &Path, number: u64) -> Option<PathBuf> {
-        Differs::by_number(self, beside, number)
+    fn by_number(&self, was: &Path, number: u64) -> Option<PathBuf> {
+        Differs::by_number(self, was, number)
     }
 
     fn watches_all_below(&self) -> bool {

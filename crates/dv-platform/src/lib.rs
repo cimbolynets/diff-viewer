@@ -75,9 +75,9 @@ pub trait Files: Sync {
     /// The same of a link itself, not of what it leads to.
     fn link_id(&self, path: &Path) -> Option<FileId>;
 
-    /// A path that leads to the file with `number` on the disk of `beside`, whatever its own path is
-    /// by now; none where the system can't find one by its number.
-    fn by_number(&self, beside: &Path, number: u64) -> Option<PathBuf>;
+    /// A path that leads to the file with `number`, which was at `was`, wherever on that disk it is by
+    /// now. A system that finds none by its number looks around where it was, so not everywhere.
+    fn by_number(&self, was: &Path, number: u64) -> Option<PathBuf>;
 
     /// Whether the system watches a folder for changes with all that is in it, or only each folder by
     /// itself.

@@ -3,9 +3,11 @@
 use crate::folders::Xdg;
 use crate::unix::{Differs, become_installer, in_shell, open_step_by_step};
 use crate::{Tools, Updates};
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
+use std::os::unix::fs::DirEntryExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -13,6 +15,8 @@ pub(crate) struct System;
 
 pub(crate) static FOLDERS: Xdg = Xdg;
 
+/// How many files are looked at for one that was moved.
+const LOOKED_AT: usize = 50_000;
 /// The program's name as the desktop's entry for the app has it. In a shell it is `dv`.
 const DESKTOP_NAME: &str = "diff-viewer";
 
@@ -21,7 +25,26 @@ impl Differs for System {
         open_step_by_step(path)
     }
 
-    fn by_number(&self, _beside: &Path, _number: u64) -> Option<PathBuf> {
+    /// In the folders above where it was, the nearest first, as far as they are the user's.
+    fn by_number(&self, was: &Path, number: u64) -> Option<PathBuf> {
+        let home = std::env::home_dir();
+        let (mut left, mut looked) = (LOOKED_AT, None);
+        let above = was.ancestors().skip(1).filter(|a| a.is_dir()).enumerate();
+        for (_, around) in above.take_while(|(i, a)| *i == 0 || home.as_ref().is_some_and(|h| a.starts_with(h))) {
+            let mut next = VecDeque::from([around.to_owned()]);
+            while let Some(folder) = next.pop_front() {
+                for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                    left = left.checked_sub(1)?;
+                    if e.ino() == number {
+                        return Some(e.path());
+                    }
+                    if e.file_type().is_ok_and(|t| t.is_dir()) && looked != Some(e.path()) {
+                        next.push_back(e.path());
+                    }
+                }
+            }
+            looked = Some(around.to_owned());
+        }
         None
     }
 

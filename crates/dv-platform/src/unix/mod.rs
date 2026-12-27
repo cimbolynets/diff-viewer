@@ -20,7 +20,7 @@ pub(crate) trait Differs: Sync + 'static {
     fn open(&self, path: &Path) -> io::Result<File>;
 
     /// [`Files::by_number`](crate::Files::by_number).
-    fn by_number(&self, beside: &Path, number: u64) -> Option<PathBuf>;
+    fn by_number(&self, was: &Path, number: u64) -> Option<PathBuf>;
 
     /// [`Files::watches_all_below`](crate::Files::watches_all_below).
     const WATCHES_ALL_BELOW: bool;
