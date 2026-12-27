@@ -216,25 +216,43 @@ impl Review {
             .child(
                 canvas(
                     move |bounds, _, _| bounds_cell.set(Some(bounds)),
-                    move |bounds, _, window, _| {
+                    // Only quads, in paint order. They can share one position in
+                    // the scene instead of ordering every mark against the window.
+                    move |bounds, _, window, _| window.paint_layer(|window| {
                         let n = buckets.len().max(1) as f32;
                         let bh = f32::from(bounds.size.height) / n;
                         let x = bounds.origin.x + px(MARKS_INSET);
                         let w = bounds.size.width - px(2. * MARKS_INSET);
-                        for (i, &b) in buckets.iter().enumerate() {
+                        let at = |i: usize| bounds.origin.y + px(i as f32 * bh);
+                        let mut i = 0;
+                        while i < buckets.len() {
+                            let b = buckets[i];
+                            let y = at(i);
+                            i += 1;
                             if b == 0 {
                                 continue;
                             }
-                            let y = bounds.origin.y + px(i as f32 * bh);
-                            let h = px(bh.max(2.));
+                            // Join solid runs only where the snapped rectangles meet.
+                            // Overlap darkens translucent marks, so keep it, along
+                            // with the order of every note and search hit.
+                            let high = px(bh.max(2.));
+                            let mut bottom = window.pixel_snap(y + high);
+                            if b & (NOTE | HIT) == 0 {
+                                while buckets.get(i) == Some(&b) && window.pixel_snap(at(i)) == bottom {
+                                    bottom = window.pixel_snap(at(i) + high);
+                                    i += 1;
+                                }
+                            }
+                            let mark_y = window.pixel_snap(y);
+                            let h = bottom - mark_y;
                             match (b & ADD != 0, b & DEL != 0) {
                                 (true, true) => {
                                     let half = w / 2.;
-                                    window.paint_quad(fill(Bounds::new(point(x, y), size(half, h)), ca(RULER_ADD)));
-                                    window.paint_quad(fill(Bounds::new(point(x + half, y), size(half, h)), ca(RULER_DEL)));
+                                    window.paint_quad(fill(Bounds::new(point(x, mark_y), size(half, h)), ca(RULER_ADD)));
+                                    window.paint_quad(fill(Bounds::new(point(x + half, mark_y), size(half, h)), ca(RULER_DEL)));
                                 }
-                                (true, false) => window.paint_quad(fill(Bounds::new(point(x, y), size(w, h)), ca(RULER_ADD))),
-                                (false, true) => window.paint_quad(fill(Bounds::new(point(x, y), size(w, h)), ca(RULER_DEL))),
+                                (true, false) => window.paint_quad(fill(Bounds::new(point(x, mark_y), size(w, h)), ca(RULER_ADD))),
+                                (false, true) => window.paint_quad(fill(Bounds::new(point(x, mark_y), size(w, h)), ca(RULER_DEL))),
                                 _ => {}
                             }
                             if b & NOTE != 0 {
@@ -278,7 +296,7 @@ impl Review {
                                 .border_widths(px(1.))
                                 .border_color(ca(if strong { RULER_EDGE_HOVER } else { RULER_EDGE })),
                         );
-                    },
+                    }),
                 )
                 .size_full(),
             )

@@ -10,7 +10,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -203,12 +203,38 @@ pub struct Repo {
     path: PathBuf,
     /// Git downloads nothing.
     offline: bool,
+    /// What git said already, for what is read at once ([`Repo::for_one_read`]).
+    said: Option<Arc<Said>>,
+}
+
+/// What git is asked for with one read after another, and says the same each time.
+#[derive(Debug, Default)]
+struct Said {
+    toplevel: OnceLock<PathBuf>,
+    /// By the pattern asked for.
+    config: Mutex<HashMap<String, Vec<(String, String)>>>,
 }
 
 impl Repo {
     /// The repository containing `path`.
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Repo { path: path.into(), offline: false }
+        Repo { path: path.into(), offline: false, said: None }
+    }
+
+    /// The same one for what is read of it at once: where its top level is and how it is set up is
+    /// asked for once. Not to be kept: both can change.
+    pub fn for_one_read(&self) -> Self {
+        Repo { said: Some(Arc::default()), ..self.clone() }
+    }
+
+    /// Asks for the settings that a diff takes, before it is asked for.
+    pub fn ask_settings(&self) {
+        self.textconv_cache_off().ok();
+    }
+
+    /// The same one at its top level.
+    pub(crate) fn at_top(&self) -> Result<Self, GitError> {
+        Ok(Repo { path: self.toplevel()?, ..self.clone() })
     }
 
     /// The same one, without git downloading what a partial clone left out: for what isn't
@@ -256,9 +282,13 @@ impl Repo {
     /// `name = value` of the config entries whose names match `pattern` (as `git config
     /// --get-regexp` reads it).
     fn config_matching(&self, pattern: &str) -> Result<Vec<(String, String)>, GitError> {
+        let said = || self.said.as_ref().map(|s| s.config.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(found) = said().and_then(|s| s.get(pattern).cloned()) {
+            return Ok(found);
+        }
         // Exit 1: nothing matches.
         let out = self.run_allowing(&["config", "-z", "--get-regexp", pattern], 1)?.unwrap_or_default();
-        Ok(out
+        let found: Vec<(String, String)> = out
             .split(|&b| b == 0)
             .filter(|e| !e.is_empty())
             .map(|e| {
@@ -266,7 +296,11 @@ impl Repo {
                 let (k, v) = e.split_once('\n').unwrap_or((&e, ""));
                 (k.to_owned(), v.to_owned())
             })
-            .collect())
+            .collect();
+        if let Some(mut said) = said() {
+            said.insert(pattern.to_owned(), found.clone());
+        }
+        Ok(found)
     }
 
     /// Overrides for drivers set to cache their text conversion: showing a diff would
@@ -336,7 +370,7 @@ impl Repo {
         let own = OBJECTS.get().ok_or_else(|| std::io::Error::other("no folder for objects"))?;
         std::fs::create_dir_all(own)?;
         Ok(Making {
-            git: Repo { path: own.clone(), offline: self.offline },
+            git: Repo { path: own.clone(), offline: self.offline, said: None },
             git_dir: self.git_path(&["--git-dir"])?,
             objects: entry(&self.git_path(&["--git-path", "objects"])?),
             drivers: self.config_matching(r"^merge\..*\.driver$")?.into_iter().map(|(name, _)| format!("--config-env={name}={MERGE}")).collect(),
@@ -553,7 +587,12 @@ impl Repo {
 
     /// Top level of the worktree containing `self.path()`.
     pub fn toplevel(&self) -> Result<PathBuf, GitError> {
-        self.git_path(&["--show-toplevel"])
+        let said = self.said.as_ref().map(|s| &s.toplevel);
+        if let Some(top) = said.and_then(OnceLock::get) {
+            return Ok(top.clone());
+        }
+        let top = self.git_path(&["--show-toplevel"])?;
+        Ok(said.map_or(top.clone(), |s| s.get_or_init(|| top).clone()))
     }
 
     /// The one path `git rev-parse` prints for `what`, absolute.
@@ -620,7 +659,7 @@ impl Repo {
                 }
             }
             None => {
-                let top = Repo { path: self.toplevel()?, ..self.clone() };
+                let top = self.at_top()?;
                 let (mut read, mut missing) = (Vec::new(), HashSet::new());
                 for path in plain.into_iter().filter(|p| !through_symlink(&top.path, p)) {
                     let full = top.path.join(path);
@@ -1140,6 +1179,22 @@ mod tests {
         }
         assert_eq!(failed("warning: only this").reason(), "git fetch origin failed (exit status: 128): warning: only this");
         assert_eq!(GitError::NoTracking("up".into()).reason(), "up is set up to fetch into local branches, not refs/remotes");
+    }
+
+    /// What is read of it later asks again.
+    #[test]
+    fn one_read_asks_for_settings_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repo::new(dir.path());
+        repo.run(&["init", "-q"]).unwrap();
+        let set = |value: &str| repo.run(&["config", "diff.x.textconv", value]).unwrap();
+        let said = |repo: &Repo| repo.config_matching(r"^diff\..*\.textconv$").unwrap().remove(0).1;
+        set("one");
+        let read = repo.for_one_read();
+        assert_eq!((said(&read), read.toplevel().unwrap()), ("one".into(), dir.path().canonicalize().unwrap()));
+        set("two");
+        assert_eq!((said(&read), said(&read.at_top().unwrap()), said(&repo), said(&read.for_one_read())), ("one".into(), "one".into(), "two".into(), "two".into()));
+        assert_eq!(read.toplevel().unwrap(), repo.toplevel().unwrap());
     }
 
     /// As when a folder became a link after it was checked: what it points at isn't read.

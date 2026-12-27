@@ -188,16 +188,20 @@ type Seen = Vec<(String, i32)>;
 
 thread_local! {
     static FRAMES: RefCell<Vec<Seen>> = RefCell::default();
+    /// How many folders are pinned over the tree in each.
+    static PINNED: RefCell<Vec<usize>> = RefCell::default();
 }
 
 /// What a frame shows of a tab with a diff, if any of that is seen ([`frames_of`]).
 pub(crate) fn drawn(r: &Review, shows: f32) {
     if r.shown.doc.is_some() && shows > 0. {
-        FRAMES.with_borrow_mut(|f| f.push(seen(r)));
+        FRAMES.with_borrow_mut(|f| f.push(seen_so_far(r)));
+        PINNED.with_borrow_mut(|p| p.push(crate::side_panel::pinned_dirs(&r.tree_scroll, &r.shown.tree_rows, &r.shown.tree_layout).0.len()));
     }
 }
 
-/// What each frame shows that is drawn during `what`, one that is as the one before left out.
+/// What each frame shows that is drawn during `what`, one that is as the one before left out; with
+/// which lines are still to be colored.
 fn frames_of(what: impl FnOnce()) -> Vec<Seen> {
     FRAMES.take();
     what();
@@ -207,13 +211,24 @@ fn frames_of(what: impl FnOnce()) -> Vec<Seen> {
 }
 
 fn seen(r: &Review) -> Seen {
+    rows_seen(r, |_| "")
+}
+
+fn seen_so_far(r: &Review) -> Seen {
+    let doc = r.shown.doc.as_ref().unwrap();
+    let plain = |r: dv_core::Row| r.kind == dv_core::RowKind::Line && [r.index, r.right].into_iter().any(|l| l != dv_core::doc::NO_ROW && doc.is_plain_yet(r.file as usize, l));
+    rows_seen(r, |row| if plain(doc.rows[row]) { " (not colored yet)" } else { "" })
+}
+
+/// `more`: what else is to be told of a row.
+fn rows_seen(r: &Review, more: impl Fn(usize) -> &'static str) -> Seen {
     let (doc, y) = (r.shown.doc.as_ref().unwrap(), r.scroll_y());
     let rows = r.shown.layout.visible(y, r.viewport_height(), 0).filter(|&row| r.shown.layout.height(row) > 0.);
     let says = |row: usize| match doc.said(row, true).or(doc.said(row, false)) {
         Some(said) => said.text.to_string(),
         None => doc.row_text(&doc.rows[row]).to_owned(),
     };
-    rows.map(|row| (doc.diff.files[doc.rows[row].file as usize].path().to_owned() + ": " + &says(row), (r.shown.layout.top(row) - y).round() as i32)).collect()
+    rows.map(|row| (doc.diff.files[doc.rows[row].file as usize].path().to_owned() + ": " + &says(row) + more(row), (r.shown.layout.top(row) - y).round() as i32)).collect()
 }
 
 fn release(held: oneshot::Sender<()>, cx: &mut VisualTestContext) {
@@ -290,6 +305,16 @@ fn refresh(review: &Entity<Review>, cx: &mut VisualTestContext) {
 fn contents(r: &Review) -> String {
     let d = &r.shown.doc.as_ref().unwrap().diff;
     d.lines.iter().map(|l| d.line_text(l).to_owned() + "\n").collect()
+}
+
+/// Puts the pointer on `row` of the diff, over its code.
+fn point_at_row(review: &Entity<Review>, cx: &mut VisualTestContext, row: usize) {
+    let at = review.read_with(cx, |r, _| {
+        let area = r.diff_scroll.bounds();
+        gpui::point(area.left() + px(300.), area.top() + px(r.shown.layout.top(row) - r.scroll_y() + 8.))
+    });
+    cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+    cx.run_until_parked();
 }
 
 fn scroll_to(review: &Entity<Review>, cx: &mut VisualTestContext, y: impl FnOnce(&Review) -> f32) {

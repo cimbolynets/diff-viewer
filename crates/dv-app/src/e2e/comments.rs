@@ -100,7 +100,9 @@ fn the_plus_opens_a_composer_and_its_text_is_kept_as_a_comment(cx: &mut TestAppC
     let review = active(&ws, cx);
     let row = review.read_with(cx, |r, _| row_of(r, "src/a.ts", 22));
     let below = review.read_with(cx, |r, _| r.shown.layout.top(row + 1));
-    click_hidden(cx, &format!("plus-{row}"), &format!("plus-{row}"));
+    assert!(cx.debug_bounds(format!("plus-{row}").leak()).is_none(), "only on the line pointed at");
+    point_at_row(&review, cx, row);
+    click(cx, &format!("plus-{row}"));
     assert!(cx.debug_bounds("composer").is_some());
     // Letters the diff has keys for are text here.
     cx.simulate_input("just n c j");
@@ -2970,10 +2972,12 @@ fn a_comment_on_a_passage_removed_since_viewed_is_on_its_lines(cx: &mut TestAppC
     // The comparison's old side has no such line.
     let gone = review.read_with(cx, |r, _| row(r, "Extra two"));
     assert!(cx.debug_bounds(format!("passage-{gone}-0").leak()).is_some());
+    point_at_row(&review, cx, gone);
     assert!(cx.debug_bounds(format!("plus-{gone}").leak()).is_none());
     review.read_with(cx, |r, _| assert_eq!(r.plus_lines(gone, SelSide::Unified), None));
     let at = review.read_with(cx, |r, _| row(r, "Remove me"));
-    click_hidden(cx, &format!("plus-{at}"), &format!("plus-{at}"));
+    point_at_row(&review, cx, at);
+    click(cx, &format!("plus-{at}"));
     cx.simulate_input("why remove it");
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();

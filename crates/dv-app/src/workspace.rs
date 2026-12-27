@@ -335,16 +335,15 @@ impl Workspace {
             ws.tabs.push(review);
         }
         ws.active = state.active.min(ws.tabs.len().saturating_sub(1));
+        // Reading every repository competes with the first diff: it waits for that.
+        ws.refresh_pending = open.is_some() || !ws.tabs.is_empty();
         match open {
             Some(spec) => ws.open(spec, None, false, true, window, cx),
             None if !ws.tabs.is_empty() => ws.activate(ws.active, window, cx),
             None => window.focus(&ws.focus, cx),
         }
-        // Reading every repository competes with the first diff; wait for it.
-        if ws.tabs.is_empty() {
+        if !ws.refresh_pending {
             ws.refresh_repos(cx);
-        } else {
-            ws.refresh_pending = true;
         }
         ws
     }
@@ -573,8 +572,13 @@ impl Workspace {
         self.close_overlays(cx);
         self.active = ix;
         let (split, one_file) = (self.split, self.one_file);
+        let shown_w = self.shown.as_ref().map_or(0., |r| r.read(cx).area_w);
         let mut stale = false;
         review.update(cx, |r, cx| {
+            // About as wide, until its own room is measured: it is read and laid out for that.
+            if r.area_w <= 0. {
+                r.area_w = shown_w;
+            }
             r.come_into_sight(split, one_file, cx);
             r.ensure_loaded(cx);
             stale = r.stale;
@@ -585,7 +589,7 @@ impl Workspace {
         self.prepare_lookups(cx);
         self.follow_disk(stale, cx);
         // At the start, with the repositories, after the first diff.
-        if !self.refresh_pending {
+        if !self.refresh_pending && (stale || !self.answers_known(cx)) {
             self.read_answers(cx);
         }
         let r = review.read(cx);
@@ -1543,6 +1547,8 @@ impl Render for Workspace {
         }
         self.shown = self.active_review().cloned();
         let body = match self.active_review() {
+            // Under what is over all of it, it is kept as it was drawn.
+            Some(r) if covered || self.switcher.is_some() => div().flex_1().min_h_0().flex().child(r.clone().cached(gpui::StyleRefinement::default().size_full())),
             Some(r) => div().flex_1().min_h_0().flex().child(r.clone()),
             None => div()
                 .flex_1()

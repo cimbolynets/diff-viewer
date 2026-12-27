@@ -1413,10 +1413,13 @@ fragment float4 backdrop_blur_downsample_fragment(
     texture2d<float> source [[texture(0)]]) {
   int factor = max(int(params.factor), 1);
   int2 origin = int2(floor(input.position.xy)) * factor;
+  // Clamp the last partial block to the region before moving to frame coordinates.
+  int2 last = int2(params.source_size) - 1;
   float4 sum = float4(0.0);
   for (int y = 0; y < factor; y++) {
     for (int x = 0; x < factor; x++) {
-      sum += blur_load(source, params, origin + int2(x, y));
+      int2 texel = min(origin + int2(x, y), last);
+      sum += source.read(uint2(params.sample_origin) + uint2(texel));
     }
   }
   return sum / float(factor * factor);

@@ -122,7 +122,7 @@ impl Render for Sidebar {
         let view = f32::from(self.scroll.bounds().size.height);
         let y = crate::vlist::scroll_top(f32::from(self.scroll.offset().y), total, view);
         let h = crate::vlist::drawn_height(&self.scroll, window);
-        let rows: Vec<AnyElement> = listed.layout.visible(y, h, 4).map(|ix| {
+        let rows: Vec<AnyElement> = listed.layout.visible(y, h, 1).map(|ix| {
             let (top, high) = (listed.layout.top(ix) - y, listed.layout.height(ix));
             let slot = |gap: f32| div().absolute().top(px(top + gap)).left_0().right_0().h(px(high - gap));
             match &listed.rows[ix] {
@@ -139,7 +139,7 @@ impl Render for Sidebar {
                 }
             }
         }).collect();
-        let list = crate::smooth::content(div(), cx, |s| Some(&mut s.wheel_input))
+        let list = crate::smooth::content(div(), cx.entity_id(), cx, |s| Some(&mut s.wheel_input))
             .relative()
             .w_full()
             .h(px(total))

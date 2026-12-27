@@ -350,7 +350,7 @@ impl SettingsView {
     /// The section that is looked at.
     pub fn shown(&self) -> Section {
         let y = -f32::from(self.scroll.offset().y);
-        let near = |s: &Section| self.tops[*s as usize].get() - y <= NEAR;
+        let near = |s: &Section| self.tops[*s as usize].get() <= y + NEAR;
         self.glide.as_ref().map(|g| g.to).or_else(|| Section::ALL.into_iter().rfind(near)).unwrap_or(Section::Appearance)
     }
 
@@ -383,7 +383,11 @@ impl SettingsView {
         let (tops, scroll, view) = (self.tops.clone(), self.scroll.clone(), cx.entity_id());
         let measure = move |at: gpui::Bounds<gpui::Pixels>, _: &mut Window, cx: &mut App| {
             let top = f32::from(at.top() - scroll.bounds().top() - scroll.offset().y);
-            if (tops[section as usize].replace(top) - top).abs() > 0.5 {
+            // Record every position for jumps, but only crossing the threshold
+            // in shown() can change which section is highlighted.
+            let previous = tops[section as usize].replace(top);
+            let near = NEAR - f32::from(scroll.offset().y);
+            if (previous <= near) != (top <= near) {
                 cx.defer(move |cx| cx.notify(view));
             }
         };
@@ -950,7 +954,7 @@ impl Render for SettingsView {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(crate::smooth::content(div(), cx, Self::wheel).w_full().child(all));
+            .child(crate::smooth::content(div(), cx.entity_id(), cx, Self::wheel).w_full().child(all));
         let panel = glass::popover(
             div()
                 .id("settings-panel")

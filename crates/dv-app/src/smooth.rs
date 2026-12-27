@@ -234,15 +234,15 @@ pub fn take(state: &mut Smooth, ev: &ScrollEvent) -> bool {
 }
 
 /// The content of a list GPUI scrolls (`overflow_y_scroll`): wheel input over it goes to
-/// the view's `Smooth`, which [`apply`] steps when the view renders.
-pub fn content<T: 'static>(el: gpui::Div, cx: &gpui::Context<T>, state: fn(&mut T) -> Option<&mut Smooth>) -> gpui::Div {
+/// the view's `Smooth`, which [`apply`] steps when `drawn`, the view that shows the list, renders.
+pub fn content<T: 'static>(el: gpui::Div, drawn: gpui::EntityId, cx: &gpui::Context<T>, state: fn(&mut T) -> Option<&mut Smooth>) -> gpui::Div {
     use gpui::InteractiveElement;
     el.on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
         if let Some(s) = state(this)
             && take(s, ev)
         {
             cx.stop_propagation();
-            cx.notify();
+            gpui::App::notify(cx, drawn);
         }
     }))
 }

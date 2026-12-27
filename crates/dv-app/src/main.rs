@@ -7,6 +7,7 @@ mod backdrop;
 mod beside;
 #[cfg(feature = "bench")]
 mod bench_hook;
+mod code_line;
 mod comment_cards;
 mod comments;
 mod drafts;
@@ -53,6 +54,7 @@ mod logfile;
 #[path = "macos/mod.rs"]
 mod os;
 mod palette;
+mod part;
 mod patterns;
 mod persist;
 mod place;
@@ -73,6 +75,8 @@ mod sideways;
 mod sidebar;
 mod smooth;
 mod switcher;
+#[cfg(test)]
+mod test_render;
 mod theme;
 mod themes;
 mod ui;

@@ -159,7 +159,7 @@ impl Render for Keys {
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .track_scroll(&self.scroll)
-                                .child(crate::smooth::content(div(), cx, |v: &mut Self| Some(&mut v.wheel_input)).child(columns)),
+                                .child(crate::smooth::content(div(), cx.entity_id(), cx, |v: &mut Self| Some(&mut v.wheel_input)).child(columns)),
                         )
                         .child(ui::scrollbar("keys-list", &self.scroll)),
                 ),

@@ -1,7 +1,9 @@
-# gpui_platform_apple 0.3.0 from crates.io, with one addition: it draws the backdrop blurs of
-# vendor/gpui. src/metal_blur.rs copies the part of the frame that a blur reads, shrinks it, blurs
-# it in two passes and draws it back; src/metal_renderer.rs draws a frame with blurs in parts, each
-# up to the next blur. The shaders are at the end of src/shaders.metal.
+# gpui_platform_apple 0.3.0 from crates.io, with two changes. It draws the backdrop blurs of
+# vendor/gpui: src/metal_blur.rs downsamples directly from the frame and blurs in two passes.
+# src/metal_renderer.rs splits the frame at each blur, compositing it at the start of the next
+# pass so depth can stay in tile memory. The shaders are at the end of src/shaders.metal. And
+# src/text_system.rs sets a line without holding its lock, for lines set on other threads not to keep
+# the one that draws waiting.
 
 [package]
 edition = "2024"

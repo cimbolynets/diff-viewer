@@ -3,7 +3,7 @@
 //! comparison's, under a header that tells which it is and goes back.
 
 use crate::diff_pane::eid;
-use crate::review::{Review, app_icon, kbd};
+use crate::review::{Reading, Review, app_icon, kbd};
 use crate::shown::{ShownDiff, Source};
 use crate::glass::{self, Glass};
 use crate::theme::*;
@@ -159,7 +159,7 @@ impl Review {
         self.commit_reads += 1;
         self.commits_reading = true;
         let (generation, read) = (self.generation, self.commit_reads);
-        let repo = self.repo.clone();
+        let repo = self.repo.for_one_read();
         let base = spec.base.clone();
         let (target, target_label) = match &spec.target {
             Target::Rev(t) => (t.clone(), t.clone()),
@@ -212,6 +212,7 @@ impl Review {
                     let behind = || behind::find(&repo, &DiffSpec { base: b.clone(), ..compared }, &t, &asked?).ok().flatten().map(Box::new);
                     let (list, unpushed, since, behind) = std::thread::scope(|s| {
                         let (since, behind) = (s.spawn(since), s.spawn(behind));
+                        let unpushed = s.spawn(|| commits::unpushed(&repo, &b, &t).ok().flatten());
                         let same = known.as_ref().filter(|(base, target, _)| (base, target) == (&b, &t));
                         let list = same.map_or_else(
                             || {
@@ -221,12 +222,12 @@ impl Review {
                             },
                             |k| Ok::<_, String>((k.2.clone(), true)),
                         );
-                        let unpushed = commits::unpushed(&repo, &b, &t).ok().flatten();
+                        let join = "git thread panicked";
+                        let unpushed = unpushed.join().expect(join);
                         if let (Some(tell), Ok(list)) = (tell, &list) {
                             tell.send((list.clone(), unpushed.clone(), None, None, b.clone(), t.clone())).ok();
                         }
                         let list = list.map(|(list, whole)| if whole { (list, true) } else { with_files(&repo, list, known.as_ref().map(|k| &**k.2)) });
-                        let join = "git thread panicked";
                         (list, unpushed, since.join().expect(join), behind.join().expect(join))
                     });
                     Ok::<Listed, String>((list?, unpushed, since, behind, b, t))
@@ -302,6 +303,7 @@ impl Review {
         self.look_into_commit(cx);
         self.commit_rows_changed();
         self.comments.stale |= self.comments_go_with_commits();
+        self.read_beside(cx);
         self.rerun_commit_search(cx);
         self.follow_round(round, cx);
     }
@@ -472,19 +474,18 @@ impl Review {
         let token = self.select_generation;
         enum Loaded {
             Commit(Box<DiffDocument>, crate::previews::Previewed),
-            Part(Box<crate::review::Read>, crate::previews::Previewed),
+            Part(Box<crate::review::Read>),
         }
         type Load = Box<dyn FnOnce() -> Result<Loaded, String> + Send>;
         let mut from = None;
         // Of a commit it is known before it is read.
         let mut source = Source { spec: self.loaded_spec.clone(), ..Source::default() };
-        let previews = self.preview_reader(cx);
+        let (previews, split) = (self.preview_reader(cx), self.split);
         let part = |spec: DiffSpec| -> Load {
             let (repo, previews) = (self.repo.clone(), previews.clone());
             Box::new(move || {
-                let read = crate::review::read_diff(&repo, &spec, None, None).map_err(|e| e.to_string())?;
-                let previewed = previews.map(|p| p.read(&repo, &read.doc.diff, &read.sides())).unwrap_or_default();
-                Ok(Loaded::Part(read.into(), previewed))
+                let read = crate::review::read_diff(&repo, &spec, Reading { previews, split, ..Reading::default() });
+                Ok(Loaded::Part(read.map_err(|e| e.to_string())?.into()))
             })
         };
         let load: Load = match &sel {
@@ -507,10 +508,11 @@ impl Review {
                 (source.new, source.tip) = (Some(sha.to_string()), Some(sha.to_string()));
                 let (repo, sha) = (self.repo.clone(), sha.to_string());
                 Box::new(move || {
-                    let loaded = crate::review::load_with_head(&repo, Some(&sha), || DiffDocument::load_commit(&repo, &sha, CONTEXT));
-                    let (doc, _) = loaded.map_err(|e| e.to_string())?;
-                    let sides = crate::previews::Sides { old: Some(format!("{sha}^")), new: Some(sha), whole: false };
-                    let previewed = previews.map(|p| p.read(&repo, &doc.diff, &sides)).unwrap_or_default();
+                    let repo = repo.for_one_read();
+                    let sides = crate::previews::Sides { old: Some(format!("{sha}^")), new: Some(sha.clone()), whole: false };
+                    let previewed = |diff: &dv_core::model::Diff| previews.map(|p| p.read(&repo, diff, &sides)).unwrap_or_default();
+                    let loaded = crate::review::load_with_head(&repo, (Some(&sha), split), || DiffDocument::load_commit(&repo, &sha, CONTEXT), previewed);
+                    let (doc, previewed) = loaded.map_err(|e| e.to_string())?;
                     Ok(Loaded::Commit(doc.into(), previewed))
                 })
             }
@@ -540,10 +542,10 @@ impl Review {
                         this.set_aside();
                         let (doc, previewed, source) = match loaded {
                             Loaded::Commit(doc, previewed) => (*doc, previewed, source),
-                            Loaded::Part(read, previewed) => {
-                                this.catch_up_checkout(read.checkout.clone(), cx);
-                                let source = read.source(source.spec, from);
-                                (read.doc, previewed, source)
+                            Loaded::Part(read) => {
+                                this.catch_up_checkout(read.between.checkout.clone(), cx);
+                                let source = read.between.source(source.spec, from);
+                                (read.doc, read.previewed, source)
                             }
                         };
                         this.show(ShownDiff::new(doc, previewed, sel.clone(), source, branch), cx);

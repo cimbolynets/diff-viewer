@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 
 /// How long the window waits for a slow diff: nothing may keep it away.
 const PATIENCE: Duration = Duration::from_millis(300);
-/// How long a diff that is there isn't shown yet, for what would still move the code in view.
-const REST: Duration = Duration::from_millis(800);
+/// How long a diff that is there isn't shown yet, for what would still change the code in view.
+pub const REST: Duration = Duration::from_millis(800);
 const FADE: Duration = Duration::from_millis(160);
-/// How long a tab keeps the look of the one whose place it took while it comes: after that it is
-/// shown as it comes.
+/// How long a tab keeps the look of the one whose place it took while its diff comes: after that it
+/// is shown as it comes.
 pub const HOLD: Duration = Duration::from_millis(300);
 /// What one frame measures is laid out in the next: text wraps to the width it has, comments
 /// get their height, and a line asked for is gone to.
@@ -108,7 +108,7 @@ impl Arrival {
     }
 
     /// How much of it shows in this frame (and asks for the next one until it all does). `whole`:
-    /// nothing is still to come that would move what is seen of it.
+    /// nothing is still to come that would change what is seen of it.
     pub fn opacity(&mut self, whole: bool, window: &Window, cx: &App) -> f32 {
         let Some(came) = self.came else { return 1. };
         let mut since = cx.background_executor().now() - came;

@@ -51,6 +51,12 @@ const PICTURES_KEPT: usize = 96 << 20;
 /// For how long what is read is also laid out before it is shown.
 const MEASURED_FOR: Duration = Duration::from_millis(30);
 
+#[cfg(test)]
+thread_local! {
+    /// None of it is, in a test of what is laid out after.
+    pub static UNMEASURED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 const NOTHING: &str = "Nothing to preview";
 
 /// What is behind a cell, but for its first `clear` pixels.
@@ -374,6 +380,8 @@ impl Reader {
         }
         let versions: Vec<_> = versions.into_iter().map(|(i, v)| (i, Mutex::new(v))).collect();
         let until = Instant::now() + MEASURED_FOR;
+        #[cfg(test)]
+        let until = if UNMEASURED.get() { until - MEASURED_FOR } else { until };
         let read = pictures::each(&versions, at_once, |(i, versions)| {
             let passages = match std::mem::take(&mut *versions.lock().ok()?) {
                 [_, Some(now)] if sides.whole => document::alone(now, |new| Shown::Same { old: None, new }, false),
@@ -386,17 +394,20 @@ impl Reader {
             let f = &diff.files[*i];
             let split = self.split && f.additions > 0 && f.deletions > 0;
             // Put together here already, for the window not to.
-            for (i, _) in preview.around(|i| sides.whole || preview.passages[i].is_change()).into_iter().enumerate().filter(|s| s.1) {
+            let mut shown = preview.around(|i| sides.whole || preview.passages[i].is_change());
+            preview.show_lines(&mut shown, diff, *i, f.line_range());
+            let shown: Vec<usize> = shown.into_iter().enumerate().filter_map(|(i, there)| there.then_some(i)).collect();
+            for &i in &shown {
                 preview.versions(i, split).iter().for_each(|&which| drop(preview.said(i, which)));
             }
-            self.measure(&preview, split, sides.whole, until);
+            self.measure(&preview, &shown, split, until);
             Some(preview)
         });
         versions.iter().zip(read).filter_map(|((i, _), p)| Some((*i, p?))).chain(known).collect()
     }
 
-    /// Lays out what will be shown of it, `until` then: for the rest, a guess will do at first.
-    fn measure(&self, p: &Preview, split: bool, whole: bool, until: Instant) {
+    /// Lays out the passages `shown` of it, `until` then: for the rest, a guess will do at first.
+    fn measure(&self, p: &Preview, shown: &[usize], split: bool, until: Instant) {
         // Sizes are each thread's own.
         set_metrics(self.metrics);
         let (w, text) = (self.w[usize::from(split)], WindowTextSystem::new(self.text.clone()));
@@ -404,7 +415,7 @@ impl Reader {
             return;
         }
         p.laid.borrow_mut().0 = Some((w, self.metrics));
-        for (i, _) in p.passages.iter().enumerate().filter(|(_, p)| whole || p.is_change()) {
+        for &i in shown {
             if Instant::now() > until {
                 return;
             }
@@ -534,6 +545,21 @@ impl Preview {
         around
     }
 
+    /// Whatever `lines` of the diff show of `file` is `shown`: no comment on them, and nothing found, is
+    /// left out.
+    fn show_lines(&self, shown: &mut [bool], diff: &Diff, file: usize, lines: impl Iterator<Item = u32>) {
+        let mut in_diff = [Vec::new(), Vec::new()];
+        for (l, line) in lines.map(|l| (l, &diff.lines[l as usize])).filter(|(_, l)| !diff.line_text(l).trim().is_empty()) {
+            in_diff[0].push(diff.was_no(file, l));
+            in_diff[1].push(line.new_no);
+        }
+        in_diff.iter_mut().for_each(|of| of.sort_unstable());
+        for (shown, p) in shown.iter_mut().zip(self.passages.iter()) {
+            let any = |(from, to): (u32, u32), of: &[u32]| from > 0 && of.get(of.partition_point(|&no| no < from)).is_some_and(|&no| no <= to);
+            *shown = *shown || any(p.old, &in_diff[0]) || any(p.new, &in_diff[1]);
+        }
+    }
+
     /// Puts the rows of passage `start` side by side: one in both versions is a row, and of those
     /// removed and added next to it in its group the first ones are, the second ones and so on
     /// (`columns` says where in it each is). Says which passage was the last. A band of source lines
@@ -578,17 +604,7 @@ impl Preview {
         let n = self.passages.len();
         let mut shown = self.around(|i| self.passages[i].is_change() || source.contains_key(&i));
         shown.iter_mut().enumerate().for_each(|(i, shown)| *shown |= whole || self.opened.contains(&i));
-        // Whatever the diff's lines show is: no comment on them, and nothing found, is left out.
-        let mut in_diff = [Vec::new(), Vec::new()];
-        for (l, line) in doc.lines_of(file).map(|l| (l, &doc.diff.lines[l as usize])).filter(|(_, l)| !doc.diff.line_text(l).trim().is_empty()) {
-            in_diff[0].push(doc.diff.was_no(file, l));
-            in_diff[1].push(line.new_no);
-        }
-        in_diff.iter_mut().for_each(|of| of.sort_unstable());
-        for (shown, p) in shown.iter_mut().zip(self.passages.iter()) {
-            let any = |(from, to): (u32, u32), of: &[u32]| from > 0 && of.get(of.partition_point(|&no| no < from)).is_some_and(|&no| no <= to);
-            *shown = *shown || any(p.old, &in_diff[0]) || any(p.new, &in_diff[1]);
-        }
+        self.show_lines(&mut shown, &doc.diff, file, doc.lines_of(file));
         let split = doc.split_file(file);
         let (mut items, mut rows) = (Vec::new(), Vec::new());
         let since = doc.diff.files[file].since_viewed.as_deref();

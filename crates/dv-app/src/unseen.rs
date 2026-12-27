@@ -36,10 +36,21 @@ pub struct Behind {
     threads: HashMap<RepositoryId, Vec<Thread>>,
     /// The branch that each tab not read yet is to show the comments of.
     branches: HashMap<EntityId, String>,
-    reads: u64,
+    pub(crate) reads: u64,
 }
 
 impl Workspace {
+    /// Whether what is counted on each tab, once it is behind, was read. Comments written since are read
+    /// as that is told.
+    pub(crate) fn answers_known(&self, cx: &App) -> bool {
+        self.tabs.iter().all(|t| {
+            let r = t.read(cx);
+            let threads = self.behind.repositories.get(r.spec_path()).and_then(|id| self.behind.threads.get(id));
+            let of_none = |threads: &Vec<Thread>| threads.is_empty() || r.shown.branch.is_some() || self.behind.branches.contains_key(&t.entity_id());
+            r.file.is_some() || threads.is_some_and(of_none)
+        })
+    }
+
     /// Reads the comments of the tabs' repositories, for the counts on the tabs behind.
     pub(crate) fn read_answers(&mut self, cx: &mut Context<Self>) {
         self.behind.reads += 1;
@@ -63,20 +74,21 @@ impl Workspace {
                     let mut found = HashMap::new();
                     let mut infos: HashMap<PathBuf, Option<RepoInfo>> = HashMap::new();
                     for (tab, repo, unread) in tabs {
-                        if let Some((branch, explicit, of)) = unread
+                        if !behind.repositories.contains_key(repo.path()) {
+                            let Ok(store) = Store::open(&dir, &repo) else { continue };
+                            let id = store.id().clone();
+                            behind.repositories.insert(repo.path().to_owned(), id.clone());
+                            behind.threads.entry(id.clone()).or_insert_with(|| store.threads().unwrap_or_default());
+                            found.entry(id).or_insert_with(|| repo.clone());
+                        }
+                        // Without any, it doesn't matter which branch it is to show those of.
+                        if !behind.threads[&behind.repositories[repo.path()]].is_empty()
+                            && let Some((branch, explicit, of)) = unread
                             && let Some(info) = infos.entry(repo.path().to_owned()).or_insert_with(|| RepoInfo::load(repo.path()).ok())
                             && let Ok(subject) = branch.map_or_else(|| Subject::detect(info), |b| Subject::for_branch(info, &b))
                         {
                             behind.branches.insert(tab, dv_core::comments::branch_compared(info, &subject, explicit.as_ref(), of.as_deref()));
                         }
-                        if behind.repositories.contains_key(repo.path()) {
-                            continue;
-                        }
-                        let Ok(store) = Store::open(&dir, &repo) else { continue };
-                        let id = store.id().clone();
-                        behind.repositories.insert(repo.path().to_owned(), id.clone());
-                        behind.threads.entry(id.clone()).or_insert_with(|| store.threads().unwrap_or_default());
-                        found.entry(id).or_insert(repo);
                     }
                     (behind, found)
                 })

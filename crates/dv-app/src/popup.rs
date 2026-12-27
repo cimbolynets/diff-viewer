@@ -115,7 +115,7 @@ pub fn rows<V: 'static>(
 ) -> Div {
     let y = crate::vlist::scroll_top(f32::from(scroll.offset().y), layout.total(), height);
     let shown: Vec<_> = layout
-        .visible(y, height, 4)
+        .visible(y, height, 1)
         .map(|ix| div().absolute().top(px(layout.top(ix))).left_0().right_0().h(px(layout.height(ix))).child(row(ix, cx)))
         .collect();
     div()
@@ -129,7 +129,7 @@ pub fn rows<V: 'static>(
                 .p(px(PAD))
                 .overflow_y_scroll()
                 .track_scroll(scroll)
-                .child(smooth::content(div(), cx, wheel).relative().w_full().h(px(layout.total())).children(shown)),
+                .child(smooth::content(div(), cx.entity_id(), cx, wheel).relative().w_full().h(px(layout.total())).children(shown)),
         )
         .child(crate::ui::scrollbar(id, scroll))
 }

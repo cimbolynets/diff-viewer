@@ -178,6 +178,17 @@ pub const MAX_DISPLAY_BYTES: usize = 1_000;
 /// it are highlighted again later, read through.
 pub const HEAD_TEXT_BYTES: usize = 128 * 1024;
 
+/// How many lines above the one read are highlighted before it shows ([`DiffDocument::highlight_from`]).
+const MAX_ABOVE: u32 = 4_000;
+
+/// Where a diff was read: a line of a file as it is on one side (0: its start).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadAt {
+    pub path: String,
+    pub base: bool,
+    pub line: u32,
+}
+
 const LOCKFILES: &[&str] = &[
     "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lockb", "Cargo.lock", "Gemfile.lock",
     "poetry.lock", "composer.lock", "go.sum", "Podfile.lock", "flake.lock", "uv.lock",
@@ -941,6 +952,13 @@ impl DiffDocument {
         self.unhighlighted_runs.iter().any(|w| self.shows_lines(w.file())) || self.order.iter().any(|&f| self.unhighlighted[f as usize] && self.shows_lines(f as usize))
     }
 
+    /// Whether `line` of `file` still waits for highlighting.
+    pub fn is_plain_yet(&self, file: usize, line: u32) -> bool {
+        let in_run = |w: &highlight::Work| matches!(w, highlight::Work::Lines { file: f, lines } if *f as usize == file && lines.contains(&line));
+        let in_file = self.diff.files[file].line_range().contains(&line);
+        !self.highlights.is_ahead(line as usize) && if in_file { self.unhighlighted[file] } else { self.unhighlighted_runs.iter().any(in_run) }
+    }
+
     /// Whether the lines of `file` show: it isn't folded, a closed card or hidden by the filter.
     fn shows_lines(&self, file: usize) -> bool {
         self.position[file] != NO_ROW && self.display(file) == FileDisplay::Lines
@@ -974,11 +992,12 @@ impl DiffDocument {
         let mut left = max_lines;
         let mut first = self.highlight_batch(near, max_lines);
         first.retain_mut(|w| {
-            let count = w.len(&self.diff).min(left);
+            let mut count = w.len(&self.diff).min(left);
             if let highlight::Work::File(file) = *w && count < w.len(&self.diff) {
+                count = self.lines_down(file as usize, 0, count);
                 *w = highlight::Work::Head { file, count };
             }
-            left -= count;
+            left = left.saturating_sub(count);
             count > 0
         });
         first
@@ -1065,12 +1084,62 @@ impl DiffDocument {
         self.highlight_first_of(|_| true, max_lines, read);
     }
 
+    /// The same from where the diff was read, and what is above that in its file.
+    pub fn highlight_from(&mut self, at: &ReadAt, max_lines: u32, read: impl FnOnce(&[&str]) -> HashMap<String, String>) {
+        let from = self.place_of(at).unwrap_or_default();
+        self.highlight_these(from, |_| true, max_lines, read);
+    }
+
+    /// Where the file read is in display order, and how many of its lines are above the one read.
+    fn place_of(&self, at: &ReadAt) -> Option<(usize, u32)> {
+        let path = |f: &FileDiff| if at.base { f.old_path.as_deref() } else { f.new_path.as_deref() } == Some(&*at.path);
+        let place = self.order.iter().position(|&f| path(&self.diff.files[f as usize]))?;
+        let lines = self.diff.files[self.order[place] as usize].line_range();
+        let above = self.diff.lines[lines.start as usize..lines.end as usize].iter().take_while(|l| {
+            let there = l.kind != if at.base { LineKind::Added } else { LineKind::Removed };
+            !there || if at.base { l.old_no } else { l.new_no } < at.line
+        });
+        Some((place, above.count() as u32))
+    }
+
+    /// How many lines of `file` from its line `above` on the next `rows` rows show: side by side, those
+    /// added can come long after those removed.
+    fn lines_down(&self, file: usize, above: u32, rows: u32) -> u32 {
+        let range = self.diff.files[file].line_range();
+        let lines = &self.diff.lines[(range.start + above).min(range.end) as usize..range.end as usize];
+        if !self.split_file(file) {
+            return (lines.len() as u32).min(rows);
+        }
+        // Rows above the change a line is in, and how many of its lines are above it on each side.
+        let (mut done, mut removed, mut added) = (0, 0, 0);
+        let is_below = |l: &Line| {
+            if l.kind == LineKind::Removed && added > 0 || matches!(l.kind, LineKind::Context) {
+                done += removed.max(added);
+                (removed, added) = (0, 0);
+            }
+            let (row, count) = match l.kind {
+                LineKind::Removed => (done + removed, &mut removed),
+                LineKind::Added => (done + added, &mut added),
+                LineKind::Context => (done, &mut done),
+                LineKind::NoNewline => return false,
+            };
+            *count += 1;
+            // Those added that go beside it are still to come.
+            row >= rows && l.kind != LineKind::Removed
+        };
+        (lines.iter().position(is_below).unwrap_or(lines.len()) as u32).min(rows.max(MAX_ABOVE))
+    }
+
     /// The same of the files that `which` says.
     pub fn highlight_first_of(&mut self, which: impl Fn(usize) -> bool, max_lines: u32, read: impl FnOnce(&[&str]) -> HashMap<String, String>) {
+        self.highlight_these((0, 0), which, max_lines, read);
+    }
+
+    fn highlight_these(&mut self, (first, above): (usize, u32), which: impl Fn(usize) -> bool, max_lines: u32, read: impl FnOnce(&[&str]) -> HashMap<String, String>) {
         // Each file that shows, and how many of its lines.
         let mut head = Vec::new();
         let mut left = max_lines;
-        for k in 0..self.order.len() {
+        for k in first..self.order.len() {
             let f = self.order[k] as usize;
             if left == 0 {
                 break;
@@ -1078,11 +1147,12 @@ impl DiffDocument {
             if self.display(f) != FileDisplay::Lines || !which(f) {
                 continue;
             }
-            let n = highlight::Work::File(f as u32).len(&self.diff).min(left);
+            let above = if k == first { above.min(MAX_ABOVE) } else { 0 };
+            let n = above + self.lines_down(f, above, left);
             if self.unhighlighted[f] {
                 head.push((f, n));
             }
-            left -= n;
+            left = left.saturating_sub(n - above);
         }
         let work: Vec<highlight::Work> = head.iter().map(|&(f, _)| highlight::Work::File(f as u32)).collect();
         let texts = read(&highlight::texts_wanted(&self.diff, &work));
@@ -1842,6 +1912,41 @@ mod tests {
         assert!((0..5).all(|l| !d.highlights.line(l).is_empty()), "a.ts whole, b.ts's first line");
         assert!(d.highlights.line(5).is_empty() && d.highlights.line(6).is_empty());
         assert_eq!(d.highlight_batch(0, 100), [highlight::Work::File(1)], "b.ts was cut short");
+    }
+
+    #[test]
+    fn where_a_diff_was_read_is_highlighted_first() {
+        // a.ts: lines 0..4, b.ts: 4..8, c.ts: 8..9.
+        let src = b"diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,3 +1,3 @@\n let a = 1;\n-let b = 2;\n+let b = 3;\n let c = 4;\ndiff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -1 +1,3 @@\n-let x;\n+let y;\n+let z;\n+let w;\ndiff --git a/c.ts b/c.ts\n--- a/c.ts\n+++ b/c.ts\n@@ -0,0 +1 @@\n+let v;\n";
+        let plain = |at: &ReadAt, lines: u32| {
+            let mut d = DiffDocument::new(parse::parse(src).unwrap());
+            d.highlight_from(at, lines, |_| HashMap::new());
+            let file = |l: u32| (0..3).find(|&f| d.diff.files[f].line_range().contains(&l)).unwrap();
+            let plain: Vec<u32> = (0..9).filter(|&l| d.is_plain_yet(file(l), l)).collect();
+            assert!((0..9).all(|l| plain.contains(&l) == d.highlights.line(l as usize).is_empty()));
+            plain
+        };
+        let at = |path: &str, base: bool, line: u32| ReadAt { path: path.into(), base, line };
+        assert_eq!(plain(&at("b.ts", false, 2), 1), [0, 1, 2, 3, 7, 8], "down to the line read");
+        assert_eq!(plain(&at("b.ts", false, 2), 3), [0, 1, 2, 3], "and on into the next file");
+        assert_eq!(plain(&at("b.ts", true, 1), 1), [0, 1, 2, 3, 5, 6, 7, 8], "of the old side");
+        assert_eq!(plain(&at("gone.ts", false, 9), 2), [2, 3, 4, 5, 6, 7, 8], "from the top without the file");
+    }
+
+    #[test]
+    fn both_sides_of_the_first_screen_are_highlighted() {
+        // 30 lines replaced by 30 others, between two that stay.
+        let body: String = [" let a;".to_owned()].into_iter().chain((0..30).map(|i| format!("-let x{i};"))).chain((0..30).map(|i| format!("+let y{i};"))).chain([" let b;".to_owned()]).map(|l| l + "\n").collect();
+        let src = format!("diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,32 +1,32 @@\n{body}");
+        let colored = |layout: Layout| {
+            let mut d = DiffDocument::new(parse::parse(src.as_bytes()).unwrap());
+            d.set_layout(layout);
+            d.highlight_head(10);
+            let first = d.rows.iter().filter(|r| r.kind == RowKind::Line).take(10);
+            assert!(first.flat_map(|r| [r.index, r.right]).all(|l| l == NO_ROW || !d.is_plain_yet(0, l)), "{layout:?}");
+            (0..62).filter(|&l| !d.is_plain_yet(0, l)).count()
+        };
+        assert_eq!((colored(Layout::Unified), colored(Layout::Split)), (10, 40), "as far as the tenth row goes");
     }
 
     #[test]

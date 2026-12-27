@@ -37,9 +37,11 @@ fn time(what: &str, cx: &mut VisualTestContext, mut step: impl FnMut(usize, &mut
     println!("{what:<52} {:>7.2} {:>7.2} {done:>7.2}", ms(took[FRAMES / 2]), ms(took[FRAMES * 95 / 100]));
 }
 
-/// Scrolls the diff a little further with each frame.
-fn scroll_diff(review: &Entity<Review>) -> impl FnMut(usize, &mut VisualTestContext) + '_ {
-    move |i, cx| scroll_to(review, cx, |_| 2000. + i as f32 * 37.)
+/// A click of the wheel over the diff before each frame.
+fn scroll_diff(i: usize, cx: &mut VisualTestContext) {
+    let lines = if (i / 110).is_multiple_of(2) { -1. } else { 1. };
+    cx.simulate_event(gpui::ScrollEvent { position: point(px(900.), px(500.)), delta: gpui::ScrollDelta::Lines(point(0., lines)), ..Default::default() });
+    cx.run_until_parked();
 }
 
 fn add_branches(repo: &Path, n: usize) {
@@ -87,19 +89,19 @@ fn frames(cx: &mut TestAppContext) {
     };
     println!("\n{:<52} {:>7} {:>7} {:>7}", "ms per frame, and millions of instructions", "median", "95%", "instr.");
     panels(cx, false, false);
-    time("scrolling the diff alone", cx, scroll_diff(&review));
+    time("scrolling the diff alone", cx, scroll_diff);
     panels(cx, false, true);
-    time("… with the file tree", cx, scroll_diff(&review));
+    time("… with the file tree", cx, scroll_diff);
     panel(cx, Panel::Commits);
-    time("… with the commits", cx, scroll_diff(&review));
+    time("… with the commits", cx, scroll_diff);
     panel(cx, Panel::Files);
     panels(cx, true, true);
-    time("… with the file tree and the sidebar (2 branches)", cx, scroll_diff(&review));
+    time("… with the file tree and the sidebar (2 branches)", cx, scroll_diff);
     add_branches(&repo.path, 500);
     ws.update(cx, |w, cx| w.refresh_repos(cx));
     cx.run_until_parked();
     assert!(ws.read_with(cx, |w, _| w.repos[0].features(0).len() > 500));
-    time("… with the file tree and the sidebar (502 branches)", cx, scroll_diff(&review));
+    time("… with the file tree and the sidebar (502 branches)", cx, scroll_diff);
     let sidebar_scroll = |i: usize, cx: &mut VisualTestContext| {
         let at = point(px(150.), px(400.));
         let dy = if (i / 60).is_multiple_of(2) { -40. } else { 40. };
@@ -116,7 +118,7 @@ fn frames(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(review.read_with(cx, |r, _| r.comments.shown.len() == 1000));
-    time("scrolling the diff with the comments listed (1,000)", cx, scroll_diff(&review));
+    time("scrolling the diff with the comments listed (1,000)", cx, scroll_diff);
     let list_scroll = |i: usize, cx: &mut VisualTestContext| {
         let at = point(px(150.), px(500.));
         let dy = if (i / 60).is_multiple_of(2) { -40. } else { 40. };
@@ -142,13 +144,8 @@ fn frames(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     time_each("opening the settings, to their first frame", cx, close, |(), cx| {
-        ws.update_in(cx, |w, window, cx| {
-            w.open_settings(window, cx);
-        });
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
+        // Their first frame is drawn as this ends; what they look for in the background isn't in it.
+        ws.update_in(cx, |w, window, cx| w.open_settings(window, cx));
     });
 }
 
@@ -330,6 +327,111 @@ fn the_sidebar_draws_the_rows_in_view_and_only_when_it_changes(cx: &mut TestAppC
     ws.update(cx, |w, cx| w.toggle_repo(0, cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds(last).is_none() && cx.debug_bounds("repo-row-0").is_some(), "folded");
+}
+
+/// What is kept as it was drawn is as it would be drawn now, whatever was done: the panels' keys,
+/// scrolling, the settings over it all.
+#[gpui::test]
+fn what_is_kept_is_as_drawn_anew(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..80).map(|f| format!("m{f:02}.ts")).collect();
+    let files: Vec<(&str, String, String)> = names.iter().map(|n| (n.as_str(), lines(60, |i| format!("a{i}")), lines(60, |i| format!("b{i}")))).collect();
+    let repo = Fixture::new(&files);
+    add_comments(&repo.path, &names, 40);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    // Nothing is painted of what hasn't begun to fade in.
+    let settle = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+    let check = |after: &str, cx: &mut VisualTestContext| {
+        settle(cx);
+        let painted = |window: &gpui::Window| window.painted_quads().iter().map(|q| format!("{q:?}")).collect::<Vec<_>>();
+        let (kept, anew) = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let kept = painted(window);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            (kept, painted(window))
+        });
+        assert!(kept == anew, "after {after}: {} kept, {} anew", kept.len(), anew.len());
+    };
+    let wheel = |x: f32, lines: f32, cx: &mut VisualTestContext| {
+        cx.simulate_event(gpui::ScrollEvent { position: point(px(x), px(500.)), delta: gpui::ScrollDelta::Lines(point(0., lines)), ..Default::default() });
+    };
+    settle(cx);
+    let (tree, area) = review.read_with(cx, |r, _| (r.tree_scroll.bounds(), r.diff_scroll.bounds()));
+    let selection = gpui::Background::from(crate::theme::ca(crate::theme::SELECTION));
+    let within = |b: gpui::Bounds<gpui::Pixels>, q: &gpui::Quad, scale: f32| b.contains(&point(px(q.bounds.origin.x.0 / scale), px(q.bounds.origin.y.0 / scale)));
+    let (marked, lines) = cx.update(|window, _| {
+        let (quads, scale) = (window.painted_quads(), window.scale_factor());
+        (quads.iter().any(|q| within(tree, q, scale) && q.background == selection), quads.iter().filter(|q| within(area, q, scale)).count())
+    });
+    assert!(marked && lines > 40, "the current file is marked in the list, and {lines} rectangles are of the diff");
+    let list = f32::from(tree.center().x);
+    for round in 0..3 {
+        for keys in ["cmd-b", "cmd-b", "alt-cmd-b", "alt-cmd-b", "alt-cmd-b", "cmd-b", "cmd-b", "alt-cmd-b", "ctrl-3", "ctrl-1", "cmd-,", "escape"] {
+            let before = cx.update(|_, cx| crate::ui::panels(cx));
+            cx.simulate_keystrokes(keys);
+            let now = cx.update(|_, cx| crate::ui::panels(cx));
+            assert_eq!((now.side_open != before.side_open, now.sidebar_open != before.sidebar_open), (keys == "cmd-b", keys == "alt-cmd-b"), "{keys}");
+            check(keys, cx);
+        }
+        for i in 0..12 {
+            wheel(900., if round == 1 { 9. } else { -14. }, cx);
+            check(&format!("the wheel over the diff, {round} {i}"), cx);
+        }
+        wheel(list, -5., cx);
+        check("the wheel over the list", cx);
+    }
+}
+
+/// The wheel over the diff, or over the list beside it, draws that alone; whatever changes is drawn.
+#[gpui::test]
+fn scrolling_draws_only_what_scrolls(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..80).map(|f| format!("m{f:02}.ts")).collect();
+    let files: Vec<(&str, String, String)> = names.iter().map(|n| (n.as_str(), lines(200, |i| format!("a{i}")), lines(200, |i| format!("b{i}")))).collect();
+    let repo = Fixture::new(&files);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let draws = |cx: &mut VisualTestContext| review.read_with(cx, |r, cx| (r.side.read(cx).draws, r.pane.read(cx).draws));
+    let wheel = |cx: &mut VisualTestContext, x: f32, lines: f32| {
+        let before = draws(cx);
+        cx.simulate_event(gpui::ScrollEvent { position: point(px(x), px(500.)), delta: gpui::ScrollDelta::Lines(point(0., lines)), ..Default::default() });
+        cx.run_until_parked();
+        let after = draws(cx);
+        (after.0 > before.0, after.1 > before.1)
+    };
+    let marked = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.current_file());
+    wheel(cx, 900., -1.);
+    assert_eq!(wheel(cx, 900., -1.), (false, true), "the diff");
+    let list = review.read_with(cx, |r, _| f32::from(r.tree_scroll.bounds().center().x));
+    // The pointer leaves the line it was on.
+    wheel(cx, list, -1.);
+    assert_eq!(wheel(cx, list, -1.), (true, false), "the list");
+    // The next file is marked in the list as soon as it is at the top.
+    let first = marked(cx);
+    while marked(cx) == first {
+        let drawn = wheel(cx, 900., -8.);
+        assert_eq!(drawn, (marked(cx) != first, true));
+    }
+    // Marks and settings are shown wherever they are changed.
+    let before = draws(cx);
+    cx.update(|_, cx| cx.set_global(crate::marks::Marks::default()));
+    cx.run_until_parked();
+    let marks = draws(cx);
+    assert!(marks.0 > before.0 && marks.1 > before.1);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.oldest_comments_first ^= true));
+    cx.run_until_parked();
+    let settings = draws(cx);
+    assert!(settings.0 > marks.0 && settings.1 > marks.1);
+    // What is typed over the list is told to the field alone, and still shown.
+    let before = draws(cx);
+    let field = review.read_with(cx, |r, _| r.search_input.clone());
+    field.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(draws(cx).0, before.0 + 1);
 }
 
 #[gpui::test]

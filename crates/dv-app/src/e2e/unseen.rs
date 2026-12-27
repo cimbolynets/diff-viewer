@@ -400,10 +400,16 @@ fn comments_with_new_answers_are_counted_and_their_answers_tagged(cx: &mut TestA
         assert_eq!((r.new_in_section(true, now), r.new_in_section(false, now), r.new_answers_here()), (Some((1, 1.)), Some((2, 1.)), 3));
     });
     // The counters say how many comments have new answers.
-    let marks = ["panel-comments-new".to_owned(), "panel-comments-says-2".into(), format!("tree-comments-{a}-new"), format!("tree-comments-{a}-says-1"), format!("tree-comments-{b}-new"), format!("tree-comments-{b}-says-1"), format!("folded-unseen-{two}")];
+    let marks = ["panel-comments-new".to_owned(), "panel-comments-says-2".into(), format!("tree-comments-{a}-new"), format!("tree-comments-{a}-says-1"), format!("tree-comments-{b}-new"), format!("tree-comments-{b}-says-1")];
+    let is_there = |cx: &mut VisualTestContext, mark: String| assert!(cx.debug_bounds(Box::leak(mark.clone().into_boxed_str())).is_some(), "{mark}");
     for mark in marks {
-        assert!(cx.debug_bounds(Box::leak(mark.clone().into_boxed_str())).is_some(), "{mark}");
+        is_there(cx, mark);
     }
+    // Its card is below the window.
+    let row = review.read_with(cx, |r, _| row_of(r, "src/b.ts", 21));
+    review.read_with(cx, |r, _| assert!(r.shown.layout.top(row + 1) > r.scroll_y() + r.viewport_height()));
+    scroll_to(&review, cx, |r| r.shown.layout.top(row));
+    is_there(cx, format!("folded-unseen-{two}"));
 }
 
 /// A folded file's header counts its comments with new answers, as its row in the tree does, and

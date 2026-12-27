@@ -1,6 +1,7 @@
 //! The diff: every file in one virtualized scroll, with a sticky file header.
 
 use crate::actions::DIFF;
+use crate::code_line::{CodeLine, LineCell, Piece, Place};
 use crate::comments::{Slot, takes_comments};
 use crate::review::{LoadState, Review, app_icon};
 use crate::glass::{self, Glass};
@@ -431,7 +432,7 @@ impl Review {
         } else {
             self.wheel_input.trackpad(crate::smooth::event_time(), -dy);
         }
-        cx.notify();
+        gpui::App::notify(cx, self.pane.entity_id());
     }
 
     /// A thin horizontal scrollbar at the bottom of the visible part of each file on screen
@@ -574,6 +575,14 @@ pub(crate) fn expand_button(id: ElementId, on_click: impl Fn(&ClickEvent, &mut W
         .on_click(on_click)
 }
 
+fn sel_side(side: Side) -> crate::selection::SelSide {
+    match side {
+        Side::Both => crate::selection::SelSide::Unified,
+        Side::Old => crate::selection::SelSide::Old,
+        Side::New => crate::selection::SelSide::New,
+    }
+}
+
 /// Which line numbers a line cell shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
@@ -685,8 +694,8 @@ impl Review {
         }
     }
 
-    /// `shows`: how far a file's lines have faded in, in its card.
-    pub fn render_diff_pane(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Brings what the diff shows up to date, before anything of the frame reads where it is.
+    pub fn prepare_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.shown.hl_after_frame) {
             self.shown.hl_running = true;
             // The document's first frame: highlight the rest once it is drawn, so that the
@@ -727,7 +736,7 @@ impl Review {
                 let (y, done) = g.at(std::time::Instant::now());
                 self.diff_scroll.set_offset(gpui::point(px(0.), px(-y)));
                 self.shown.glide = (!done).then_some(g.moved_to(y));
-                window.request_animation_frame();
+                self.draw_pane_next(window);
             }
         }
         // Empty strips that scrolled away go (keeping what is on screen in place).
@@ -735,7 +744,6 @@ impl Review {
             self.drop_idle_trailing();
         }
         // Wrapped rows follow the area's width: wrap again when it changes.
-        let measured = self.diff_scroll.bounds().size;
         self.measure_area();
         self.follow_previews(window, cx);
         if self.area_w > 0. && (self.wrap && (self.area_w - self.shown.wrapped_w).abs() >= 0.5 || self.previews_outdated()) {
@@ -748,11 +756,17 @@ impl Review {
         // is watched too.
         self.watch_unseen(window, cx);
         // Also with no diff: a message is outlined in the list too.
-        let flash = self.render_flash(window, cx);
+        self.flash_drawn = self.render_flash(window, cx).map(IntoElement::into_any_element);
         // Dragging a selection past the top or bottom edge scrolls toward the pointer.
         if self.drag_autoscroll() {
-            window.request_animation_frame();
+            self.draw_pane_next(window);
         }
+    }
+
+    /// `shows`: how far a file's lines have faded in, in its card.
+    pub fn render_diff_pane(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let flash = self.flash_drawn.take();
+        let measured = self.diff_scroll.bounds().size;
         let pane = div()
             .id("diff-pane")
             .relative()
@@ -836,7 +850,7 @@ impl Review {
         if h <= 1. {
             h = f32::from(window.viewport_size().height);
         }
-        let mut range = self.shown.layout.visible(y, h, 4);
+        let mut range = self.shown.layout.visible(y, h, 1);
         if self.one_file {
             let span = file_span(doc, self.shown.view_file);
             range = range.start.max(span.start)..range.end.min(span.end).max(range.start.max(span.start));
@@ -923,12 +937,17 @@ impl Review {
             (!self.one_file || doc.rows[row].file as usize == self.shown.view_file).then(|| (row, self.comments.side(card)))
         });
         let typed_in = typed_on.map(|t| t.0).filter(|row| !range.contains(row));
+        self.pointed.set(self.row_under(window.mouse_position()));
         let rows: Vec<AnyElement> = range
             .chain(typed_in)
             .map(|ix| {
                 let h = self.shown.layout.height(ix);
+                let top = self.shown.layout.top(ix) - clip;
                 if whole {
-                    let line = matches!(doc.rows[ix].kind, RowKind::Line | RowKind::Read);
+                    if doc.rows[ix].kind == RowKind::Line {
+                        return self.code_line(doc, ix, Place::By { top, inset: 0., h, card: false }, &mono, current, view_of(0), cx);
+                    }
+                    let line = doc.rows[ix].kind == RowKind::Read;
                     return div()
                         .absolute()
                         .top(px(self.shown.layout.top(ix) - clip))
@@ -959,6 +978,9 @@ impl Review {
                 let foot = ends_card(doc, ix);
                 let slot = self.comments.slot(ix).filter(|_| !self.shown.previews.flowing(&doc.rows[ix]));
                 let notes_h = slot.map_or(0., |s| s.h);
+                if doc.rows[ix].kind == RowKind::Line && slot.is_none() && !trailing && !foot {
+                    return self.code_line(doc, ix, Place::By { top, inset: CARD_INSET, h, card: true }, &mono, current, view, cx);
+                }
                 let content_h = h - notes_h - if trailing { H_EXPAND } else { 0. } - if foot { CARD_FOOT } else { 0. };
                 let gap = doc.diff.files[file].hunks.len();
                 row.child(card_side(div()).h(px(content_h)).child(self.render_row(doc, ix, &mono, current, view, cx)))
@@ -1125,11 +1147,17 @@ impl Review {
                 }
             }))
             // Over the diff; past its edges the listeners in `follow` take over.
-            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| match ev.pressed_button {
-                Some(MouseButton::Left) => this.select_drag(ev.position, cx),
-                _ => {
-                    this.let_go_of_comment(ev.position, cx);
-                    this.point(ev.position, ev.modifiers.secondary(cx), window, cx)
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                // Another line has the plus.
+                if this.row_under(ev.position) != this.pointed.get() {
+                    gpui::App::notify(cx, this.pane.entity_id());
+                }
+                match ev.pressed_button {
+                    Some(MouseButton::Left) => this.select_drag(ev.position, cx),
+                    _ => {
+                        this.let_go_of_comment(ev.position, cx);
+                        this.point(ev.position, ev.modifiers.secondary(cx), window, cx)
+                    }
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.select_release(cx)))
@@ -1290,57 +1318,73 @@ impl Review {
                     })
                     .into_any_element()
             }
-            RowKind::Line if doc.split_file(file) => {
-                let cell = |li: u32| (li != NO_ROW).then_some(li);
-                div()
-                    .size_full()
-                    .flex()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .border_r_1()
-                            .border_color(ca(HAIRLINE))
-                            .child(self.line_cell(doc, ix, cell(row.index), Side::Old, mono, current, view, cx)),
-                    )
-                    .child(div().flex_1().min_w_0().h_full().child(self.line_cell(doc, ix, cell(row.right), Side::New, mono, current, view, cx)))
-                    .into_any_element()
-            }
-            RowKind::Line => self.line_cell(doc, ix, Some(row.index), Side::Both, mono, current, view, cx),
+            RowKind::Line => self.code_line(doc, ix, Place::Within, mono, current, view, cx),
             RowKind::Read => self.render_read(doc, ix, cx),
         }
+    }
+
+    /// The row at `p`, whatever is over it there.
+    fn row_under(&self, p: gpui::Point<gpui::Pixels>) -> Option<usize> {
+        let at = self.diff_scroll.bounds();
+        at.contains(&p).then(|| self.shown.layout.row_at(f32::from(p.y - at.top()) + self.scroll_y()))
+    }
+
+    /// A line row at `place`. The one the pointer is on has the plus that comments on it.
+    #[allow(clippy::too_many_arguments)]
+    fn code_line(&self, doc: &DiffDocument, ix: usize, place: Place, mono: &gpui::Font, current: Option<dv_core::Match>, view: LineView, cx: &mut Context<Self>) -> AnyElement {
+        let row = doc.rows[ix];
+        let of = |line: u32| (line != NO_ROW).then_some(line);
+        let sides: &[(Option<u32>, Side)] = match doc.split_file(row.file as usize) {
+            true => &[(of(row.index), Side::Old), (of(row.right), Side::New)],
+            false => &[(Some(row.index), Side::Both)],
+        };
+        let line = |place| CodeLine::new(self.lines_held.clone(), place, self.shown.layout.top(ix), sides.iter().map(|&(line, side)| self.line_cell(doc, ix, line, side, mono, current, view)));
+        if self.pointed.get() != Some(ix) {
+            return line(place).into_any_element();
+        }
+        let pluses: Vec<AnyElement> = sides.iter().enumerate().filter_map(|(i, &(line, side))| {
+            let group = SharedString::from(format!("line-{i}"));
+            let plus = self.line_plus(doc, ix, line?, side, group.clone(), cx)?;
+            let w = 1. / sides.len() as f32;
+            // The right side starts after the line between them.
+            let x = if i > 0 { px(0.5) } else { px(0.) };
+            Some(div().group(group).absolute().top_0().bottom_0().left(gpui::relative(w * i as f32)).ml(x).w(gpui::relative(w)).child(plus).into_any_element())
+        }).collect();
+        match place {
+            Place::Within => div().relative().size_full().child(line(place)).children(pluses).into_any_element(),
+            Place::By { top, inset, h, card } => {
+                let inset = px(inset + if card { 1. } else { 0. });
+                let over = div().absolute().top(px(top)).left(inset).right(inset).h(px(h)).children(pluses);
+                div().absolute().inset_0().child(line(place)).child(over).into_any_element()
+            }
+        }
+    }
+
+    /// The plus over the sign of `line`, if that can be commented on.
+    fn line_plus(&self, doc: &DiffDocument, row: usize, line: u32, side: Side, group: SharedString, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let line = &doc.diff.lines[line as usize];
+        // One that was viewed and is gone may be on neither side.
+        let on_side = match side {
+            Side::Both => line.old_no.max(line.new_no),
+            Side::Old => line.old_no,
+            Side::New => line.new_no,
+        };
+        let numbers = if side == Side::Both { self.numbers_w() } else { metrics().gutter_w };
+        (self.file.is_none() && takes_comments(line.kind) && on_side > 0).then(|| self.plus_button(row, sel_side(side), numbers, group, cx))
     }
 
     /// One side of a line row (or the whole row, unified). `None`: the empty side of a
     /// split row.
     #[allow(clippy::too_many_arguments)]
-    fn line_cell(
-        &self,
-        doc: &DiffDocument,
-        row: usize,
-        line: Option<u32>,
-        side: Side,
-        mono: &gpui::Font,
-        current: Option<dv_core::Match>,
-        view: LineView,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(l) = line else {
-            return div().size_full().bg(ca(SPLIT_EMPTY_BG)).into_any_element();
-        };
+    fn line_cell(&self, doc: &DiffDocument, row: usize, line: Option<u32>, side: Side, mono: &gpui::Font, current: Option<dv_core::Match>, view: LineView) -> LineCell {
+        let Some(l) = line else { return LineCell { empty: Some(ca(SPLIT_EMPTY_BG)), ..LineCell::default() } };
         let li = l as usize;
         let line = &doc.diff.lines[li];
         let colors = line_colors(line.kind);
         let text = doc.display_text(li);
         let matches = self.highlights().0.for_line(l);
         let is_current = current.is_some_and(|m| m.line == l);
-        let sel_side = match side {
-            Side::Both => crate::selection::SelSide::Unified,
-            Side::Old => crate::selection::SelSide::Old,
-            Side::New => crate::selection::SelSide::New,
-        };
-        let sel = if line.kind == LineKind::NoNewline { None } else { self.selected_in_row(row, sel_side) };
+        let sel = if line.kind == LineKind::NoNewline { None } else { self.selected_in_row(row, sel_side(side)) };
         let selected = sel.as_ref().map(|(r, _)| r.start as u32..r.end as u32);
         let runs = runs(text, doc.highlights.line(li), doc.changed.ranges(li), colors.emphasis, matches, current, selected);
         let (shown, map) = expand_tabs(text);
@@ -1357,20 +1401,6 @@ impl Review {
             })
             .collect();
         let m = metrics();
-        // Gutters fill the row's height; their text sits on its first line.
-        let first_line = || div().h(px(m.line_h)).flex().items_center();
-        let number = |n: u32| {
-            div()
-                .w(px(m.gutter_w))
-                .h_full()
-                .flex_none()
-                .flex()
-                .justify_end()
-                .pr(px(8.))
-                .text_color(c(colors.number))
-                .when_some(colors.gutter_bg, |d, bg| d.bg(ca(bg)))
-                .child(first_line().when(n > 0, |d| d.child(n.to_string())))
-        };
         let mut shown = shown.into_owned();
         if let Some(note) = end_note(doc, li) {
             shown.push_str(&note);
@@ -1399,68 +1429,51 @@ impl Review {
                 strikethrough: None,
             });
         }
-        let code: AnyElement = if line.kind == LineKind::NoNewline {
-            first_line().text_color(c(FG_LINE_NO)).italic().child("No newline at end of file").into_any_element()
+        let code = if line.kind == LineKind::NoNewline {
+            let text = "No newline at end of file";
+            let font = gpui::Font { style: gpui::FontStyle::Italic, ..mono.clone() };
+            vec![Piece { text: text.into(), runs: vec![TextRun { len: text.len(), font, color: c(FG_LINE_NO), background_color: None, underline: None, strikethrough: None }], hang: 0. }]
         } else if cuts.is_empty() {
-            first_line()
-                .relative()
-                .left(px(-view.x))
-                .child(StyledText::new(SharedString::from(shown)).with_runs(text_runs))
-                .into_any_element()
+            vec![Piece { text: shown.into(), runs: text_runs, hang: 0. }]
         } else {
-            // One element per wrapped row, each with its share of the runs.
+            // Each wrapped row with its share of the runs.
             let runs: Vec<(usize, TextRun)> = text_runs.into_iter().map(|r| (r.len, r)).collect();
             let mut starts = vec![0];
             starts.extend(cuts.iter().copied());
             starts.push(shown.len());
-            let rows = crate::wrap::split_runs(&runs, &cuts);
             let hang = view.cols.map_or(0, |cols| crate::wrap::hang(&shown, cols)) as f32 * m.char_w;
-            div()
-                .flex()
-                .flex_col()
-                .children(rows.into_iter().enumerate().map(|(k, rr)| {
-                    let piece = SharedString::from(shown[starts[k]..starts[k + 1]].to_owned());
-                    let runs: Vec<TextRun> = rr.into_iter().map(|(len, r)| TextRun { len, ..r }).collect();
-                    first_line().when(k > 0, |d| d.pl(px(hang))).child(StyledText::new(piece).with_runs(runs))
-                }))
-                .into_any_element()
+            crate::wrap::split_runs(&runs, &cuts)
+                .into_iter()
+                .enumerate()
+                .map(|(k, runs)| Piece {
+                    text: shown[starts[k]..starts[k + 1]].to_owned().into(),
+                    runs: runs.into_iter().map(|(len, r)| TextRun { len, ..r }).collect(),
+                    hang: if k > 0 { hang } else { 0. },
+                })
+                .collect()
         };
-        // Over the sign: the plus that comments on the line.
-        let group = SharedString::from(format!("line-{row}-{}", side as u8));
-        // One that was viewed and is gone may be on neither side.
-        let on_side = match side {
-            Side::Both => line.old_no.max(line.new_no),
-            Side::Old => line.old_no,
-            Side::New => line.new_no,
-        };
-        let plus = (self.file.is_none() && takes_comments(line.kind) && on_side > 0).then(|| {
-            let numbers = if side == Side::Both { self.numbers_w() } else { m.gutter_w };
-            self.plus_button(row, sel_side, numbers, group.clone(), cx)
-        });
         let covered = match side {
             Side::Both => self.comments.is_covered(row, dv_core::comments::Side::New) || self.comments.is_covered(row, dv_core::comments::Side::Old),
             Side::Old => self.comments.is_covered(row, dv_core::comments::Side::Old),
             Side::New => self.comments.is_covered(row, dv_core::comments::Side::New),
         };
-        div()
-            .group(group)
-            .relative()
-            .size_full()
-            .flex()
-            .items_start()
-            .in_code_font()
-            .text_size(px(m.code))
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .when_some(colors.bg, |d, bg| d.bg(ca(bg)))
-            .when(side != Side::New && self.file.is_none(), |d| d.child(number(line.old_no)))
-            .when(side != Side::Old, |d| d.child(number(line.new_no)))
-            .child(first_line().w(px(m.sign_w)).flex_none().justify_center().text_color(c(colors.sign_color)).child(colors.sign))
-            .child(div().flex_1().min_w_0().h_full().overflow_hidden().pr(px(CODE_PAD)).cursor_text().child(code))
-            .children(plus)
-            .when(covered, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(c(ACCENT))))
-            .when(is_current, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(c(MATCH_EDGE))))
-            .into_any_element()
+        LineCell {
+            empty: None,
+            bg: colors.bg.map(ca),
+            numbers: match side {
+                Side::Both if self.file.is_none() => [line.old_no, line.new_no].into_iter().collect(),
+                Side::Old if self.file.is_none() => std::iter::once(line.old_no).collect(),
+                Side::Both | Side::New => std::iter::once(line.new_no).collect(),
+                Side::Old => Default::default(),
+            },
+            number_color: c(colors.number),
+            number_bg: colors.gutter_bg.map(ca),
+            sign: colors.sign,
+            sign_color: c(colors.sign_color),
+            code,
+            x: if cuts.is_empty() && line.kind != LineKind::NoNewline { view.x } else { 0. },
+            edges: [covered.then(|| c(ACCENT)), is_current.then(|| c(MATCH_EDGE))].into_iter().flatten().collect(),
+        }
     }
 
     /// Whether file `file`'s header is all there is of its card: it is folded.

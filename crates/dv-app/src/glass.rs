@@ -35,7 +35,11 @@ static SOLID: AtomicBool = AtomicBool::new(false);
 
 /// What everything lies on, the size of the window.
 pub fn ground(window: &Window, cx: &App) -> impl IntoElement {
-    SOLID.store(crate::os::reduce_transparency(), Relaxed);
+    let solid = crate::os::reduce_transparency();
+    if SOLID.swap(solid, Relaxed) != solid {
+        // Also what is kept as it was drawn.
+        window.on_next_frame(|window, _| window.refresh());
+    }
     let mut under = ca(GROUND);
     // In full screen there is no desktop behind the window.
     if window.is_fullscreen() || SOLID.load(Relaxed) || !over_desktop(cx) {
@@ -307,7 +311,15 @@ impl Pane {
         if kind != Kind::Head {
             shadows.push(shadow(0., 0., 0.5, GLASS_LINE));
         }
-        window.paint_drop_shadows(bounds, corners, &shadows);
+        // A panel's background image is opaque. Leave the entire rim, corners
+        // and shadow tails intact, and keep the full shadow during a fade.
+        if kind == Kind::Panel && window.element_opacity() == 1. && bounds.size.width.min(bounds.size.height) > px(4. * EDGE) {
+            for strip in outside(bounds.inset(px(EDGE)), px(0.), window.scale_factor()) {
+                window.with_content_mask(Some(ContentMask { bounds: strip }), |window| window.paint_drop_shadows(bounds, corners, &shadows));
+            }
+        } else {
+            window.paint_drop_shadows(bounds, corners, &shadows);
+        }
 
         let Layers { rings, middle, inner } = layers(kind, bounds);
         let light = kind.light();
@@ -372,7 +384,7 @@ fn paint_shine(kind: Kind, inner: Shape, bounds: Bounds<Pixels>, window: &mut Wi
     }
     if light.glow > 0. {
         let glow = BoxShadow { color: white().opacity(light.glow), offset: point(px(0.), px(0.)), blur_radius: px(5.), spread_radius: px(0.5), inset: true };
-        around(bounds, window, |window| window.paint_inset_shadows(inner.0, inner.1, &[glow.clone()]));
+        around(bounds, window, |window| window.paint_inset_shadows(inner.0, inner.1, std::slice::from_ref(&glow)));
     }
 }
 
@@ -687,9 +699,7 @@ mod tests {
     }
 
     fn drawn_with<V: Render>(wide: f32, high: f32, setup: impl FnOnce(&mut App), view: impl FnOnce(&mut Window, &mut App) -> V) -> (image::RgbaImage, f32) {
-        let text = std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
-        let renderer = || Ok(Some(Box::new(gpui_platform_apple::metal_renderer::MetalHeadlessRenderer::new()?) as Box<dyn gpui::PlatformHeadlessRenderer>));
-        let mut cx = gpui::HeadlessAppContext::with_platform(text, std::sync::Arc::new(()), renderer);
+        let mut cx = crate::test_render::context();
         cx.update(setup);
         let window = cx.open_window(size(px(wide), px(high)), |window, cx| {
             let view = view(window, cx);
@@ -714,6 +724,31 @@ mod tests {
         assert!(sharp(60., 240., 8.) > 200, "beside it, they are as they were");
         let mark = at(152., 50.);
         assert!(mark[0] > 240 && mark[1] < 20, "what is on it isn't blurred: {mark:?}");
+    }
+
+    #[test]
+    fn each_blur_reads_the_previous_pass_and_leaves_the_foreground_sharp() {
+        struct Overlap;
+        impl Render for Overlap {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                canvas(|_, _, _| (), |bounds, _, window, _| {
+                    let band = |x, w| Bounds::new(point(px(x), px(0.)), size(px(w), bounds.size.height));
+                    window.paint_quad(fill(bounds, black()));
+                    window.paint_quad(fill(band(80., 80.), white()));
+                    // The second blur starts beyond the original black/white edge.
+                    // It must pick up the grey left there by the first one.
+                    window.paint_backdrop_blur(band(53., 65.), Corners::default(), px(7.));
+                    window.paint_backdrop_blur(band(81., 47.), Corners::default(), px(4.));
+                    window.paint_quad(fill(band(95., 2.), gpui::red()));
+                }).size_full()
+            }
+        }
+        let (image, scale) = drawn(160., 50., |_| (), Overlap);
+        let at = |x: f32| image.get_pixel((x * scale) as u32, (25. * scale) as u32).0;
+        assert!(at(82.)[0] < 210 && at(82.)[0] > 128);
+        assert!(at(74.)[0] > 10);
+        assert_eq!(at(96.), [255, 0, 0, 255]);
+        assert_eq!(at(140.), [255; 4]);
     }
 
     /// A menu of GPUI Kit's, over the same stripes.

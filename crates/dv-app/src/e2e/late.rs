@@ -167,7 +167,9 @@ fn a_preview_that_comes_late(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_preview_laid_out_late(cx: &mut TestAppContext) {
+    crate::previews::UNMEASURED.set(true);
     ends_late(cx, Read::Laying);
+    crate::previews::UNMEASURED.set(false);
 }
 
 #[gpui::test]
@@ -208,6 +210,29 @@ fn a_refresh_that_ends_late(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_commit_that_comes_late(cx: &mut TestAppContext) {
     ends_late(cx, Read::Part);
+}
+
+/// A part of a comparison that is there before it has its comments, and then the comparison has its own.
+#[gpui::test]
+fn a_part_shown_before_the_comparison_has_its_comments(cx: &mut TestAppContext) {
+    let repo = commits_repo();
+    std::fs::write(repo.path.join("a.ts"), "not committed\n").unwrap();
+    leave(&repo, "a.ts", Side::New, (1, 1), "Why?");
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::direct("main", "feature"));
+    let review = active(&ws, cx);
+    let held = hold("diff");
+    review.update(cx, |r, cx| {
+        r.set_explicit(DiffSpec::working_tree("feature~1", false), cx);
+        r.select(Selection::Wip, cx);
+    });
+    cx.run_until_parked();
+    let commented = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.sel.clone(), r.comments.placed, r.comments.slots.len()));
+    assert_eq!(commented(cx), (Selection::Wip, true, 1));
+    release(held, cx);
+    assert_eq!(commented(cx), (Selection::Wip, true, 1));
+    review.update(cx, |r, cx| r.select(Selection::All, cx));
+    cx.run_until_parked();
+    assert_eq!(commented(cx), (Selection::All, true, 1));
 }
 
 /// The uncommitted changes are picked while another comparison is on its way, and are there first. Gone

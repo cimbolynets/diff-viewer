@@ -273,6 +273,11 @@ impl Highlights {
         &spans[s as usize..(s + n) as usize]
     }
 
+    /// Whether line `i` was highlighted ahead of the rest of its file.
+    pub fn is_ahead(&self, i: usize) -> bool {
+        self.lines[i].0 & AHEAD != 0
+    }
+
     /// Number of lines.
     pub fn len(&self) -> usize {
         self.lines.len()

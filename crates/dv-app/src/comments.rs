@@ -276,6 +276,8 @@ pub struct Comments {
     /// Where they are is known for the document shown.
     pub placed: bool,
     generation: u64,
+    /// Read for the comparison on its way, by the versions and the branch they are of.
+    ahead: Option<((Versions, String), Came)>,
     /// Card heights as last measured, and what for.
     pub heights: HashMap<CardId, f32>,
     pub measured: Option<MeasuredFor>,
@@ -813,6 +815,21 @@ impl Review {
         Some(Versions { old: source.old.clone(), new: source.new.clone() })
     }
 
+    /// What the comparison that is shown next is between, unless a part of it is there before it.
+    fn on_its_way(&self) -> Option<&crate::review::Between> {
+        self.coming.as_ref().filter(|_| matches!(self.state, LoadState::Loading))
+    }
+
+    /// What comments are read for: the versions and the branch shown, or those of the comparison on
+    /// its way.
+    fn read_for(&self) -> Option<ReadFor> {
+        if let Some(b) = self.on_its_way() {
+            let branch = self.branch_compared().filter(|branch| self.is_on(b.checkout.as_ref(), branch))?;
+            return Some(ReadFor { at: b.versions(), branch, base: b.versions().old });
+        }
+        Some(ReadFor { at: self.versions_shown()?, branch: self.comment_branch()?, base: self.whole().and_then(|w| w.source.as_ref()?.old.clone()) })
+    }
+
     /// The branch reviewed as it is now: the working tree (none), or its last commit.
     fn latest(&self) -> Option<String> {
         let (Some(info), Some(branch)) = (&self.info, self.branch_compared()) else { return None };
@@ -821,13 +838,18 @@ impl Review {
             return None;
         }
         // One that only a remote has is as it was fetched, or as it is shown.
-        self.latest_commit().or_else(|| self.whole()?.source.as_ref()?.new.clone())
+        let shown = || match self.on_its_way() {
+            Some(b) => b.new_side.clone(),
+            None => self.whole()?.source.as_ref()?.new.clone(),
+        };
+        self.latest_commit().or_else(shown)
     }
 
-    /// The last commit of the branch reviewed, if it is a local one.
-    fn latest_commit(&self) -> Option<String> {
+    /// The last commit of the branch reviewed, if it is a local one: by its hash, as the versions shown
+    /// are.
+    pub(crate) fn latest_commit(&self) -> Option<String> {
         let (info, branch) = (self.info.as_ref()?, self.branch_compared()?);
-        info.branches.iter().find(|b| b.name == branch).map(|b| b.rev.clone())
+        info.branches.iter().find(|b| b.name == branch).map(|b| b.sha.clone())
     }
 
     /// The branch new comments belong to: the one that was compared when what is shown was
@@ -835,8 +857,13 @@ impl Review {
     /// not read again yet): its lines are none of this one's.
     fn comment_branch(&self) -> Option<String> {
         let read_on = self.shown.source.as_ref().and_then(|s| s.checkout.as_ref());
+        self.shown.branch.clone().filter(|b| self.is_on(read_on, b))
+    }
+
+    /// Whether what was `checkout` as it was read, if anything was, is of `branch`.
+    fn is_on(&self, checkout: Option<&dv_core::repo::Head>, branch: &str) -> bool {
         let linked = self.info.as_ref().and_then(|i| i.linked.as_deref());
-        self.shown.branch.clone().filter(|b| read_on.is_none_or(|h| dv_core::comments::branch_on(h, linked) == *b))
+        checkout.is_none_or(|h| dv_core::comments::branch_on(h, linked) == branch)
     }
 
     /// The last commit of what is reviewed, as it was read: that under the working tree, and all
@@ -898,9 +925,30 @@ impl Review {
     /// are among them: once these are listed.
     pub fn load_comments(&mut self, cx: &mut Context<Self>) {
         let listed = !matches!(self.commits, CommitsState::Loading);
-        if listed && self.versions_shown().is_some() && self.comment_branch().is_some() {
+        if listed && self.read_for().is_some() {
             self.comments.stale = false;
             self.read_comments(None, cx);
+        }
+    }
+
+    /// Comments read for a comparison on its way go: another is, or it can't be read.
+    pub(crate) fn drop_comments_ahead(&mut self) {
+        self.comments.ahead = None;
+    }
+
+    /// Takes the comments read beside the diff that has come, or being read, as those of it.
+    pub(crate) fn take_comments_ahead(&mut self, cx: &mut Context<Self>) {
+        let shown = self.versions_shown().zip(self.comment_branch());
+        match self.comments.ahead.take() {
+            Some((of, (store, found, waiting, delivered))) if Some(&of) == shown.as_ref() => {
+                self.comments.stale = false;
+                self.comments.store = Some(store);
+                self.show_comments(found, cx);
+                self.take_kept_texts(waiting, &delivered, cx);
+            }
+            // They are placed in it once they are read.
+            None if self.comments.reading => self.comments.stale = false,
+            _ => {}
         }
     }
 
@@ -946,13 +994,13 @@ impl Review {
         self.settle_kept_texts(cx);
         // Not known while another branch's checkout isn't read yet: a change is still made, and
         // the comments are read once they can be.
-        let branch = self.comment_branch();
-        if branch.is_none() && change.is_none() {
+        let read_for = self.read_for().filter(|_| change.is_none() || self.on_its_way().is_none());
+        if read_for.is_none() && change.is_none() {
             return;
         }
         let Some(id) = self.repository() else { return };
         // Unknown while the diff is loading: a change is still made.
-        let at = self.versions_shown().filter(|_| branch.is_some());
+        let (at, branch, base) = read_for.map_or((None, None, None), |r| (Some(r.at), Some(r.branch), r.base));
         self.comments.generation += 1;
         self.comments.reading = true;
         let generation = self.comments.generation;
@@ -961,7 +1009,6 @@ impl Review {
             CommitsState::Ready(c) => c.list.iter().map(|c| c.sha.to_string()).collect(),
             _ => HashSet::new(),
         };
-        let base = self.whole().and_then(|w| w.source.as_ref()?.old.clone());
         let latest = Latest { rev: self.latest(), commit: self.latest_commit() };
         // Kept texts' files are on disk: read for where their lines are, and let go.
         let drafts: Vec<(u32, Code, Option<Option<String>>)> = self
@@ -979,6 +1026,7 @@ impl Review {
         let held = crate::drafts::held(cx.entity_id(), cx);
         let changes = change.is_some();
         let (change, saving) = change.unzip();
+        let read_for = at.clone().zip(branch.clone());
         let read_at = at.clone();
         let open = {
             let (repo, id) = (repo.clone(), id.clone());
@@ -1080,7 +1128,12 @@ impl Review {
                     _ => {}
                 }
                 this.comments.reading &= this.comments.generation != generation;
-                if this.comments.generation != generation || this.versions_shown() != at {
+                let on_its_way = this.on_its_way().is_some_and(|b| Some(b.versions()) == at);
+                if this.comments.generation == generation && on_its_way {
+                    if let (Some(of), Ok(Some(read))) = (read_for, found) {
+                        this.comments.ahead = Some((of, read));
+                    }
+                } else if this.comments.generation != generation || this.versions_shown() != at {
                     // A later read may have come before this change.
                     this.comments.stale |= changes;
                 } else if let Ok(Some((store, found, waiting, delivered))) = found {
@@ -2222,6 +2275,18 @@ fn has_lines(text: &str, lines: &[(usize, String)]) -> bool {
     lines.iter().all(|(no, l)| text.get(no - 1).is_some_and(|t| t.trim_end_matches('\r') == l.trim_end_matches('\r')))
 }
 
+/// What comments are read for.
+struct ReadFor {
+    at: Versions,
+    branch: String,
+    /// Where the branch was begun from.
+    base: Option<String>,
+}
+
+/// What was read of comments: where they are kept, what was found, and the texts kept for the branch
+/// with those of them that were saved.
+type Came = (Arc<Store>, Found, Vec<Waiting>, HashSet<u64>);
+
 struct Found {
     shown: Vec<Shown>,
     /// Where the drafts are, and whether they are on one of the range's own commits.
@@ -2242,6 +2307,7 @@ struct Latest {
 /// The comments of `branch` (or on one of its `own` commits), and where they and `drafts`
 /// are in `at`; `latest`: the branch as it is now.
 fn read(store: &Store, repo: &Repo, branch: &str, own: &HashSet<String>, base: Option<&str>, drafts: &[(u32, Code)], (at, latest): (&Versions, &Latest)) -> Result<Found, CommentError> {
+    let repo = &repo.for_one_read();
     let mut threads = store.threads()?;
     let all = threads.iter().map(|t| t.id).collect();
     let others = threads.extract_if(.., |t| !t.is_about(branch, own)).collect();

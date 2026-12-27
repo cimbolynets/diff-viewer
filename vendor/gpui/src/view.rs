@@ -547,6 +547,8 @@ fn prepaint_view(
                     && element_state.cache_key.text_style == text_style
                     && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
                     && !window.dirty_views.contains(&entity_id)
+                    // What it read while it was drawn may be shown in it.
+                    && window.notified_entities.is_disjoint(&element_state.accessed_entities)
                     && !window.refreshing
                 {
                     let prepaint_start = window.prepaint_index();

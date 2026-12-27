@@ -168,7 +168,7 @@ fn a_diff_read_again_doesnt_come_in_anew(cx: &mut TestAppContext) {
     active(&ws, cx).update(cx, |r, cx| {
         r.doc_came = Arrival::default();
         let then = r.shown.doc.as_ref().unwrap().diff.clone();
-        let mut read = crate::review::read_diff(&r.repo, &spec, Some(&then), None).unwrap();
+        let mut read = crate::review::read_diff(&r.repo, &spec, crate::review::Reading { then: Some(&then), ..Default::default() }).unwrap();
         let carried = read.carried.take().unwrap();
         r.replace_doc(read.doc, HashMap::new(), &HashMap::new(), &carried, cx);
         assert!(contents(r).contains("const other = 1;") && !r.doc_came.fading());
@@ -231,11 +231,12 @@ fn another_comparison_begins_anew(cx: &mut TestAppContext) {
     let reads = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.refresh_all, r.diff_reads));
     let before = reads(cx);
     assert!(before.0);
-    let held = hold("diff");
+    let (diff, commits) = (hold("diff"), hold("commits"));
     review.update(cx, |r, cx| r.set_explicit(DiffSpec::direct("main", "feature~1"), cx));
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert!(r.all_hits.is_none() && r.patches.is_none(), "while it is on its way"));
-    release(held, cx);
+    release(commits, cx);
+    release(diff, cx);
     // Loading it counts as one.
     assert_eq!(reads(cx), (false, before.1 + 1));
     show(&review, cx, "first");

@@ -1,4 +1,4 @@
-# gpui 0.3.0 from crates.io, with two additions:
+# gpui 0.3.0 from crates.io, with these additions:
 # - Backdrop blur, as proposed in https://github.com/zed-industries/gpui/pull/999:
 #   `Window::paint_backdrop_blur` and `Styled::backdrop_blur` blur what was painted before beneath
 #   an element (src/{scene,style,styled,window}.rs). `Window::paint_backdrop_glass`, which isn't
@@ -6,6 +6,9 @@
 #   the edge. It is all drawn on macOS and iOS only, by vendor/gpui_platform_apple.
 # - `SeeThroughSurfaces` (src/style.rs): the app paints the surfaces of what floats, also of
 #   GPUI Kit's menus, which take only a color.
+# - A cached view is drawn again also when an entity that it read as it was drawn is notified
+#   (src/{view,window}.rs), not only when it is notified itself: a text field in it, say.
+# - `Window::element_opacity` is public: the app leaves out what an opaque pane covers.
 # The crate's examples, tests, benchmarks and docs are left out.
 
 [package]

@@ -252,8 +252,10 @@ pub(crate) fn scrolled_to(scroll: &ScrollHandle, layout: &Layout) -> f32 {
 }
 
 /// [`sticky_dirs`] of a tree in the panel.
-fn pinned_dirs(scroll: &ScrollHandle, tree: &[TreeRow], layout: &Layout) -> (Vec<usize>, f32) {
-    let (view, h) = (f32::from(scroll.bounds().size.height), ux(H_TREE));
+pub(crate) fn pinned_dirs(scroll: &ScrollHandle, tree: &[TreeRow], layout: &Layout) -> (Vec<usize>, f32) {
+    let h = ux(H_TREE);
+    // None is known before it was drawn: as many as there are, then.
+    let view = Some(f32::from(scroll.bounds().size.height)).filter(|&h| h > 0.).unwrap_or(f32::MAX);
     sticky_dirs(tree, scrolled_to(scroll, layout), h, ((view * 0.4) / h).floor().max(1.) as usize)
 }
 
@@ -431,7 +433,7 @@ impl Review {
         let y = scrolled_to(scroll, layout);
         let h = crate::vlist::drawn_height(scroll, window);
         let clip = y + overlay.as_ref().map_or(0., |o| o.1);
-        let visible = layout.visible(y, h, 4);
+        let visible = layout.visible(y, h, 1);
         let kept = kept.filter(|ix| !visible.contains(ix));
         let children: Vec<AnyElement> = visible
             .chain(kept)
@@ -446,7 +448,7 @@ impl Review {
                 .track_scroll(scroll)
                 .px(px(PANEL_INSET))
                 .child(
-                    crate::smooth::content(div(), cx, |r| Some(&mut r.side_wheel_input))
+                    crate::smooth::content(div(), window.current_view(), cx, |r| Some(&mut r.side_wheel_input))
                         .relative()
                         .w_full()
                         .h(px(layout.total() + 10.))

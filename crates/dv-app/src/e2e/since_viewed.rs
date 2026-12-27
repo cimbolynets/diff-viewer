@@ -456,7 +456,11 @@ fn comments_are_on_the_lines_of_the_comparison(cx: &mut TestAppContext) {
         (row(r, "second"), r.plus_lines(row(r, "line 70"), SelSide::Unified).unwrap())
     });
     assert_eq!(old, (a, Side::Old, 70, 70));
+    scroll_to(&review, cx, |r| r.shown.layout.top(gone) - 200.);
+    point_at_row(&review, cx, gone);
     assert!(bounds(cx, &format!("plus-{gone}")).is_none(), "nor can it be commented on");
+    point_at_row(&review, cx, gone + 1);
+    assert!(bounds(cx, &format!("plus-{}", gone + 1)).is_some());
     comment_on(&review, cx, "a.ts", Side::Old, (70, 70));
     cx.simulate_input("why");
     cx.simulate_keystrokes("cmd-enter");

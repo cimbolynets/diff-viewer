@@ -5,6 +5,8 @@ use super::explorer::{bounds, open_file, version};
 use super::*;
 use crate::commits_view::{CommitsState, Selection};
 use dv_core::comments::Side;
+use std::collections::HashSet;
+use std::time::Duration;
 
 fn seen_in(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Seen {
     active(ws, cx).read_with(cx, |r, _| seen(r))
@@ -607,9 +609,16 @@ fn two_tabs<'a>(cx: &'a mut TestAppContext, repo: &Fixture) -> (Entity<Workspace
     (ws, cx)
 }
 
+/// What a frame begins after it was drawn is done.
+fn after_frame(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
 /// Shows the tab that `keys` go to: what each frame shows of it.
 fn frames_of_tab(ws: &Entity<Workspace>, cx: &mut VisualTestContext, keys: &str) -> Vec<Seen> {
     let before = active(ws, cx);
+    after_frame(cx);
     let frames = frames_of(|| {
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
@@ -786,6 +795,105 @@ fn a_tab_read_out_of_sight_is_where_it_was_read_in_every_frame(cx: &mut TestAppC
     release(held, cx);
     ws.read_with(cx, |w, cx| assert!(w.tabs[1].read(cx).shown.doc.is_some(), "read out of sight"));
     is_only(&frames_of_tab(&ws, cx, "cmd-2"), &was, "read out of sight");
+}
+
+/// What it takes the place of stays until its comments are read, also if that takes long. Its commits
+/// and comments don't wait for its diff.
+#[gpui::test]
+fn a_tab_shown_first_comes_at_once_with_its_comments(cx: &mut TestAppContext) {
+    let repo = guides();
+    leave(&repo, "src/c.ts", Side::New, (62, 62), "Why?");
+    let (ws, cx) = two_tabs(cx, &repo);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.go_to_line(file_index(r, "src/c.ts"), 60, cx));
+    cx.run_until_parked();
+    drop(review);
+    let (was, ws, cx) = started_beside(&repo, ws, cx);
+    let (diff, comments) = (hold("diff"), hold("read-comments"));
+    cx.simulate_keystrokes("cmd-2");
+    cx.run_until_parked();
+    let review = active(&ws, cx);
+    let reading = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (matches!(r.commits, CommitsState::Ready(_)), r.comments.reading, r.shown.doc.is_some()));
+    assert_eq!(reading(cx), (true, true, false), "beside the diff");
+    release(diff, cx);
+    let frames = frames_of(|| {
+        cx.executor().advance_clock(crate::entrance::HOLD + Duration::from_millis(50));
+        cx.run_until_parked();
+    });
+    assert!(frames.is_empty() && review.read_with(cx, |r, _| r.in_place_of.is_some()), "its comments are still to come");
+    let frames = frames_of(|| release(comments, cx));
+    is_only(&frames, &was, "with its comments");
+    assert!(!frames.is_empty() && review.read_with(cx, |r, _| r.in_place_of.is_none() && !r.comments.stale && r.comments.placed));
+    // Its last commit is known to be what is shown: comments that aren't in that aren't looked for in it again.
+    review.read_with(cx, |r, _| assert_eq!(r.latest_commit(), r.versions_shown().unwrap().new));
+}
+
+/// Without them, it doesn't wait for good.
+#[gpui::test]
+fn a_tab_shown_first_waits_for_its_comments_only_so_long(cx: &mut TestAppContext) {
+    let repo = guides();
+    leave(&repo, "src/c.ts", Side::New, (62, 62), "Why?");
+    let (ws, cx) = two_tabs(cx, &repo);
+    let (_, ws, cx) = started_beside(&repo, ws, cx);
+    let comments = hold("read-comments");
+    cx.simulate_keystrokes("cmd-2");
+    cx.run_until_parked();
+    let review = active(&ws, cx);
+    for (waited, held) in [(crate::entrance::HOLD, true), (crate::entrance::REST - crate::entrance::HOLD, false)] {
+        cx.executor().advance_clock(waited);
+        cx.run_until_parked();
+        assert_eq!(review.read_with(cx, |r, _| r.in_place_of.is_some()), held);
+    }
+    assert!(!review.read_with(cx, |r, _| r.doc_came.fading() || r.comments.placed), "it is seen at once");
+    release(comments, cx);
+    assert!(review.read_with(cx, |r, _| r.comments.placed));
+}
+
+/// The folders pinned over the tree are there in its first frame.
+#[gpui::test]
+fn the_tree_of_a_tab_shown_first_is_whole_in_every_frame(cx: &mut TestAppContext) {
+    let repo = many(40);
+    let (ws, cx) = two_tabs(cx, &repo);
+    scroll_tree(&active(&ws, cx), cx, 300.);
+    let (_, ws, cx) = started_beside(&repo, ws, cx);
+    PINNED.take();
+    frames_of_tab(&ws, cx, "cmd-2");
+    assert!(active(&ws, cx).read_with(cx, |r, _| r.tree_scroll.offset().y < px(-200.)), "where it was");
+    let drawn = PINNED.take();
+    assert!(drawn.contains(&2) && !drawn.contains(&1), "src and the one in it: {drawn:?}");
+}
+
+/// Its text is as it was shaped, gone back to.
+#[gpui::test]
+fn a_tab_gone_back_to_shapes_nothing_anew(cx: &mut TestAppContext) {
+    let repo = guides();
+    let (ws, cx) = two_tabs(cx, &repo);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.go_to_line(file_index(r, "src/c.ts"), 60, cx));
+    cx.run_until_parked();
+    let shaped = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.lines_held.borrow().iter().map(std::sync::Arc::as_ptr).collect::<HashSet<_>>());
+    let was = shaped(cx);
+    assert!(was.len() > 20, "{}", was.len());
+    for keys in ["cmd-1", "cmd-2"] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    }
+    assert_eq!(shaped(cx), was);
+}
+
+/// Going from tab to tab changes nothing about which answers wait in them.
+#[gpui::test]
+fn going_to_a_tab_reads_no_answers_again(cx: &mut TestAppContext) {
+    let repo = guides();
+    leave(&repo, "src/c.ts", Side::New, (62, 62), "Why?");
+    let (ws, cx) = two_tabs(cx, &repo);
+    let reads = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.behind.reads);
+    let was = reads(cx);
+    for keys in ["cmd-1", "cmd-2", "cmd-1"] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    }
+    assert_eq!(reads(cx), was);
 }
 
 /// What was read is hidden around the hunks until its file is read.

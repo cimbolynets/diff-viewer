@@ -1259,6 +1259,7 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
+ "smallvec",
  "tempfile",
  "unicode-width",
 ]

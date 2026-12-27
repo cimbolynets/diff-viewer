@@ -1,6 +1,6 @@
 //! Backdrop blur for the Metal renderer.
 //!
-//! A blur copies the region of the frame it reads, shrinks it, blurs it with
+//! A blur shrinks a region directly from the frame, blurs it with
 //! two separable Gaussian passes, and draws it back inside its rounded bounds.
 
 use anyhow::{Context as _, Result};
@@ -11,10 +11,10 @@ use gpui::{
 use objc2::{Message, rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLBlendFactor, MTLBlendOperation, MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder,
-    MTLDepthStencilState, MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat,
+    MTLBlendFactor, MTLBlendOperation, MTLCommandBuffer, MTLCommandEncoder,
+    MTLDevice, MTLLibrary, MTLLoadAction, MTLPixelFormat,
     MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLSize, MTLStorageMode, MTLStoreAction,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLStorageMode, MTLStoreAction,
     MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
 };
 use std::ptr::NonNull;
@@ -29,20 +29,15 @@ pub(crate) struct MetalBlur {
 
 struct BlurScratch {
     sizes: BackdropBlurScratchSizes,
-    copy: Retained<ProtocolObject<dyn MTLTexture>>,
     ping: Retained<ProtocolObject<dyn MTLTexture>>,
     pong: Retained<ProtocolObject<dyn MTLTexture>>,
 }
 
-/// The frame a blur draws into.
-pub(crate) struct BlurTarget<'a> {
-    pub texture: &'a ProtocolObject<dyn MTLTexture>,
-    pub depth_texture: &'a ProtocolObject<dyn MTLTexture>,
-    /// The depth test the frame's other batches use.
-    pub depth_state: &'a ProtocolObject<dyn MTLDepthStencilState>,
-    pub size: Size<DevicePixels>,
-    /// The depth that batches at the blur's place in the frame are drawn at.
-    pub depth: f32,
+/// Borrows the blurred pixels until they are drawn into the resumed frame.
+pub(crate) struct Composite<'a> {
+    pipeline: &'a ProtocolObject<dyn MTLRenderPipelineState>,
+    texture: &'a ProtocolObject<dyn MTLTexture>,
+    params: BackdropBlurParams,
 }
 
 impl MetalBlur {
@@ -80,59 +75,31 @@ impl MetalBlur {
         })
     }
 
-    /// Encodes the copy, the blur passes and the composite of one blur.
-    pub(crate) fn encode(
+    /// Encodes the downsample and blur passes between two passes of the frame.
+    pub(crate) fn prepare(
         &mut self,
         command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+        texture: &ProtocolObject<dyn MTLTexture>,
+        viewport: Size<DevicePixels>,
         blur: &BackdropBlur,
-        target: &BlurTarget<'_>,
-    ) -> Result<()> {
-        let Some(plan) = blur.plan(target.size) else {
-            return Ok(());
-        };
-        let copy_size = plan.scratch_sizes().copy;
-        self.ensure_scratch(&plan, target.texture.pixelFormat())?;
+        plan: &BackdropBlurPlan,
+    ) -> Result<Composite<'_>> {
+        self.ensure_scratch(plan, texture.pixelFormat())?;
         let scratch = self.scratch.as_ref().context("blur scratch missing")?;
         let passes = plan.pass_params(
             blur,
-            target.size,
+            viewport,
             scratch.sizes,
             // Every other pipeline blends straight colors, so this matches them.
             false,
         );
 
-        let blit = command_buffer
-            .blitCommandEncoder()
-            .context("creating blur blit encoder")?;
-        // SAFETY: The region lies inside the target, which `plan` clipped it
-        // to, and the copy texture is at least that large.
-        unsafe {
-            blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                target.texture,
-                0,
-                0,
-                MTLOrigin {
-                    x: plan.region.origin.x.0 as usize,
-                    y: plan.region.origin.y.0 as usize,
-                    z: 0,
-                },
-                MTLSize {
-                    width: copy_size.width as usize,
-                    height: copy_size.height as usize,
-                    depth: 1,
-                },
-                &scratch.copy,
-                0,
-                0,
-                MTLOrigin { x: 0, y: 0, z: 0 },
-            );
-        }
-        blit.endEncoding();
-
+        // The drawable and the offscreen target are both shader readable.
+        // Sample only after ending their render pass, before resuming it.
         let shrunk_passes = [
-            (&self.downsample, &scratch.copy, &scratch.ping),
-            (&self.gaussian, &scratch.ping, &scratch.pong),
-            (&self.gaussian, &scratch.pong, &scratch.ping),
+            (&self.downsample, texture, &scratch.ping),
+            (&self.gaussian, &*scratch.ping, &scratch.pong),
+            (&self.gaussian, &*scratch.pong, &scratch.ping),
         ];
         for ((pipeline, source, destination), params) in shrunk_passes.into_iter().zip(&passes) {
             let descriptor = MTLRenderPassDescriptor::new();
@@ -163,54 +130,21 @@ impl MetalBlur {
             encoder.endEncoding();
         }
 
-        let descriptor = MTLRenderPassDescriptor::new();
-        // SAFETY: Index zero is within the render pass's color attachment array.
-        let color = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
-        color.setTexture(Some(target.texture));
-        color.setLoadAction(MTLLoadAction::Load);
-        color.setStoreAction(MTLStoreAction::Store);
-        let depth = descriptor.depthAttachment();
-        depth.setTexture(Some(target.depth_texture));
-        depth.setLoadAction(MTLLoadAction::Load);
-        depth.setStoreAction(MTLStoreAction::Store);
-        let encoder = command_buffer
-            .renderCommandEncoderWithDescriptor(&descriptor)
-            .context("creating blur composite encoder")?;
-        encoder.setViewport(MTLViewport {
-            originX: 0.0,
-            originY: 0.0,
-            width: target.size.width.0 as f64,
-            height: target.size.height.0 as f64,
-            znear: target.depth as f64,
-            zfar: target.depth as f64,
-        });
-        encoder.setRenderPipelineState(&self.composite);
-        encoder.setDepthStencilState(Some(target.depth_state));
-        let params = &passes[3];
-        set_fragment_params(&encoder, params);
-        // SAFETY: Metal copies the parameters, which match `BlurParams`, the only
-        // buffer the composite vertex function reads. It takes four vertices.
-        unsafe {
-            encoder.setVertexBytes_length_atIndex(
-                NonNull::from(params).cast(),
-                std::mem::size_of::<BackdropBlurParams>(),
-                0,
-            );
-            encoder.setFragmentTexture_atIndex(Some(&scratch.ping), 0);
-            encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::TriangleStrip, 0, 4);
-        }
-        encoder.endEncoding();
-        Ok(())
+        Ok(Composite {
+            pipeline: &self.composite,
+            texture: &scratch.ping,
+            params: passes[3],
+        })
     }
 
     fn ensure_scratch(&mut self, plan: &BackdropBlurPlan, format: MTLPixelFormat) -> Result<()> {
         let current = self
             .scratch
             .as_ref()
-            .filter(|scratch| scratch.copy.pixelFormat() == format)
+            .filter(|scratch| scratch.ping.pixelFormat() == format)
             .map(|scratch| scratch.sizes);
         let sizes = plan.scratch_sizes().grown_from(current);
-        if current == Some(sizes) {
+        if current.is_some_and(|s| s.shrunk == sizes.shrunk) {
             return Ok(());
         }
         let texture = |label: &str, size: Size<u32>, usage: MTLTextureUsage| {
@@ -230,7 +164,6 @@ impl MetalBlur {
         };
         self.scratch = Some(BlurScratch {
             sizes,
-            copy: texture("blur copy", sizes.copy, MTLTextureUsage::ShaderRead)?,
             ping: texture(
                 "blur ping",
                 sizes.shrunk,
@@ -243,6 +176,25 @@ impl MetalBlur {
             )?,
         });
         Ok(())
+    }
+}
+
+impl Composite<'_> {
+    /// Start with the fresh encoder's default depth state (no test or writes).
+    pub(crate) fn draw(self, encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>) {
+        encoder.setRenderPipelineState(self.pipeline);
+        set_fragment_params(encoder, &self.params);
+        // SAFETY: Metal copies the parameters, which match `BlurParams`, the only
+        // buffer the composite vertex function reads. It takes four vertices.
+        unsafe {
+            encoder.setVertexBytes_length_atIndex(
+                NonNull::from(&self.params).cast(),
+                std::mem::size_of::<BackdropBlurParams>(),
+                0,
+            );
+            encoder.setFragmentTexture_atIndex(Some(self.texture), 0);
+            encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::TriangleStrip, 0, 4);
+        }
     }
 }
 

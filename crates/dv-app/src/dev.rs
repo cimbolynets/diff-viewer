@@ -393,9 +393,7 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                             r.set_scroll_y(arg.parse().unwrap_or(0.));
                             cx.notify();
                         }),
-                        "shot" => {
-                            window.refresh();
-                        }
+                        "shot" => {}
                         "quit" => cx.quit(),
                         // As the window's close button does.
                         "close" => window.remove_window(),
@@ -525,8 +523,7 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                         timer((left.as_millis() as u64).min(50), cx).await;
                         let _ = cx.update(|window, cx| {
                             if !crate::entrance::opening(cx) {
-                                window.refresh();
-                                window.draw(cx).clear(cx);
+                                frame(window, cx);
                             }
                         });
                     }
@@ -544,8 +541,7 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                     let path = step[5..].to_owned();
                     let saved = cx.update(|window, cx| {
                         // A hidden window may not have had a frame since the last step.
-                        window.refresh();
-                        window.draw(cx).clear(cx);
+                        frame(window, cx);
                         window.render_to_image().map_err(|e| e.to_string()).and_then(|img| img.save(&path).map_err(|e| e.to_string()))
                     });
                     match saved {
@@ -557,6 +553,13 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
             }
         })
         .detach();
+}
+
+/// A frame as a shown window has it: what hasn't changed stays as it was drawn, for a picture to
+/// show also what should have been drawn again and wasn't.
+fn frame(window: &mut Window, cx: &mut App) {
+    window.simulate_next_frame(cx);
+    window.draw(cx).clear(cx);
 }
 
 /// `fling:x,y,speed,ms,hz[,lines]`: a scroll gesture at (x, y) as a trackpad sends it: an

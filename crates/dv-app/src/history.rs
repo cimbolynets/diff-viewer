@@ -58,6 +58,12 @@ impl Look {
         }
     }
 
+    /// The line at the top, for what is highlighted first.
+    pub(crate) fn read_at(&self) -> Option<dv_core::doc::ReadAt> {
+        let at = self.at.as_ref()?;
+        Some(dv_core::doc::ReadAt { path: at.path.clone(), base: at.base, line: at.line.as_ref().map_or(0, |l| l.no) })
+    }
+
     /// The number of the line at the top.
     pub(crate) fn line(&self) -> Option<u32> {
         Some(self.at.as_ref()?.line.as_ref()?.no)

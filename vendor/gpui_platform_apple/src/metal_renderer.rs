@@ -1,6 +1,6 @@
 // Changed from the published crate; Cargo.toml says how.
 use crate::metal_atlas::MetalAtlas;
-use crate::metal_blur::{BlurTarget, MetalBlur};
+use crate::metal_blur::MetalBlur;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
 use gpui::{
@@ -143,8 +143,6 @@ pub struct MetalRenderer {
     depth_test_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
     depth_texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     backdrop_blur: MetalBlur,
-    /// A depth buffer kept between render passes, for frames split at blurs.
-    blur_depth_texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     sprite_atlas: Arc<MetalAtlas>,
     core_video_texture_cache: CFRetained<CVMetalTextureCache>,
@@ -414,7 +412,6 @@ impl MetalRenderer {
             depth_test_state,
             depth_texture: None,
             backdrop_blur,
-            blur_depth_texture: None,
             instance_buffer_pool,
             sprite_atlas,
             core_video_texture_cache,
@@ -730,27 +727,12 @@ impl MetalRenderer {
             .commandBuffer()
             .context("creating command buffer")?;
         let alpha = if self.opaque { 1. } else { 0. };
-        // Each segment is a render pass, so depth has to outlive a pass when there
-        // are several.
-        let splits_at_blurs = scene.has_backdrop_blurs();
-        let depth_texture = if splits_at_blurs {
-            self.blur_depth_texture_matching(texture)?
-        } else {
-            self.depth_texture_matching(texture)?
-        };
-        let depth_scale = quad_depth_scale(scene.quads.len());
-
-        let mut quad_cursor: u32 = 0;
-        let mut path_tile_cursor = 0;
-        let mut is_first_pass = true;
-        for segment in scene.segments() {
-            let SceneSegment {
-                batches,
-                quads,
-                backdrop_blurs,
-            } = segment;
-
-            let command_encoder = new_command_encoder_for_texture(
+        // A segment's opaque pass writes only depths from its own quad range.
+        // Every subsequent depth is greater, so after a blur we only need the
+        // previous colour. Keep depth local to the pass, even on a glass frame.
+        let depth_texture = self.depth_texture_matching(texture)?;
+        let start_pass = |clear| {
+            new_command_encoder_for_texture(
                 &command_buffer,
                 texture,
                 &depth_texture,
@@ -761,10 +743,21 @@ impl MetalRenderer {
                     blue: 0.,
                     alpha,
                 },
-                is_first_pass,
-                splits_at_blurs,
-            )?;
-            is_first_pass = false;
+                clear,
+            )
+        };
+        let mut command_encoder = start_pass(true)?;
+        let depth_scale = quad_depth_scale(scene.quads.len());
+
+        let mut quad_cursor: u32 = 0;
+        let mut path_tile_cursor = 0;
+        for segment in scene.segments() {
+            let SceneSegment {
+                batches,
+                quads,
+                backdrop_blurs,
+            } = segment;
+
             // SAFETY: Metal copies both values, which match every vertex shader's
             // `GlobalInputIndex_ViewportSize` and `GlobalInputIndex_DepthScale` arguments.
             unsafe {
@@ -859,57 +852,29 @@ impl MetalRenderer {
                 }
             }
 
-            command_encoder.endEncoding();
-
-            // Frames are drawn into textures that can be copied from whenever the
-            // scene has a blur, but copying from one that can't be is an error.
-            if texture.isFramebufferOnly() {
-                continue;
-            }
-            let target = BlurTarget {
-                texture,
-                depth_texture: &depth_texture,
-                depth_state: &self.depth_test_state,
-                size: viewport_size,
-                depth: quad_depth(quad_cursor, depth_scale),
-            };
             for blur in &scene.backdrop_blurs[backdrop_blurs] {
-                self.backdrop_blur
-                    .encode(&command_buffer, blur, &target)
-                    .context("drawing backdrop blur")?;
+                command_encoder.endEncoding();
+                let composite = if !texture.isFramebufferOnly()
+                    && let Some(plan) = blur.plan(viewport_size)
+                {
+                    Some(
+                        self.backdrop_blur
+                            .prepare(&command_buffer, texture, viewport_size, blur, &plan)
+                            .context("drawing backdrop blur")?,
+                    )
+                } else {
+                    None
+                };
+                // Composite first in the next pass, before even its opaque
+                // quads. Consecutive blurs see each other's results.
+                command_encoder = start_pass(false)?;
+                if let Some(composite) = composite {
+                    composite.draw(&command_encoder);
+                }
             }
         }
-
+        command_encoder.endEncoding();
         Ok(command_buffer)
-    }
-
-    /// A private depth texture, which unlike the memoryless one keeps its
-    /// contents between the render passes of a frame split at blurs.
-    fn blur_depth_texture_matching(
-        &mut self,
-        target: &ProtocolObject<dyn MTLTexture>,
-    ) -> Result<Retained<ProtocolObject<dyn MTLTexture>>> {
-        if let Some(depth_texture) = &self.blur_depth_texture
-            && depth_texture.width() == target.width()
-            && depth_texture.height() == target.height()
-        {
-            return Ok(depth_texture.clone());
-        }
-        let descriptor = MTLTextureDescriptor::new();
-        // SAFETY: The size is the size of an existing render target, which the device supports.
-        unsafe {
-            descriptor.setWidth(target.width());
-            descriptor.setHeight(target.height());
-        }
-        descriptor.setPixelFormat(MTLPixelFormat::Depth32Float);
-        descriptor.setUsage(MTLTextureUsage::RenderTarget);
-        descriptor.setStorageMode(MTLStorageMode::Private);
-        let depth_texture = self
-            .device
-            .newTextureWithDescriptor(&descriptor)
-            .context("allocating blur depth texture")?;
-        self.blur_depth_texture = Some(depth_texture.clone());
-        Ok(depth_texture)
     }
 
     fn depth_texture_matching(
@@ -1378,7 +1343,6 @@ fn new_command_encoder_for_texture(
     viewport_size: Size<DevicePixels>,
     clear_color: MTLClearColor,
     clear: bool,
-    keep_depth: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>> {
     let render_pass_descriptor = MTLRenderPassDescriptor::new();
     // SAFETY: Index zero is within the render pass's color attachment array.
@@ -1398,19 +1362,9 @@ fn new_command_encoder_for_texture(
 
     let depth_attachment = render_pass_descriptor.depthAttachment();
     depth_attachment.setTexture(Some(depth_texture));
-    depth_attachment.setLoadAction(if clear {
-        MTLLoadAction::Clear
-    } else {
-        MTLLoadAction::Load
-    });
+    depth_attachment.setLoadAction(MTLLoadAction::Clear);
     depth_attachment.setClearDepth(0.0);
-    // The depth buffer is only needed within this pass, unless the frame is
-    // split into passes at backdrop blurs.
-    depth_attachment.setStoreAction(if keep_depth {
-        MTLStoreAction::Store
-    } else {
-        MTLStoreAction::DontCare
-    });
+    depth_attachment.setStoreAction(MTLStoreAction::DontCare);
 
     let command_encoder = command_buffer
         .renderCommandEncoderWithDescriptor(&render_pass_descriptor)

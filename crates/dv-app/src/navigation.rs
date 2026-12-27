@@ -662,9 +662,14 @@ impl Review {
             return self.hide_soon(cx);
         }
         // Each name is rested on: passing over names shows nothing.
+        // A pending hover has nothing on screen yet. Replace the lookup and its
+        // timers, repainting only for a link or to remove something already drawn.
+        let redraw = self.nav.beside.as_ref().is_some_and(|b| b.visible || b.link) || (link && name.is_some());
         self.nav.asked += 1;
         self.nav.beside = name.map(|name| Beside { name, shows: Shows::Nothing, stays: false, visible: false, link, view: PeekView::default() });
-        cx.notify();
+        if redraw {
+            cx.notify();
+        }
         if self.nav.beside.is_none() {
             return;
         }

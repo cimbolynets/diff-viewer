@@ -403,7 +403,7 @@ pub fn written_on(repo: &Repo, comment: &Code, bases: &[&str], known: Known) -> 
     if known.by_commit {
         return Ok(None);
     }
-    let top = Repo::new(&repo.toplevel()?);
+    let top = repo.at_top()?;
     let last = top.run(&["--literal-pathspecs", "log", "-1", "--no-show-signature", "--format=%H", "--end-of-options", &commit, "--", &comment.path])?;
     let last = String::from_utf8_lossy(&last).trim().to_owned();
     if last.is_empty() {
@@ -431,7 +431,7 @@ fn submodules(repo: &Repo, rev: Option<&str>, paths: &HashSet<String>) -> Result
         let sha = meta.split(' ').max_by_key(|w| w.len()).unwrap_or_default();
         let mut line = format!("Subproject commit {sha}\n");
         if rev.is_none() {
-            let top = Repo::new(&repo.toplevel()?);
+            let top = repo.at_top()?;
             if !top.path().join(path).is_dir() {
                 continue;
             }
@@ -453,7 +453,7 @@ fn listed(repo: &Repo, command: &[&str], paths: &HashSet<String>) -> Result<Hash
         return Ok(HashSet::new());
     }
     // From the top level, where the paths start.
-    let repo = Repo::new(&repo.toplevel()?);
+    let repo = repo.at_top()?;
     let args: Vec<&str> = [&["--literal-pathspecs"], command].concat().into_iter().chain(paths.iter().map(String::as_str)).collect();
     let out = repo.run(&args)?;
     Ok(out.split(|&b| b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect())
