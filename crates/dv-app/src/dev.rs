@@ -26,12 +26,23 @@
 //! A `film:<ms>` step films again, for that long from the step after it.
 //!
 //! `DV_KEYS=mac|pc` as well: the keys of that system, whichever this one is.
+//!
+//! `DV_WINDOW=<width>x<height>` as well: the window is on the screen, in its corner, and this large.
+//! For a screen of its own (Xvfb's), where GPUI can't take pictures of a window: `log:` says when to
+//! take one of the screen.
 
 use crate::actions::*;
 use crate::review::{LoadState, Review};
 use crate::workspace::Workspace;
 use gpui::{Action, App, AppContext, Entity, Focusable, Window};
 use std::time::Duration;
+
+/// The size of the window if it is to be on the screen.
+pub fn on_screen() -> Option<gpui::Size<gpui::Pixels>> {
+    let asked = std::env::var("DV_WINDOW").ok()?;
+    let (w, h) = asked.split_once('x')?;
+    Some(gpui::size(gpui::px(w.parse().ok()?), gpui::px(h.parse().ok()?)))
+}
 
 fn action(name: &str) -> Option<Box<dyn Action>> {
     Some(match name {

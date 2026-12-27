@@ -6,7 +6,7 @@ mod entries;
 use super::{Desktop, Fonts, Frame};
 use crate::fonts::CodeFont;
 use ashpd::desktop::settings::{ReducedMotion, Settings};
-use gpui::{Point, TitlebarOptions, Window};
+use gpui::{App, Decorations, Pixels, Point, TitlebarOptions, Window, WindowButton, WindowButtonLayout};
 use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 
@@ -74,11 +74,35 @@ async fn motion_is_reduced() -> Option<bool> {
 
 impl Frame for System {
     fn title_bar(&self) -> TitlebarOptions {
-        TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: None }
+        // Shown where windows are listed.
+        TitlebarOptions { title: Some("Diff Viewer".into()), appears_transparent: true, traffic_light_position: None }
     }
 
     fn left(&self) -> f32 {
         12.
+    }
+
+    /// As the desktop's settings have them. None where the desktop draws a title bar of its own.
+    fn buttons(&self, window: &Window, cx: &App) -> [Vec<WindowButton>; 2] {
+        if matches!(window.window_decorations(), Decorations::Server) || window.is_fullscreen() {
+            return Default::default();
+        }
+        let can = window.window_controls();
+        let there = |b: &WindowButton| match b {
+            WindowButton::Minimize => can.minimize,
+            WindowButton::Maximize => can.maximize,
+            WindowButton::Close => true,
+        };
+        let layout = cx.button_layout().unwrap_or_else(WindowButtonLayout::linux_default);
+        [layout.left, layout.right].map(|side| side.into_iter().flatten().filter(there).collect())
+    }
+
+    fn double_clicked(&self, window: &Window) {
+        window.zoom_window();
+    }
+
+    fn right_clicked(&self, at: Point<Pixels>, window: &Window) {
+        window.show_window_menu(at);
     }
 }
 

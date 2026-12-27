@@ -233,6 +233,9 @@ fn main() {
             titlebar: Some(system::frame().title_bar()),
             // The title bar is ours: it starts window moves itself.
             app_owns_titlebar_drag: true,
+            window_decorations: Some(gpui::WindowDecorations::Client),
+            // The name of the app's entry on desktops that have those.
+            app_id: Some("diff-viewer".into()),
             focus: !background,
             // Once it has something to show (see `entrance`).
             show: false,
@@ -256,7 +259,8 @@ fn main() {
             // Off every screen, at the normal level: never in the user's way (screenshots
             // render offscreen), and never throttled for not being the active window.
             let right = cx.displays().iter().map(|d| f32::from(d.bounds().right())).fold(0., f32::max);
-            let bounds = Bounds::new(point(px(right + 400.), px(0.)), size(px(1440.), px(900.)));
+            let aside = Bounds::new(point(px(right + 400.), px(0.)), size(px(1440.), px(900.)));
+            let bounds = dev::on_screen().map_or(aside, |size| Bounds::new(point(px(0.), px(0.)), size));
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), inactive_frame_interval: None, ..options }
         } else {
             options
@@ -277,6 +281,7 @@ fn main() {
         cx.open_window(options, move |window, cx| {
             // Light or dark with the system (when the setting says so).
             window.observe_window_appearance(|_, cx| settings::appearance_changed(cx)).detach();
+            window.observe_button_layout_changed(|window, _| window.refresh()).detach();
             let workspace = cx.new(|cx| Workspace::new(state.clone(), open.clone(), window, cx));
             if !bench {
                 entrance::begin(workspace.clone(), background, window, cx);

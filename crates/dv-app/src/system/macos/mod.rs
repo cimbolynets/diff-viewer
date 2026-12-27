@@ -4,7 +4,7 @@ mod editors;
 
 use super::{Desktop, Fonts, Frame};
 use crate::fonts::CodeFont;
-use gpui::{TitlebarOptions, Window, point, px};
+use gpui::{App, Pixels, Point, TitlebarOptions, Window, WindowButton, point, px};
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSEvent, NSEventType, NSView, NSWorkspace};
 use objc2_foundation::{MainThreadMarker, NSProcessInfo};
@@ -64,6 +64,16 @@ impl Frame for System {
     fn left(&self) -> f32 {
         86.
     }
+
+    fn buttons(&self, _window: &Window, _cx: &App) -> [Vec<WindowButton>; 2] {
+        Default::default()
+    }
+
+    fn double_clicked(&self, window: &Window) {
+        window.titlebar_double_click();
+    }
+
+    fn right_clicked(&self, _at: Point<Pixels>, _window: &Window) {}
 }
 
 impl Fonts for System {

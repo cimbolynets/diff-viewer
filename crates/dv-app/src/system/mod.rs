@@ -24,7 +24,7 @@ pub use keys::Keys;
 pub use keys::{Mac, Pc};
 #[cfg(all(test, feature = "dev-tools"))]
 pub use keys::pressed;
-use gpui::{Image, Point, TitlebarOptions, Window};
+use gpui::{App, Image, Pixels, Point, TitlebarOptions, Window, WindowButton};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -118,6 +118,16 @@ pub trait Frame: Sync {
     /// The room that the system's own buttons take at the left of the title bar, with the space around
     /// them.
     fn left(&self) -> f32;
+
+    /// The window's buttons that are the app's to draw, as the system draws none: at the left end of
+    /// the title bar, and at the right.
+    fn buttons(&self, window: &Window, cx: &App) -> [Vec<WindowButton>; 2];
+
+    /// What a double-click on the title bar does.
+    fn double_clicked(&self, window: &Window);
+
+    /// What a click with the right button does.
+    fn right_clicked(&self, at: Point<Pixels>, window: &Window);
 }
 
 /// The fonts there are without the app bringing them.

@@ -16,7 +16,7 @@ use dv_core::repo::{self, Head};
 use gpui::{
     AnyElement, AnyView, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     MouseButton, NavigationDirection, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px,
+    Subscription, Window, WindowButton, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, IconName, InteractiveElementExt};
 use std::collections::HashMap;
@@ -1324,6 +1324,7 @@ impl Workspace {
         }).collect();
         let fetch = self.active_review().map(|r| r.read(cx)).map(|r| (r.fetch.clone(), r.fetched(), r.has_remote() != Some(false)));
         let fetch = fetch.map(|(state, at, enabled)| self.render_fetch_button(&state, at, enabled, window, cx));
+        let [left, right] = crate::system::frame().buttons(window, cx).map(|side| window_buttons(side, window));
         div()
             .id("title-bar")
             .h(px(TITLE_BAR_H))
@@ -1338,7 +1339,9 @@ impl Workspace {
                     window.start_window_move();
                 }
             })
-            .on_double_click(|_, window, _| window.titlebar_double_click())
+            .on_double_click(|_, window, _| crate::system::frame().double_clicked(window))
+            .on_mouse_down(MouseButton::Right, |ev, window, _| crate::system::frame().right_clicked(ev.position, window))
+            .children(left)
             .child(
                 glass::capsule(lit(icon_button("toggle-sidebar", app_icon("panel-left")), crate::ui::panels(cx).sidebar_open)
                     .tip_keys("Workspace sidebar", Some("⌥⌘B"))
@@ -1452,6 +1455,7 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_settings(window, cx)))),
             )
+            .children(right)
     }
 
     /// Always there, at the end of a room that is as wide whatever it says: the tabs have what is beside
@@ -1510,6 +1514,28 @@ impl Workspace {
                 )
             })
     }
+}
+
+/// The window's buttons at one end of the title bar, where the app draws them.
+fn window_buttons(buttons: Vec<WindowButton>, window: &Window) -> Option<AnyElement> {
+    let maximized = window.is_maximized();
+    let button = |b: WindowButton| {
+        let icon = match b {
+            WindowButton::Minimize => IconName::WindowMinimize,
+            WindowButton::Maximize if maximized => IconName::WindowRestore,
+            WindowButton::Maximize => IconName::WindowMaximize,
+            WindowButton::Close => IconName::WindowClose,
+        };
+        icon_button(b.id(), Icon::new(icon))
+            .debug_selector(move || format!("window-{}", b.id()))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, _| match b {
+                WindowButton::Minimize => window.minimize_window(),
+                WindowButton::Maximize => window.zoom_window(),
+                WindowButton::Close => window.remove_window(),
+            })
+    };
+    (!buttons.is_empty()).then(|| glass::capsule(div().flex().flex_none().children(buttons.into_iter().map(button))).into_any_element())
 }
 
 fn is_file_tab(tab: &Entity<Review>, cx: &gpui::App) -> bool {
