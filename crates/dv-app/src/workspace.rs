@@ -1446,7 +1446,8 @@ impl Workspace {
             )
     }
 
-    /// Always there, and as wide whatever it says: the tabs have the room beside it.
+    /// Always there, at the end of a room that is as wide whatever it says: the tabs have what is beside
+    /// that, and stay put.
     fn render_fetch_button(&self, fetch: &FetchState, at: Option<std::time::SystemTime>, enabled: bool, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (label, note): (&str, String) = match (fetch, at) {
             (FetchState::Running(_), _) => ("Fetching", String::new()),
@@ -1455,21 +1456,22 @@ impl Workspace {
             (FetchState::Idle, None) => ("Fetch", String::new()),
         };
         let failed = matches!(fetch, FetchState::Failed(..));
-        glass::capsule(button_if("fetch", enabled)
+        let button = button_if("fetch", enabled)
             .on_clear(false)
             .debug_selector(|| "fetch".into())
-            .w(fetch_width(window))
+            .flex_none()
             .map(|d| if enabled { d.tip_keys("Fetch", Some("⌘R")) } else { d.tip("No remote") })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(app_icon("download").size(px(14.)).text_color(c(if enabled { FG_MUTED } else { FG_DISABLED })))
             .child(div().debug_selector(|| "fetch-label".into()).child(label))
-            .when(!note.is_empty(), |d| d.child(div().debug_selector(|| "fetch-note".into()).ml_auto().text_color(c(if failed { DEL_ON_CLEAR } else { FG_MUTED })).child(note)))
+            .when(!note.is_empty(), |d| d.child(div().debug_selector(|| "fetch-note".into()).text_color(c(if failed { DEL_ON_CLEAR } else { FG_MUTED })).child(note)))
             .when(enabled, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 if let Some(r) = this.active_review().cloned() {
                     r.update(cx, |r, cx| r.fetch(cx));
                 }
                 cx.notify();
-            })))).into_any_element()
+            })));
+        div().debug_selector(|| "fetch-room".into()).flex_none().w(fetch_width(window)).flex().justify_end().child(glass::capsule(button)).into_any_element()
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1649,7 +1651,7 @@ fn tab_min_width(file: bool, project: &SharedString, name: &SharedString, window
     (text.ceil() + px(if file { 77. } else { 71. })).min(px(TAB_MIN_W))
 }
 
-/// The fetch button's, with the longest that it says.
+/// The fetch button's with the longest that it says, which is the room it has.
 fn fetch_width(window: &Window) -> Pixels {
     let width = |text: &'static str| crate::ui::text_width(text, gpui::font(UI_FONT), tx(TEXT), window);
     let note = ["88 min", "888 d", "failed"].map(width).into_iter().fold(px(0.), Pixels::max);
