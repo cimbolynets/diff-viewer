@@ -1331,7 +1331,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(px(6.))
-            .pl(px(86.))
+            .pl(px(crate::system::frame().left()))
             .pr(px(12.))
             .on_mouse_down(MouseButton::Left, |ev, window, _| {
                 if ev.click_count == 1 {
@@ -1579,7 +1579,7 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .text_color(c(FG))
-            .font_family(UI_FONT)
+            .font_family(ui_font())
             .text_size(tx(TEXT))
             .key_context(workspace_context(cx))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
@@ -1651,8 +1651,8 @@ const TAB_MIN_W: f32 = 168.;
 
 /// [`TAB_MIN_W`], or the whole width of a tab with shorter names.
 fn tab_min_width(file: bool, project: &SharedString, name: &SharedString, window: &Window) -> Pixels {
-    let width = |text: &SharedString, size, weight| crate::ui::text_width(text.clone(), gpui::Font { weight, ..gpui::font(UI_FONT) }, size, window);
-    let slanted = gpui::Font { weight: FontWeight::MEDIUM, style: gpui::FontStyle::Italic, ..gpui::font(UI_FONT) };
+    let width = |text: &SharedString, size, weight| crate::ui::text_width(text.clone(), gpui::Font { weight, ..gpui::font(ui_font()) }, size, window);
+    let slanted = gpui::Font { weight: FontWeight::MEDIUM, style: gpui::FontStyle::Italic, ..gpui::font(ui_font()) };
     // Slanted or not: keeping a tab doesn't move the others.
     let text = width(project, tx(SMALL), FontWeight::NORMAL)
         .max(width(name, tx(TEXT), FontWeight::MEDIUM))
@@ -1663,7 +1663,7 @@ fn tab_min_width(file: bool, project: &SharedString, name: &SharedString, window
 
 /// The fetch button's with the longest that it says, which is the room it has.
 fn fetch_width(window: &Window) -> Pixels {
-    let width = |text: &'static str| crate::ui::text_width(text, gpui::font(UI_FONT), tx(TEXT), window);
+    let width = |text: &'static str| crate::ui::text_width(text, gpui::font(ui_font()), tx(TEXT), window);
     let note = ["88 min", "888 d", "failed"].map(width).into_iter().fold(px(0.), Pixels::max);
     // The icon, the gaps, the room at its ends and the edges.
     (width("Fetch") + px(6.) + note).max(width("Fetching")).ceil() + px(14. + 6. + 2. * 12. + 2.)
@@ -1732,7 +1732,7 @@ impl Render for DraggedTab {
             .max_w(px(270.))
             .px(px(14.))
             .opacity(0.9)
-            .font_family(UI_FONT)
+            .font_family(ui_font())
             .children(tab_label(self.file.as_deref(), self.color, self.project.clone(), self.name.clone(), true, self.temporary, FG_MUTED)))
     }
 }

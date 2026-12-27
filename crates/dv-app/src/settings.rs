@@ -4,6 +4,7 @@
 use crate::actions::{Dismiss, SETTINGS};
 use crate::backdrop::{self, Background};
 use crate::editor::Editor;
+use crate::system::editors;
 use crate::fonts::CodeFont;
 use crate::persist::{self, CODE_FONT_SIZES, SCROLL_SPEEDS, Settings, UI_FONT_SIZES};
 use crate::glass;
@@ -42,7 +43,7 @@ fn path() -> std::path::PathBuf {
 pub fn init(cx: &mut App) {
     // The fonts the settings may choose, before they are measured.
     crate::fonts::register(cx.text_system());
-    cx.set_reduce_motion(crate::os::reduce_motion());
+    cx.set_reduce_motion(crate::system::desktop().reduce_motion());
     let s = Settings::load(&path());
     apply(&s, cx);
     cx.set_global(s);
@@ -324,7 +325,7 @@ impl SettingsView {
             glide: None,
             wheel_input: Default::default(),
             editor,
-            editors: Editor::installed(),
+            editors: editors().installed(),
             images: backdrop::images(),
             image_error: None,
             look: is_light(),
@@ -334,7 +335,7 @@ impl SettingsView {
         };
         // One picked by hand, if it is still there.
         if let Some(id) = settings(cx).editor_app {
-            view.add_editor(Editor::find(&id));
+            view.add_editor(editors().find(&id));
         }
         view.load_icons(cx);
         view
@@ -400,7 +401,7 @@ impl SettingsView {
         }
     }
 
-    /// Draws the icons that weren't yet. AppKit does it on this thread and the first time is
+    /// Draws the icons that weren't yet. The system may do it on this thread and the first time is
     /// slow, so one at a time, with room for frames in between. They show together.
     fn load_icons(&mut self, cx: &mut Context<Self>) {
         let known = &cx.default_global::<AppIcons>().0;
@@ -415,7 +416,7 @@ impl SettingsView {
                 if this.upgrade().is_none() {
                     break;
                 }
-                let icon = e.icon();
+                let icon = editors().icon(&e);
                 drawn.push((e.id, icon));
             }
             cx.update(|cx| cx.default_global::<AppIcons>().0.extend(drawn));
@@ -441,7 +442,7 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = asked.await else { return };
             this.update(cx, |this, cx| {
-                let Some(e) = paths.into_iter().next().and_then(Editor::at) else { return };
+                let Some(e) = paths.into_iter().next().and_then(|p| editors().at(p)) else { return };
                 let id = e.id.clone();
                 this.add_editor(Some(e));
                 this.load_icons(cx);
@@ -739,7 +740,7 @@ fn render_themes(s: &Settings) -> impl IntoElement {
 /// The fonts for the code, as tiles: each writes a line of code in its font, as the code would
 /// be (its ligatures on or off); those that join signs say so.
 fn render_code_fonts(s: &Settings) -> impl IntoElement {
-    tiles(3).children(CodeFont::ALL.map(|f| {
+    tiles(3).children(crate::system::fonts().code().iter().map(|&f| {
         let on = s.code_font == f;
         let id = format!("code-font-{}", f.family().to_lowercase().replace(' ', "-"));
         let label = div()

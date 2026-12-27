@@ -1,0 +1,28 @@
+//! What macOS and Linux have in common. Where they differ, each says so in [`Differs`].
+
+mod channel;
+mod files;
+mod processes;
+pub mod testing;
+
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// The parts of the interfaces that the Unix systems do each in their own way.
+pub(crate) trait Differs: Sync + 'static {
+    /// [`Files::open`](crate::Files::open).
+    fn open(&self, path: &Path) -> io::Result<File>;
+
+    /// [`Files::by_number`](crate::Files::by_number).
+    fn by_number(&self, beside: &Path, number: u64) -> Option<PathBuf>;
+
+    /// [`ThisProcess::started_by_desktop`](crate::ThisProcess::started_by_desktop).
+    fn started_by_desktop(&self) -> bool;
+
+    /// [`Tree::memory`](crate::Tree::memory) of the process group that `leader` leads.
+    fn memory_of_group(leader: u32) -> Option<u64>;
+
+    /// What `rusage` counts memory in, in bytes.
+    const MEMORY_UNIT: u64;
+}

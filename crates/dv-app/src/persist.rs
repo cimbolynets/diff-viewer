@@ -1,6 +1,6 @@
 //! What the app remembers between runs: repositories, tabs, recent comparisons, and the
-//! user's settings. Everything lives in `~/Library/Application Support/Diff Viewer/`
-//! (`DV_STATE_DIR` overrides it, for development).
+//! user's settings. Everything lives in the system's folder for it ([`dv_platform::Folders`];
+//! `DV_STATE_DIR` overrides it, for development).
 
 use crate::backdrop::Background;
 use crate::file_mark::Kind;
@@ -922,7 +922,7 @@ mod tests {
         let parse = |j: &str| Settings::from_fields(serde_json::from_str(j).unwrap());
         let s = parse(r#"{"code_font_size": 15}"#);
         assert_eq!((s.code_font, s.ligatures), (CodeFont::Menlo, true));
-        for f in CodeFont::ALL {
+        for &f in crate::system::fonts().code() {
             let s = parse(&format!(r#"{{"code_font": "{}", "ligatures": false}}"#, f.family()));
             assert_eq!((s.code_font, s.ligatures), (f, false));
             assert_eq!(parse(&serde_json::to_string(&s).unwrap()), s);

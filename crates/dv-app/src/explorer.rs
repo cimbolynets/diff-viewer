@@ -257,7 +257,7 @@ impl Review {
     pub fn render_explorer_head(&self, file: &FileRef, aside: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let head = div().debug_selector(|| "explorer-head".into()).h(px(PANEL_HEAD_H)).flex().items_center();
         if aside {
-            let label = div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(MONO_FONT).text_size(tx(SECONDARY)).text_color(c(FG_MUTED));
+            let label = div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(mono_font()).text_size(tx(SECONDARY)).text_color(c(FG_MUTED));
             return head.px(px(PANEL_TEXT)).gap(px(8.)).whitespace_nowrap().child(heading("Files")).child(label.child(file.version.label.clone()));
         }
         // As far from the field below as that is from what is under it.

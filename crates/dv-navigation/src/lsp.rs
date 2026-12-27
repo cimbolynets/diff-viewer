@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use dv_core::Repo;
 use dv_core::snapshot::Tree;
+use dv_platform::{files, tools};
 use serde_json::{Value, json};
 
 use self::document::{Document, Encoding, Places, Position, Worktree};
@@ -36,9 +37,9 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
 pub fn executable(command: &str) -> Option<PathBuf> {
     let path = Path::new(command);
     if path.is_absolute() {
-        return is_executable(path).then(|| path.to_owned());
+        return files().program(path.parent()?, path.file_name()?.to_str()?);
     }
-    if command.is_empty() || command.contains('/') || matches!(command, "." | "..") {
+    if command.is_empty() || command.contains(std::path::is_separator) || matches!(command, "." | "..") {
         return None;
     }
     executables(command).next()
@@ -47,28 +48,22 @@ pub fn executable(command: &str) -> Option<PathBuf> {
 /// Every program called `name` in the known installation directories, the one used first.
 pub fn executables(name: &str) -> impl Iterator<Item = PathBuf> + use<> {
     let name = name.to_owned();
-    executable_dirs().into_iter().map(move |dir| dir.join(&name)).filter(|path| is_executable(path))
+    executable_dirs().into_iter().filter_map(move |dir| files().program(&dir, &name))
 }
 
-/// Whether `dir` is in a project's worktree. Homebrew and version managers are clones too, and a
+/// Whether `dir` is in a project's worktree. Package and version managers are clones too, and a
 /// home directory can be one.
 fn in_project(dir: &Path, home: Option<&Path>) -> bool {
     let holds_tools = |p: &Path| {
         let hidden = p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."));
-        Some(p) == home || hidden && p.parent() == home || p == Path::new("/opt/homebrew") || p == Path::new("/usr/local")
+        Some(p) == home || hidden && p.parent() == home || tools().is_package_manager(p)
     };
     dir.ancestors().any(|p| !holds_tools(p) && !matches!(p.join(".git").try_exists(), Ok(false)))
 }
 
 pub(crate) fn executable_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
     let home = env::home_dir().filter(|home| home.is_absolute());
-    if let Some(home) = &home {
-        let own = [".cargo/bin", ".local/bin", "go/bin", ".local/share/mise/shims", ".asdf/shims", ".pyenv/shims", ".nix-profile/bin"];
-        dirs.extend(own.map(|dir| home.join(dir)));
-    }
-    let shared = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin", "/opt/local/bin", "/run/current-system/sw/bin", "/usr/bin", "/bin"];
-    dirs.extend(shared.map(PathBuf::from));
+    let mut dirs = tools().folders(home.as_deref());
     // Those of a shell the app was started from come after what is installed the usual way. A
     // project's own could be those of the repository looked at.
     let home = home.and_then(|home| home.canonicalize().ok());
@@ -78,13 +73,6 @@ pub(crate) fn executable_dirs() -> Vec<PathBuf> {
         }
     }
     dirs
-}
-
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-
-    path.metadata()
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 pub(crate) struct Lsp {

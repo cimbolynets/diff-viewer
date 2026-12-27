@@ -1,0 +1,15 @@
+[package]
+name = "dv-platform"
+description = "What the diff viewer needs of the operating system, behind interfaces"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

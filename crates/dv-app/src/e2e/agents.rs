@@ -142,7 +142,7 @@ fn a_listed_comment_has_the_rows_it_takes(cx: &mut TestAppContext) {
         let h = f32::from(row.size.height);
         let drawn = cx.update(|window, cx| {
             let w = crate::comments_panel::text_width(cx) - if theirs { crate::theme::ux(16.) + 6. } else { 0. };
-            let run = gpui::TextRun { len: text.len(), font: gpui::font(crate::theme::UI_FONT), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            let run = gpui::TextRun { len: text.len(), font: gpui::font(crate::theme::ui_font()), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
             crate::comment_cards::text_rows(text.clone().into(), &[run], w, crate::theme::tx(crate::theme::TEXT), window).min(2)
         });
         assert_eq!((h / crate::theme::ux(18.)).round() as usize, drawn, "{} chars, an agent's: {theirs}", text.len());

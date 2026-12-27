@@ -617,7 +617,7 @@ impl Flow {
     fn runs(&self, tone: Tone, leads: Option<&Leads>) -> Vec<TextRun> {
         let place = |at: usize| leads.is_some_and(|l| self.places.iter().any(|p| p.at.contains(&at) && l.files.contains_key(&p.path)));
         let revision = |at: usize| leads.is_some_and(|l| self.revisions.iter().any(|r| r.contains(&at) && l.revisions.contains_key(&self.text[r.clone()])));
-        let (ui, mono) = (font(UI_FONT), code_font());
+        let (ui, mono) = (font(ui_font()), code_font());
         let mut at = 0;
         self.parts
             .iter()

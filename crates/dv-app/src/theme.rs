@@ -148,9 +148,15 @@ pub fn ca(x: impl Hex) -> Hsla {
     rgba(x.hex()).into()
 }
 
-pub const UI_FONT: &str = ".SystemUIFont";
+/// The interface's font.
+pub fn ui_font() -> &'static str {
+    crate::system::fonts().text()
+}
+
 /// The interface's monospace font: refs, hashes, counts. Code is in [`code_font`].
-pub const MONO_FONT: &str = "Menlo";
+pub fn mono_font() -> &'static str {
+    crate::system::fonts().mono()
+}
 
 // Surfaces.
 pub const WINDOW_BG: Tone = role(|r| r.base);
@@ -648,9 +654,9 @@ pub fn set_mode(theme: ColorTheme, light: bool, ui: f32, code: f32, cx: &mut App
         Theme::change(mode, None, cx);
     }
     Theme::update(cx, |t| {
-        t.font_family = UI_FONT.into();
+        t.font_family = ui_font().into();
         t.font_size = px(ui);
-        t.mono_font_family = MONO_FONT.into();
+        t.mono_font_family = mono_font().into();
         t.mono_font_size = px(code);
         let k = &mut t.colors;
         // The window is see-through: the workspace paints its ground, Kit's root nothing.

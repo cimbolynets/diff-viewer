@@ -1712,7 +1712,7 @@ impl Review {
                     .text_color(sign_color)
                     .child(sign),
             )
-            .child(div().font_family(UI_FONT).text_color(c(FG)).child(block.view(row * 2 + usize::from(side == SelSide::Old), w, &laid, &leads, &lit, text)))
+            .child(div().font_family(ui_font()).text_color(c(FG)).child(block.view(row * 2 + usize::from(side == SelSide::Old), w, &laid, &leads, &lit, text)))
             .children(plus)
             .when(covered, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(c(ACCENT))))
             .when_some(source, |d, source| {

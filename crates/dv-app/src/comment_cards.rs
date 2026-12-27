@@ -122,7 +122,7 @@ pub fn avatar(agent: Option<&str>, size: f32, cx: &gpui::App) -> gpui::Div {
 
 /// What a comment is called, "#3": what one refers to it by.
 pub fn number_tag(number: impl IntoElement) -> gpui::Div {
-    tag(number, FG_MUTED, NUMBER_BG).font_family(MONO_FONT).font_weight(FontWeight::SEMIBOLD)
+    tag(number, FG_MUTED, NUMBER_BG).font_family(mono_font()).font_weight(FontWeight::SEMIBOLD)
 }
 
 /// About how wide a tag saying `says` is: a little more, rather than less.
@@ -402,7 +402,7 @@ impl Review {
     /// Height of a draft's field `w` wide: it grows with its text.
     pub(crate) fn field_rows_h(&self, d: &Draft, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
         let text = d.input.read(cx).value();
-        let run = TextRun { len: text.len(), font: font(UI_FONT), color: c(FG), background_color: None, underline: None, strikethrough: None };
+        let run = TextRun { len: text.len(), font: font(ui_font()), color: c(FG), background_color: None, underline: None, strikethrough: None };
         // The caret needs a little room at the end of a row.
         let rows = text_rows(text, &[run], w - 2. - 2. * FIELD_PAD_X - 4., tx(13.), window);
         let h = rows.clamp(FIELD_ROWS.0, FIELD_ROWS.1) as f32 * ux(TEXT_H) + 2. * FIELD_PAD_Y + 2.;

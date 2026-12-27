@@ -1,12 +1,11 @@
 use std::collections::HashSet;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
-use dv_core::physical::open_beneath;
+use dv_platform::files;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
@@ -23,11 +22,7 @@ pub(super) struct Worktree {
 impl Worktree {
     pub fn new(root: &Path) -> Result<Self> {
         let root = root.canonicalize().context("Cannot resolve the working-tree directory")?;
-        let directory = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(&root)
-            .context("Cannot open the working-tree directory")?;
+        let directory = files().open_folder(&root).context("Cannot open the working-tree directory")?;
         Ok(Self { root, directory })
     }
 
@@ -56,7 +51,7 @@ impl Worktree {
         let uri = Url::from_file_path(&canonical)
             .map_err(|()| anyhow::anyhow!("Cannot represent the working-tree path as a file URL"))?;
         // Links within the repository are fine, but not one that replaced a part of it since.
-        let file = open_beneath(&self.directory, relative).context("Cannot open the working-tree file")?;
+        let file = files().open_beneath(&self.directory, relative).context("Cannot open the working-tree file")?;
         let metadata = file.metadata()?;
         ensure!(metadata.is_file(), "Language server locations require a regular file");
         ensure!(metadata.len() <= MAX_FILE_BYTES as u64, "Working-tree file is too large for navigation");

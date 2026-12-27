@@ -13,7 +13,6 @@ use crate::repo::{Head, RepoInfo, RepositoryId, directory_identity};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::{fs, io};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -313,9 +312,9 @@ impl Store {
 
     /// Whether the repository of `f` is still on this disk, whatever its path is by now.
     fn elsewhere(&self, f: &RepoFile) -> bool {
-        let Some(number) = f.identity.as_deref().and_then(|i| i.split('-').next()) else { return false };
-        let Ok(disk) = fs::metadata(&self.common_dir).map(|m| m.dev()) else { return false };
-        directory_identity(Path::new(&format!("/.vol/{disk}/{number}"))) == f.identity
+        let number = f.identity.as_deref().and_then(|i| i.split('-').next()?.parse().ok());
+        let found = number.and_then(|n| dv_platform::files().by_number(&self.common_dir, n));
+        found.is_some_and(|path| directory_identity(&path) == f.identity)
     }
 
     /// The repository's name, for its folder.

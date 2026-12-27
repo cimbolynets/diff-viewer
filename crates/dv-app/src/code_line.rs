@@ -236,7 +236,7 @@ fn paint(text: Option<&Placed>, window: &mut Window, cx: &mut App) {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use gpui::{Font, FontRun, FontStyle, FontWeight, PlatformTextSystem, font, px};
 

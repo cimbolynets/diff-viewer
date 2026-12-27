@@ -293,7 +293,7 @@ impl Review {
             .when(in_panel, |d| d.flex_1())
             .when(!in_panel, |d| d.max_w(px(ux(CHIP_W))))
             .children(end.map(|end| heading(end).text_color(c(FG_MUTED))))
-            .child(says(div()).font_family(MONO_FONT).map(|d| if subject.is_some() { d.flex_none() } else { d.when(in_panel, |d| d.flex_1()) }).child(name))
+            .child(says(div()).font_family(mono_font()).map(|d| if subject.is_some() { d.flex_none() } else { d.when(in_panel, |d| d.flex_1()) }).child(name))
             .children(subject.map(|s| says(div()).flex_1().text_color(c(FG_MUTED)).child(s)))
             .child(arrow())
             .child(measured(&self.revision_chip, cx.entity_id()))
@@ -328,7 +328,7 @@ impl Review {
         };
         let changed = |i: usize| placed.as_ref().and_then(|p| p.trail.as_ref()).is_some_and(|t| t.changed[i]);
         let of_file = self.file.as_ref().is_some_and(|f| f.is_chosen());
-        let name = |text: String| div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(MONO_FONT).text_size(tx(SECONDARY)).child(text);
+        let name = |text: String| div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(mono_font()).text_size(tx(SECONDARY)).child(text);
         let age = |time: i64| div().min_w(px(ux(30.))).flex_none().flex().justify_end().child(popup::aside(dv_core::when::short(time)));
         let row = |ix: usize, cx: &mut Context<Self>| {
             let el = popup::row(crate::diff_pane::eid("revision-item", ix), ix == p.selected).debug_selector(move || format!("revision-{ix}"));
@@ -338,7 +338,7 @@ impl Review {
                             .child(popup::mark().items_center().map(|d| if of_file { d.child(dot(changed(*i))) } else { d.child(commit_icon()) }))
                             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(commit.subject.clone()))
                             .when(shown == Some(*i), |d| d.child(popup::aside("current")))
-                            .child(div().flex_none().font_family(MONO_FONT).text_size(tx(SMALL)).text_color(c(FG_DIM)).child(short(&commit.sha).to_owned()))
+                            .child(div().flex_none().font_family(mono_font()).text_size(tx(SMALL)).text_color(c(FG_DIM)).child(short(&commit.sha).to_owned()))
                             .child(age(commit.time)),
                         None => el
                             .child(popup::mark().child(end_icon(&line.version(*i), &p.refs)))

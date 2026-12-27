@@ -791,7 +791,7 @@ fn has_letters(text: &str, q: &[char]) -> bool {
 
 /// Text with the chars at `hits` emphasized.
 pub(crate) fn highlighted(text: &str, hits: &[usize], fg: Hsla, hit_fg: Hsla, bold: bool) -> StyledText {
-    let base = font(UI_FONT);
+    let base = font(ui_font());
     let mut strong = base.clone();
     if bold {
         strong.weight = FontWeight::BOLD;

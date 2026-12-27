@@ -178,7 +178,7 @@ impl Review {
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .font_family(MONO_FONT)
+                                .font_family(mono_font())
                                 .text_size(tx(SECONDARY))
                                 .text_color(c(FG))
                                 .child(label),
@@ -228,7 +228,7 @@ impl Review {
                 .id("base-behind")
                 .debug_selector(|| "base-behind".into())
                 .flex_none()
-                .font_family(MONO_FONT)
+                .font_family(mono_font())
                 .text_size(tx(SECONDARY))
                 .text_color(c(WIP_ON_CLEAR))
                 .child(format!("↓{}", b.commits))
@@ -246,7 +246,7 @@ impl Review {
                     .flex_none()
                     .whitespace_nowrap()
                     .text_center()
-                    .font_family(MONO_FONT)
+                    .font_family(mono_font())
                     .text_size(tx(TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(FG))
@@ -296,7 +296,7 @@ impl Review {
             picker_button(id, false)
                 .w_full()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_ref_picker(side, window, cx)))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(MONO_FONT).text_size(tx(SECONDARY)).child(text))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(mono_font()).text_size(tx(SECONDARY)).child(text))
                 .child(arrow())
         };
         // Custom refs have no local/remote spelling, but do have a mode.
@@ -348,7 +348,7 @@ impl Review {
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .font_family(MONO_FONT)
+                        .font_family(mono_font())
                         .text_size(tx(SECONDARY))
                         .text_color(c(FG_RANGE))
                         .child(Comparison::new(p).range_label(&ctx)),

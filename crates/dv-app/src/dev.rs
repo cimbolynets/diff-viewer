@@ -113,7 +113,7 @@ fn key_name(ch: char) -> String {
 /// every other window and out of window cycling. It still renders (screenshots come from
 /// `render_to_image`, not the screen).
 pub fn hide_window(window: &Window) {
-    HIDDEN.store(crate::os::hide(window), std::sync::atomic::Ordering::Relaxed);
+    HIDDEN.store(crate::system::desktop().hide(window), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The window is hidden: it gets no frames of its own, so a script's waits draw them.
@@ -229,11 +229,7 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                     continue;
                 }
                 if cmd == "mem" {
-                    // What the system counts as this process's own memory.
-                    let pid = std::process::id().to_string();
-                    let out = std::process::Command::new("/usr/bin/footprint").args(["-p", &pid]).output().map(|o| o.stdout).unwrap_or_default();
-                    let out = String::from_utf8_lossy(&out).into_owned();
-                    let used = out.lines().find_map(|l| l.trim().strip_prefix("phys_footprint:")).unwrap_or("?").trim().to_owned();
+                    let used = crate::system::desktop().memory().unwrap_or_else(|| "?".into());
                     eprintln!("dv script: {arg} {used}");
                     continue;
                 }

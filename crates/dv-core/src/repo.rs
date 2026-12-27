@@ -5,8 +5,6 @@
 use crate::git::{DiffSpec, GitError, Repo, Target};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -445,12 +443,12 @@ fn short_ref(r: &str) -> String {
     r.strip_prefix("refs/heads/").or_else(|| r.strip_prefix("refs/remotes/")).unwrap_or(r).to_owned()
 }
 
-/// What tells a directory from any other there was on its disk: macOS doesn't reuse file numbers.
+/// What tells a directory from any other there was on its disk: its number, and when it was made, as
+/// some systems give a number again.
 pub(crate) fn directory_identity(dir: &Path) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(dir).ok()?;
-    let born = meta.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some(format!("{}-{}.{:09}", meta.ino(), born.as_secs(), born.subsec_nanos()))
+    let number = dv_platform::files().id(dir)?.number;
+    let born = std::fs::metadata(dir).ok()?.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{number}-{}.{:09}", born.as_secs(), born.subsec_nanos()))
 }
 
 /// Which repository it is, whatever path it has on its disk: another one in the same place isn't it. The
@@ -884,7 +882,7 @@ fn lossy(b: &[u8]) -> String {
 }
 
 fn path_from(b: &[u8]) -> PathBuf {
-    PathBuf::from(OsStr::from_bytes(b))
+    PathBuf::from(dv_platform::files().os_string(b))
 }
 
 #[cfg(test)]

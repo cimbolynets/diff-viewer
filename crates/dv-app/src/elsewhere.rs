@@ -620,7 +620,7 @@ impl Review {
             let says = way.says();
             let arrow = app_icon("arrow-right").size(px(ux(14.)));
             // Its button's space, text and arrow, beside the other two; else the arrow alone.
-            let wide = |says: &str| f32::from(crate::ui::text_width(says.to_owned(), gpui::font(UI_FONT), tx(TEXT), window));
+            let wide = |says: &str| f32::from(crate::ui::text_width(says.to_owned(), gpui::font(ui_font()), tx(TEXT), window));
             let button = |says: &str| wide(says) + 2. * 12. + 2.;
             let named = wide(&says) + 6. + ux(14.) + 2. * 8. + 2.;
             let fits = button("Reply") + button(toggle) + 2. * BUTTON_GAP + named <= width + 6.;

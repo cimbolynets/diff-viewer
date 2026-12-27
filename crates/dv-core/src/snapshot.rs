@@ -2,6 +2,7 @@
 //! all of them in turn ([`visit`], [`occurrences`]), or the ones asked for ([`Tree`]).
 
 use crate::{GitError, Repo};
+use dv_platform::Facts;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -104,7 +105,7 @@ fn worktree_file(root: &Path, path: &str, bytes: &mut Vec<u8>) -> io::Result<Sou
         if meta.len() > MAX_FILE_BYTES as u64 {
             return Ok(Source::Unavailable);
         }
-        let file = crate::physical::open(&full)?;
+        let file = dv_platform::files().open(&full)?;
         if !file.metadata()?.is_file() {
             return Ok(Source::Excluded);
         }
@@ -371,8 +372,8 @@ pub(crate) fn link_stamp(path: &Path) -> Option<String> {
 }
 
 fn stamp_of(m: &std::fs::Metadata) -> String {
-    use std::os::unix::fs::MetadataExt;
-    format!("{}.{}.{}.{}.{}.{}", m.ino(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
+    let Facts { number, modified, changed } = dv_platform::files().facts(m);
+    format!("{number}.{}.{}.{}.{}.{}", m.len(), modified.0, modified.1, changed.0, changed.1)
 }
 
 /// A git process that objects are read from one at a time.

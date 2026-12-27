@@ -748,7 +748,7 @@ fn line(name: SharedString, version: Option<&str>, runs: Option<&Running>) -> An
     let mono = name != "Built in";
     let runs = runs.map(|r| format!(" · Running in {}", folder(&r.root)));
     let part = || div().min_w_0().overflow_hidden().text_ellipsis();
-    div().flex().child(part().when(mono, |d| d.font_family(MONO_FONT)).child(format!("{name}{version}"))).children(runs.map(|r| part().child(r))).into_any_element()
+    div().flex().child(part().when(mono, |d| d.font_family(mono_font())).child(format!("{name}{version}"))).children(runs.map(|r| part().child(r))).into_any_element()
 }
 
 /// What a detail says, before what can be done about it.

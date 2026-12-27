@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 dv-core = { path = "../dv-core" }
+dv-platform = { path = "../dv-platform" }
 dv-navigation = { path = "../dv-navigation" }
 dv-cli = { path = "../dv-cli" }
 serde = { version = "1", features = ["derive", "rc"] }
@@ -22,7 +23,6 @@ futures = "0.3"
 unicode-width = "0.2"
 smallvec = "1"
 anyhow = "1"
-libc = "0.2"
 log = "0.4"
 # Pinned: the app is built against these exact releases.
 gpui = "=0.3.0"
@@ -52,6 +52,7 @@ raw-window-handle = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSBundle", "NSString", "NSArray", "NSData", "NSDictionary", "NSGeometry", "NSURL"] }
 
 [dev-dependencies]
+libc = "0.2"
 tempfile = "3"
 # The Mac's text system and renderer without a window, for the tests of fonts and of glass.
 gpui_platform_apple = { version = "=0.3.0", features = ["font-kit", "test-support"] }

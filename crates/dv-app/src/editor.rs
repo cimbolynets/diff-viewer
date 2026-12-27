@@ -1,10 +1,11 @@
 //! Opening a file in the user's editor: an app picked in the settings, else the `editor`
 //! setting, a command with `{file}` and `{line}` placeholders (e.g. `zed {file}:{line}`);
 //! without either, the system picks the default app. Which apps there are, and how each is told
-//! the line, is the system's part ([`crate::os::editors`]).
+//! the line, is the system's part ([`crate::system::Editors`]).
 
-use crate::os::editors::DEFAULT;
 use crate::persist::Settings;
+use crate::system::editors;
+use dv_platform::{processes, tools};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -41,27 +42,25 @@ pub fn args(template: &str, file: &Path, line: u32) -> Vec<String> {
 pub fn open(s: &Settings, file: &Path, line: u32) -> std::io::Result<()> {
     match &s.editor_app {
         Some(id) => {
-            let app = Editor::find(id).ok_or_else(|| std::io::Error::other(format!("{id} isn't installed")))?;
-            run(&app.command(file, line))
+            let app = editors().find(id).ok_or_else(|| std::io::Error::other(format!("{id} isn't installed")))?;
+            run(&editors().command(&app, file, line))
         }
-        None => run(&args(s.editor.as_deref().unwrap_or(DEFAULT), file, line)),
+        None => run(&args(s.editor.as_deref().unwrap_or(editors().default_command()), file, line)),
     }
 }
 
-/// Starts a command without waiting for it. It runs through the login shell, so commands
-/// on the user's shell PATH work when the app was started from Finder.
+/// Starts a command without waiting for it. It runs as in the user's shell, so commands on its
+/// PATH work when the desktop started the app.
 fn run(args: &[String]) -> std::io::Result<()> {
     if args.is_empty() {
         return Err(std::io::Error::other("empty editor command"));
     }
-    let mut shell = Command::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_owned()));
-    shell.arg("-lc").arg(r#"exec "$0" "$@""#).args(args);
-    start(shell)
+    start(tools().in_shell(args))
 }
 
 fn start(mut command: Command) -> std::io::Result<()> {
     // An editor can run for as long as the file is open in it.
-    let mut child = dv_core::process::own_descriptors_only(&mut command).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let mut child = processes().own_descriptors_only(&mut command).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     // Until someone asks how it ended, the system keeps it listed.
     std::thread::spawn(move || child.wait());
     Ok(())
@@ -83,7 +82,7 @@ mod tests {
         // It runs past the check: one that holds the pipe would hold it all along.
         let mut sleep = Command::new("/bin/sleep");
         sleep.arg("5");
-        assert!(dv_core::process::leaves_pipes_alone(|| start(sleep).unwrap()));
+        assert!(dv_platform::testing::leaves_pipes_alone(|| start(sleep).unwrap()));
     }
 
     #[test]
@@ -109,7 +108,7 @@ mod tests {
         let f = Path::new("/a b/c.rs");
         assert_eq!(args("zed {file}:{line}", f, 12), ["zed", "/a b/c.rs:12"]);
         assert_eq!(args("idea --line {line} {file}", f, 0), ["idea", "--line", "1", "/a b/c.rs"]);
-        assert_eq!(args(DEFAULT, f, 3), ["open", "/a b/c.rs"]);
+        assert_eq!(args(editors().default_command(), f, 3).last().unwrap(), "/a b/c.rs");
     }
 
     #[test]

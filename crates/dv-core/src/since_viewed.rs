@@ -13,7 +13,6 @@ use rayon::prelude::*;
 use similar::{Algorithm, DiffOp};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -576,7 +575,7 @@ impl Scratch<'_> {
     fn new(settings: &[String]) -> std::io::Result<Scratch<'_>> {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!("dv-viewed-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        dv_platform::files().create_private_folder(&dir)?;
         Ok(Scratch { dir, settings })
     }
 

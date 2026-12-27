@@ -128,9 +128,8 @@ pub fn cache_of(program: &str) -> Option<PathBuf> {
 
 /// The bytes that `dir` and all in it take on the disk. Blocking.
 pub fn size(dir: &Path) -> u64 {
-    use std::os::unix::fs::MetadataExt;
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
-    let of = |e: std::fs::DirEntry| e.metadata().map_or(0, |m| if m.is_dir() { size(&e.path()) } else { m.blocks() * 512 });
+    let of = |e: std::fs::DirEntry| e.metadata().map_or(0, |m| if m.is_dir() { size(&e.path()) } else { dv_platform::files().room(&m) });
     entries.flatten().map(of).sum()
 }
 

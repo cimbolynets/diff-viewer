@@ -604,7 +604,7 @@ pub fn counts(add: u64, del: u64) -> impl IntoElement {
 /// Lines added and removed, written with `fmt`; nothing for none, nor a gap where it would be.
 pub fn counts_as(add: u64, del: u64, fmt: impl Fn(u64) -> String) -> gpui::Div {
     let part = |sign: &str, n: u64, color: Tone| (n > 0).then(|| div().text_color(c(color)).child(format!("{sign}{}", fmt(n))));
-    div().flex().flex_none().gap(px(6.)).font_family(MONO_FONT).text_size(tx(SMALL)).children(part("+", add, FG_ADD)).children(part("−", del, FG_DEL))
+    div().flex().flex_none().gap(px(6.)).font_family(mono_font()).text_size(tx(SMALL)).children(part("+", add, FG_ADD)).children(part("−", del, FG_DEL))
 }
 
 /// Columns a tab takes: it becomes this many spaces.
@@ -1676,7 +1676,7 @@ fn header_icon(id: &'static str, file: usize, icon: &str) -> gpui::Stateful<gpui
 /// A header's path: the folder dim, the name in its status color (struck through and faded
 /// when deleted), the selected part highlighted.
 fn path_text(path: &str, dir_len: usize, status: dv_core::model::FileStatus, sel: Option<std::ops::Range<usize>>) -> StyledText {
-    let ui = font(UI_FONT);
+    let ui = font(ui_font());
     let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..ui.clone() };
     let deleted = status == dv_core::model::FileStatus::Deleted;
     let name_color = if deleted { ca(status_color(status) << 8 | if is_light() { 0xeb } else { 0x9e }) } else { c(status_color(status)) };

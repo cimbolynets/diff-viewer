@@ -391,7 +391,7 @@ fn counts_end_in_line_with_and_without_removed_lines(cx: &mut TestAppContext) {
     let (_ws, cx) = open(cx, &repo.path);
     let [added, both] = ["tree-counts-0", "tree-counts-1"].map(|n| cx.debug_bounds(n).unwrap());
     assert_eq!(added.right(), both.right());
-    let mono = gpui::font(crate::theme::MONO_FONT);
+    let mono = gpui::font(crate::theme::mono_font());
     let width = cx.update(|window, _| crate::ui::text_width("+1", mono, crate::theme::tx(crate::theme::SMALL), window));
     assert!((added.size.width - width).abs() < px(1.), "nothing after the number: {added:?}, {width:?}");
 }

@@ -153,7 +153,7 @@ pub fn env(cwd: &Path) -> Env {
         stdout_is_terminal: false,
         ink: Default::default(),
         err_ink: Default::default(),
-        parent_is_launchd: false,
+        started_by_desktop: false,
         cwd: cwd.to_owned(),
         socket: cwd.join("no-app-here.sock"),
         state_dir: cwd.join(".git/dv-state"),

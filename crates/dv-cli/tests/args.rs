@@ -37,7 +37,7 @@ fn bare_dv_opens_the_current_directory_from_a_terminal() {
 
 #[test]
 fn bare_dv_from_finder_becomes_the_app() {
-    let finder = Env { stdin_is_terminal: false, parent_is_launchd: true, ..term() };
+    let finder = Env { stdin_is_terminal: false, started_by_desktop: true, ..term() };
     assert_eq!(parse_in(&finder, &[]).unwrap(), Command::Gui(OpenRequest::default()));
     // Older macOS passes a process serial number.
     assert_eq!(parse_in(&finder, &["-psn_0_1234567"]).unwrap(), Command::Gui(OpenRequest::default()));

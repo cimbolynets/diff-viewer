@@ -3452,7 +3452,7 @@ impl Render for Review {
             .flex()
             .flex_col()
             .text_color(c(FG))
-            .font_family(UI_FONT)
+            .font_family(ui_font())
             .text_size(tx(TEXT))
             .key_context(REVIEW)
             .on_drag_move(cx.listener(|_, ev: &gpui::DragMoveEvent<crate::ui::Resize>, window, cx| {

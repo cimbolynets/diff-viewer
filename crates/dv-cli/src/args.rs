@@ -4,7 +4,6 @@ use crate::request::{Compare, OpenRequest, parse_preset, preset_list};
 use crate::{Env, GUI_REQUEST_ENV};
 use dv_core::compare::{Preset, Subject};
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 /// A parsed command line.
@@ -201,17 +200,17 @@ pub struct ParseError {
 
 /// Parses `args` (without `argv[0]`). A leading `-psn_*` (old Finder launches) is ignored.
 /// With no arguments: `DV_GUI_REQUEST` → Gui(that request); stdin not a terminal and
-/// started by launchd (Finder, Dock, `open`) → Gui(default); else open the current directory.
+/// started by the desktop → Gui(default); else open the current directory.
 pub fn parse(args: Vec<OsString>, env: &Env) -> Result<Command, ParseError> {
     let skip = usize::from(args.first().is_some_and(|a| is_psn(a)));
     let mut args: Vec<OsString> = args.into_iter().skip(skip).collect();
     if args.is_empty() {
         if let Some(req) = &env.gui_request {
-            return serde_json::from_slice(req.as_bytes())
+            return serde_json::from_slice(req.as_encoded_bytes())
                 .map(Command::Gui)
                 .map_err(|e| ParseError { message: format!("invalid {GUI_REQUEST_ENV}: {e}"), usage: None });
         }
-        if !env.stdin_is_terminal && env.parent_is_launchd {
+        if !env.stdin_is_terminal && env.started_by_desktop {
             return Ok(Command::Gui(OpenRequest::default()));
         }
         return Ok(Command::Open(OpenArgs::default()));
@@ -253,7 +252,7 @@ pub fn parse(args: Vec<OsString>, env: &Env) -> Result<Command, ParseError> {
 
 /// `-psn_0_1234567`: the process serial number old macOS passes to apps it launches.
 fn is_psn(arg: &OsStr) -> bool {
-    let Some(rest) = arg.as_bytes().strip_prefix(b"-psn_") else { return false };
+    let Some(rest) = arg.as_encoded_bytes().strip_prefix(b"-psn_") else { return false };
     let mut parts = rest.split(|&b| b == b'_');
     parts.clone().count() == 2 && parts.all(|p| !p.is_empty() && p.iter().all(u8::is_ascii_digit))
 }
@@ -510,7 +509,7 @@ impl Lexer {
         if self.only_values {
             return Ok(Some(Arg::Value(a)));
         }
-        let bytes = a.as_bytes();
+        let bytes = a.as_encoded_bytes();
         if bytes == b"--" {
             self.only_values = true;
             return self.next();
@@ -522,7 +521,7 @@ impl Lexer {
             };
             let name = std::str::from_utf8(name).map_err(|_| format!("unknown option {}", a.to_string_lossy()))?;
             self.last = format!("--{name}");
-            self.inline = value.map(|v| OsStr::from_bytes(v).to_owned());
+            self.inline = value.map(|v| dv_platform::files().os_string(v));
             return Ok(Some(Arg::Long(name.to_owned())));
         }
         match bytes {

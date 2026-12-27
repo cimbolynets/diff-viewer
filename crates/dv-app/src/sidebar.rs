@@ -325,7 +325,7 @@ fn feature_row(workspace: &WeakEntity<Workspace>, ws: &Workspace, f: &Feature, f
                 )
                 .when(f.dirty > 0, |d| d.child(uncommitted(f.dirty)))
                 .when(!ab.is_empty(), |d| {
-                    d.child(div().flex_none().font_family(MONO_FONT).text_size(tx(SMALL)).text_color(c(FG_DIM)).child(ab))
+                    d.child(div().flex_none().font_family(mono_font()).text_size(tx(SMALL)).text_color(c(FG_DIM)).child(ab))
                 }),
         )
         .when_some(path, |d, p| {

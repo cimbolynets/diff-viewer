@@ -73,7 +73,7 @@ impl Render for Tip {
                 .gap(px(8.))
                 .h(px(24.))
                 .px(px(8.))
-                .font_family(UI_FONT)
+                .font_family(ui_font())
                 .text_size(tx(SECONDARY))
                 .text_color(c(FG))
                 .whitespace_nowrap()
@@ -123,7 +123,7 @@ pub fn error_panel(title: impl Into<SharedString>, detail: impl Into<SharedStrin
                     .gap(px(6.))
                     .child(div().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(c(FG)).child(title.into()))
                     .when(!detail.is_empty(), |d| {
-                        d.child(div().font_family(MONO_FONT).text_size(tx(SECONDARY)).text_color(c(FG_MUTED)).child(detail))
+                        d.child(div().font_family(mono_font()).text_size(tx(SECONDARY)).text_color(c(FG_MUTED)).child(detail))
                     })
                     .when(!actions.is_empty(), |d| d.child(div().flex().gap(px(8.)).pt(px(6.)).children(actions))),
             ),
@@ -196,7 +196,7 @@ pub fn inner_button(id: impl Into<ElementId>, icon: Icon) -> Stateful<Div> {
 /// A sign to turn something on and off with, in a field.
 pub fn sign_toggle(id: impl Into<ElementId>, sign: &'static str, on: bool) -> Stateful<Div> {
     round(id, INNER_H)
-        .font_family(MONO_FONT)
+        .font_family(mono_font())
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(tx(SMALL))
         .text_color(c(if on { FG_ACTIVE } else { FG_DIM }))
@@ -338,7 +338,7 @@ pub const SEGMENT_PAD: f32 = 9.;
 
 /// How wide [`segments`] of [`segment`]s saying `says` are, none of them cut off.
 pub fn segments_width<'a>(says: impl IntoIterator<Item = &'a str>, window: &Window) -> f32 {
-    let font = gpui::font(UI_FONT);
+    let font = gpui::font(ui_font());
     let widths: Vec<f32> = says.into_iter().map(|text| f32::from(text_width(text.to_owned(), font.clone(), tx(TEXT), window))).collect();
     // Each in its border and padding; the track's around them, and the gaps between.
     let each: f32 = widths.iter().map(|w| w + 2. + 2. * SEGMENT_PAD).sum();
@@ -489,7 +489,7 @@ pub fn stepper(id: &'static str, value: String, can: [bool; 2], step: impl Fn(bo
         .items_center()
         .gap(px(6.))
         .child(button(false))
-        .child(div().w(px(ux(52.))).text_center().font_family(MONO_FONT).text_size(tx(TEXT)).child(value))
+        .child(div().w(px(ux(52.))).text_center().font_family(mono_font()).text_size(tx(TEXT)).child(value))
         .child(button(true))
 }
 
@@ -506,7 +506,7 @@ pub fn text_field(input: &gpui::Entity<InputState>, window: &Window, cx: &App) -
 
 /// The text of a field that has a look of its own.
 pub fn typed_in(input: &gpui::Entity<InputState>) -> Div {
-    let text = Input::new(input).appearance(false).px(px(0.)).font_family(MONO_FONT).text_size(tx(SECONDARY));
+    let text = Input::new(input).appearance(false).px(px(0.)).font_family(mono_font()).text_size(tx(SECONDARY));
     div().flex_1().min_w_0().child(faint_placeholder(input)).child(text)
 }
 

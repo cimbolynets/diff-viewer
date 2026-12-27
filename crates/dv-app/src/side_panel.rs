@@ -222,7 +222,7 @@ pub(crate) fn hit_row(
         .pl(px(10.))
         .pr(px(8.))
         .list_row(selected)
-        .font_family(MONO_FONT)
+        .font_family(mono_font())
         .text_size(tx(SECONDARY))
         .whitespace_nowrap()
         .overflow_hidden()

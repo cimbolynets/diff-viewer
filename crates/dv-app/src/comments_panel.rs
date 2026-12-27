@@ -162,7 +162,7 @@ fn clip(runs: &[TextRun], range: Range<usize>, marks: &[Range<usize>]) -> Vec<Te
 /// than `room` chars in.
 fn preview(message: &str, color: Hsla, hits: Hits, room: usize) -> Text {
     let (text, code) = read(message).line();
-    let run = |len: usize, code: bool| TextRun { len, font: font(UI_FONT), color, background_color: code.then(|| ca(CODE_SPAN_BG)), underline: None, strikethrough: None };
+    let run = |len: usize, code: bool| TextRun { len, font: font(ui_font()), color, background_color: code.then(|| ca(CODE_SPAN_BG)), underline: None, strikethrough: None };
     // Code is told by its background alone: text is cut to its space as if it were all in one font.
     let mut runs = Vec::new();
     let mut at = 0;
@@ -215,7 +215,7 @@ fn card<'a>(s: &'a Shown, whole: bool, new: Option<u32>, hits: Option<Hits>, wid
     };
     let run = |len: usize, weight: FontWeight, color: Tone| TextRun {
         len,
-        font: gpui::Font { weight, ..font(UI_FONT) },
+        font: gpui::Font { weight, ..font(ui_font()) },
         color: c(color),
         background_color: None,
         underline: None,
@@ -230,7 +230,7 @@ fn card<'a>(s: &'a Shown, whole: bool, new: Option<u32>, hits: Option<Hits>, wid
         s,
         name: part(name..path.len()),
         lines: part(path.len()..place.len()),
-        number: (number.clone().into(), clip(&[TextRun { font: gpui::Font { weight: FontWeight::SEMIBOLD, ..font(MONO_FONT) }, ..run(number.len(), FontWeight::SEMIBOLD, if open { FG_MUTED } else { FG_DIM }) }], 0..number.len(), &number_hits)),
+        number: (number.clone().into(), clip(&[TextRun { font: gpui::Font { weight: FontWeight::SEMIBOLD, ..font(mono_font()) }, ..run(number.len(), FontWeight::SEMIBOLD, if open { FG_MUTED } else { FG_DIM }) }], 0..number.len(), &number_hits)),
         rows: if open { text_rows(text.0.clone(), &text.1, width, tx(TEXT), window).clamp(1, MAX_ROWS) } else { 1 },
         text,
         replies: if whole { answers } else { one.map_or(&[][..], std::slice::from_ref) }

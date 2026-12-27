@@ -2,6 +2,7 @@ use dv_cli::OpenRequest;
 use dv_cli::ipc::{self, PROTOCOL_VERSION, Request};
 use dv_cli::request::Compare;
 use dv_core::compare::Preset;
+use dv_platform::Environment;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -242,7 +243,7 @@ fn closing_without_a_reply_is_an_error() {
 }
 
 #[test]
-fn socket_paths_over_the_macos_limit_fail_clearly() {
+fn socket_paths_over_the_systems_limit_fail_clearly() {
     let long = PathBuf::from(format!("/tmp/{}/dv.sock", "d".repeat(100)));
     let e = ipc::send(&long, &request()).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
@@ -253,18 +254,13 @@ fn socket_paths_over_the_macos_limit_fail_clearly() {
 
 #[test]
 fn socket_path_location() {
-    let home = Some(PathBuf::from("/Users/u"));
-    assert_eq!(
-        ipc::socket_path_from(None, None, home.clone()),
-        PathBuf::from("/Users/u/Library/Application Support/Diff Viewer/dv.sock")
-    );
-    assert_eq!(ipc::socket_path_from(Some("/tmp/x.sock".into()), None, home.clone()), PathBuf::from("/tmp/x.sock"));
-    assert_eq!(
-        ipc::socket_path_from(Some(PathBuf::new()), None, home.clone()),
-        PathBuf::from("/Users/u/Library/Application Support/Diff Viewer/dv.sock")
-    );
+    let home = Environment { home: Some("/Users/u".into()), var: &|_| None };
+    let usual = dv_platform::folders().state(&home).join("dv.sock");
+    assert_eq!(ipc::socket_path_from(None, None, &home), usual);
+    assert_eq!(ipc::socket_path_from(Some("/tmp/x.sock".into()), None, &home), PathBuf::from("/tmp/x.sock"));
+    assert_eq!(ipc::socket_path_from(Some(PathBuf::new()), None, &home), usual);
     // With the app's state elsewhere (`DV_STATE_DIR`), its socket is there too.
-    assert_eq!(ipc::socket_path_from(None, Some("/tmp/state".into()), home.clone()), PathBuf::from("/tmp/state/dv.sock"));
-    assert_eq!(ipc::socket_path_from(Some("/tmp/x.sock".into()), Some("/tmp/state".into()), home), PathBuf::from("/tmp/x.sock"));
+    assert_eq!(ipc::socket_path_from(None, Some("/tmp/state".into()), &home), PathBuf::from("/tmp/state/dv.sock"));
+    assert_eq!(ipc::socket_path_from(Some("/tmp/x.sock".into()), Some("/tmp/state".into()), &home), PathBuf::from("/tmp/x.sock"));
     assert!(ipc::socket_path().ends_with("dv.sock") || std::env::var_os(ipc::SOCKET_ENV).is_some());
 }

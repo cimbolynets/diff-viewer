@@ -50,9 +50,6 @@ mod no_file;
 mod keys;
 mod live;
 mod logfile;
-#[cfg(target_os = "macos")]
-#[path = "macos/mod.rs"]
-mod os;
 mod palette;
 mod part;
 mod patterns;
@@ -75,6 +72,7 @@ mod sideways;
 mod sidebar;
 mod smooth;
 mod switcher;
+mod system;
 #[cfg(test)]
 mod test_render;
 mod theme;
@@ -97,7 +95,7 @@ fn drawn(_: &review::Review, _: f32) {}
 #[cfg(all(test, feature = "dev-tools"))]
 use e2e::drawn;
 
-use gpui::{App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
+use gpui::{App, AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::Root;
 use persist::TabSpec;
 use workspace::Workspace;
@@ -214,7 +212,7 @@ fn main() {
             cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
             BACKGROUND.store(true, std::sync::atomic::Ordering::Relaxed);
         } else {
-            os::dock_icon_from_bundle();
+            system::desktop().app_starts();
         }
         gpui_component::init(cx);
         // Light or dark (and Kit's theme) before the first window.
@@ -232,11 +230,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
             window_min_size: Some(size(px(800.), px(480.))),
-            titlebar: Some(TitlebarOptions {
-                title: None,
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(18.), px(18.))),
-            }),
+            titlebar: Some(system::frame().title_bar()),
             // The title bar is ours: it starts window moves itself.
             app_owns_titlebar_drag: true,
             focus: !background,
@@ -250,7 +244,7 @@ fn main() {
         };
         #[cfg(feature = "bench")]
         let options = if bench_hook::active() {
-            // Stay above other windows (macOS throttles hidden ones) and never cap frames.
+            // Stay above other windows (hidden ones are throttled) and never cap frames.
             WindowOptions { kind: gpui::WindowKind::PopUp, show: true, inactive_frame_interval: None, low_power_frame_interval: None, ..options }
         } else {
             options

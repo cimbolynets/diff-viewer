@@ -29,6 +29,7 @@ The step `gallery` shows every shared piece of the interface (`ui.rs`) in each o
 ## Tests
 
 ```sh
+cargo test -p dv-platform                  # what the app needs of the operating system
 cargo test -p dv-core                      # git, parsing, document model, search, comments
 cargo test -p dv-cli                       # command line and socket
 cargo test -p dv-navigation                # definitions and references
@@ -91,10 +92,23 @@ To use a different diff, set `DV_REPO`, `DV_BASE` and `DV_TARGET`.
 | `crates/dv-app` | The GPUI app |
 | `crates/dv-navigation` | Code navigation: the TypeScript compiler and language servers |
 | `crates/dv-cli` | The `dv` command line and the socket it uses to talk to the app |
+| `crates/dv-platform` | What the other crates need of the operating system |
 | `crates/dv-bench` | Benchmarks |
 | `vendor` | Patched copies of syntect and of two of GPUI's crates; the changes are described in their `Cargo.toml` |
 
 GPUI and GPUI Kit are pinned to exact versions, because updates can change how the app renders.
+
+### Operating systems
+
+The code of the app doesn't call the operating system directly. It uses interfaces (Rust traits),
+and each system has its own implementation of them. They are in three places:
+
+- `crates/dv-platform`: files, processes, folders, the socket, programs and updates
+- `crates/dv-app/src/system`: what involves GPUI, such as the window, editors and fonts
+- `crates/dv-navigation/src/typescript`: the script engine that runs the TypeScript compiler
+
+The tests in `crates/dv-platform/tests` describe what every implementation has to do. One of them,
+`names.rs`, fails when other code names a system or uses `libc` or `std::os`.
 
 ## Contributing
 

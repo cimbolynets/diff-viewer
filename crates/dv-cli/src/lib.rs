@@ -1,6 +1,6 @@
 //! Command line of the diff viewer: queries for agents (`dv info/files/diff/search`),
 //! answering the user's review comments (`dv comments/reply/resolve/agents`) and opening the app
-//! (`dv [PATH]`, `dv open`), which hands an [`OpenRequest`] to the running app over a Unix
+//! (`dv [PATH]`, `dv open`), which hands an [`OpenRequest`] to the running app over a
 //! socket ([`ipc`]) or starts it. Nothing here writes to a repository: comments are in the
 //! app's own folder.
 //!
@@ -19,7 +19,6 @@ pub mod ipc;
 pub mod json;
 pub mod picture;
 pub mod request;
-mod update;
 
 pub use request::{Compare, OpenRequest};
 
@@ -53,8 +52,8 @@ pub struct Env {
     /// The colours of the output, and those of errors.
     pub ink: Ink,
     pub err_ink: Ink,
-    /// The parent is launchd: started by Finder, the Dock or `open`.
-    pub parent_is_launchd: bool,
+    /// An icon was clicked, or the like: no shell started it.
+    pub started_by_desktop: bool,
     pub cwd: PathBuf,
     /// Where the running app listens.
     pub socket: PathBuf,
@@ -74,7 +73,7 @@ impl Env {
             stdout_is_terminal: io::stdout().is_terminal(),
             ink: Ink::of(io::stdout().is_terminal()),
             err_ink: Ink::of(io::stderr().is_terminal()),
-            parent_is_launchd: std::os::unix::process::parent_id() == 1,
+            started_by_desktop: dv_platform::this_process().started_by_desktop(),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             socket: ipc::socket_path(),
             state_dir: ipc::state_dir(),
@@ -93,7 +92,7 @@ pub enum Outcome {
     Exit(i32),
     /// No app is running: start one, detached, with this request ([`gui_command`]).
     Spawn(OpenRequest),
-    /// Become the script that updates the app ([`update::run`]).
+    /// Become what updates the app ([`dv_platform::Updates`]).
     Update,
 }
 
@@ -125,7 +124,7 @@ pub fn dispatch(args: Vec<OsString>) -> Invocation {
             }
         },
         Outcome::Update => {
-            let _ = writeln!(err, "dv: not updated: {}", update::run());
+            let _ = writeln!(err, "dv: not updated: {}", dv_platform::updates().run());
             Invocation::Exit(1)
         }
     }
@@ -160,9 +159,9 @@ pub fn run(args: Vec<OsString>, env: &Env, out: &mut dyn Write, err: &mut dyn Wr
         Command::Reply(a) => comments::reply(&a, env, out),
         Command::Resolve(a) => comments::resolve(&a, env, out),
         Command::Agents(a) => agents::run(&a, env, out),
-        Command::Update => match update::check(env) {
+        Command::Update => match dv_platform::updates().check(&env.exe) {
             Ok(()) => return Outcome::Update,
-            Err(f) => Err(f),
+            Err(why) => Err(Failure::Error(why)),
         },
     };
     match done.and_then(|()| out.flush().map_err(Failure::Io)) {
@@ -212,16 +211,15 @@ fn fail(err: &mut dyn Write, env: &Env, f: Failure) -> Outcome {
 }
 
 /// The command that starts the app detached from this process: `exe` with no arguments,
-/// the request in `DV_GUI_REQUEST`, stdio on /dev/null, its own process group, in `/`.
+/// the request in `DV_GUI_REQUEST`, no input or output, on its own, in `/`.
 pub fn gui_command(exe: &Path, req: &OpenRequest) -> io::Result<std::process::Command> {
-    use std::os::unix::process::CommandExt;
     let mut cmd = std::process::Command::new(exe);
     cmd.env(GUI_REQUEST_ENV, serde_json::to_string(req)?)
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
+        .stderr(Stdio::null());
+    dv_platform::processes().detach(&mut cmd);
     Ok(cmd)
 }
 

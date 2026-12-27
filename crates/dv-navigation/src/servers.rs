@@ -2,6 +2,7 @@
 
 use crate::Server;
 use anyhow::{Context, Result, bail, ensure};
+use dv_platform::{files, processes, tools};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -107,13 +108,13 @@ impl Known {
 
     /// The version `program` says it is, if it runs.
     pub fn version(self, program: &Path) -> Option<String> {
-        use std::os::unix::process::CommandExt;
         use std::time::{Duration, Instant};
 
         let ask = if self == Known::Gopls { "version" } else { "--version" };
         let path = std::env::join_paths(crate::lsp::executable_dirs()).ok()?;
-        let mut child = Command::new(program).arg(ask).current_dir("/").env("PATH", path).process_group(0)
-            .stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
+        let mut command = Command::new(program);
+        command.arg(ask).current_dir("/").env("PATH", path).stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped());
+        let (mut child, tree) = processes().start_tree(&mut command).ok()?;
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut stdout = child.stdout.take()?.take(65536);
         let (send, receive) = std::sync::mpsc::channel();
@@ -131,7 +132,7 @@ impl Known {
                 }
             }
         }
-        crate::worker::kill_group(child.id());
+        tree.end();
         let _ = child.wait();
         None
     }
@@ -273,7 +274,7 @@ fn version_in(said: &str) -> String {
 
 /// Downloads with the system's curl, so the app needs no HTTP or TLS of its own.
 fn fetch(download: &Download, to: &Path) -> Result<()> {
-    let out = Command::new("/usr/bin/curl")
+    let out = tools().curl()
         .args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https"])
         .args(["--connect-timeout", "20", "--speed-time", "30", "--speed-limit", "1000", "--max-filesize", "200000000", "--output"])
         .arg(to)
@@ -305,7 +306,6 @@ fn verify(file: &Path, sha256: &str) -> Result<()> {
 
 /// The program `name` from a verified `.gz` or `.tar.gz`.
 fn unpack(archive: &Path, work: &Path, name: &str) -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let mut plain = work.join(name);
     let mut from = flate2::read::GzDecoder::new(std::fs::File::open(archive)?);
     std::io::copy(&mut from, &mut std::fs::File::create(&plain)?)?;
@@ -314,12 +314,12 @@ fn unpack(archive: &Path, work: &Path, name: &str) -> Result<PathBuf> {
     if is_tar {
         let dir = work.join("unpacked");
         std::fs::create_dir(&dir)?;
-        let out = Command::new("/usr/bin/tar").arg("-xf").arg(&plain).arg("-C").arg(&dir).output().context("Can't run tar")?;
+        let out = tools().tar().arg("-xf").arg(&plain).arg("-C").arg(&dir).output().context("Can't run tar")?;
         ensure!(out.status.success(), "The download can't be unpacked");
         let inside = std::fs::read_dir(&dir)?.flatten().map(|e| e.path().join(name));
         plain = [dir.join(name)].into_iter().chain(inside).find(|p| p.is_file()).with_context(|| format!("No {name} in the download"))?;
     }
-    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o755))?;
+    files().make_runnable(&plain)?;
     Ok(plain)
 }
 

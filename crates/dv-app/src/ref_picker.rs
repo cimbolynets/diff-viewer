@@ -307,7 +307,7 @@ impl Review {
             };
             popup::row(crate::diff_pane::eid("ref-item", ix), ix == p.selected)
                 .child(popup::mark().children(icon))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(MONO_FONT).text_size(tx(SECONDARY)).child(label))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(mono_font()).text_size(tx(SECONDARY)).child(label))
                 .children(time.map(popup::aside))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.confirm_picker(Some(ix), window, cx)))
                 .into_any_element()

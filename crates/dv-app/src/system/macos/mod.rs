@@ -1,26 +1,86 @@
-//! What the app asks of macOS itself, beyond what GPUI has. Another system needs a module with the
-//! same functions.
+//! macOS: what the app asks of AppKit itself.
 
-pub mod editors;
+mod editors;
 
-use gpui::Window;
+use super::{Desktop, Fonts, Frame};
+use crate::fonts::CodeFont;
+use gpui::{TitlebarOptions, Window, point, px};
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSEvent, NSEventType, NSView, NSWorkspace};
 use objc2_foundation::{MainThreadMarker, NSProcessInfo};
 use std::time::Duration;
 
-/// The user's setting to see less through windows.
-pub fn reduce_transparency() -> bool {
-    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
+pub struct System;
+
+impl Desktop for System {
+    fn reduce_transparency(&self) -> bool {
+        NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
+    }
+
+    fn reduce_motion(&self) -> bool {
+        NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    }
+
+    fn app_starts(&self) {
+        dock_icon_from_bundle();
+    }
+
+    fn shower(&self, window: &Window) -> Box<dyn FnOnce(Duration)> {
+        Box::new(shower(window))
+    }
+
+    #[cfg(feature = "dev-tools")]
+    fn hide(&self, window: &Window) -> bool {
+        hide(window)
+    }
+
+    fn wheel_age(&self) -> Option<Duration> {
+        let ev = NSApplication::sharedApplication(MainThreadMarker::new()?).currentEvent()?;
+        let age = NSProcessInfo::processInfo().systemUptime() - ev.timestamp();
+        (ev.r#type() == NSEventType::ScrollWheel && (0.0..0.1).contains(&age)).then(|| Duration::from_secs_f64(age))
+    }
+
+    /// Before macOS's acceleration, which shrinks slow clicks and grows a fast spin's.
+    fn wheel_clicks(&self) -> Option<gpui::Point<f32>> {
+        clicks(&*NSApplication::sharedApplication(MainThreadMarker::new()?).currentEvent()?)
+    }
+
+    #[cfg(feature = "dev-tools")]
+    fn memory(&self) -> Option<String> {
+        let pid = std::process::id().to_string();
+        let out = std::process::Command::new("/usr/bin/footprint").args(["-p", &pid]).output().ok()?;
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        out.lines().find_map(|l| l.trim().strip_prefix("phys_footprint:")).map(|used| used.trim().to_owned())
+    }
 }
 
-/// The user's setting to see less move.
-pub fn reduce_motion() -> bool {
-    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+impl Frame for System {
+    fn title_bar(&self) -> TitlebarOptions {
+        TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(18.), px(18.))) }
+    }
+
+    fn left(&self) -> f32 {
+        86.
+    }
+}
+
+impl Fonts for System {
+    fn text(&self) -> &'static str {
+        ".SystemUIFont"
+    }
+
+    fn mono(&self) -> &'static str {
+        "Menlo"
+    }
+
+    /// macOS's first, then those that come with the app.
+    fn code(&self) -> &'static [CodeFont] {
+        &[CodeFont::Menlo, CodeFont::Monaco, CodeFont::PtMono, CodeFont::CascadiaCode, CodeFont::FiraCode, CodeFont::JetBrainsMono]
+    }
 }
 
 /// The Dock shows the icon in the bundle, not one macOS cached for an earlier build.
-pub fn dock_icon_from_bundle() {
+fn dock_icon_from_bundle() {
     use objc2::AnyThread;
     use objc2_app_kit::NSImage;
     use objc2_foundation::{NSBundle, NSString};
@@ -41,9 +101,8 @@ fn view(window: &Window) -> Option<Retained<NSView>> {
     unsafe { Retained::retain(h.ns_view.as_ptr().cast()) }
 }
 
-/// Shows `window`, opened without being shown, fading in over the time given: to be called once the
-/// app isn't borrowed any more, as macOS calls back into it.
-pub fn shower(window: &Window) -> impl FnOnce(Duration) + use<> {
+/// [`Desktop::shower`].
+fn shower(window: &Window) -> impl FnOnce(Duration) + use<> {
     use objc2_app_kit::{NSAnimatablePropertyContainer, NSAnimationContext, NSWindowAnimationBehavior};
     let view = view(window);
     move |fade| {
@@ -61,10 +120,9 @@ pub fn shower(window: &Window) -> impl FnOnce(Duration) + use<> {
     }
 }
 
-/// Keeps a scripted run's window out of the user's way: transparent, click-through, behind every
-/// other window and out of window cycling. Whether it is.
+/// Makes `window` transparent, click-through, behind every other window and out of window cycling.
 #[cfg(feature = "dev-tools")]
-pub fn hide(window: &Window) -> bool {
+fn hide(window: &Window) -> bool {
     use objc2_app_kit::NSWindowCollectionBehavior;
     let Some(w) = view(window).and_then(|v| v.window()) else { return false };
     w.setAlphaValue(0.);
@@ -75,21 +133,7 @@ pub fn hide(window: &Window) -> bool {
     true
 }
 
-/// How long ago the wheel event being handled happened.
-pub fn wheel_age() -> Option<Duration> {
-    let ev = NSApplication::sharedApplication(MainThreadMarker::new()?).currentEvent()?;
-    let age = NSProcessInfo::processInfo().systemUptime() - ev.timestamp();
-    (ev.r#type() == NSEventType::ScrollWheel && (0.0..0.1).contains(&age)).then(|| Duration::from_secs_f64(age))
-}
-
-/// The wheel event being handled, in clicks of the wheel (before macOS's acceleration,
-/// which shrinks slow clicks and grows a fast spin's). `None` if it isn't a notched
-/// wheel's event: a trackpad's, a script's.
-pub fn wheel_clicks() -> Option<gpui::Point<f32>> {
-    clicks(&*NSApplication::sharedApplication(MainThreadMarker::new()?).currentEvent()?)
-}
-
-/// [`wheel_clicks`] of `ev`.
+/// [`Desktop::wheel_clicks`] of `ev`.
 fn clicks(ev: &NSEvent) -> Option<gpui::Point<f32>> {
     use objc2_core_graphics::{CGEvent, CGEventField};
     if ev.r#type() != NSEventType::ScrollWheel || ev.hasPreciseScrollingDeltas() {

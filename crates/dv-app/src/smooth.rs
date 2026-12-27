@@ -177,7 +177,7 @@ pub fn event_time() -> Instant {
         return t;
     }
     let now = Instant::now();
-    crate::os::wheel_age().map_or(now, |age| now - age)
+    crate::system::desktop().wheel_age().map_or(now, |age| now - age)
 }
 
 #[cfg(feature = "dev-tools")]
@@ -203,10 +203,10 @@ pub fn sideways(ev: &gpui::ScrollEvent) -> Option<f32> {
     (dx.abs() > dy.abs()).then_some(dx * step)
 }
 
-/// A mouse wheel's `lines` (GPUI's: macOS's accelerated amount) as the wheel should move
+/// A mouse wheel's `lines` (GPUI's: on macOS an accelerated amount) as the wheel should move
 /// the view: a line per click.
 pub fn wheel_lines(lines: gpui::Point<f32>) -> gpui::Point<f32> {
-    crate::os::wheel_clicks().map_or(lines, |n| per_click(lines, n))
+    crate::system::desktop().wheel_clicks().map_or(lines, |n| per_click(lines, n))
 }
 
 /// A line per click of `clicks`, in the direction of `lines` (which has the user's scroll

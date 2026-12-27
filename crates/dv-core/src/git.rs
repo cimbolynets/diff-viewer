@@ -1,13 +1,12 @@
 //! Read-only access to a repository through the `git` CLI.
 
 use crate::model::FileStatus;
+use dv_platform::{files, processes, tools};
 use rayon::prelude::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{BufReader, Read, Write};
 use std::ops::ControlFlow;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -85,24 +84,6 @@ const REPO_ENV: [&str; 16] = [
     "GIT_ICASE_PATHSPECS",
 ];
 
-/// The git that is run: the one on the path. The one that macOS has there only looks for Xcode's,
-/// each time anew, which takes longer than most commands do: that is asked for once.
-fn program() -> &'static OsStr {
-    static XCODES: OnceLock<Option<PathBuf>> = OnceLock::new();
-    let found = XCODES.get_or_init(|| {
-        let shim = Path::new("/usr/bin/git");
-        let first = std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("git")).find(|p| p.is_file())?;
-        if !cfg!(target_os = "macos") || first != shim {
-            return None;
-        }
-        let out = Command::new("/usr/bin/xcrun").args(["--find", "git"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-        let path = PathBuf::from(OsStr::from_bytes(out.stdout.strip_suffix(b"\n")?));
-        (out.status.success() && path != shim).then_some(path)
-    });
-    // Xcode can be moved or replaced while the app runs.
-    found.as_ref().filter(|p| p.is_file()).map_or(OsStr::new("git"), |p| p.as_os_str())
-}
-
 /// Object directories to read besides a repository's own.
 const ALSO_READ: &str = "GIT_ALTERNATE_OBJECT_DIRECTORIES";
 
@@ -132,12 +113,12 @@ pub fn prune_objects() {
 /// `dir` as an entry of [`ALSO_READ`]: quoted, as a `:` would end it.
 fn entry(dir: &Path) -> OsString {
     let mut out = b"\"".to_vec();
-    for &b in dir.as_os_str().as_bytes() {
+    for &b in dir.as_os_str().as_encoded_bytes() {
         out.extend(matches!(b, b'"' | b'\\').then_some(b'\\'));
         out.push(b);
     }
     out.push(b'"');
-    OsString::from_vec(out)
+    files().os_string(&out)
 }
 
 /// The new side of a diff.
@@ -313,7 +294,7 @@ impl Repo {
 
     fn command(&self, args: &[&str]) -> Result<Command, GitError> {
         let converts = matches!(args.first(), Some(&("diff" | "log" | "show"))) || args.contains(&"--textconv");
-        let mut cmd = Command::new(program());
+        let mut cmd = Command::new(tools().git());
         cmd.arg("-C")
             .arg(&self.path)
             .args([
@@ -382,7 +363,7 @@ impl Repo {
     pub(crate) fn piped(&self, args: &[&str]) -> Result<Child, GitError> {
         let mut cmd = self.command(args)?;
         // It runs until it is let go.
-        crate::process::own_descriptors_only(&mut cmd);
+        processes().own_descriptors_only(&mut cmd);
         Ok(cmd.stdin(Stdio::piped()).stderr(Stdio::null()).spawn()?)
     }
 
@@ -396,7 +377,7 @@ impl Repo {
         let mut cmd = self.command(args)?;
         if pipe_input {
             // It runs until its input ends.
-            crate::process::own_descriptors_only(&mut cmd).stdin(Stdio::piped());
+            processes().own_descriptors_only(&mut cmd).stdin(Stdio::piped());
         }
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take();
@@ -551,7 +532,7 @@ impl Repo {
                 let own = || untracked_patch(top.path(), p, attr.diff, big).unwrap_or_default();
                 // Only one git would convert is looked at here: `untracked_patch` reads the rest.
                 let converted = (attr.converted || attr.filtered) && {
-                    let full = top.path().join(OsStr::from_bytes(p));
+                    let full = top.path().join(files().os_string(p));
                     // A symlink is the path it holds: nothing to convert, and what it points at isn't opened.
                     let link = full.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
                     // A filter of binary files (Git LFS) takes a while, and says nothing here.
@@ -599,7 +580,7 @@ impl Repo {
     pub(crate) fn git_path(&self, what: &[&str]) -> Result<PathBuf, GitError> {
         let out = self.run(&[&["rev-parse", "--path-format=absolute"], what].concat())?;
         // One line break ends it; any other is the path's own.
-        Ok(PathBuf::from(OsStr::from_bytes(out.strip_suffix(b"\n").unwrap_or(&out))))
+        Ok(PathBuf::from(files().os_string(out.strip_suffix(b"\n").unwrap_or(&out))))
     }
 
     /// Bytes of `path` (relative to the repository top level) at revision `rev`, or in the
@@ -936,7 +917,7 @@ fn read_worktree_file(full: &Path) -> Result<Option<Vec<u8>>, GitError> {
     let read = || -> std::io::Result<Option<Vec<u8>>> {
         let meta = std::fs::symlink_metadata(full)?;
         if meta.file_type().is_symlink() {
-            Ok(Some(std::fs::read_link(full)?.into_os_string().into_vec()))
+            Ok(Some(std::fs::read_link(full)?.into_os_string().into_encoded_bytes()))
         } else if meta.is_file() {
             // A pipe put there since would wait for a writer: only the file checked is read.
             read_regular(full).map(Some)
@@ -987,7 +968,7 @@ fn starts_binary(path: &Path) -> bool {
 fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
     // `path` is from the physical top level: a folder made a link since it was checked is refused
     // too, as the snapshot's reads refuse it.
-    let file = crate::physical::open(path)?;
+    let file = files().open(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }
@@ -1056,12 +1037,12 @@ fn read_probing(path: &Path, probe: bool) -> std::io::Result<Vec<u8>> {
 /// The patch adding untracked file `path` (relative to `top`); `None` if it is gone or
 /// isn't a regular file or symlink. A file that can't be read shows as binary.
 fn untracked_patch(top: &Path, path: &[u8], attr: DiffAttr, big: u64) -> Option<Vec<u8>> {
-    let full = top.join(OsStr::from_bytes(path));
+    let full = top.join(files().os_string(path));
     let meta = std::fs::symlink_metadata(&full).ok()?;
     let (mode, content): (&str, Option<Vec<u8>>) = if meta.file_type().is_symlink() {
-        ("120000", Some(std::fs::read_link(&full).ok()?.into_os_string().into_vec()))
+        ("120000", Some(std::fs::read_link(&full).ok()?.into_os_string().into_encoded_bytes()))
     } else if meta.is_file() {
-        let mode = if meta.permissions().mode() & 0o100 != 0 { "100755" } else { "100644" };
+        let mode = if files().owner_can_run(&meta) { "100755" } else { "100644" };
         // Content that would only be reported as binary isn't read.
         let binary = attr == DiffAttr::Binary || (attr == DiffAttr::Auto && meta.len() > big);
         if binary && meta.len() > 0 {

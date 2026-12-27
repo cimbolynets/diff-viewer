@@ -30,12 +30,12 @@ pub const GAP: f32 = 8.;
 pub const SURFACE_RADIUS: f32 = 14.;
 pub const ROW_RADIUS: f32 = 9.;
 
-/// macOS's "Reduce transparency", as of this frame: glass is solid then.
+/// Whether the user has windows see-through less, as of this frame: glass is solid then.
 static SOLID: AtomicBool = AtomicBool::new(false);
 
 /// What everything lies on, the size of the window.
 pub fn ground(window: &Window, cx: &App) -> impl IntoElement {
-    let solid = crate::os::reduce_transparency();
+    let solid = crate::system::desktop().reduce_transparency();
     if SOLID.swap(solid, Relaxed) != solid {
         // Also what is kept as it was drawn.
         window.on_next_frame(|window, _| window.refresh());

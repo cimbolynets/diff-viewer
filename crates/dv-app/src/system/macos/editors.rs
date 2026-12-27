@@ -1,7 +1,9 @@
 //! The Mac's apps that edit code: which there are, their icons, and how each is told which line of
 //! a file to show.
 
+use super::System;
 use crate::editor::Editor;
+use crate::system::Editors;
 use gpui::{Image, ImageFormat};
 use objc2::AnyThread;
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWorkspace};
@@ -9,9 +11,6 @@ use objc2_foundation::{NSBundle, NSDictionary, NSPoint, NSRect, NSSize, NSString
 use objc2_uniform_type_identifiers::UTType;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-/// The command that opens a file in its default app.
-pub const DEFAULT: &str = "open {file}";
 
 /// Editors looked for by name: those that don't tell the system they open text files, and
 /// those that can't be told from other apps by what is in them.
@@ -74,41 +73,42 @@ fn bundle(app: &Path) -> Option<objc2::rc::Retained<NSBundle>> {
     NSBundle::bundleWithPath(&NSString::from_str(app.to_str()?))
 }
 
-impl Editor {
-    /// The app at `path`, whatever it is.
-    pub fn at(path: PathBuf) -> Option<Editor> {
+impl Editors for System {
+    fn default_command(&self) -> &'static str {
+        "open {file}"
+    }
+
+    fn at(&self, path: PathBuf) -> Option<Editor> {
         let id = bundle(&path)?.bundleIdentifier()?.to_string();
         let name = path.file_stem()?.to_string_lossy().into_owned();
         Some(Editor { id, name, path })
     }
 
-    /// The installed app with bundle identifier `id`.
-    pub fn find(id: &str) -> Option<Editor> {
+    /// By its bundle identifier.
+    fn find(&self, id: &str) -> Option<Editor> {
         let url = NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(id))?;
-        Editor::at(file_path(&url)?)
+        self.at(file_path(&url)?)
     }
 
-    /// The editors installed here, by name: known ones, and any built on VS Code.
-    pub fn installed() -> Vec<Editor> {
+    fn installed(&self) -> Vec<Editor> {
         let openers = UTType::typeWithIdentifier(&NSString::from_str("public.plain-text"))
             .map(|t| NSWorkspace::sharedWorkspace().URLsForApplicationsToOpenContentType(&t).to_vec())
             .unwrap_or_default();
-        let openers = openers.iter().filter_map(|u| file_path(u)).filter(|p| Launcher::of(p).is_some()).filter_map(Editor::at);
+        let openers = openers.iter().filter_map(|u| file_path(u)).filter(|p| Launcher::of(p).is_some()).filter_map(|p| self.at(p));
         // The system names one copy of an app for an identifier: that one is opened.
         let mut ids: Vec<String> = openers.map(|e| e.id).chain(KNOWN.iter().map(|&id| id.to_owned())).collect();
         ids.sort();
         ids.dedup();
-        let mut found: Vec<Editor> = ids.iter().filter_map(|id| Editor::find(id)).collect();
+        let mut found: Vec<Editor> = ids.iter().filter_map(|id| self.find(id)).collect();
         found.sort_by_key(|e| e.name.to_lowercase());
         found.dedup_by(|a, b| a.path == b.path);
         found
     }
 
-    /// The app's icon.
-    pub fn icon(&self) -> Option<Arc<Image>> {
+    fn icon(&self, editor: &Editor) -> Option<Arc<Image>> {
         /// In points; twice as many pixels.
         const SIZE: f64 = 64.;
-        let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(self.path.to_str()?));
+        let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(editor.path.to_str()?));
         let mut rect = NSRect::new(NSPoint::ZERO, NSSize::new(SIZE, SIZE));
         // SAFETY: `rect` outlives the call, and no hints are passed.
         let image = unsafe { icon.CGImageForProposedRect_context_hints(&mut rect, None, None) }?;
@@ -118,13 +118,11 @@ impl Editor {
         Some(Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec())))
     }
 
-    /// The command that opens `file` at `line` in the app; at its start if the app has no
-    /// known way to be told the line.
-    pub fn command(&self, file: &Path, line: u32) -> Vec<String> {
+    fn command(&self, editor: &Editor, file: &Path, line: u32) -> Vec<String> {
         let text = |p: &Path| p.to_string_lossy().into_owned();
-        let (app, file, line) = (text(&self.path), text(file), line.max(1).to_string());
+        let (app, file, line) = (text(&editor.path), text(file), line.max(1).to_string());
         let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect();
-        match Launcher::of(&self.path) {
+        match Launcher::of(&editor.path) {
             Some(Launcher::VsCode { exe, cli }) => {
                 args(&["/usr/bin/env", "ELECTRON_RUN_AS_NODE=1", &text(&exe), &text(&cli), "--goto", &format!("{file}:{line}")])
             }
@@ -162,7 +160,7 @@ mod tests {
             &exe[6..]
         );
         std::fs::write(path.join("Contents/Info.plist"), plist).unwrap();
-        Editor::at(path).unwrap()
+        System.at(path).unwrap()
     }
 
     #[test]
@@ -172,7 +170,7 @@ mod tests {
         let of = |name: &str, exe: &str, files: &[&str]| {
             let e = app(dir.path(), name, exe, files);
             assert_eq!((e.id.as_str(), e.name.as_str()), (format!("test.{name}").as_str(), name));
-            e.command(Path::new("/a b/c.ts"), 12).join("|").replace(&format!("{root}/"), "")
+            System.command(&e, Path::new("/a b/c.ts"), 12).join("|").replace(&format!("{root}/"), "")
         };
         assert_eq!(
             of("Fork", "Electron", &["Resources/app/out/cli.js", "Resources/app/product.json", "Resources/app/bin/fork"]),
@@ -187,10 +185,10 @@ mod tests {
 
     #[test]
     fn the_systems_own_editor_is_found_with_its_icon() {
-        let all = Editor::installed();
+        let all = System.installed();
         let e = all.iter().find(|e| e.id == "com.apple.TextEdit").expect("TextEdit is always there");
-        assert_eq!((e.name.as_str(), Editor::find(&e.id).as_ref()), ("TextEdit", Some(e)));
-        let icon = e.icon().unwrap();
+        assert_eq!((e.name.as_str(), System.find(&e.id).as_ref()), ("TextEdit", Some(e)));
+        let icon = System.icon(e).unwrap();
         assert!(icon.bytes().starts_with(b"\x89PNG"));
         let mut ids: Vec<&str> = all.iter().map(|e| e.id.as_str()).collect();
         ids.sort();

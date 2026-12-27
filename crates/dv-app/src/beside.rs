@@ -57,7 +57,7 @@ fn place(path: &str, line: u32) -> gpui::Div {
         .whitespace_nowrap()
         .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_DIM)).child(dir))
         .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
-        .child(div().flex_none().font_family(MONO_FONT).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(format!(":{line}")))
+        .child(div().flex_none().font_family(mono_font()).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(format!(":{line}")))
 }
 
 impl Review {
@@ -240,7 +240,7 @@ impl Review {
                         .items_center()
                         .gap(px(9.))
                         .child(div().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).child(need.title.clone()))
-                        .child(div().flex_1().font_family(MONO_FONT).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(need.server.clone()))
+                        .child(div().flex_1().font_family(mono_font()).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(need.server.clone()))
                         .child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(size)),
                 )
                 .child(
