@@ -396,9 +396,10 @@ impl Workspace {
         Some(tab)
     }
 
-    /// The active tab, until it has come, looks like the tab shown until now: a file gone to takes
-    /// the place of the one before in one piece, not as an empty tab that fills in.
-    fn hold_shown(&mut self, cx: &mut Context<Self>) {
+    /// The active tab, until it has come and is laid out, looks like the tab shown until now: a file
+    /// gone to takes the place of the one before in one piece, not as an empty tab that fills in, and
+    /// nothing in it moves then.
+    fn hold_shown(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(active) = self.active_review().cloned() else { return };
         let Some(mut before) = self.shown.clone() else { return };
         // That one may look like another still, which may look like another.
@@ -406,7 +407,7 @@ impl Workspace {
             let Some(b) = before.read(cx).in_place_of.clone() else { break };
             before = b;
         }
-        if before != active && !active.update(cx, |r, cx| r.has_come(cx)) {
+        if before != active && !active.update(cx, |r, cx| r.is_laid_out(window, cx)) {
             active.update(cx, |r, cx| r.take_place_of(before, cx));
         }
     }
@@ -593,7 +594,7 @@ impl Workspace {
         if self.settings.is_none() {
             window.focus(&r.diff_focus.clone(), cx);
         }
-        self.hold_shown(cx);
+        self.hold_shown(window, cx);
         self.save(cx);
         cx.notify();
     }
@@ -615,10 +616,7 @@ impl Workspace {
         let closed = self.tabs.remove(ix);
         closed.update(cx, |r, _| r.closed = true);
         self.hand_over(&closed, cx);
-        // Not shown any more, nor in another's place.
-        if self.shown.as_ref() == Some(&closed) {
-            self.shown = None;
-        }
+        // No other tab looks like it while that comes.
         for tab in &self.tabs {
             tab.update(cx, |r, cx| {
                 if r.in_place_of.as_ref() == Some(&closed) {
@@ -641,7 +639,13 @@ impl Workspace {
             let next = opener.and_then(|o| self.tabs.iter().position(|t| *t == o)).unwrap_or({
                 if ix < self.active || self.active >= self.tabs.len() { self.active.saturating_sub(1) } else { self.active }
             });
-            self.activate(next.min(self.tabs.len() - 1), window, cx);
+            let next = next.min(self.tabs.len() - 1);
+            // Only while one shown before is laid out anew: one that is read or shown for the first
+            // time isn't waited for behind a tab that is gone.
+            if self.shown.as_ref() == Some(&closed) && !self.tabs[next].update(cx, |r, cx| r.was_shown(cx)) {
+                self.shown = None;
+            }
+            self.activate(next, window, cx);
         }
     }
 

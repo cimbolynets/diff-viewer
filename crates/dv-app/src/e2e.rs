@@ -183,6 +183,39 @@ pub(crate) async fn pause(at: &'static str) {
     }
 }
 
+/// What each row on screen says, and where it is.
+type Seen = Vec<(String, i32)>;
+
+thread_local! {
+    static FRAMES: RefCell<Vec<Seen>> = RefCell::default();
+}
+
+/// What a frame shows of a tab with a diff, if any of that is seen ([`frames_of`]).
+pub(crate) fn drawn(r: &Review, shows: f32) {
+    if r.shown.doc.is_some() && shows > 0. {
+        FRAMES.with_borrow_mut(|f| f.push(seen(r)));
+    }
+}
+
+/// What each frame shows that is drawn during `what`, one that is as the one before left out.
+fn frames_of(what: impl FnOnce()) -> Vec<Seen> {
+    FRAMES.take();
+    what();
+    let mut frames = FRAMES.take();
+    frames.dedup();
+    frames
+}
+
+fn seen(r: &Review) -> Seen {
+    let (doc, y) = (r.shown.doc.as_ref().unwrap(), r.scroll_y());
+    let rows = r.shown.layout.visible(y, r.viewport_height(), 0).filter(|&row| r.shown.layout.height(row) > 0.);
+    let says = |row: usize| match doc.said(row, true).or(doc.said(row, false)) {
+        Some(said) => said.text.to_string(),
+        None => doc.row_text(&doc.rows[row]).to_owned(),
+    };
+    rows.map(|row| (doc.diff.files[doc.rows[row].file as usize].path().to_owned() + ": " + &says(row), (r.shown.layout.top(row) - y).round() as i32)).collect()
+}
+
 fn release(held: oneshot::Sender<()>, cx: &mut VisualTestContext) {
     held.send(()).unwrap();
     cx.run_until_parked();

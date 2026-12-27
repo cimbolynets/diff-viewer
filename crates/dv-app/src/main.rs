@@ -87,6 +87,12 @@ async fn pause(_: &str) {}
 #[cfg(all(test, feature = "dev-tools"))]
 use e2e::pause;
 
+/// Where a test can see what each frame shows of a tab, and how far that has faded in.
+#[cfg(not(all(test, feature = "dev-tools")))]
+fn drawn(_: &review::Review, _: f32) {}
+#[cfg(all(test, feature = "dev-tools"))]
+use e2e::drawn;
+
 use gpui::{App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::Root;
 use persist::TabSpec;

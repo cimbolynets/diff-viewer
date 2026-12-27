@@ -302,6 +302,8 @@ pub struct Review {
     palette_diff: Option<(u64, std::sync::Arc<dv_core::model::Diff>)>,
     /// The tab whose place this one took, which it looks like until it has come.
     pub in_place_of: Option<Entity<Review>>,
+    /// What its diff's room was measured in, with all there that takes some of it.
+    measured_in: Option<Around>,
     /// Changes whenever the search's or the find bar's matches do.
     pub results_serial: u64,
     /// The app was in the background since this tab was last read: read it again when shown.
@@ -613,6 +615,7 @@ impl Review {
             palette: None,
             palette_diff: None,
             in_place_of: None,
+            measured_in: None,
             opened_dirs: spec.folders.opened.iter().map(|(key, dirs)| (key.clone(), dirs.iter().cloned().collect())).collect(),
             found_closed: HashSet::new(),
             viewed_dirs: HashSet::new(),
@@ -677,8 +680,7 @@ impl Review {
         }
     }
 
-    /// Whether what it shows is there (or can't be): then it takes the place of the tab shown before
-    /// it in one piece. Not its comments, which can be read again.
+    /// Whether what it shows is there (or can't be). Not its comments, which can be read again.
     pub fn has_come(&mut self, cx: &mut Context<Self>) -> bool {
         let files = self.explorer.as_ref().map(|b| b.files.clone()).filter(|_| crate::ui::panels(cx).side_open);
         self.subject.is_some()
@@ -687,10 +689,46 @@ impl Review {
             && files.is_none_or(|f| f.update(cx, |f, cx| f.ready(cx)))
     }
 
+    /// Whether how much room its diff has now is known: another tab can have been shown since, in a
+    /// window of another size or beside other panels.
+    fn is_measured(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.measured_in == Some(around(window, cx))
+    }
+
+    /// Whether it was shown before, and is there: all it can need is to be laid out anew.
+    pub fn was_shown(&mut self, cx: &mut Context<Self>) -> bool {
+        self.measured_in.is_some() && self.has_come(cx)
+    }
+
+    /// Whether its next frame shows it as it stays, but for what is still being read of it.
+    pub fn is_laid_out(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        self.has_come(cx) && self.is_measured(window, cx)
+    }
+
+    /// Whether it can take the place of the tab shown before it: it is there, where it was read, and
+    /// nothing is still to come that would move that.
+    fn is_ready(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let come = self.has_come(cx);
+        // Drawing does this otherwise.
+        if come && self.comments.stale {
+            self.load_comments(cx);
+        }
+        if !come || !self.is_measured(window, cx) {
+            // Its room is laid out in this frame.
+            self.measured_in = come.then(|| around(window, cx));
+            if come {
+                cx.defer_in(window, |_, _, cx| cx.notify());
+            }
+            return false;
+        }
+        self.apply_pending_look(cx);
+        self.has_all()
+    }
+
     /// Looks like `before` until it has come, for [`HOLD`](crate::entrance::HOLD) at most, with its
     /// own keys all along.
     pub fn take_place_of(&mut self, before: Entity<Review>, cx: &mut Context<Self>) {
-        // Shown where that one is, its lines wrap at that width from its first frame on.
+        // About as wide, until its own room is measured: it is read and laid out for that.
         if self.area_w <= 0. {
             self.area_w = before.read(cx).area_w;
         }
@@ -737,13 +775,15 @@ impl Review {
     }
 
     /// Whether nothing is still to come that would move the code in view: what was read of the diff
-    /// (one of its commits, say), its comments, and which files were viewed, as they are folded.
+    /// (one of its commits, say, or lines around its hunks), its comments, and which files were viewed,
+    /// as they are folded.
     pub(crate) fn has_all(&self) -> bool {
         let Some(doc) = self.shown.doc.as_ref().filter(|_| self.file.is_none()) else { return true };
         let c = &self.comments;
         let comments = c.placed || !(c.stale || c.reading);
         let views = self.views_known() || doc.diff.files.is_empty() || self.viewed_key().is_none();
-        self.pending_look.is_none() && comments && views
+        let place = self.pending_look.is_none() && self.shown.pending_line.is_none();
+        place && comments && views
     }
 
     /// Re-targets an open tab: a new comparison and/or a file to show.
@@ -2988,6 +3028,50 @@ impl Review {
 
     // ---- chrome ----------------------------------------------------------------------
 
+    /// What is beside the panels: `pane`, the diff's, and what is over it.
+    fn render_beside_panels(&self, pane: gpui::AnyElement, doc_shows: f32, repo_shows: f32, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        // A comparison's versions are over its files; a file's are in the head of its card.
+        let bar = self.file.is_none().then(|| self.render_compare_bar(window, cx).into_any_element());
+        let side_open = crate::ui::panels(cx).side_open;
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .children(bar.map(|b| div().flex_none().opacity(repo_shows).child(b)))
+            // Until the diff is seen, it is still loading.
+            .children(self.doc_came.waits().then(|| div().relative().h_0().child(crate::diff_pane::loading().absolute().top_0().left_0().right_0().h(px(self.viewport_height())))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    // A file's card is there before its lines: they fade in in it.
+                    .when(self.file.is_none(), |d| d.opacity(doc_shows))
+                    .children((self.file.is_none() && !side_open).then(|| self.render_commit_header(cx)).flatten())
+                    .child(pane),
+            )
+    }
+
+    /// The diff's room and what is around it, laid out but not seen: how its lines wrap and how far it
+    /// scrolls go by its size, which is known only once a frame had it.
+    fn render_room(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let p = crate::ui::panels(cx);
+        let panels = if p.sidebar_open { p.sidebar_w } else { 0. } + if p.side_open { p.side_w } else { 0. };
+        let pane = self.render_diff_room(cx).into_any_element();
+        let beside = self.render_beside_panels(pane, 1., 1., window, cx);
+        div()
+            .absolute()
+            .inset_0()
+            .invisible()
+            .flex()
+            .flex_col()
+            .child(div().flex().flex_1().min_h_0().child(div().w(px(panels)).flex_none()).child(beside))
+            .child(self.render_status_bar())
+    }
+
     fn render_status_bar(&self) -> impl IntoElement {
         let mut left = format!("{} · {}", self.project, self.branch);
         if let Some(mb) = &self.merge_base {
@@ -3039,6 +3123,13 @@ impl Review {
     }
 }
 
+/// What a tab's diff has more or less room for: the window's size, the panels' and the interface's.
+type Around = (gpui::Size<gpui::Pixels>, crate::ui::Panels, crate::theme::Metrics);
+
+fn around(window: &Window, cx: &gpui::App) -> Around {
+    (window.viewport_size(), crate::ui::panels(cx), crate::theme::metrics())
+}
+
 fn hint(keys: &'static str, says: &'static str) -> impl IntoElement {
     div()
         .debug_selector(move || format!("hint-{says}"))
@@ -3081,10 +3172,11 @@ impl Render for Review {
             }
         }
         if let Some(before) = self.in_place_of.clone() {
-            if !self.has_come(cx) {
+            if !self.is_ready(window, cx) {
                 // Its keys, the other's look.
-                let root = div().size_full().key_context(REVIEW);
-                return self.register_actions(root, cx).child(div().size_full().key_context(DIFF).track_focus(&self.diff_focus).child(before)).into_any_element();
+                let root = div().relative().size_full().key_context(REVIEW);
+                let room = self.render_room(window, cx);
+                return self.register_actions(root, cx).child(room).child(div().size_full().key_context(DIFF).track_focus(&self.diff_focus).child(before)).into_any_element();
             }
             // In one piece: nothing of it fades in.
             self.in_place_of = None;
@@ -3129,38 +3221,18 @@ impl Render for Review {
         if self.wheel_input.active() {
             window.request_animation_frame();
         }
-        let side_open = crate::ui::panels(cx).side_open;
         let (doc_shows, repo_shows) = (self.doc_came.opacity(self.has_all(), window, cx), self.repo_came.opacity(true, window, cx));
-        // A comparison's versions are over its files; a file's are in the head of its card.
-        let bar = self.file.is_none().then(|| self.render_compare_bar(window, cx).into_any_element());
+        let side = crate::ui::panels(cx).side_open.then(|| self.render_side(doc_shows, window, cx));
+        let pane = self.render_diff_pane(doc_shows, window, cx).into_any_element();
         let body = div()
             .flex()
             .flex_1()
             .min_h_0()
             .child(crate::sidebar::embed(self.sidebar.clone(), cx))
-            .children(side_open.then(|| self.render_side(doc_shows, window, cx)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .children(bar.map(|b| div().flex_none().opacity(repo_shows).child(b)))
-                    // Until the diff is seen, it is still loading.
-                    .children(self.doc_came.waits().then(|| div().relative().h_0().child(crate::diff_pane::loading().absolute().top_0().left_0().right_0().h(px(self.viewport_height())))))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            // A file's card is there before its lines: they fade in in it.
-                            .when(self.file.is_none(), |d| d.opacity(doc_shows))
-                            .children((self.file.is_none() && !side_open).then(|| self.render_commit_header(cx)).flatten())
-                            .child(self.render_diff_pane(doc_shows, window, cx)),
-                    ),
-            );
+            .children(side)
+            .child(self.render_beside_panels(pane, doc_shows, repo_shows, window, cx));
+        self.measured_in = Some(around(window, cx));
+        crate::drawn(self, doc_shows);
         let root = div()
             .relative()
             .size_full()

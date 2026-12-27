@@ -651,10 +651,30 @@ impl Review {
             .child(div().flex_1().min_h_0().flex().flex_col().opacity(shows).child(body))
     }
 
-    /// What has the place of the diff's list while there is none, for the first diff to be laid out
-    /// for the room it will have.
+    /// What has the place of the diff's list while that isn't there, for the diff to be laid out for
+    /// the room it will have. As high as the diff, it stays scrolled as it is.
     fn no_list(&self) -> gpui::Stateful<gpui::Div> {
-        div().id("no-diff").track_scroll(&self.diff_scroll)
+        div().id("no-diff").track_scroll(&self.diff_scroll).child(div().h(px(self.content_height())))
+    }
+
+    /// `body` in `pane` instead of the diff's list, in the room of that.
+    fn without_list(&self, pane: gpui::Stateful<gpui::Div>, body: AnyElement, selector: &'static str, shows: f32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        // A file's card has the room it has with lines, beside the ruler.
+        match self.file.is_some() {
+            true => {
+                let body = div().relative().flex_1().min_h_0().child(body).child(self.no_list().absolute().inset_0());
+                pane.flex().child(self.file_tab_card(body, selector, shows, cx)).child(ruler_space())
+            }
+            false => {
+                let room = div().absolute().inset_0().flex().child(self.no_list().flex_1().min_w_0().mb(px(PANEL_FOOT))).child(ruler_space());
+                pane.child(body).child(room)
+            }
+        }
+    }
+
+    /// The diff's pane with nothing in it but its room.
+    pub(crate) fn render_diff_room(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.without_list(div().id("diff-room").relative().flex_1().min_h_0().w_full(), div().into_any_element(), "diff-room", 1., cx)
     }
 
     /// The area's width, once something was drawn in it.
@@ -772,17 +792,7 @@ impl Review {
                 LoadState::Ready if let Some(f) = &self.file => (no_lines(format!("Not in {}", f.version.label)).into_any_element(), "no-lines"),
                 _ => (loading().size_full().into_any_element(), "file-card"),
             };
-            // A file's card has the room it has with lines, beside the ruler.
-            return match self.file.is_some() {
-                true => {
-                    let body = div().relative().flex_1().min_h_0().child(body).child(self.no_list().absolute().inset_0());
-                    pane.flex().child(self.file_tab_card(body, selector, shows, cx)).child(ruler_space())
-                }
-                false => {
-                    let room = div().absolute().inset_0().flex().child(self.no_list().flex_1().min_w_0().mb(px(PANEL_FOOT))).child(ruler_space());
-                    pane.child(body).child(room)
-                }
-            };
+            return self.without_list(pane, body, selector, shows, cx);
         };
         if doc.diff.files.is_empty() {
             // What was said about changes that are gone is still there.

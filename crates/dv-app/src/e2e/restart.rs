@@ -1,18 +1,12 @@
 //! The app started again: each tab is where it was read.
 
-use super::comments::{quit, restart, start_again};
+use super::comments::{leave, quit, restart, start_again};
 use super::explorer::{bounds, open_file, version};
 use super::*;
 use crate::commits_view::{CommitsState, Selection};
+use dv_core::comments::Side;
 
-/// What each row on screen says, and where it is.
-fn seen(r: &Review) -> Vec<(String, i32)> {
-    let (doc, y) = (r.shown.doc.as_ref().unwrap(), r.scroll_y());
-    let rows = r.shown.layout.visible(y, r.viewport_height(), 0).filter(|&row| r.shown.layout.height(row) > 0.);
-    rows.map(|row| (doc.diff.files[doc.rows[row].file as usize].path().to_owned() + ": " + doc.row_text(&doc.rows[row]), (r.shown.layout.top(row) - y).round() as i32)).collect()
-}
-
-fn seen_in(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<(String, i32)> {
+fn seen_in(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Seen {
     active(ws, cx).read_with(cx, |r, _| seen(r))
 }
 
@@ -587,4 +581,225 @@ fn a_comparison_on_its_way_is_opened_from_its_top(cx: &mut TestAppContext) {
     active(&ws, cx).read_with(cx, |r, _| {
         assert_eq!((r.explicit.as_ref(), &r.shown.sel, r.scroll_y()), (Some(&DiffSpec::direct("main", "feature")), &Selection::All, 0.));
     });
+}
+
+/// Texts of many lines, tables and code, and code with long lines.
+fn guides() -> Fixture {
+    let part = |i: usize, word: &str| {
+        let long = format!("{word} is read here and there. ").repeat(i % 11 + 6);
+        format!("## Part {i}\n\n{long}\n\n| no | text |\n|---|---|\n| {i} | {long} |\n\n```ts\nlet a = {i}; // {long}\n```\n\n")
+    };
+    let text = |to: &str| (1..=30).map(|i| part(i, if i % 2 == 0 { to } else { "This" })).collect::<String>();
+    let code = |to: &str| lines(200, |i| format!("let a{i} = {to}; {}", "// and more ".repeat(i * 7 % 40)));
+    Fixture::new(&[("docs/a.md", text("One"), text("Another one")), ("docs/b.md", text("One"), text("Another one")), ("src/c.ts", code("1"), code("2"))])
+}
+
+const READ: &str = r#"{"markdown_preview":true,"word_wrap":true}"#;
+
+/// The app with a second tab of the same changes.
+fn two_tabs<'a>(cx: &'a mut TestAppContext, repo: &Fixture) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let (ws, cx) = open_with(cx, repo, READ);
+    ws.update_in(cx, |w, window, cx| {
+        let spec = TabSpec { path: repo.path.clone(), explicit: Some(DiffSpec::direct("main", "feature")), ..TabSpec::default() };
+        w.open(spec, None, true, false, window, cx)
+    });
+    cx.run_until_parked();
+    (ws, cx)
+}
+
+/// Shows the tab that `keys` go to: what each frame shows of it.
+fn frames_of_tab(ws: &Entity<Workspace>, cx: &mut VisualTestContext, keys: &str) -> Vec<Seen> {
+    let before = active(ws, cx);
+    let frames = frames_of(|| {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    });
+    assert!(before != active(ws, cx) && !frames.is_empty());
+    frames
+}
+
+/// What was read of the second tab, and the app started again with the first one shown.
+fn started_beside<'a>(repo: &Fixture, ws: Entity<Workspace>, cx: &'a mut VisualTestContext) -> (Seen, Entity<Workspace>, &'a mut VisualTestContext) {
+    let was = seen_in(&ws, cx);
+    let mut state = quit(repo, &ws, cx);
+    state.active = 0;
+    drop(ws);
+    let (ws, cx) = start_again(state, cx);
+    (was, ws, cx)
+}
+
+/// `frames` are all of what was read, and of nothing else before that.
+fn is_only(frames: &[Seen], was: &Seen, what: &str) {
+    let starts = |f: &Seen| f.iter().take(3).cloned().collect::<Vec<_>>();
+    assert!(frames.iter().all(|f| f == was), "{what}: {:#?}\nwas {:?}", frames.iter().map(starts).collect::<Vec<_>>(), starts(was));
+}
+
+/// Its first frame is of where it was read, with its comments, which come last, and so are those after
+/// it.
+#[gpui::test]
+fn a_tab_shown_first_is_where_it_was_read_in_every_frame(cx: &mut TestAppContext) {
+    let repo = guides();
+    leave(&repo, "docs/b.md", Side::New, (27, 27), "Why?");
+    leave(&repo, "src/c.ts", Side::New, (62, 62), "Why?");
+    let (mut ws, mut cx) = two_tabs(cx, &repo);
+    let mut commented = 0;
+    for split in [false, true] {
+        for (path, line, down) in [("docs/a.md", 131, -40.), ("docs/b.md", 23, 200.), ("src/c.ts", 60, 250.)] {
+            ws.update(cx, |w, cx| w.set_split(split, cx));
+            let review = active(&ws, cx);
+            review.update(cx, |r, cx| r.go_to_line(file_index(r, path), line, cx));
+            cx.run_until_parked();
+            scroll_to(&review, cx, |r| r.scroll_y() + down);
+            commented += review.read_with(cx, |r, _| r.comments.slots.iter().filter(|s| on_screen(r, s.row as usize)).count());
+            drop(review);
+            let was;
+            (was, ws, cx) = started_beside(&repo, ws, cx);
+            assert!(was[0].1 < 0 || was[0].0 != "docs/a.md: ", "{was:?}");
+            let held = hold("read-comments");
+            let frames = frames_of(|| {
+                cx.simulate_keystrokes("cmd-2");
+                cx.run_until_parked();
+                release(held, cx);
+            });
+            assert!(!frames.is_empty());
+            is_only(&frames, &was, &format!("{path}, split: {split}"));
+        }
+    }
+    assert!(commented >= 4, "{commented}");
+}
+
+/// Also at its end, which is known only once its passages are measured.
+#[gpui::test]
+fn a_tab_shown_first_is_at_its_end_in_every_frame(cx: &mut TestAppContext) {
+    let part = |i: usize, word: &str| format!("| no | text |\n|---|---|\n| {i} | {} |\n\n", format!("{word} {i} is told here. ").repeat(40));
+    let text = |to: &str| (1..=40).map(|i| part(i, to)).collect::<String>();
+    let repo = Fixture::new(&[("docs/a.md", text("One"), text("Another one"))]);
+    let (ws, cx) = two_tabs(cx, &repo);
+    scroll_to(&active(&ws, cx), cx, |r| r.max_scroll());
+    scroll_to(&active(&ws, cx), cx, |r| r.max_scroll());
+    let (was, ws, cx) = started_beside(&repo, ws, cx);
+    is_only(&frames_of_tab(&ws, cx, "cmd-2"), &was, "the end");
+}
+
+/// Files folded for being viewed are over what was read.
+#[gpui::test]
+fn a_tab_shown_first_waits_for_its_marks(cx: &mut TestAppContext) {
+    let repo = many(40);
+    let (ws, cx) = two_tabs(cx, &repo);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.mark_viewed(&(0..20).collect::<Vec<_>>(), true, cx));
+    cx.run_until_parked();
+    scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/part3/f30.ts", 30)) - 400.);
+    drop(review);
+    let held = hold("marks");
+    let (was, ws, cx) = started_beside(&repo, ws, cx);
+    let frames = frames_of(|| {
+        cx.simulate_keystrokes("cmd-2");
+        cx.run_until_parked();
+        release(held, cx);
+    });
+    // The other tab, which is at its start, isn't waited for.
+    let of_tab: Vec<Seen> = frames.into_iter().filter(|f| f[0] != ("src/part1/f10.ts: ".to_owned(), 0)).collect();
+    assert!(!of_tab.is_empty() && active(&ws, cx).read_with(cx, |r, _| r.in_place_of.is_none()));
+    is_only(&of_tab, &was, "marks");
+}
+
+/// The window has another size by now, or other panels: its lines wrap otherwise.
+#[gpui::test]
+fn a_tab_shown_again_is_laid_out_for_its_room_in_every_frame(cx: &mut TestAppContext) {
+    let repo = guides();
+    let (ws, cx) = two_tabs(cx, &repo);
+    for what in ["window", "side panel", "sidebar"] {
+        for (path, line) in [("docs/b.md", 23), ("src/c.ts", 60)] {
+            let review = active(&ws, cx);
+            review.update(cx, |r, cx| r.go_to_line(file_index(r, path), line, cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("cmd-1");
+            cx.run_until_parked();
+            match what {
+                "window" => cx.simulate_resize(size(px(1100.), px(700.))),
+                "side panel" => cx.simulate_keystrokes("cmd-b"),
+                _ => cx.simulate_keystrokes("alt-cmd-b"),
+            }
+            cx.run_until_parked();
+            let frames = frames_of_tab(&ws, cx, "cmd-2");
+            let w = |r: &Review| (r.area_w, r.shown.wrapped_w, f32::from(r.diff_scroll.bounds().size.width));
+            let (area, wrapped, drawn) = review.read_with(cx, |r, _| w(r));
+            assert!(area == drawn && wrapped == drawn, "{what}: {area} {wrapped} {drawn}");
+            is_only(&frames, &seen_in(&ws, cx), what);
+        }
+    }
+}
+
+/// So is the one shown as another is closed.
+#[gpui::test]
+fn a_tab_shown_after_another_is_closed_is_laid_out_for_its_room(cx: &mut TestAppContext) {
+    let repo = guides();
+    let (ws, cx) = two_tabs(cx, &repo);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.go_to_line(file_index(r, "docs/b.md"), 23, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-1");
+    cx.simulate_resize(size(px(1100.), px(700.)));
+    cx.run_until_parked();
+    let frames = frames_of_tab(&ws, cx, "cmd-w");
+    assert_eq!((active(&ws, cx), ws.read_with(cx, |w, _| w.tabs.len())), (review, 1));
+    is_only(&frames, &seen_in(&ws, cx), "closed");
+}
+
+/// A whole file has less room than a comparison, under another head.
+#[gpui::test]
+fn a_file_and_its_diff_are_where_they_were_read_in_every_frame(cx: &mut TestAppContext) {
+    let repo = guides();
+    let (ws, cx) = open_with(cx, &repo, READ);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.go_to_line(file_index(r, "docs/b.md"), 23, cx));
+    cx.run_until_parked();
+    let diff = seen_in(&ws, cx);
+    let file = open_file(&ws, cx, "docs/a.md", version(Some("feature")));
+    scroll_to(&file, cx, |r| (r.max_scroll() / 2.).round());
+    drop((review, file));
+    let (whole, ws, cx) = started_beside(&repo, ws, cx);
+    is_only(&frames_of_tab(&ws, cx, "cmd-2"), &whole, "file");
+    let mut state = quit(&repo, &ws, cx);
+    state.active = 1;
+    drop(ws);
+    let (ws, cx) = start_again(state, cx);
+    is_only(&frames_of_tab(&ws, cx, "cmd-1"), &diff, "diff");
+}
+
+/// Read out of sight, it wasn't laid out yet.
+#[gpui::test]
+fn a_tab_read_out_of_sight_is_where_it_was_read_in_every_frame(cx: &mut TestAppContext) {
+    let repo = guides();
+    let (ws, cx) = two_tabs(cx, &repo);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.go_to_line(file_index(r, "docs/b.md"), 23, cx));
+    cx.run_until_parked();
+    drop(review);
+    let (was, ws, cx) = started_beside(&repo, ws, cx);
+    let held = hold("diff");
+    cx.simulate_keystrokes("cmd-2");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-1");
+    cx.run_until_parked();
+    release(held, cx);
+    ws.read_with(cx, |w, cx| assert!(w.tabs[1].read(cx).shown.doc.is_some(), "read out of sight"));
+    is_only(&frames_of_tab(&ws, cx, "cmd-2"), &was, "read out of sight");
+}
+
+/// What was read is hidden around the hunks until its file is read.
+#[gpui::test]
+fn a_tab_shown_first_waits_for_the_lines_around_its_hunks(cx: &mut TestAppContext) {
+    let text = |to: &str| lines(400, |i| if i == 5 || i == 390 { format!("let a{i} = {to};") } else { format!("let a{i} = {i};") });
+    let repo = Fixture::new(&[("a.ts", text("1"), text("2"))]);
+    let (ws, cx) = two_tabs(cx, &repo);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.expand(0, 1, true, cx));
+    cx.run_until_parked();
+    let row = |r: &Review, no: u32| r.shown.doc.as_ref().unwrap().line_row(r.line_numbered(0, false, no).unwrap()).unwrap() as usize;
+    scroll_to(&review, cx, |r| r.shown.layout.top(row(r, 200)) - 100.);
+    drop(review);
+    let (was, ws, cx) = started_beside(&repo, ws, cx);
+    is_only(&frames_of_tab(&ws, cx, "cmd-2"), &was, "around the hunks");
 }
