@@ -3349,13 +3349,14 @@ fn hint(keys: &'static str, says: &'static str) -> impl IntoElement {
         .child(says)
 }
 
-pub fn kbd(k: &str) -> impl IntoElement {
+/// The keys `k`, as this system writes them.
+pub fn kbd(k: &'static str) -> impl IntoElement {
     div()
         .px(px(4.))
         .glass_key()
         .text_size(tx(SMALL))
         .text_color(c(FG_MUTED))
-        .child(k.to_owned())
+        .child(crate::system::keys().written(k))
 }
 
 /// An icon from the app's bundled set.

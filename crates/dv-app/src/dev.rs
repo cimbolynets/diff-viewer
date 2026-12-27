@@ -24,6 +24,8 @@
 //! (ms since the app started) and saves every picture that differs from the one before to
 //! `<dir>`, named by its time; an empty `<dir>` only prints, which disturbs the times less.
 //! A `film:<ms>` step films again, for that long from the step after it.
+//!
+//! `DV_KEYS=mac|pc` as well: the keys of that system, whichever this one is.
 
 use crate::actions::*;
 use crate::review::{LoadState, Review};
@@ -74,6 +76,7 @@ fn action(name: &str) -> Option<Box<dyn Action>> {
         "next-tab" => Box::new(NextTab),
         "prev-tab" => Box::new(PrevTab),
         "toggle-sidebar" => Box::new(ToggleSidebar),
+        "keys" => Box::new(ShowKeys),
         "palette-up" => Box::new(PaletteUp),
         "confirm-new-tab" => Box::new(PaletteConfirmNewTab),
         _ => return None,

@@ -1,10 +1,8 @@
-//! Pixel tests use the Mac's text system and Metal offscreen, at the same scale as the app.
+//! Pixel tests draw with the system's text and renderer offscreen, at the same scale as the app.
 
 use gpui::{HeadlessAppContext, PlatformHeadlessRenderer};
-use gpui_platform_apple::{AppleTextSystem, metal_renderer::MetalHeadlessRenderer};
 use std::sync::Arc;
 
-pub fn context() -> HeadlessAppContext {
-    let renderer = || Ok(Some(Box::new(MetalHeadlessRenderer::new()?) as Box<dyn PlatformHeadlessRenderer>));
-    HeadlessAppContext::with_platform(Arc::new(AppleTextSystem::new()), Arc::new(()), renderer)
+pub fn context(renderer: fn() -> Box<dyn PlatformHeadlessRenderer>) -> HeadlessAppContext {
+    HeadlessAppContext::with_platform(crate::system::text_system(), Arc::new(()), move || Ok(Some(renderer())))
 }

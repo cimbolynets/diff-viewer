@@ -61,7 +61,7 @@ impl Workspace {
     pub(crate) fn follow_disk(&mut self, read: bool, cx: &gpui::App) {
         let Some(r) = self.active_review().map(|r| r.read(cx)) else { return };
         let places = match &r.info {
-            Some(i) => Places { root: i.root.clone(), common_dir: i.common_dir.clone(), linked: i.linked.clone(), left_out: r.left_out.clone() },
+            Some(i) => Places { root: i.root.clone(), common_dir: i.common_dir.clone(), linked: i.linked.clone(), left_out: r.left_out.clone(), asked: true },
             None => match Places::at(r.spec_path()) {
                 Some(p) => p,
                 None => return,

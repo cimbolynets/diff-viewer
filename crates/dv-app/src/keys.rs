@@ -117,7 +117,7 @@ impl Keys {
 fn group((name, keys): &Group) -> impl IntoElement + use<> {
     let line = || div().h(px(ux(ROW_H))).flex().items_center().gap(px(4.)).whitespace_nowrap();
     div().child(line().mt(px(GROUP_GAP)).child(ui::heading(*name))).children(
-        keys.iter().map(|(does, keys)| line().child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(*does)).children(keys.iter().map(|k| kbd(k)))),
+        keys.iter().map(|(does, keys)| line().child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(*does)).children(keys.iter().filter(|k| !crate::system::keys().written(k).is_empty()).map(|k| kbd(k)))),
     )
 }
 
@@ -168,42 +168,41 @@ impl Render for Keys {
     }
 }
 
-/// The keystrokes that `keys`, as they are shown, stand for.
+/// The keystrokes that `keys`, as a system writes them, stand for.
 #[cfg(test)]
 pub fn keystrokes(keys: &str) -> Vec<gpui::Keystroke> {
     let one = |shown: &str| {
-        let (mut cmd, mut alt, mut ctrl, mut shift) = (false, false, false, false);
+        let mut held = gpui::Modifiers::default();
         let mut rest = shown;
-        loop {
-            let mut chars = rest.chars();
-            let on = match chars.next().expect("a key") {
-                '⌘' => &mut cmd,
-                '⌥' => &mut alt,
-                '⌃' => &mut ctrl,
-                '⇧' => &mut shift,
-                _ => break,
-            };
-            *on = true;
-            rest = chars.as_str();
+        let signs = [("⌘", 0), ("⌃", 1), ("⇧", 2), ("⌥", 3), ("Ctrl+", 1), ("Shift+", 2), ("Alt+", 3)];
+        while let Some((sign, modifier)) = signs.into_iter().find(|(sign, _)| rest.starts_with(sign)) {
+            *[&mut held.platform, &mut held.control, &mut held.shift, &mut held.alt][modifier] = true;
+            rest = &rest[sign.len()..];
         }
         let key = match rest {
             "⇥" => "tab".to_owned(),
             "↑" => "up".to_owned(),
             "↓" => "down".to_owned(),
+            "←" => "left".to_owned(),
+            "→" => "right".to_owned(),
+            "PgUp" => "pageup".to_owned(),
+            "PgDn" => "pagedown".to_owned(),
             "−" => "-".to_owned(),
             k => k.to_lowercase(),
         };
-        // As macOS has it: shift is part of any character but a letter.
-        let key = match key.as_str() {
-            "[" if shift => "{".to_owned(),
-            "]" if shift => "}".to_owned(),
-            "-" if shift => "_".to_owned(),
-            _ => key,
+        // As they arrive: shift is part of any character but a letter.
+        let shifted = [("[", "{"), ("]", "}"), ("-", "_"), ("1", "!"), ("2", "@"), ("3", "#")];
+        let key = match shifted.into_iter().find(|(plain, _)| held.shift && key == *plain) {
+            Some((_, shifted)) => {
+                held.shift = false;
+                shifted.to_owned()
+            }
+            None => key,
         };
-        shift &= !matches!(key.as_str(), "{" | "}" | "_");
-        gpui::Keystroke { modifiers: gpui::Modifiers { control: ctrl, alt, shift, platform: cmd, function: false }, key, key_char: None }
+        gpui::Keystroke { modifiers: held, key, key_char: None }
     };
     keys.split(' ')
+        .filter(|part| !part.is_empty())
         .flat_map(|part| match part.split_once('–') {
             Some((from, to)) => {
                 let digit = |s: &str| s.chars().last().unwrap().to_digit(10).unwrap();

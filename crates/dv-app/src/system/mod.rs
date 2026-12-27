@@ -5,15 +5,30 @@
 
 // The one place that picks the system.
 #[cfg_attr(target_os = "macos", path = "macos/mod.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/mod.rs")]
 mod current;
+
+// What needs nothing of its system is tested on every one.
+#[cfg(all(test, not(target_os = "linux")))]
+#[path = "linux/entries.rs"]
+#[allow(dead_code)]
+mod entries;
+
+mod keys;
 
 use crate::editor::Editor;
 use crate::fonts::CodeFont;
 use current::System;
+pub use keys::Keys;
+#[cfg(test)]
+pub use keys::{Mac, Pc};
 use gpui::{Image, Point, TitlebarOptions, Window};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+#[cfg(test)]
+pub use current::{instructions, renderer, text_system};
 
 pub fn desktop() -> &'static dyn Desktop {
     &System
@@ -29,6 +44,15 @@ pub fn frame() -> &'static dyn Frame {
 
 pub fn fonts() -> &'static dyn Fonts {
     &System
+}
+
+pub fn keys() -> &'static dyn Keys {
+    // Scripted runs can show another system's.
+    #[cfg(feature = "dev-tools")]
+    if let Some(of) = std::env::var_os("DV_KEYS") {
+        return if of == "pc" { &keys::Pc } else { &keys::Mac };
+    }
+    &current::KEYS
 }
 
 /// The desktop: what the user has set for all apps, and its windows and wheel, beyond what GPUI has.
@@ -54,10 +78,10 @@ pub trait Desktop: Sync {
     /// How long ago the wheel event being handled happened, if the system says.
     fn wheel_age(&self) -> Option<Duration>;
 
-    /// The wheel event being handled, in clicks of the wheel: before the system makes more or less of
-    /// them. `None` if it isn't a notched wheel's event (but a trackpad's, a script's), or the system
-    /// doesn't say.
-    fn wheel_clicks(&self) -> Option<Point<f32>>;
+    /// The wheel event being handled, `lines` by GPUI, in clicks of the wheel: before the system makes
+    /// more or less of them. `None` if it isn't a notched wheel's event (but a trackpad's, a script's),
+    /// or the system doesn't say.
+    fn wheel_clicks(&self, lines: Point<f32>) -> Option<Point<f32>>;
 
     /// What the system counts as this process's own memory, as it writes it.
     #[cfg(feature = "dev-tools")]

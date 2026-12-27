@@ -374,7 +374,7 @@ const MOST_PREPARED = 3000, AT_ONCE = 500;
 
 // ---- lookups ---------------------------------------------------------------------------------
 
-// JavaScriptCore has no TextEncoder. The compiler counts in UTF-16, the app in UTF-8.
+// A script engine alone has no TextEncoder. The compiler counts in UTF-16, the app in UTF-8.
 function bytes(text) {
   let count = 0;
   for (const ch of text) {

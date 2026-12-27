@@ -6,11 +6,14 @@
 //! What every implementation has to do is tested in `tests/`, on the system the tests run on.
 
 mod folders;
+#[cfg(any(not(target_os = "macos"), test))]
+mod svg;
 #[cfg(unix)]
 mod unix;
 
 // The one place that picks the system.
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod system;
 
 #[cfg(unix)]
@@ -75,6 +78,10 @@ pub trait Files: Sync {
     /// A path that leads to the file with `number` on the disk of `beside`, whatever its own path is
     /// by now; none where the system can't find one by its number.
     fn by_number(&self, beside: &Path, number: u64) -> Option<PathBuf>;
+
+    /// Whether the system watches a folder for changes with all that is in it, or only each folder by
+    /// itself.
+    fn watches_all_below(&self) -> bool;
 
     /// What changes in a file's metadata when the file does.
     fn facts(&self, meta: &Metadata) -> Facts;

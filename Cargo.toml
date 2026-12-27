@@ -17,6 +17,7 @@ syntect = { path = "vendor/syntect" }
 # GPUI that can blur what is behind an element (vendor/gpui/Cargo.toml).
 gpui = { path = "vendor/gpui" }
 gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 
 [profile.release]
 debug = "line-tables-only"

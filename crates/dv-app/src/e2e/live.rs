@@ -352,6 +352,15 @@ fn a_rebase_is_no_state_of_the_branch(cx: &mut TestAppContext) {
 /// the app itself does.
 #[test]
 fn the_system_tells_what_changes() {
+    std::thread::scope(|s| {
+        // As a system does it that watches a folder with all in it, and one that watches each.
+        for all_below in [true, false] {
+            s.spawn(move || tells_what_changes(all_below));
+        }
+    });
+}
+
+fn tells_what_changes(all_below: bool) {
     let repo = at_work();
     std::fs::write(repo.path.join(".gitignore"), "out/\n*.log\n").unwrap();
     std::fs::create_dir(repo.path.join("out")).unwrap();
@@ -369,11 +378,11 @@ fn the_system_tells_what_changes() {
     let places = |root: &Path| {
         let info = dv_core::repo::RepoInfo::load(root).unwrap();
         let left_out = dv_core::repo::status_and_left_out(root).unwrap().1;
-        Places { root: info.root, common_dir: info.common_dir, linked: info.linked, left_out: left_out.into() }
+        Places { root: info.root, common_dir: info.common_dir, linked: info.linked, left_out: left_out.into(), asked: true }
     };
     let (tell, told) = mpsc::channel();
     let tell = std::sync::Mutex::new(tell);
-    let watch = Watch::new(move |n| tell.lock().unwrap().send(n).unwrap());
+    let watch = Watch::with(all_below, move |n| tell.lock().unwrap().send(n).unwrap());
     let next = || told.recv_timeout(Duration::from_secs(10)).expect("news");
     // Until none came for a while.
     let quiet = |ms: u64| while told.recv_timeout(Duration::from_millis(ms)).is_ok() {};
@@ -407,6 +416,19 @@ fn the_system_tells_what_changes() {
     assert_eq!(next(), News::Changed);
     quiet(800);
     assert!(watch.counts()() && !watch.counts()(), "asked once");
+    // Folders that come, with folders in them, and what comes into those later.
+    std::fs::create_dir_all(repo.path.join("made/deep")).unwrap();
+    std::fs::write(repo.path.join("made/deep/a.ts"), "1").unwrap();
+    assert_eq!(next(), News::Changed);
+    quiet(1_500);
+    assert!(watch.counts()());
+    std::fs::write(repo.path.join("made/deep/a.ts"), "2").unwrap();
+    assert_eq!(next(), News::Changed);
+    quiet(800);
+    std::fs::remove_dir_all(repo.path.join("made")).unwrap();
+    assert_eq!(next(), News::Changed);
+    quiet(800);
+    watch.forget();
     git(&repo.path, &["commit", "-q", "-am", "more"]);
     assert_eq!(next(), News::Changed);
     quiet(800);

@@ -206,7 +206,7 @@ pub fn sideways(ev: &gpui::ScrollEvent) -> Option<f32> {
 /// A mouse wheel's `lines` (GPUI's: on macOS an accelerated amount) as the wheel should move
 /// the view: a line per click.
 pub fn wheel_lines(lines: gpui::Point<f32>) -> gpui::Point<f32> {
-    crate::system::desktop().wheel_clicks().map_or(lines, |n| per_click(lines, n))
+    crate::system::desktop().wheel_clicks(lines).map_or(lines, |n| per_click(lines, n))
 }
 
 /// A line per click of `clicks`, in the direction of `lines` (which has the user's scroll

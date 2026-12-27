@@ -3,7 +3,12 @@
 mod channel;
 mod files;
 mod processes;
+mod programs;
 pub mod testing;
+
+#[cfg_attr(target_os = "macos", allow(unused_imports))]
+pub(crate) use files::open_step_by_step;
+pub(crate) use programs::{become_installer, in_shell};
 
 use std::fs::File;
 use std::io;
@@ -16,6 +21,9 @@ pub(crate) trait Differs: Sync + 'static {
 
     /// [`Files::by_number`](crate::Files::by_number).
     fn by_number(&self, beside: &Path, number: u64) -> Option<PathBuf>;
+
+    /// [`Files::watches_all_below`](crate::Files::watches_all_below).
+    const WATCHES_ALL_BELOW: bool;
 
     /// [`ThisProcess::started_by_desktop`](crate::ThisProcess::started_by_desktop).
     fn started_by_desktop(&self) -> bool;

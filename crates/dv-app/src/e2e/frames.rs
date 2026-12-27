@@ -23,7 +23,7 @@ fn time(what: &str, cx: &mut VisualTestContext, mut step: impl FnMut(usize, &mut
     for i in 0..20 {
         step(i, cx);
     }
-    let before = counted().ri_instructions;
+    let before = crate::system::instructions();
     let mut took: Vec<Duration> = (20..20 + FRAMES)
         .map(|i| {
             let start = Instant::now();
@@ -31,7 +31,7 @@ fn time(what: &str, cx: &mut VisualTestContext, mut step: impl FnMut(usize, &mut
             start.elapsed()
         })
         .collect();
-    let done = (counted().ri_instructions - before) as f64 / FRAMES as f64 / 1e6;
+    let done = (crate::system::instructions() - before) as f64 / FRAMES as f64 / 1e6;
     took.sort();
     let ms = |d: Duration| d.as_secs_f64() * 1000.;
     println!("{what:<52} {:>7.2} {:>7.2} {done:>7.2}", ms(took[FRAMES / 2]), ms(took[FRAMES * 95 / 100]));
@@ -149,26 +149,15 @@ fn frames(cx: &mut TestAppContext) {
     });
 }
 
-/// What macOS counts of this process.
-fn counted() -> libc::rusage_info_v4 {
-    // SAFETY: it only fills the struct it is given, which is that of this version.
-    unsafe {
-        let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
-        let to = (&raw mut usage).cast();
-        assert_eq!(libc::proc_pid_rusage(std::process::id().cast_signed(), libc::RUSAGE_INFO_V4, to), 0);
-        usage
-    }
-}
-
 /// How long `what` takes, the median and the longest of ten times, and the instructions of the app
 /// itself, which are the same however busy the computer is; `ready` comes before each.
 fn time_each<T>(what: &str, cx: &mut VisualTestContext, mut ready: impl FnMut(usize, &mut VisualTestContext) -> T, mut then: impl FnMut(T, &mut VisualTestContext)) {
     let (mut took, mut done): (Vec<f64>, Vec<u64>) = (0..10)
         .map(|i| {
             let ready = ready(i, cx);
-            let (start, before) = (Instant::now(), counted().ri_instructions);
+            let (start, before) = (Instant::now(), crate::system::instructions());
             then(ready, cx);
-            (start.elapsed().as_secs_f64() * 1000., counted().ri_instructions - before)
+            (start.elapsed().as_secs_f64() * 1000., crate::system::instructions() - before)
         })
         .unzip();
     took.sort_by(f64::total_cmp);
@@ -250,7 +239,7 @@ fn transitions(cx: &mut TestAppContext) {
         held
     };
     time_each("read again, with a file changed, from when it is read", cx, changed, release);
-    println!("{:<62} {:>8}", "MB of memory, at most", counted().ri_lifetime_max_phys_footprint / 1024 / 1024);
+    println!("{:<62} {:>8}", "MB of memory, at most", dv_platform::this_process().usage().peak_memory / 1024 / 1024);
 }
 
 /// All of the changes are put aside while a commit is shown, and taken back, as they are.

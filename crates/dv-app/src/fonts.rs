@@ -75,9 +75,9 @@ mod tests {
     use crate::theme::{Metrics, code_font, set_metrics};
     use std::sync::Arc;
 
-    /// The Mac's own text system, as the app has it (tests in windows have a stand-in).
+    /// The system's own, as the app has it (tests in windows have a stand-in).
     fn text_system() -> Arc<TextSystem> {
-        let ts = Arc::new(TextSystem::new(Arc::new(gpui_platform_apple::AppleTextSystem::new())));
+        let ts = Arc::new(TextSystem::new(crate::system::text_system()));
         register(&ts);
         ts
     }
@@ -103,9 +103,12 @@ mod tests {
     #[test]
     fn the_code_is_measured_in_its_font() {
         let ts = text_system();
-        // Menlo's advance is 1233/2048 em, Cascadia Code's 1200/2048.
-        assert!((char_width(&ts, CodeFont::Menlo, 14.) - 14. * 1233. / 2048.).abs() < 0.01);
-        assert!((char_width(&ts, CodeFont::CascadiaCode, 14.) - 14. * 1200. / 2048.).abs() < 0.01);
+        // Of an em, by the font's own tables.
+        for (f, advance) in [(CodeFont::Menlo, 1233. / 2048.), (CodeFont::CascadiaCode, 1200. / 2048.)] {
+            if fonts().code().contains(&f) {
+                assert!((char_width(&ts, f, 14.) - 14. * advance).abs() < 0.01, "{f:?}");
+            }
+        }
         // What is drawn is as wide as what the layout counts on.
         for &f in fonts().code() {
             let (_, width) = shaped(&ts, f, true, "fn main() {}");

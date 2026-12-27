@@ -788,10 +788,11 @@ fn offered(offer: &Offer, found: &str) -> gpui::Div {
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = settings(cx).navigation;
-        let when = |id: &'static str, label: &'static str, d: Definitions| {
+        let when = |id: &'static str, label: SharedString, d: Definitions| {
             segment(id, label, s.definitions == d, true).debug_selector(move || id.into()).on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.navigation.definitions = d))
         };
-        let definitions = segments().child(when("definitions-hover", "On hover", Definitions::Hover)).child(when("definitions-command", "With ⌘", Definitions::Command)).child(when("definitions-never", "Off", Definitions::Never));
+        let command = format!("With {}", crate::system::keys().written("⌘")).into();
+        let definitions = segments().child(when("definitions-hover", "On hover".into(), Definitions::Hover)).child(when("definitions-command", command, Definitions::Command)).child(when("definitions-never", "Off".into(), Definitions::Never));
         let mut languages = vec![self.render_row(self.typescript(&s, cx), None, cx)];
         languages.extend(self.known.iter().map(|t| self.render_row(self.known(t, &s, window, cx), Some(t.known.name().into()), cx)));
         languages.extend((0..self.forms.len()).map(|i| self.render_row(self.own(i, &s, window, cx), Some(self.forms[i].program(cx)), cx)));

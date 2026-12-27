@@ -699,7 +699,11 @@ mod tests {
     }
 
     fn drawn_with<V: Render>(wide: f32, high: f32, setup: impl FnOnce(&mut App), view: impl FnOnce(&mut Window, &mut App) -> V) -> (image::RgbaImage, f32) {
-        let mut cx = crate::test_render::context();
+        drawn_by(crate::system::renderer, wide, high, setup, view)
+    }
+
+    fn drawn_by<V: Render>(renderer: fn() -> Box<dyn gpui::PlatformHeadlessRenderer>, wide: f32, high: f32, setup: impl FnOnce(&mut App), view: impl FnOnce(&mut Window, &mut App) -> V) -> (image::RgbaImage, f32) {
+        let mut cx = crate::test_render::context(renderer);
         cx.update(setup);
         let window = cx.open_window(size(px(wide), px(high)), |window, cx| {
             let view = view(window, cx);
@@ -780,6 +784,15 @@ mod tests {
         assert!(*light < 120 && *dark > 20, "and what is behind it does: {dark} to {light}");
     }
 
+    /// The background, as sharp as it is.
+    fn ground() -> impl IntoElement {
+        let paint = |bounds, _, window: &mut Window, cx: &mut App| {
+            let sharp = backdrop::shown(cx).unwrap().sharp.clone();
+            let _ = window.paint_image(bounds, backdrop::cover(&sharp, window, cx), Corners::default(), sharp, 0, false);
+        };
+        canvas(|_, _, _| (), paint).size_full()
+    }
+
     /// A control on the background, or one that floats at the same place.
     struct OnBackground(bool);
 
@@ -787,16 +800,9 @@ mod tests {
 
     impl Render for OnBackground {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let ground = canvas(
-                |_, _, _| (),
-                |bounds, _, window, cx| {
-                    let sharp = backdrop::shown(cx).unwrap().sharp.clone();
-                    let _ = window.paint_image(bounds, backdrop::cover(&sharp, window, cx), Corners::default(), sharp, 0, false);
-                },
-            );
             let [x, y, w, h] = CONTROL.map(px);
             let control = div().absolute().left(x).top(y).w(w).h(h);
-            div().size_full().relative().child(ground.size_full()).child(if self.0 { over_code(control) } else { capsule(control) })
+            div().size_full().relative().child(ground()).child(if self.0 { over_code(control) } else { capsule(control) })
         }
     }
 
@@ -829,6 +835,47 @@ mod tests {
             edge.sort();
             let of = |v: &[u8]| (v[v.len() / 2], v[v.len() * 95 / 100], v[v.len() - 1]);
             assert!(of(&inside).1 <= 5 && of(&edge).1 <= 12, "light={light}: they differ by {:?} inside, by {:?} along the edge", of(&inside), of(&edge));
+        }
+    }
+
+    /// Controls on the background and floating, and a floating pane with a control on it.
+    #[cfg(feature = "wgpu")]
+    struct AllGlass;
+
+    #[cfg(feature = "wgpu")]
+    impl Render for AllGlass {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let at = |x: f32, y: f32, w: f32, h: f32| div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h));
+            let pane = over_code(at(560., 60., 320., 400.).child(over_code(at(40., 40., 200., 80.))));
+            div().size_full().relative().child(ground()).child(capsule(at(40., 60., 180., 32.))).child(over_code(at(40., 200., 60., 30.))).child(over_code(at(300., 100., 220., 40.))).child(pane)
+        }
+    }
+
+    /// The renderer that other systems have draws the same, but for how it rounds.
+    #[cfg(feature = "wgpu")]
+    #[test]
+    fn the_glass_is_the_same_with_the_other_renderer() {
+        let other = || Box::new(gpui_renderer_wgpu::WgpuHeadlessRenderer::new().unwrap()) as Box<dyn gpui::PlatformHeadlessRenderer>;
+        for light in [false, true] {
+            let look = |renderer| {
+                let setup = |cx: &mut App| {
+                    set_roles(crate::themes::ColorTheme::GitHub, light);
+                    let wave = |v: f32, n: f32| 0.5 + 0.5 * (v * n * std::f32::consts::TAU).sin();
+                    backdrop::show_test(|x, y| [wave(x, 24.) * wave(y, 9.), wave(x + y, 17.), wave(x, 60.)], light, cx);
+                };
+                drawn_by(renderer, 960., 540., setup, |_, _| AllGlass).0
+            };
+            let (own, others) = (look(crate::system::renderer), look(other));
+            assert_eq!(own.dimensions(), others.dimensions());
+            if let Some(dir) = std::env::var_os("DV_GLASS") {
+                for (name, image) in [("own", &own), ("other", &others)] {
+                    image.save(std::path::Path::new(&dir).join(format!("{name}-{light}.png"))).unwrap();
+                }
+            }
+            let mut off: Vec<u8> = own.pixels().zip(others.pixels()).map(|(a, b)| (0..3).map(|k| a.0[k].abs_diff(b.0[k])).max().unwrap()).collect();
+            off.sort();
+            let of = |share: f32| off[((off.len() - 1) as f32 * share) as usize];
+            assert!(of(0.99) <= 2 && of(1.) <= 16, "light={light}: they differ by {}, {} and {} (median, 99%, most)", of(0.5), of(0.99), of(1.));
         }
     }
 

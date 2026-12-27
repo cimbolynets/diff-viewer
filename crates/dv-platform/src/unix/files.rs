@@ -33,6 +33,10 @@ impl<S: Differs> Files for S {
         Differs::by_number(self, beside, number)
     }
 
+    fn watches_all_below(&self) -> bool {
+        S::WATCHES_ALL_BELOW
+    }
+
     fn facts(&self, m: &Metadata) -> Facts {
         Facts { number: m.ino(), modified: (m.mtime(), m.mtime_nsec()), changed: (m.ctime(), m.ctime_nsec()) }
     }

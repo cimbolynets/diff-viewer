@@ -2,12 +2,13 @@
 //! that is found out: this is the only file that has to do with it, through `notify`, which has a
 //! backend for each of them.
 
+use notify::event::{EventKind, ModifyKind};
 use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use dv_core::repo;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::Duration;
 
 /// Changes are told together with those that follow within this.
@@ -31,6 +32,8 @@ pub struct Places {
     pub linked: Option<String>,
     /// What in it isn't its: ignored, or another repository.
     pub left_out: Arc<HashSet<PathBuf>>,
+    /// Whether git was asked for that.
+    pub asked: bool,
 }
 
 /// What git writes for one worktree, and for all of them, when what there is to see changes.
@@ -42,7 +45,7 @@ impl Places {
     /// Those of the worktree at `root`, before git was asked about it.
     pub fn at(root: &Path) -> Option<Places> {
         let (common_dir, linked) = repo::shared_git_dir(root)?;
-        Some(Places { root: root.to_owned(), common_dir, linked, left_out: Arc::default() })
+        Some(Places { root: root.to_owned(), common_dir, linked, left_out: Arc::default(), asked: false })
     }
 
     /// The directories to watch, with all in them.
@@ -67,6 +70,43 @@ impl Places {
             return !lock && path.strip_prefix(&self.common_dir).map_or_else(|_| of_submodule(path), |inside| self.counts_to_git(inside));
         }
         path.starts_with(&self.root) && !is_in(path, &self.left_out)
+    }
+
+    /// Whether the folder `path` has something in it that [`counts`](Self::counts), or folders that
+    /// have: what a system that watches each folder by itself has to be told of.
+    fn holds(&self, path: &Path) -> bool {
+        const NEVER: [&str; 4] = ["objects", "logs", "hooks", "lfs"];
+        if path == self.common_dir {
+            return true;
+        }
+        if !self.of_git(path) && !path.ends_with(".git") {
+            // What git leaves out can be most of a worktree.
+            return self.asked && path.starts_with(&self.root) && !is_in(path, &self.left_out);
+        }
+        let Ok(inside) = path.strip_prefix(&self.common_dir) else {
+            return path.starts_with(&self.root) && !path.iter().any(|p| NEVER.iter().any(|n| p == *n));
+        };
+        let mut parts = inside.iter();
+        match (parts.next().and_then(OsStr::to_str), &self.linked) {
+            (Some("modules"), _) => !inside.iter().any(|p| NEVER.iter().any(|n| p == *n)),
+            (Some("worktrees"), Some(name)) => parts.next().is_none_or(|p| p == name.as_str()) && !inside.iter().any(|p| NEVER.iter().any(|n| p == *n)),
+            _ => self.counts_to_git(inside),
+        }
+    }
+
+    /// The folders at and below `from` that [`hold`](Self::holds) something.
+    fn folders(&self, from: &Path, out: &HashSet<PathBuf>) -> HashSet<PathBuf> {
+        let (mut found, mut next) = (HashSet::new(), vec![from.to_owned()]);
+        while let Some(folder) = next.pop() {
+            if !self.holds(&folder) || is_in(&folder, out) {
+                continue;
+            }
+            let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+            // Not links to them.
+            next.extend(entries.filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
+            found.insert(folder);
+        }
+        found
     }
 
     fn counts_to_git(&self, inside: &Path) -> bool {
@@ -171,19 +211,32 @@ fn any_counts(watched: &Shared) -> bool {
     })
 }
 
+/// What the thread that watches is asked.
+enum Ask {
+    /// To watch these instead, and whether they are being read as they are now.
+    Follow(Places, bool),
+    /// To watch a folder that has come, where each is watched by itself.
+    Folder(PathBuf),
+}
+
 /// Watches until it is dropped, on its own thread: beginning can take a while.
 pub struct Watch {
-    to: mpsc::Sender<(Places, bool)>,
+    /// The thread ends with it, so what the thread has must not keep it.
+    to: Arc<mpsc::Sender<Ask>>,
     watched: Shared,
 }
 
 impl Watch {
     pub fn new(news: impl Fn(News) + Send + Sync + 'static) -> Watch {
-        let (to, places) = mpsc::channel();
-        let watched = Shared::default();
-        let w = watched.clone();
-        let run = move || run(&places, &w, &Arc::new(news));
-        if let Err(e) = std::thread::Builder::new().name("watch".into()).spawn(run) {
+        Watch::with(dv_platform::files().watches_all_below(), news)
+    }
+
+    /// `all_below`: whether the system watches a folder with all that is in it, or each by itself.
+    pub(crate) fn with(all_below: bool, news: impl Fn(News) + Send + Sync + 'static) -> Watch {
+        let (to, asked) = mpsc::channel();
+        let (to, watched) = (Arc::new(to), Shared::default());
+        let thread = Thread { watched: watched.clone(), news: Arc::new(news), folders: (!all_below).then(|| Arc::downgrade(&to)), watching: None };
+        if let Err(e) = std::thread::Builder::new().name("watch".into()).spawn(move || thread.run(&asked)) {
             log::warn!("can't watch files: {e}");
         }
         Watch { to, watched }
@@ -192,7 +245,7 @@ impl Watch {
     /// Watches `places` instead. `read`: what is there is being read as it is now, so that they
     /// are no news.
     pub fn follow(&self, places: Places, read: bool) {
-        self.to.send((places, read)).ok();
+        self.to.send(Ask::Follow(places, read)).ok();
     }
 
     /// Tells, once called (which takes a while), whether something changed that counts since this was
@@ -209,44 +262,119 @@ impl Watch {
     }
 }
 
-fn run<F: Fn(News) + Send + Sync + 'static>(asked: &mpsc::Receiver<(Places, bool)>, watched: &Shared, news: &Arc<F>) {
-    let mut watching: Option<(RecommendedWatcher, Vec<PathBuf>)> = None;
-    while let Ok((to, read)) = asked.recv() {
-        let roots: Vec<PathBuf> = to.roots().into_iter().map(Path::to_owned).collect();
-        {
-            // What submodules leave out is looked for again: their rules can be others.
-            let mut w = lock(watched);
-            (w.places, w.also_out) = (to, HashSet::new());
+struct Thread<F> {
+    watched: Shared,
+    news: Arc<F>,
+    /// Where folders that come are told, if each is watched by itself.
+    folders: Option<Weak<mpsc::Sender<Ask>>>,
+    /// With what it watches.
+    watching: Option<(RecommendedWatcher, HashSet<PathBuf>)>,
+}
+
+impl<F: Fn(News) + Send + Sync + 'static> Thread<F> {
+    fn run(mut self, asked: &mpsc::Receiver<Ask>) {
+        while let Ok(ask) = asked.recv() {
+            match ask {
+                Ask::Follow(places, read) => self.follow(places, read),
+                Ask::Folder(path) => self.add(&path),
+            }
         }
-        let result = (|| {
-            let (watcher, watched) = match &mut watching {
-                Some(w) => w,
-                none => none.insert((watcher(watched.clone(), news.clone())?, Vec::new())),
-            };
-            for gone in watched.extract_if(.., |p| !roots.contains(p)) {
-                // It may be deleted.
-                watcher.unwatch(&gone).ok();
-            }
-            // Also those watched already: a directory can be another one by now.
-            for root in &roots {
-                watcher.watch(root, RecursiveMode::Recursive)?;
-            }
-            Ok::<_, notify::Error>(std::mem::replace(watched, roots.clone()) != roots)
-        })();
-        match result {
-            Ok(true) if !read => news(News::Began),
+    }
+
+    fn follow(&mut self, to: Places, read: bool) {
+        let roots: HashSet<PathBuf> = to.roots().into_iter().map(Path::to_owned).collect();
+        let same = {
+            // What submodules leave out is looked for again: their rules can be others.
+            let mut w = lock(&self.watched);
+            let same = w.places == to;
+            (w.places, w.also_out) = (to.clone(), HashSet::new());
+            same
+        };
+        let wanted = match (&self.folders, &self.watching) {
+            (None, _) => roots.clone(),
+            // Folders that came since were added as they did.
+            (Some(_), Some((_, watched))) if same => watched.union(&roots).cloned().collect(),
+            (Some(_), _) => roots.iter().flat_map(|root| to.folders(root, &HashSet::new())).collect(),
+        };
+        // Also those watched already: a directory can be another one by now.
+        match self.watch(&wanted, &roots) {
+            Ok(true) if !read => (self.news)(News::Began),
             Ok(_) => {}
             // Tried again the next time. Until then coming back to the app reads what changed.
             Err(e) => {
                 log::warn!("can't watch {roots:?}: {e}");
-                watching = None;
+                self.watching = None;
             }
+        }
+    }
+
+    /// Watches `wanted` and nothing else, `again` also if it did. Whether that is anything else.
+    fn watch(&mut self, wanted: &HashSet<PathBuf>, again: &HashSet<PathBuf>) -> notify::Result<bool> {
+        let (watcher, watched) = match &mut self.watching {
+            Some(w) => w,
+            none => none.insert((watcher(self.watched.clone(), self.news.clone(), self.folders.clone())?, HashSet::new())),
+        };
+        let gone: Vec<PathBuf> = watched.extract_if(|p| !wanted.contains(p)).collect();
+        for gone in &gone {
+            // It may be deleted.
+            watcher.unwatch(gone).ok();
+        }
+        let mut more = false;
+        for path in wanted {
+            let is_new = !watched.contains(path);
+            if !is_new && !again.contains(path) {
+                continue;
+            }
+            let mode = if self.folders.is_some() { RecursiveMode::NonRecursive } else { RecursiveMode::Recursive };
+            match watcher.watch(path, mode) {
+                Ok(()) => more |= watched.insert(path.clone()),
+                // Deleted since it was listed.
+                Err(_) if !again.contains(path) && !path.exists() => {}
+                Err(e) if matches!(e.kind, notify::ErrorKind::MaxFilesWatch) => {
+                    log::warn!("{} folders are watched, and the system allows no more", watched.len());
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(more || !gone.is_empty())
+    }
+
+    /// Watches the folder `path`, which has come, and those in it. What came into them before that
+    /// is told now.
+    fn add(&mut self, path: &Path) {
+        let (places, out) = {
+            let w = lock(&self.watched);
+            (w.places.clone(), w.also_out.clone())
+        };
+        let Some((_, watched)) = &self.watching else { return };
+        if !places.of_git(path) && repo::all_ignored(&places.root, &[path.to_owned()]).unwrap_or(false) {
+            lock(&self.watched).also_out.insert(path.to_owned());
+            return;
+        }
+        let below = places.folders(path, &out);
+        let missed: Vec<PathBuf> = below.iter().flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten()).map(|e| e.path()).collect();
+        let wanted = watched.union(&below).cloned().collect();
+        // One that was moved away and back is watched anew.
+        if let Err(e) = self.watch(&wanted, &below) {
+            log::warn!("can't watch {path:?}: {e}");
+        }
+        if !missed.is_empty() && lock(&self.watched).told(Ok(notify::Event { paths: missed, ..Default::default() })) {
+            (self.news)(News::Changed);
         }
     }
 }
 
-fn watcher<F: Fn(News) + Send + Sync + 'static>(watched: Shared, news: Arc<F>) -> notify::Result<RecommendedWatcher> {
-    let changed = move |event| {
+fn watcher<F: Fn(News) + Send + Sync + 'static>(watched: Shared, news: Arc<F>, folders: Option<Weak<mpsc::Sender<Ask>>>) -> notify::Result<RecommendedWatcher> {
+    let changed = move |event: notify::Result<notify::Event>| {
+        if let (Some(to), Ok(e)) = (folders.as_ref().and_then(Weak::upgrade), &event)
+            && matches!(e.kind, EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)))
+        {
+            let places = lock(&watched).places.clone();
+            for path in e.paths.iter().filter(|p| places.holds(p) && p.symlink_metadata().is_ok_and(|m| m.is_dir())) {
+                to.send(Ask::Folder(path.clone())).ok();
+            }
+        }
         let counts = lock(&watched).told(event);
         if counts {
             news(News::Changed);
@@ -268,7 +396,7 @@ mod tests {
     #[test]
     fn only_what_can_be_seen_counts() {
         let left_out = ["/r/target", "/r/a.log", "/r/.claude/worktrees/x"].map(PathBuf::from);
-        let main = Places { root: "/r".into(), common_dir: "/r/.git".into(), linked: None, left_out: Arc::new(left_out.into()) };
+        let main = Places { root: "/r".into(), common_dir: "/r/.git".into(), linked: None, left_out: Arc::new(left_out.into()), asked: true };
         assert_eq!(main.roots(), [Path::new("/r")]);
         let yes = ["/r/src/a.ts", "/r/a.log.ts", "/r/Cargo.lock", "/r/.gitignore", "/r/sub/.git", "/r/sub/.git/HEAD", "/r/sub/.git/refs/heads/x"];
         assert_eq!(counted(&main, &yes), [true; 7]);
@@ -300,5 +428,28 @@ mod tests {
         assert_eq!(counted(&x, &yes), [true; 5]);
         let no = ["/r/a.ts", "/r/.git/HEAD", "/r/.git/index", "/r/.git/worktrees/y/HEAD", "/r/.git/worktrees/x/logs/HEAD", "/r/.git/worktrees/x/modules/sub/index"];
         assert_eq!(counted(&x, &no), [false; 6]);
+    }
+
+    /// Where each folder is watched by itself, those that never have any news aren't.
+    #[test]
+    fn folders_that_hold_nothing_to_see_are_not_watched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let in_git = ["refs/heads/feat", "info", "objects/ab", "logs/refs", "hooks", "worktrees/x/logs", "worktrees/y", "modules/a/refs/heads", "modules/a/objects/ab"];
+        for folder in ["src/deep", "target/debug/deps", "sub/.git/refs", "sub/.git/objects/ab"].into_iter().map(str::to_owned).chain(in_git.map(|g| format!(".git/{g}"))) {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let watched = |places: &Places| {
+            let mut all: Vec<String> = places.roots().iter().flat_map(|r| places.folders(r, &HashSet::new())).map(|p| p.strip_prefix(root).unwrap().display().to_string()).collect();
+            all.sort();
+            all.join(" ")
+        };
+        let git = root.join(".git");
+        let main = Places { root: root.into(), common_dir: git.clone(), linked: None, left_out: Arc::new([root.join("target")].into()), asked: true };
+        assert_eq!(watched(&main), " .git .git/info .git/modules .git/modules/a .git/modules/a/refs .git/modules/a/refs/heads .git/refs .git/refs/heads .git/refs/heads/feat src src/deep sub sub/.git sub/.git/refs");
+        // Not before it is known what is left out.
+        assert!(!watched(&Places { asked: false, ..main.clone() }).contains("target"));
+        let x = Places { root: root.join("src"), linked: Some("x".into()), ..main };
+        assert_eq!(watched(&x), ".git .git/info .git/modules .git/modules/a .git/modules/a/refs .git/modules/a/refs/heads .git/refs .git/refs/heads .git/refs/heads/feat .git/worktrees .git/worktrees/x src src/deep");
     }
 }

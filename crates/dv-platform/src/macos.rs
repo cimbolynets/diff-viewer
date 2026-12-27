@@ -1,14 +1,13 @@
 //! macOS: what isn't as on every Unix system, its programs, and how the app is updated.
 
 use crate::folders::Library;
-use crate::unix::Differs;
+use crate::unix::{Differs, become_installer, in_shell};
 use crate::{Tools, Updates};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -33,6 +32,8 @@ impl Differs for System {
     fn started_by_desktop(&self) -> bool {
         std::os::unix::process::parent_id() == 1
     }
+
+    const WATCHES_ALL_BELOW: bool = true;
 
     /// As Activity Monitor counts it.
     fn memory_of_group(leader: u32) -> Option<u64> {
@@ -81,9 +82,7 @@ impl Tools for System {
     }
 
     fn in_shell(&self, args: &[String]) -> Command {
-        let mut shell = Command::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_owned()));
-        shell.arg("-lc").arg(r#"exec "$0" "$@""#).args(args);
-        shell
+        in_shell(std::env::var_os("SHELL"), "/bin/zsh", args)
     }
 
     /// Anything macOS can read: HEIC, above all.
@@ -110,8 +109,6 @@ impl Tools for System {
 
 /// Where the script puts the app.
 const APP: &str = "/Applications/Diff Viewer.app";
-/// The script that the README installs with. The one on `main` knows how the latest release is packed.
-const SCRIPT: &str = "https://raw.githubusercontent.com/cimbolynets/diff-viewer/main/scripts/install.sh";
 
 impl Updates for System {
     /// Beside one elsewhere, the script would put another.
@@ -122,18 +119,7 @@ impl Updates for System {
         Err(format!("only the app in /Applications can be updated, not {}", exe.display()))
     }
 
-    /// Becomes the script, which says the rest. Nothing named `dv` is left running by this, so the
-    /// script can tell whether the app is.
     fn run(&self) -> String {
-        let fetched = self
-            .curl()
-            .args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--connect-timeout", "20", SCRIPT])
-            .stdin(Stdio::null())
-            .output();
-        match fetched {
-            Ok(out) if out.status.success() => Command::new("/bin/sh").arg("-c").arg(OsString::from_vec(out.stdout)).exec().to_string(),
-            Ok(out) => String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("curl: ").to_owned(),
-            Err(e) => format!("can't run curl: {e}"),
-        }
+        become_installer(self.curl())
     }
 }

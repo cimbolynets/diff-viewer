@@ -12,6 +12,8 @@ use std::time::Duration;
 
 pub struct System;
 
+pub static KEYS: super::keys::Mac = super::keys::Mac;
+
 impl Desktop for System {
     fn reduce_transparency(&self) -> bool {
         NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
@@ -41,7 +43,7 @@ impl Desktop for System {
     }
 
     /// Before macOS's acceleration, which shrinks slow clicks and grows a fast spin's.
-    fn wheel_clicks(&self) -> Option<gpui::Point<f32>> {
+    fn wheel_clicks(&self, _lines: gpui::Point<f32>) -> Option<gpui::Point<f32>> {
         clicks(&*NSApplication::sharedApplication(MainThreadMarker::new()?).currentEvent()?)
     }
 
@@ -77,6 +79,30 @@ impl Fonts for System {
     fn code(&self) -> &'static [CodeFont] {
         &[CodeFont::Menlo, CodeFont::Monaco, CodeFont::PtMono, CodeFont::CascadiaCode, CodeFont::FiraCode, CodeFont::JetBrainsMono]
     }
+}
+
+/// How many instructions this process has run.
+#[cfg(test)]
+pub fn instructions() -> u64 {
+    // SAFETY: it only fills the struct it is given, which is that of this version.
+    unsafe {
+        let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
+        let to = (&raw mut usage).cast();
+        assert_eq!(libc::proc_pid_rusage(std::process::id().cast_signed(), libc::RUSAGE_INFO_V4, to), 0);
+        usage.ri_instructions
+    }
+}
+
+/// The text system, without a window.
+#[cfg(test)]
+pub fn text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+    std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new())
+}
+
+/// The renderer, without a window.
+#[cfg(test)]
+pub fn renderer() -> Box<dyn gpui::PlatformHeadlessRenderer> {
+    Box::new(gpui_platform_apple::metal_renderer::MetalHeadlessRenderer::new().unwrap())
 }
 
 /// The Dock shows the icon in the bundle, not one macOS cached for an earlier build.

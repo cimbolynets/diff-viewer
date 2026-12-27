@@ -92,7 +92,7 @@ pub trait TipExt: StatefulInteractiveElement + Sized {
     /// A tooltip with the shortcut beside the label.
     fn tip_keys(self, label: impl Into<SharedString>, keys: Option<&'static str>) -> Self {
         let label = label.into();
-        let keys = keys.map(SharedString::from);
+        let keys = keys.map(|keys| crate::system::keys().written(keys));
         self.tooltip_show_delay(TIP_DELAY)
             .tooltip(move |_, cx| cx.new(|_| Tip { label: label.clone(), keys: keys.clone() }).into())
     }

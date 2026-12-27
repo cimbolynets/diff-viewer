@@ -1,0 +1,207 @@
+//! The keys of each system. The app has a name for each of its keys, the one a Mac shows (`⇧⌘F`), and
+//! asks here how that is written, and which keystrokes are bound besides those that are the same on
+//! every system but for the key of commands. All of it is here on every system, for the tests.
+
+use crate::actions::*;
+use gpui::{KeyBinding, SharedString};
+
+pub trait Keys: Sync {
+    /// The key that commands are given with, as keystrokes have it.
+    fn command(&self) -> &'static str;
+
+    /// `keys` as they are written here: one, or several with spaces between. Empty if there are none.
+    fn written(&self, keys: &'static str) -> SharedString;
+
+    /// The bindings that only this system has.
+    fn own(&self) -> Vec<KeyBinding>;
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct Mac;
+
+impl Keys for Mac {
+    fn command(&self) -> &'static str {
+        "cmd"
+    }
+
+    fn written(&self, keys: &'static str) -> SharedString {
+        keys.into()
+    }
+
+    fn own(&self) -> Vec<KeyBinding> {
+        // Where digits are under shift, the keys of [ and ] are ú and ä (/ and ( with shift), and [ ]
+        // need ⌥.
+        const SHIFTED: &str = "Workspace && ShiftedDigits";
+        vec![
+            KeyBinding::new("cmd-}", NextTab, Some(WORKSPACE)),
+            KeyBinding::new("cmd-{", PrevTab, Some(WORKSPACE)),
+            KeyBinding::new("ctrl--", GoBack, Some(WORKSPACE)),
+            KeyBinding::new("ctrl-_", GoForward, Some(WORKSPACE)),
+            KeyBinding::new("cmd-[", GoBack, Some(WORKSPACE)),
+            KeyBinding::new("cmd-]", GoForward, Some(WORKSPACE)),
+            KeyBinding::new("alt-cmd-b", ToggleSidebar, Some(WORKSPACE)),
+            KeyBinding::new("cmd-g", FindNext, Some(REVIEW)),
+            KeyBinding::new("cmd-shift-g", FindPrev, Some(REVIEW)),
+            KeyBinding::new("alt-cmd-c", CopyPath, Some(REVIEW)),
+            KeyBinding::new("alt-shift-cmd-c", CopyRelativePath, Some(REVIEW)),
+            KeyBinding::new("ctrl-1", ShowFiles, Some(REVIEW)),
+            KeyBinding::new("ctrl-2", ShowCommits, Some(REVIEW)),
+            KeyBinding::new("ctrl-3", ShowComments, Some(REVIEW)),
+            // The same keys where digits are typed with shift (Slovak).
+            KeyBinding::new("ctrl-+", ShowFiles, Some(REVIEW)),
+            KeyBinding::new("ctrl-ľ", ShowCommits, Some(REVIEW)),
+            KeyBinding::new("ctrl-š", ShowComments, Some(REVIEW)),
+            KeyBinding::new("cmd-ú", GoBack, Some(SHIFTED)),
+            KeyBinding::new("cmd-ä", GoForward, Some(SHIFTED)),
+            KeyBinding::new("cmd-/", PrevTab, Some(SHIFTED)),
+            KeyBinding::new("cmd-(", NextTab, Some(SHIFTED)),
+            KeyBinding::new("alt-cmd-ú", CollapseAllFiles, Some(SHIFTED_REVIEW)),
+            KeyBinding::new("alt-cmd-ä", ExpandAllFiles, Some(SHIFTED_REVIEW)),
+            KeyBinding::new("alt-cmd-[", CollapseAllFiles, Some(REVIEW)),
+            KeyBinding::new("alt-cmd-]", ExpandAllFiles, Some(REVIEW)),
+            KeyBinding::new("cmd-up", ScrollToTop, Some(DIFF)),
+            KeyBinding::new("cmd-down", ScrollToBottom, Some(DIFF)),
+        ]
+    }
+}
+
+/// Linux and Windows. None is with Ctrl and Alt, which together type characters on many keyboards.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub struct Pc;
+
+impl Keys for Pc {
+    fn command(&self) -> &'static str {
+        "ctrl"
+    }
+
+    fn written(&self, keys: &'static str) -> SharedString {
+        let keys = keys.replace("⌘ click", "⌘click").replace("-click", "click");
+        let written: Vec<String> = keys.split(' ').map(on_pc).filter(|k| !k.is_empty()).collect();
+        written.join(" ").into()
+    }
+
+    fn own(&self) -> Vec<KeyBinding> {
+        let mut keys = vec![
+            KeyBinding::new("ctrl-pagedown", NextTab, Some(WORKSPACE)),
+            KeyBinding::new("ctrl-pageup", PrevTab, Some(WORKSPACE)),
+            KeyBinding::new("alt-left", GoBack, Some(WORKSPACE)),
+            KeyBinding::new("alt-right", GoForward, Some(WORKSPACE)),
+            KeyBinding::new("ctrl-shift-b", ToggleSidebar, Some(WORKSPACE)),
+            KeyBinding::new("f3", FindNext, Some(REVIEW)),
+            KeyBinding::new("shift-f3", FindPrev, Some(REVIEW)),
+            KeyBinding::new("alt-shift-c", CopyPath, Some(REVIEW)),
+            KeyBinding::new("ctrl-shift-c", CopyRelativePath, Some(REVIEW)),
+            // Where digits are typed with shift (Slovak), these are what others have as ⇧1 to ⇧3.
+            KeyBinding::new("ctrl-1", ShowFiles, Some(SHIFTED_REVIEW)),
+            KeyBinding::new("ctrl-2", ShowCommits, Some(SHIFTED_REVIEW)),
+            KeyBinding::new("ctrl-3", ShowComments, Some(SHIFTED_REVIEW)),
+            // The keys of [ and ] with shift: Slovak, Ukrainian on Windows, and U.S.
+            KeyBinding::new("ctrl-/", CollapseAllFiles, Some(SHIFTED_REVIEW)),
+            KeyBinding::new("ctrl-(", ExpandAllFiles, Some(SHIFTED_REVIEW)),
+            KeyBinding::new("ctrl-Х", CollapseAllFiles, Some(REVIEW)),
+            KeyBinding::new("ctrl-Ї", ExpandAllFiles, Some(REVIEW)),
+            KeyBinding::new("ctrl-{", CollapseAllFiles, Some(REVIEW)),
+            KeyBinding::new("ctrl-}", ExpandAllFiles, Some(REVIEW)),
+            // How Linux names the keys that have letters for digits (Slovak), with Alt.
+            KeyBinding::new("alt-lcaron", PresetLocalBase, Some(REVIEW_KEYS)),
+            KeyBinding::new("alt-scaron", PresetRemoteBase, Some(REVIEW_KEYS)),
+            KeyBinding::new("alt-ccaron", PresetUpstream, Some(REVIEW_KEYS)),
+            KeyBinding::new("alt-tcaron", PresetRemotePr, Some(REVIEW_KEYS)),
+            KeyBinding::new("ctrl-home", ScrollToTop, Some(DIFF)),
+            KeyBinding::new("ctrl-end", ScrollToBottom, Some(DIFF)),
+        ];
+        // What ⇧1 to ⇧3 type: U.S., and where others differ (U.K., German, Ukrainian).
+        keys.push(KeyBinding::new("ctrl-!", ShowFiles, Some(REVIEW)));
+        keys.extend(["ctrl-\"", "ctrl-@"].map(|k| KeyBinding::new(k, ShowCommits, Some(REVIEW))));
+        keys.extend(["ctrl-£", "ctrl-§", "ctrl-№", "ctrl-#"].map(|k| KeyBinding::new(k, ShowComments, Some(REVIEW))));
+        keys
+    }
+}
+
+/// A key's name, as Linux and Windows have it written; nothing if there is none to show.
+fn on_pc(key: &str) -> String {
+    let known = match key {
+        "⌘" => "Ctrl",
+        "⌃-" | "⌃⇧-" => "",
+        // Ctrl+PgUp and Ctrl+PgDn: the list of keys has no room for them beside Ctrl+Tab.
+        "⇧⌘[" | "⇧⌘]" => "",
+        "⌘[" => "Alt+←",
+        "⌘]" => "Alt+→",
+        "⌥⌘[" => "Ctrl+Shift+[",
+        "⌥⌘]" => "Ctrl+Shift+]",
+        "⌥⌘B" => "Ctrl+Shift+B",
+        "⌥⌘C" => "Shift+Alt+C",
+        "⌥⇧⌘C" => "Ctrl+Shift+C",
+        "⌘G" => "F3",
+        "⇧⌘G" => "Shift+F3",
+        "⌃1" => "Ctrl+Shift+1",
+        "⌃2" => "Ctrl+Shift+2",
+        "⌃3" => "Ctrl+Shift+3",
+        _ => {
+            if let Some((from, to)) = key.split_once('–') {
+                return format!("{}–{}", on_pc(from), to.trim_start_matches(MODIFIERS));
+            }
+            let name = key.trim_start_matches(MODIFIERS);
+            let held = &key[..key.len() - name.len()];
+            let with = [("⌘⌃", "Ctrl+"), ("⇧", "Shift+"), ("⌥", "Alt+")].into_iter().filter(|(signs, _)| held.contains(|c| signs.contains(c)));
+            let name = match name {
+                "⇥" => "Tab",
+                "↵" | "↩" => "Enter",
+                "esc" => "Esc",
+                name => name,
+            };
+            return with.map(|(_, name)| name).chain([name]).collect();
+        }
+    };
+    known.to_owned()
+}
+
+const MODIFIERS: [char; 4] = ['⌘', '⌃', '⇧', '⌥'];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_written_as_a_pc_has_them() {
+        for (keys, written) in [
+            ("⇧⌘F", "Ctrl+Shift+F"),
+            ("⌘,", "Ctrl+,"),
+            ("⌥⇧⌘C", "Ctrl+Shift+C"),
+            ("⌥Z", "Alt+Z"),
+            ("⌃⇥ ⌃⇧⇥", "Ctrl+Tab Ctrl+Shift+Tab"),
+            ("⌘[ ⌘]", "Alt+← Alt+→"),
+            ("⌃- ⌃⇧-", ""),
+            ("⇧⌘] ⇧⌘[", ""),
+            ("⌘1–⌘9", "Ctrl+1–9"),
+            ("⌃1–⌃3", "Ctrl+Shift+1–3"),
+            ("⌘+ ⌘− ⌘0", "Ctrl++ Ctrl+− Ctrl+0"),
+            ("⇧J ⇧K", "Shift+J Shift+K"),
+            ("⌘↵", "Ctrl+Enter"),
+            ("⇧↩", "Shift+Enter"),
+            ("esc", "Esc"),
+            ("F7 ⇧F7", "F7 Shift+F7"),
+            ("⌘ click", "Ctrl+click"),
+            ("⌘", "Ctrl"),
+            ("⌥-click: all", "Alt+click: all"),
+        ] {
+            assert_eq!(Pc.written(keys), written, "{keys}");
+            assert_eq!(Mac.written(keys), keys);
+        }
+    }
+
+    #[test]
+    fn no_sign_of_a_mac_is_left_on_a_pc() {
+        let commands = crate::palette::Command::ALL.iter().map(|c| c.key());
+        for keys in crate::keys::all().chain(commands) {
+            assert!(!Pc.written(keys).contains(['⌘', '⌃', '⇧', '⌥', '⇥', '↵', '↩']), "{keys}: {}", Pc.written(keys));
+        }
+    }
+
+    #[test]
+    fn a_pc_has_none_with_ctrl_and_alt() {
+        for b in bindings(&Pc) {
+            assert!(b.keystrokes().iter().all(|k| !(k.modifiers().control && k.modifiers().alt) && !k.modifiers().platform), "{:?}", b.keystrokes());
+        }
+    }
+}

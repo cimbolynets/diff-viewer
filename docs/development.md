@@ -33,7 +33,14 @@ cargo test -p dv-platform                  # what the app needs of the operating
 cargo test -p dv-core                      # git, parsing, document model, search, comments
 cargo test -p dv-cli                       # command line and socket
 cargo test -p dv-navigation                # definitions and references
+cargo test -p dv-navigation --features v8  # the same on macOS, with the script engine of the others
 cargo test -p dv-app --features dev-tools  # the app, including end-to-end tests
+```
+
+On macOS, this compares how the renderer of Linux draws the glass with how Metal does:
+
+```sh
+cargo test -p dv-app --features dev-tools,wgpu glass
 ```
 
 The end-to-end tests in `crates/dv-app/src/e2e` run the whole app without opening a window, using
