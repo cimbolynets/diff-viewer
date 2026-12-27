@@ -7,6 +7,7 @@ use crate::editor::Editor;
 use crate::fonts::CodeFont;
 use crate::persist::{self, CODE_FONT_SIZES, SCROLL_SPEEDS, Settings, UI_FONT_SIZES};
 use crate::glass;
+use crate::markdown::pictures::AT_ONCE;
 use crate::review::app_icon;
 use crate::theme::*;
 use crate::themes::ColorTheme;
@@ -231,6 +232,8 @@ impl SettingsView {
             }),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
         ];
+        // For the page of code navigation: one may have been installed since they were looked for.
+        crate::language_servers::look_again(cx);
         let mut view = SettingsView {
             focus: cx.focus_handle(),
             page: Page::General,
@@ -275,22 +278,25 @@ impl SettingsView {
     }
 
     /// Draws the icons that weren't yet. AppKit does it on this thread and the first time is
-    /// slow, so one at a time, with frames in between.
+    /// slow, so one at a time, with room for frames in between. They show together.
     fn load_icons(&mut self, cx: &mut Context<Self>) {
         let known = &cx.default_global::<AppIcons>().0;
         let missing: Vec<Editor> = self.editors.iter().filter(|e| !known.contains_key(&e.id)).cloned().collect();
+        if missing.is_empty() {
+            return;
+        }
         cx.spawn(async move |this, cx| {
+            let mut drawn = Vec::new();
             for e in missing {
                 cx.background_executor().timer(std::time::Duration::from_millis(1)).await;
-                let drawn = this.update(cx, |_, cx| {
-                    let icon = e.icon();
-                    cx.default_global::<AppIcons>().0.insert(e.id, icon);
-                    cx.notify();
-                });
-                if drawn.is_err() {
-                    return;
+                if this.upgrade().is_none() {
+                    break;
                 }
+                let icon = e.icon();
+                drawn.push((e.id, icon));
             }
+            cx.update(|cx| cx.default_global::<AppIcons>().0.extend(drawn));
+            this.update(cx, |_, cx| cx.notify()).ok();
         })
         .detach();
     }
@@ -324,13 +330,6 @@ impl SettingsView {
         .detach();
     }
 
-    /// Every background for the look being chosen for.
-    fn backgrounds(&self) -> Vec<Background> {
-        let patterns = Background::patterns(self.look).iter().copied().map(Background::Pattern);
-        let own = self.images.iter().cloned().map(Background::Image);
-        [Background::Desktop].into_iter().chain(patterns).chain(own).collect()
-    }
-
     /// Asks for images to use as backgrounds.
     fn pick_images(&mut self, cx: &mut Context<Self>) {
         let options = gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Add".into()) };
@@ -348,6 +347,8 @@ impl SettingsView {
         let light = self.look;
         cx.spawn(async move |this, cx| {
             let added = cx.background_executor().spawn(async move { paths.iter().map(|p| backdrop::import(p)).collect::<Vec<_>>() }).await;
+            let new = added.iter().flatten().flat_map(|name| [true, false].map(|light| (Background::Image(name.clone()), light))).collect();
+            cx.update(|cx| backdrop::draw_thumbs(new, AT_ONCE, cx)).await;
             this.update(cx, |this, cx| {
                 for image in added {
                     match image {
@@ -356,7 +357,6 @@ impl SettingsView {
                     }
                 }
                 this.images = backdrop::images();
-                this.thumbs = None;
                 cx.notify();
             })
             .ok();
@@ -383,7 +383,7 @@ impl SettingsView {
         let glyph = |icon: Icon| blank().bg(ca(GLASS_TRACK)).text_color(c(FG_MUTED)).child(icon.size(px(20.)));
         let light = self.look;
         let mut tiles: Vec<AnyElement> = Vec::new();
-        for b in self.backgrounds() {
+        for b in backdrop::offered(light, &self.images) {
             let (id, name) = match &b {
                 Background::Desktop => ("desktop".to_owned(), SharedString::from("Desktop")),
                 Background::Pattern(p) => (format!("{p:?}").to_lowercase(), format!("{p:?}").into()),
@@ -782,7 +782,8 @@ impl Render for SettingsView {
         }
         if self.thumbs != Some(self.look) {
             self.thumbs = Some(self.look);
-            backdrop::draw_thumbs(self.backgrounds(), self.look, cx);
+            let all = backdrop::offered(self.look, &self.images).into_iter().map(|b| (b, self.look)).collect();
+            backdrop::draw_thumbs(all, AT_ONCE, cx).detach();
         }
         let s = settings(cx);
         let view = window.viewport_size();

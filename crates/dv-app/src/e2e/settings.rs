@@ -393,3 +393,61 @@ fn navigation_turned_off_by_hand_stops_when_read(cx: &mut TestAppContext) {
         assert!(before != dv_navigation::Generation::current(), "what was asked before still goes on");
     });
 }
+
+/// Every background's small picture is there or none is: they don't come up one after another.
+#[gpui::test]
+fn the_backgrounds_show_their_pictures_together(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let there = |cx: &gpui::App| {
+        let light = crate::theme::is_light();
+        Background::patterns(light).iter().filter(|&&p| backdrop::thumb(&Background::Pattern(p), light, cx).is_some()).count()
+    };
+    let counts = Rc::new(RefCell::new(vec![]));
+    let seen = counts.clone();
+    let _watch = cx.update(|_, cx| cx.observe_global::<backdrop::Backdrop>(move |cx| seen.borrow_mut().push(there(cx))));
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    let mut counts = counts.take();
+    counts.dedup();
+    counts.retain(|&n| n > 0);
+    assert_eq!(counts, [Background::patterns(cx.update(|_, _| crate::theme::is_light())).len()]);
+}
+
+/// A frame has all that the settings show: nothing else has to be drawn for the scrollbar.
+#[gpui::test]
+fn the_settings_have_their_scrollbar_from_the_first_frame(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    // What they ask for as they open is there the second time, and draws no other frame.
+    for keys in ["cmd-,", "escape"] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    }
+    assert!(cx.debug_bounds("settings-scrollbar-thumb").is_none());
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    let first = cx.debug_bounds("settings-scrollbar-thumb");
+    assert!(first.is_some());
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("settings-scrollbar-thumb"), first);
+}
+
+/// Both looks' are drawn once the app has started, so that no tile is without one as they open.
+#[gpui::test]
+fn the_backgrounds_pictures_are_drawn_before_the_settings_open(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let missing = |cx: &mut VisualTestContext| {
+        let there = |b: &Background, light, cx: &gpui::App| *b == Background::Desktop || backdrop::thumb(b, light, cx).is_some();
+        cx.update(|_, cx| [true, false].map(|light| backdrop::offered(light, &[]).iter().filter(|b| !there(b, light, cx)).count()))
+    };
+    cx.update(|_, cx| backdrop::draw_thumbs_ahead(cx));
+    cx.run_until_parked();
+    assert!(missing(cx).iter().all(|&n| n > 0), "the start comes first");
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(missing(cx), [0, 0]);
+}

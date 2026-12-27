@@ -666,12 +666,23 @@ thread_local! {
 /// A thin scrollbar over the right edge of the list `handle` scrolls (put it in a
 /// `relative` parent beside the scrolling element). Nothing when the list fits. It ends above the
 /// round corner that the list has under it.
-pub fn scrollbar(id: &'static str, handle: &gpui::ScrollHandle) -> AnyElement {
+pub fn scrollbar(id: &'static str, handle: &gpui::ScrollHandle) -> impl IntoElement + use<> {
+    let handle = handle.clone();
+    // Made once the list is laid out: the handle has the sizes of this frame then.
+    let make = move |at: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App| {
+        let mut bar = div().relative().size_full().child(scrollbar_now(id, &handle)?).into_any_element();
+        bar.prepaint_as_root(at.origin, at.size.map(gpui::AvailableSpace::Definite), window, cx);
+        Some(bar)
+    };
+    gpui::canvas(make, |_, bar, window, cx| bar.into_iter().for_each(|mut b| b.paint(window, cx))).absolute().inset_0()
+}
+
+fn scrollbar_now(id: &'static str, handle: &gpui::ScrollHandle) -> Option<impl IntoElement + use<>> {
     let b = handle.bounds();
     let view = f32::from(b.size.height);
     let max = f32::from(handle.max_offset().y);
     if max < 1. || view < 1. {
-        return div().into_any_element();
+        return None;
     }
     let content = max + view;
     let y = (-f32::from(handle.offset().y)).clamp(0., max);
@@ -691,7 +702,7 @@ pub fn scrollbar(id: &'static str, handle: &gpui::ScrollHandle) -> AnyElement {
             window.refresh();
         }
     };
-    div()
+    let bar = div()
         .id(id)
         .group(group.clone())
         .absolute()
@@ -724,8 +735,8 @@ pub fn scrollbar(id: &'static str, handle: &gpui::ScrollHandle) -> AnyElement {
                 .rounded(px(5.))
                 .bg(ca(THUMB))
                 .group_hover(group, |s| s.w(px(10.)).bg(ca(THUMB_HOVER))),
-        )
-        .into_any_element()
+        );
+    Some(bar)
 }
 
 // ---- panel widths ---------------------------------------------------------------------

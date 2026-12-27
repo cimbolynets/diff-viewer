@@ -315,6 +315,9 @@ fn main() {
             cx.new(|cx| Root::new(workspace, window, cx))
         })
         .detach_and_log_err(cx);
+        if !bench {
+            backdrop::draw_thumbs_ahead(cx);
+        }
         if !background {
             cx.activate(true);
         }

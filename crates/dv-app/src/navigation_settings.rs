@@ -118,8 +118,6 @@ impl Form {
 
 impl Pane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Pane {
-        // One may have been installed since they were looked for.
-        servers::look_again(cx);
         let mut pane = Pane { forms: Vec::new() };
         for server in settings(cx).navigation.servers {
             pane.forms.push(Form::new(Some(server), window, cx));

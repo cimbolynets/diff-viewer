@@ -5,8 +5,9 @@
 //! The light and the dark look have a background each; the user's images are toned for the look
 //! they are in, so that text on the glass stays readable.
 
+use crate::markdown::pictures;
 use crate::patterns::{self, ASPECT, Painter, Pattern, Tone};
-use gpui::{App, Bounds, Global, Pixels, RenderImage, Window, WindowBackgroundAppearance, point, size};
+use gpui::{App, Bounds, Global, Pixels, RenderImage, Task, Window, WindowBackgroundAppearance, point, size};
 use dv_cli::picture;
 use image::{DynamicImage, RgbaImage};
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,8 @@ const LARGEST: u32 = if cfg!(test) { 800 } else { WIDTH as u32 };
 const TILE: u32 = 640;
 
 type Key = (Background, bool);
+/// By then the app has started, and what is seen of it is drawn.
+const STARTED: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The background as it is drawn.
 #[derive(Clone)]
@@ -281,23 +284,45 @@ pub fn thumb(b: &Background, light: bool, cx: &App) -> Option<Arc<RenderImage>> 
     cx.try_global::<Backdrop>()?.thumbs.get(&(b.clone(), light)).cloned()
 }
 
-/// Draws the small pictures of `all` that aren't there yet.
-pub fn draw_thumbs(all: Vec<Background>, light: bool, cx: &mut App) {
+/// Draws the small pictures of `all` that aren't there yet, so many at a time. They show together.
+pub fn draw_thumbs(all: Vec<Key>, at_once: usize, cx: &mut App) -> Task<()> {
     let have = &cx.default_global::<Backdrop>().thumbs;
-    let missing: Vec<Key> = all.into_iter().map(|b| (b, light)).filter(|k| k.0 != Background::Desktop && !have.contains_key(k)).collect();
+    let missing: Vec<Key> = all.into_iter().filter(|k| k.0 != Background::Desktop && !have.contains_key(k)).collect();
+    if missing.is_empty() {
+        return Task::ready(());
+    }
     cx.spawn(async move |cx| {
-        for key in missing {
-            let wanted = key.clone();
-            let drawn = cx.background_executor().spawn(async move { Some(Source::load(&wanted.0)?.thumb(light)) });
-            if let Some(image) = drawn.await {
-                cx.update(|cx| {
-                    cx.default_global::<Backdrop>().thumbs.insert(key, image);
-                    cx.refresh_windows();
-                });
+        let drawn = cx.background_executor().spawn(async move {
+            let dir = images_dir();
+            let drawn = pictures::each(&missing, at_once, |(b, light)| Some(Source::load_from(&dir, b)?.thumb(*light)));
+            missing.into_iter().zip(drawn).filter_map(|(k, image)| Some((k, image?))).collect::<Vec<_>>()
+        });
+        let drawn = drawn.await;
+        cx.update(|cx| {
+            let thumbs = &mut cx.default_global::<Backdrop>().thumbs;
+            for (k, image) in drawn {
+                thumbs.entry(k).or_insert(image);
             }
-        }
+            cx.refresh_windows();
+        });
+    })
+}
+
+/// Draws the small pictures for both looks once the app has started, so that the settings open with
+/// them. One at a time: nobody waits for them yet.
+pub fn draw_thumbs_ahead(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(STARTED).await;
+        let all = [true, false].into_iter().flat_map(|light| offered(light, &images()).into_iter().map(move |b| (b, light))).collect();
+        cx.update(|cx| draw_thumbs(all, 1, cx)).await;
     })
     .detach();
+}
+
+/// Every background to choose from for a look: `own` are the user's.
+pub fn offered(light: bool, own: &[String]) -> Vec<Background> {
+    let patterns = Background::patterns(light).iter().copied().map(Background::Pattern);
+    [Background::Desktop].into_iter().chain(patterns).chain(own.iter().cloned().map(Background::Image)).collect()
 }
 
 // ---- the user's images ----------------------------------------------------------------
@@ -376,11 +401,16 @@ enum Source {
 
 impl Source {
     fn load(b: &Background) -> Option<Source> {
+        Source::load_from(&images_dir(), b)
+    }
+
+    /// `images` is where the user's are.
+    fn load_from(images: &Path, b: &Background) -> Option<Source> {
         match b {
             Background::Desktop => None,
             Background::Pattern(p) => Some(Source::Pattern(p.painter())),
             Background::Image(name) => {
-                let path = images_dir().join(Path::new(name).file_name()?);
+                let path = images.join(Path::new(name).file_name()?);
                 let image = picture::read(&path, None)?;
                 let tile = is_tile(&image);
                 Some(Source::Image(image.into_rgba8(), tile))
