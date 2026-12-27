@@ -20,5 +20,5 @@ Rust dependencies are listed in `Cargo.lock` and are not part of this repository
 [bat](https://github.com/sharkdp/bat). `crates/dv-core/build.rs` leaves out those without a license
 that allows them to be included.
 
-The app from the installer contains the licenses of all its components, in
+The app from a release contains the licenses of all its components, in
 `Diff Viewer.app/Contents/Resources`.

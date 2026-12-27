@@ -43,20 +43,21 @@ its repository and check what the tab knows after each. To take more of them:
 DV_WALKS=200 cargo test -p dv-app --features dev-tools e2e::walks
 ```
 
-## Building the installer
+## Building a release
 
 ```sh
 cargo install --locked cargo-about --features cli
 scripts/package.sh
 ```
 
-This builds `target/bundle/Diff-Viewer-<version>-arm64.zip`, the installer that is attached to
-releases. The app in it includes the licenses of everything it contains, which `scripts/licenses.py`
-collects.
+This builds `target/bundle/Diff-Viewer-<version>-arm64.tar.gz`, the file that is attached to releases,
+with the app in it. The app includes the licenses of everything it contains, which
+`scripts/licenses.py` collects.
 
 `scripts/install.sh`, which the README's install command and `dv update` run from the `main` branch,
-takes the app out of the latest release's installer. It relies on the names of the release's tag
-(`v<version>`) and file.
+installs the app from the latest release's file. It relies on the names of the release's tag
+(`v<version>`) and file. The app is not notarized by Apple, so macOS blocks a copy downloaded with a
+browser. It doesn't block what the script downloads.
 
 ## Performance
 

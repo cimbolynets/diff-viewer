@@ -85,7 +85,7 @@ install_app() {
       echo "not installed: $to is another app" >&2
       return 1
     fi
-    # The installer's copy belongs to root, and could only be moved aside, not deleted.
+    # It could only be moved aside, not deleted.
     if [ ! -O "$to" ]; then
       echo "not installed: $to belongs to another user; move it to the Trash first" >&2
       return 1

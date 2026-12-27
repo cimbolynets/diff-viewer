@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds the installer, target/bundle/Diff-Viewer-<version>-arm64.zip with a package of that name in
-# it. The package puts the app into /Applications and links `dv` into /usr/local/bin.
+# Builds what releases have: target/bundle/Diff-Viewer-<version>-arm64.tar.gz, with the app in it.
+# scripts/install.sh installs it.
 #
 # Needs cargo-about: cargo install --locked cargo-about --features cli
 set -eu
@@ -28,38 +28,10 @@ if LC_ALL=C grep -rqF "$HOME/" "$app"; then
   exit 1
 fi
 
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/root/Applications"
-mv "$app" "$work/root/Applications/"
-# Attributes that macOS puts on files made here would be files of their own in the package.
-xattr -cr "$work/root"
-mkdir "$work/scripts"
-cp scripts/installer/postinstall "$work/scripts/"
-pkgbuild --quiet --root "$work/root" --component-plist scripts/installer/components.plist --scripts "$work/scripts" \
-  --identifier app.diff-viewer --version "$version" --install-location / "$work/app.pkg"
-
-# The app's icon in the installer's window, under the steps, at 2x.
-mkdir "$work/resources"
-sips -z 220 220 crates/dv-app/assets/AppIcon.png --out "$work/resources/icon.png" >/dev/null
-sips -p 300 340 "$work/resources/icon.png" >/dev/null
-sips -s dpiWidth 144 -s dpiHeight 144 "$work/resources/icon.png" >/dev/null
-
-pkg="$work/$name.pkg"
-productbuild --quiet --distribution scripts/installer/distribution.xml --resources "$work/resources" \
-  --package-path "$work" --version "$version" "$pkg"
-
-# The package's own icon is in an attribute of the file, which a download loses and a zip keeps.
-osascript -l JavaScript - "$work/root/Applications/Diff Viewer.app/Contents/Resources/AppIcon.icns" "$pkg" >/dev/null <<'JS'
-ObjC.import("AppKit");
-function run([icon, file]) {
-  const image = $.NSImage.alloc.initWithContentsOfFile(icon);
-  if (!$.NSWorkspace.sharedWorkspace.setIconForFileOptions(image, file, 0)) throw new Error("no icon set");
-}
-JS
-# The Installer offers to move a package in Downloads to the Trash, which macOS 27 doesn't let it do.
-# It doesn't offer it for a read-only one.
-chmod 444 "$pkg"
-rm -f "target/bundle/$name.zip"
-ditto -c -k --sequesterRsrc "$pkg" "target/bundle/$name.zip"
-echo "built target/bundle/$name.zip"
+# Without the attributes that macOS puts on files made here, and without the name of who made them.
+xattr -cr "$app"
+rm -f "target/bundle/$name.tar.gz"
+tar --no-mac-metadata --uid 0 --gid 0 --uname "" --gname "" -czf "target/bundle/$name.tar.gz" -C target/bundle "Diff Viewer.app"
+# Spotlight would find it as a second Diff Viewer.
+rm -rf "$app"
+echo "built target/bundle/$name.tar.gz"

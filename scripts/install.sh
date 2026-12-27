@@ -72,7 +72,7 @@ begin() {
 
 # Puts the app of release $1 into /Applications. The one there stays until the new one is complete.
 install_app() {
-  # The installer's copy belongs to root.
+  # It can belong to root, or to another user.
   as_owner=
   if [ -e "$app" ] && [ ! -O "$app" ]; then
     as_owner=sudo
@@ -83,10 +83,9 @@ install_app() {
   work=$(mktemp -d)
   file="Diff-Viewer-$1-arm64"
   echo "Downloading Diff Viewer $1"
-  curl -fL --progress-bar -o "$work/$file.zip" "$releases/download/v$1/$file.zip" || fail "the download failed"
-  ditto -x -k "$work/$file.zip" "$work" || fail "the download can't be unpacked"
-  pkgutil --expand-full "$work/$file.pkg" "$work/package" || fail "the download can't be unpacked"
-  unpacked="$work/package/app.pkg/Payload/Applications/$name"
+  curl -fL --progress-bar -o "$work/$file.tar.gz" "$releases/download/v$1/$file.tar.gz" || fail "the download failed"
+  tar -xzf "$work/$file.tar.gz" -C "$work" || fail "the download can't be unpacked"
+  unpacked="$work/$name"
   codesign --verify --deep --strict "$unpacked" || fail "the download is damaged"
 
   rm -rf "$new"
