@@ -673,7 +673,7 @@ impl Review {
         self.list().map(List::summary).unwrap_or_default()
     }
 
-    pub fn render_found(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_found(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(list) = self.list() else { return div().flex_1().into_any_element() };
         if let Progress::Note(note) = &list.progress {
             return crate::ui::note(note.clone()).into_any_element();
@@ -713,7 +713,7 @@ impl Review {
                 }
             }
         };
-        self.with_list_menu(self.side_list(&list.layout, row_el, cx), cx).into_any_element()
+        self.with_list_menu(self.side_list(&list.layout, row_el, window, cx), cx).into_any_element()
     }
 
     /// Diff | Repository | References, under the search field.

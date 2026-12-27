@@ -427,7 +427,7 @@ impl Review {
             };
             // The one typed in is there wherever the list is scrolled to: else the keys would go nowhere.
             let typed_in = writing.and_then(|id| rows.iter().position(|r| matches!(*r, Row::Card { at, .. } if shown[at].thread.id == id)));
-            self.with_list_menu(self.side_list_keeping(layout, row, typed_in, cx), cx).into_any_element()
+            self.with_list_menu(self.side_list_keeping(layout, row, typed_in, window, cx), cx).into_any_element()
         };
         let footer = div()
             .flex()

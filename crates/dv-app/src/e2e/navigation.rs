@@ -1,6 +1,8 @@
 //! Going to definitions and references, searching the repository, and back.
 
 use super::*;
+use crate::persist::Run;
+use crate::settings::Section;
 use crate::found::Scope;
 use crate::navigation::{Shows, Spot};
 use crate::selection::{SelSide, row_text};
@@ -638,7 +640,7 @@ fn a_language_turned_off_is_not_looked_up(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
     cx.simulate_keystrokes("cmd-,");
-    click(cx, "settings-navigation");
+    settings::go_to(cx, Section::Navigation);
     click(cx, "language-typescript");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
@@ -651,31 +653,135 @@ fn a_language_turned_off_is_not_looked_up(cx: &mut TestAppContext) {
     assert_eq!(place(&ws, cx), ("diff".into(), None));
 }
 
+/// Types a command of the menu that is open, by its place.
+fn pick(cx: &mut VisualTestContext, place: usize) {
+    for _ in 0..place {
+        cx.simulate_keystrokes("down");
+    }
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+fn servers(cx: &mut VisualTestContext) -> Vec<Server> {
+    cx.update(|_, cx| crate::settings::settings(cx).navigation.servers)
+}
+
 #[gpui::test]
 fn a_server_of_the_users_is_set_up_in_the_settings(cx: &mut TestAppContext) {
     let repo = clients();
-    let (_, cx) = open(cx, &repo.path);
-    let servers = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::settings::settings(cx).navigation.servers);
+    let (ws, cx) = open(cx, &repo.path);
     cx.simulate_keystrokes("cmd-,");
-    click(cx, "settings-navigation");
-    click(cx, "add-server");
+    settings::scroll_to(&ws, cx, "add-language");
+    click(cx, "add-language");
+    // The last one is any other.
+    pick(cx, dv_navigation::servers::OFFERS.len() + 1);
+    let next = |cx: &mut VisualTestContext, text: &str| {
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    };
     cx.simulate_input("Zig");
-    cx.update(|window, cx| window.focus_next(cx));
-    cx.simulate_input(".zig, zon");
-    cx.update(|window, cx| window.focus_next(cx));
-    cx.simulate_input("/bin/nothing-there");
-    cx.run_until_parked();
+    next(cx, ".zig, zon");
+    next(cx, "/bin/nothing-there");
     assert!(servers(cx).is_empty(), "there is no such program");
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("/bin/cat");
-    cx.update(|window, cx| window.focus_next(cx));
-    cx.simulate_input("--log 'a b'");
+    next(cx, "--log 'a b'");
+    next(cx, "{\"a\": ");
+    cx.simulate_input("1}");
     cx.run_until_parked();
     let [server] = &servers(cx)[..] else { panic!("one server") };
     assert_eq!((server.language.as_str(), server.command.as_str()), ("zig", "/bin/cat"));
     assert_eq!((&server.extensions[..], &server.args[..]), (&["zig".to_owned(), "zon".into()][..], &["--log".to_owned(), "a b".into()][..]));
+    assert_eq!(server.settings, serde_json::json!({"a": 1}));
+    settings::scroll_to(&ws, cx, "remove-server-0");
     click(cx, "remove-server-0");
-    assert!(servers(cx).is_empty());
+    assert!(servers(cx).is_empty() && !has(cx, "remove-server-0"));
+}
+
+#[gpui::test]
+fn a_server_offered_is_filled_in(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    cx.simulate_keystrokes("cmd-,");
+    settings::scroll_to(&ws, cx, "add-language");
+    let below = cx.debug_bounds("add-language").unwrap();
+    click(cx, "add-language");
+    pick(cx, 1);
+    let offer = dv_navigation::servers::OFFERS[0];
+    // It is in effect if it is on this machine; if it isn't, the row says so.
+    let there = dv_navigation::executable(offer.name).is_some();
+    assert_eq!(servers(cx), if there { vec![offer.server(&crate::language_servers::cache())] } else { Vec::new() });
+    assert!(has(cx, "remove-server-0") && cx.debug_bounds("add-language").unwrap().top() > below.top(), "its details are open");
+    // Escape closes the menu, and the settings only after that.
+    settings::scroll_to(&ws, cx, "add-language");
+    click(cx, "add-language");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(has(cx, "settings-close"));
+}
+
+#[gpui::test]
+fn a_server_the_app_knows_is_tuned_in_the_settings(cx: &mut TestAppContext) {
+    use crate::language_servers::{Found, State, set};
+    use dv_navigation::servers::Known;
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    cx.simulate_keystrokes("cmd-,");
+    settings::go_to(cx, Section::Navigation);
+    let found = Found { program: "/bin/cat".into(), version: "1".into(), ours: None };
+    cx.update(|_, cx| set(Known::RustAnalyzer, State::Ready(found), cx));
+    cx.run_until_parked();
+    let row = cx.debug_bounds("details-rust").unwrap();
+    assert!(!has(cx, "program-rust"));
+    click(cx, "details-rust");
+    assert!(has(cx, "program-rust"));
+    assert_eq!(cx.debug_bounds("details-rust").unwrap().origin, row.origin, "the row stays where it is");
+    let at = cx.debug_bounds("program-rust").unwrap().center();
+    // The fields are under the program.
+    let type_in = |cx: &mut VisualTestContext, below: f32, text: &str| {
+        cx.simulate_click(at + gpui::point(px(0.), px(below)), Modifiers::default());
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    };
+    type_in(cx, 36., "-v --log-file 'a b'");
+    type_in(cx, 72., "{\"cargo\": {\"features\": \"all\"}, \"lru\": 1}");
+    let server = cx.update(|_, cx| crate::language_servers::server(Known::RustAnalyzer, cx)).unwrap();
+    assert_eq!(server.args, ["-v", "--log-file", "a b"]);
+    assert_eq!((&server.settings["cargo"]["features"], &server.settings["lru"]), (&serde_json::json!("all"), &serde_json::json!(1)));
+    assert!(server.settings["cargo"]["targetDir"].is_string(), "the app's own are kept");
+    // What isn't JSON changes nothing.
+    cx.simulate_input(",");
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| crate::language_servers::server(Known::RustAnalyzer, cx)), Some(server));
+    click(cx, "details-rust");
+    assert!(!has(cx, "program-rust"));
+    let _ = ws;
+}
+
+#[gpui::test]
+fn what_runs_is_shown_with_its_language(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    cx.simulate_keystrokes("cmd-,");
+    settings::go_to(cx, Section::Navigation);
+    let pane = ws.read_with(cx, |w, cx| w.settings().unwrap().read(cx).navigation.clone());
+    let runs = |cx: &mut VisualTestContext, languages: &[Option<&str>]| {
+        let of = |l: &Option<&str>| dv_navigation::Running { language: l.map(str::to_owned), root: repo.path.clone(), memory: 1_234_567_890, busy: Some("Indexing 43%".into()) };
+        let running = languages.iter().map(of).collect();
+        pane.update(cx, |p, cx| p.take_running(running, cx));
+        cx.run_until_parked();
+    };
+    let can_stop = |cx: &mut VisualTestContext| (has(cx, "stop-typescript"), has(cx, "stop-rust"));
+    click(cx, "details-typescript");
+    click(cx, "details-rust");
+    let below = cx.debug_bounds("details-python").unwrap();
+    for (languages, shows) in [(&[None][..], (true, false)), (&[None, Some("rust")], (true, true)), (&[Some("rust"), Some("zig")], (false, true)), (&[], (false, false))] {
+        runs(cx, languages);
+        assert_eq!(can_stop(cx), shows, "{languages:?}");
+        assert_eq!((has(cx, "restart-typescript"), has(cx, "restart-rust")), shows);
+        assert_eq!(cx.debug_bounds("details-python").unwrap(), below, "nothing moves");
+    }
 }
 
 /// A repository with Python in its working tree, and a server for it that finds `greet` in
@@ -705,8 +811,8 @@ fn python() -> (Fixture, Server) {
     (repo, server)
 }
 
-fn permission(repo: &Fixture) -> crate::persist::Allowed {
-    crate::persist::Allowed { path: repo.path.clone(), identity: dv_core::repo::identity(&dv_core::Repo::new(&repo.path)).unwrap() }
+fn permission(repo: &Fixture) -> crate::persist::Repository {
+    crate::persist::Repository { path: repo.path.clone(), identity: dv_core::repo::identity(&dv_core::Repo::new(&repo.path)).unwrap() }
 }
 
 #[gpui::test]
@@ -729,13 +835,79 @@ fn a_language_server_runs_once_it_is_allowed_in_the_repository(cx: &mut TestAppC
     assert!(log.exists());
     // lib.py isn't in the diff.
     assert_eq!(place(&ws, cx), at("lib.py", "lib.py:1"));
-    let allowed = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::settings::settings(cx).navigation.allowed);
-    assert_eq!(allowed(cx), [permission(&repo)]);
+    let run = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::settings::settings(cx).navigation.run_in(&permission(&repo)));
+    assert_eq!(run(cx), Run::Allow);
     // The settings list it, and take it back.
     cx.simulate_keystrokes("cmd-,");
-    click(cx, "settings-navigation");
-    click(cx, "disallow-0");
-    assert!(allowed(cx).is_empty());
+    settings::go_to(cx, Section::Navigation);
+    settings::scroll_to(&ws, cx, "never-0");
+    click(cx, "never-0");
+    assert_eq!(run(cx), Run::Never);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    // Nobody is asked there any more: it is no link, and a key says why.
+    click(cx, "tab-0");
+    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    hover(cx, call, Modifiers::command());
+    assert!(!has(cx, "link") && !has(cx, "need"));
+    diff.update_in(cx, |r, window, cx| r.go_to_definition(r.name_at(call).unwrap(), window, cx));
+    cx.run_until_parked();
+    assert!(has(cx, "note") && !has(cx, "need"));
+}
+
+#[gpui::test]
+fn permissions_are_set_ahead_in_the_settings(cx: &mut TestAppContext) {
+    let (repo, server) = python();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
+    let run = |cx: &mut VisualTestContext| {
+        let n = cx.update(|_, cx| crate::settings::settings(cx).navigation);
+        let other = crate::persist::Repository { path: "/other".into(), identity: "1".into() };
+        (n.run_in(&permission(&repo)), n.run_in(&other))
+    };
+    let choose = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.simulate_keystrokes("cmd-,");
+        settings::scroll_to(&ws, cx, id);
+        click(cx, id);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    };
+    // The one that is there already stays as it is.
+    choose(cx, "new-never");
+    assert_eq!(run(cx), (Run::Ask, Run::Never));
+    choose(cx, "allow-0");
+    assert_eq!(run(cx), (Run::Allow, Run::Never));
+    choose(cx, "new-ask");
+    assert_eq!(run(cx), (Run::Allow, Run::Ask));
+    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    cmd_click(cx, call);
+    assert_eq!(place(&ws, cx), at("lib.py", "lib.py:1"), "without being asked");
+    // It goes with the repository.
+    ws.update(cx, |w, cx| w.remove_repo(0, cx));
+    assert_eq!(run(cx), (Run::Ask, Run::Ask));
+}
+
+#[gpui::test]
+fn the_definition_shows_when_the_settings_say(cx: &mut TestAppContext) {
+    use crate::persist::Definitions;
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
+    let away = gpui::point(px(2.), px(2.));
+    // Without ⌘ and with it: whether the card shows, and whether the name is a link.
+    for (when, resting, held) in [(Definitions::Hover, (true, false), (true, true)), (Definitions::Command, (false, false), (true, true)), (Definitions::Never, (false, false), (false, true))] {
+        cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.definitions = when));
+        for (modifiers, shows) in [(Modifiers::default(), resting), (Modifiers::command(), held)] {
+            hover(cx, away, Modifiers::default());
+            wait(cx, 400);
+            hover(cx, call, modifiers);
+            assert_eq!((has(cx, "peek"), has(cx, "link")), shows, "{when:?}, {modifiers:?}");
+        }
+    }
+    cmd_click(cx, call);
+    assert_eq!(place(&ws, cx), at("src/queue.ts", "src/queue.ts:105"), "it is gone to all the same");
 }
 
 #[gpui::test]
@@ -770,7 +942,7 @@ fn a_language_server_isnt_asked_about_another_version(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         crate::settings::update(cx, |s| {
             s.navigation.servers.push(server);
-            s.navigation.allow(&main);
+            s.navigation.set_run(&main, Run::Allow);
         })
     });
     let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
@@ -800,7 +972,7 @@ fn a_lookup_waits_for_a_server_to_be_installed(cx: &mut TestAppContext) {
     cmd_click(cx, call);
     assert!(has(cx, "need-allow"));
     let main = permission(&repo);
-    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.allow(&main)));
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.set_run(&main, Run::Allow)));
     state(cx, State::Installing);
     assert!(has(cx, "need") && !has(cx, "need-allow"), "nothing to press meanwhile");
     state(cx, State::Failed("No connection".into()));
@@ -904,7 +1076,7 @@ fn permission_stays_with_the_repository(cx: &mut TestAppContext) {
     cmd_click(cx, call);
     assert!(has(cx, "need") && !here.join("fake/log").exists());
     click(cx, "need-allow");
-    assert_eq!(cx.update(|_, cx| crate::settings::settings(cx).navigation.allowed.len()), 1);
+    assert_eq!(cx.update(|_, cx| crate::settings::settings(cx).navigation.repositories.len()), 1);
 }
 
 #[gpui::test]
@@ -1355,7 +1527,7 @@ fn several_definitions_open_together_in_a_separate_tab(cx: &mut TestAppContext) 
     let allowed = permission(&repo);
     cx.update(|_, cx| crate::settings::update(cx, |s| {
         s.navigation.servers.push(server);
-        s.navigation.allow(&allowed);
+        s.navigation.set_run(&allowed, Run::Allow);
     }));
     let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
     cmd_click(cx, call);
@@ -1507,4 +1679,22 @@ fn a_moved_tab_is_kept_and_a_temporary_one_is_still_that_after_a_restart(cx: &mu
     let (again, cx) = cx.add_window_view(|window, cx| Workspace::new(state, None, window, cx));
     cx.run_until_parked();
     assert_eq!(tabs(&again, cx), (vec!["diff".into(), "~main.ts".into()], 1));
+}
+
+/// What the row says changes, not where the next one is.
+#[gpui::test]
+fn what_a_server_has_built_is_cleared_in_place(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (_, cx) = open(cx, &repo.path);
+    let dir = crate::language_servers::cache_of("rust-analyzer").unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("built"), [0; 9000]).unwrap();
+    cx.simulate_keystrokes("cmd-,");
+    settings::go_to(cx, Section::Navigation);
+    click(cx, "details-rust");
+    let below = cx.debug_bounds("details-python").unwrap();
+    click(cx, "clear-rust");
+    assert!(!dir.exists());
+    assert!(!has(cx, "clear-rust"));
+    assert_eq!(cx.debug_bounds("details-python").unwrap(), below);
 }

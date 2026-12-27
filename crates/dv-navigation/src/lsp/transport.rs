@@ -1,5 +1,5 @@
 //! LSP framing. Keep pipe I/O off the thread enforcing the request deadline.
-use crate::{Generation, worker::Process};
+use crate::{Generation, worker::{Process, What}};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
@@ -34,19 +34,20 @@ fn read_message(input: &mut impl BufRead) -> Result<Value> {
 }
 
 pub(super) struct Wire {
-    _process: Process,
+    process: Process,
     send: SyncSender<Value>,
     receive: Receiver<Result<Value>>,
     id: u64,
 }
 
 impl Wire {
-    pub fn start(program: &Path, args: &[String], root: &Path, path: &OsStr, generation: Option<Generation>) -> Result<Self> {
+    pub fn start(program: &Path, args: &[String], what: What, path: &OsStr, generation: Option<Generation>) -> Result<Self> {
         let mut command = Command::new(program);
-        command.args(args).current_dir(root).env("PATH", path)
+        command.args(args).current_dir(&what.project).env("PATH", path)
             .env("GOTOOLCHAIN", "local")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut process = Process::start(&mut command, generation).with_context(|| format!("Cannot start {}", program.display()))?;
+        let mut process = Process::start(&mut command, what, generation).with_context(|| format!("Cannot start {}", program.display()))?;
+        let pid = process.child.id();
         let mut stdin = process.child.stdin.take().unwrap();
         let mut stdout = BufReader::new(process.child.stdout.take().unwrap());
         let (send, to_server) = mpsc::sync_channel::<Value>(16);
@@ -69,7 +70,7 @@ impl Wire {
                 && v["method"] != "experimental/serverStatus"
             {
                 if v["method"] == "$/progress" {
-                    super::note_progress(&v["params"], &mut titles);
+                    super::note_progress(pid, &v["params"], &mut titles);
                 }
                 continue;
             }
@@ -79,7 +80,11 @@ impl Wire {
             }
             }
         });
-        Ok(Self { _process: process, send, receive, id: 0 })
+        Ok(Self { process, send, receive, id: 0 })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.process.child.id()
     }
 
     pub fn send(&self, message: Value) -> Result<()> {

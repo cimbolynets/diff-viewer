@@ -746,7 +746,8 @@ impl Workspace {
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlays(cx);
         if self.settings.is_none() {
-            let view = cx.new(|cx| crate::settings::SettingsView::new(window, cx));
+            let workspace = cx.weak_entity();
+            let view = cx.new(|cx| crate::settings::SettingsView::new(workspace, window, cx));
             cx.subscribe_in(&view, window, |this, _, _: &crate::settings::Closed, window, cx| this.close_settings(window, cx)).detach();
             window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx), cx);
             self.settings = Some(view);
@@ -1049,10 +1050,13 @@ impl Workspace {
         self.tabs.iter().map(|t| t.read(cx).branch.to_string()).collect()
     }
 
-    /// Drops a repository from the sidebar (tabs on it stay open).
+    /// Drops a repository from the sidebar (tabs on it stay open), and what was said of language
+    /// servers in it.
     pub fn remove_repo(&mut self, repo: usize, cx: &mut Context<Self>) {
         if repo < self.repos.len() {
-            self.repos.remove(repo);
+            let gone = self.repos.remove(repo);
+            let path = gone.info.map_or(gone.path, |i| i.main_root);
+            crate::settings::update(cx, |s| s.navigation.repositories.retain(|p| p.repository.path != path));
             self.save(cx);
             cx.notify();
         }

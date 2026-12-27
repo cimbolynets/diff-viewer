@@ -435,6 +435,6 @@ impl Review {
             };
             crate::menus::menu_row(row.into_any_element(), target, cx)
         };
-        self.with_list_menu(self.side_list_with(&shown.layout, rows, pinned, cx), cx).into_any_element()
+        self.with_list_menu(self.side_list_with(&shown.layout, rows, pinned, window, cx), cx).into_any_element()
     }
 }

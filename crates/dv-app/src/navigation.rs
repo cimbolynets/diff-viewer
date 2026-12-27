@@ -4,6 +4,7 @@
 
 use crate::file_tab::Version;
 use crate::language_servers::{self as servers, State};
+use crate::persist::{Definitions, Run};
 use crate::review::{Review, ReviewEvent};
 use crate::selection::{SelSide, TextPos, row_text};
 use crate::theme::*;
@@ -99,7 +100,7 @@ pub struct Need {
     pub install: Option<Known>,
     pub state: State,
     pub known: Option<Known>,
-    pub repository: crate::persist::Allowed,
+    pub repository: crate::persist::Repository,
 }
 
 /// How the names in a file are looked up.
@@ -110,6 +111,8 @@ enum Way {
     Needs(Need),
     /// Nothing knows the language, or it is turned off.
     Never,
+    /// No server may run in the repository.
+    Refused,
 }
 
 /// What shows beside a name.
@@ -499,10 +502,14 @@ impl Review {
         }
         let own = s.servers.iter().find(|o| o.matches(path) && s.is_on(&o.language));
         let known = Known::of(path).filter(|k| own.is_none() && s.is_on(k.language()));
-        let Some(info) = &self.info else { return Way::Never };
-        let Some(identity) = info.identity.clone() else { return Way::Never };
-        let repository = crate::persist::Allowed { path: info.main_root.clone(), identity };
-        let allowed = s.allowed.contains(&repository);
+        if own.is_none() && known.is_none() {
+            return Way::Never;
+        }
+        let Some(repository) = self.permitted() else { return Way::Never };
+        let allowed = match s.run_in(&repository) {
+            Run::Never => return Way::Refused,
+            run => run == Run::Allow,
+        };
         if let Some(own) = own {
             if allowed {
                 return Way::Ask(Backend::Local(own.clone()));
@@ -527,6 +534,12 @@ impl Review {
         }
     }
 
+    /// What a permission is given to.
+    fn permitted(&self) -> Option<crate::persist::Repository> {
+        let info = self.info.as_ref()?;
+        Some(crate::persist::Repository { path: info.main_root.clone(), identity: info.identity.clone()? })
+    }
+
     /// What can be asked about `name`, if it can right now.
     pub fn backend_of(&self, name: &Name, cx: &mut Context<Self>) -> Option<Backend> {
         if let Way::Ask(backend) = self.way(&name.spot.path, cx) { Some(backend) } else { None }
@@ -541,9 +554,11 @@ impl Review {
     pub fn knows(&self, path: &str, cx: &gpui::App) -> bool {
         let none = crate::persist::Navigation::default();
         let s = cx.try_global::<crate::persist::Settings>().map_or(&none, |s| &s.navigation);
-        dv_navigation::bundled(path) && s.is_on(crate::persist::Navigation::TYPESCRIPT)
-            || s.servers.iter().any(|o| o.matches(path) && s.is_on(&o.language))
-            || Known::of(path).is_some_and(|k| s.is_on(k.language()))
+        if dv_navigation::bundled(path) && s.is_on(crate::persist::Navigation::TYPESCRIPT) {
+            return true;
+        }
+        let served = s.servers.iter().any(|o| o.matches(path) && s.is_on(&o.language)) || Known::of(path).is_some_and(|k| s.is_on(k.language()));
+        served && self.permitted().is_none_or(|r| s.run_in(&r) != Run::Never)
     }
 
     fn request(&self, name: &Name, action: Action) -> Request {
@@ -624,7 +639,8 @@ impl Review {
         if self.nav.beside.as_ref().is_some_and(|b| b.stays || b.view.held) {
             return;
         }
-        let name = self.link_at(p, cx);
+        let shows = cx.try_global::<crate::persist::Settings>().map_or_else(Definitions::default, |s| s.navigation.definitions);
+        let name = self.link_at(p, cx).filter(|_| link || shows == Definitions::Hover);
         if self.nav.beside.as_ref().map(|b| &b.name) == name.as_ref() {
             self.nav.leaving = None;
             if let Some(b) = self.nav.beside.as_mut().filter(|b| b.link != link) {
@@ -652,7 +668,10 @@ impl Review {
         if self.nav.beside.is_none() {
             return;
         }
-        self.show_after(PEEK, cx);
+        // It is a link all the same, and looked up for a click.
+        if shows != Definitions::Never {
+            self.show_after(PEEK, cx);
+        }
         let asked = self.nav.asked;
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(REST).await;
@@ -887,7 +906,7 @@ impl Review {
                 }
                 return;
             }
-            Way::Never => {
+            Way::Never | Way::Refused => {
                 beside.shows = Shows::Nothing;
                 return;
             }
@@ -1018,6 +1037,7 @@ impl Review {
                 let kind = file.rsplit_once('.').map_or(file.to_owned(), |(_, ext)| format!(".{ext}"));
                 self.show_beside(&name, Shows::Note(format!("No language server for {kind}").into(), true), cx);
             }
+            Way::Refused => self.show_beside(&name, Shows::Note("Language servers don't run in this repository".into(), true), cx),
         }
         None
     }
@@ -1033,11 +1053,13 @@ impl Review {
                 Shows::Previewing => {
                     b.stays = true;
                     b.shows = Shows::Looking;
+                    self.show_after(SOON, cx);
                     return cx.notify();
                 }
                 // A rest's lookup, once its server was allowed: the click finishes it.
                 Shows::Looking if !b.stays => {
                     b.stays = true;
+                    self.show_after(SOON, cx);
                     return cx.notify();
                 }
                 Shows::Looking if self.nav.waiting.is_none() => return,
@@ -1121,7 +1143,7 @@ impl Review {
     /// The button of what a server needs: gets it, and lets it run in this repository.
     pub fn allow_server(&mut self, need: &Need, cx: &mut Context<Self>) {
         let repository = need.repository.clone();
-        crate::settings::update(cx, |s| s.navigation.allow(&repository));
+        crate::settings::update(cx, |s| s.navigation.set_run(&repository, Run::Allow));
         if let Some(known) = need.install {
             servers::install(known, cx);
         }

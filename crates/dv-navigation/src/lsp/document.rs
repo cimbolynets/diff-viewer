@@ -163,6 +163,8 @@ impl Document {
         let end_line = self.line(range.end.line)?;
         let end = encoding.offset(end_line, range.end.character)?;
         let end = if range.start.line == range.end.line { end } else { text.len() };
+        // Some servers only say where a name starts.
+        let end = if end == start { start + text[start..].chars().take_while(|&c| c.is_alphanumeric() || c == '_').map(char::len_utf8).sum::<usize>() } else { end };
         Some(Hit { path: self.path.clone(), line: range.start.line + 1, start, end, text: text.to_owned() })
     }
 }

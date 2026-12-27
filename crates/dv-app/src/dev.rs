@@ -15,7 +15,8 @@
 //! `sweep:<px>` (scroll through the whole diff), `layout:file|scroll`, `come-back` (as
 //! when the app is activated again), `panel:files|commits`, `commit:all|wip|<n>` (1-based, as
 //! listed: newest first), `file:<path>[:<line>]`, `expand:<gap>|end[:all]` (more context in the current
-//! file), `gallery` (every shared piece of the interface),
+//! file), `gallery` (every shared piece of the interface), `settings[:<section>]` (opens them, at
+//! `appearance|text|reading|editor|navigation`),
 //! `shot:<path.png>`, `close` (the window), `quit`. Steps act on the active tab. The script starts once it
 //! has loaded; steps that change the comparison or the commit wait for the new diff.
 //!
@@ -422,8 +423,9 @@ pub fn run(script: String, ws: Entity<Workspace>, window: &mut Window, cx: &mut 
                         }
                         "settings" => ws.update(cx, |w, cx| {
                             w.open_settings(window, cx);
-                            if let Some(s) = w.settings().filter(|_| arg == "navigation") {
-                                s.clone().update(cx, |s, cx| s.open(crate::settings::Page::Navigation, window, cx));
+                            let section = crate::settings::Section::ALL.into_iter().find(|s| s.id() == arg);
+                            if let Some((view, section)) = w.settings().cloned().zip(section) {
+                                view.update(cx, |s, cx| s.show(section, cx));
                             }
                         }),
                         // `resize:1920,972`

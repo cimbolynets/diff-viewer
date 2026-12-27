@@ -297,29 +297,87 @@ pub struct Settings {
     pub navigation: Navigation,
 }
 
+/// When the definition of a name shows beside it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Definitions {
+    /// While the pointer rests on the name.
+    #[default]
+    Hover,
+    /// While ⌘ is held too.
+    Command,
+    Never,
+}
+
 /// Where code navigation gets its answers.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Navigation {
+    #[serde(deserialize_with = "if_good")]
+    pub definitions: Definitions,
     /// Languages that aren't looked up.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "good_ones")]
     pub off: Vec<String>,
     /// The user's language servers.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "good_ones")]
     pub servers: Vec<dv_navigation::Server>,
-    /// Repositories (their main worktrees) that language servers may run in.
-    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "permissions")]
-    pub allowed: Vec<Allowed>,
+    /// What the user has set of the servers that the app knows, by their languages.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "if_good")]
+    pub known: BTreeMap<String, Tuned>,
+    /// Whether language servers may run in a repository, where that was said.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "good_ones")]
+    pub repositories: Vec<Permission>,
+    /// They don't run in the others, and nobody is asked.
+    #[serde(deserialize_with = "if_good")]
+    pub refuse_new: bool,
 }
 
+/// A server the app knows, as the user runs it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tuned {
+    /// The one to run of those that are there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<PathBuf>,
+    /// After the app's own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Over the app's own.
+    #[serde(skip_serializing_if = "serde_json::Value::is_null")]
+    pub settings: serde_json::Value,
+}
+
+/// A repository, by its main worktree, and what tells it from another that takes its place.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Allowed {
+pub struct Repository {
     pub path: PathBuf,
     pub identity: String,
 }
 
-/// Discard path-only permissions without losing the language settings.
-fn permissions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Allowed>, D::Error> {
+/// Whether language servers may run in a repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Run {
+    Ask,
+    Allow,
+    Never,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Permission {
+    #[serde(flatten)]
+    pub repository: Repository,
+    pub run: Run,
+}
+
+/// The default for a value that isn't one, without losing those beside it.
+fn if_good<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// The entries of a list that can be read.
+fn good_ones<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
     let serde_json::Value::Array(entries) = value else { return Ok(Vec::new()) };
     Ok(entries.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
@@ -340,19 +398,47 @@ impl Navigation {
         }
     }
 
-    /// Whether something that could run with these can't with `next`.
-    pub fn allows_more_than(&self, next: &Navigation) -> bool {
-        next.off.iter().any(|l| self.is_on(l))
-            || self.allowed.iter().any(|r| !next.allowed.contains(r))
-            || self.servers.iter().any(|s| !next.servers.contains(s))
+    /// What is set of the server of a language that the app knows.
+    pub fn tuned(&self, language: &str) -> Tuned {
+        self.known.get(language).cloned().unwrap_or_default()
     }
 
-    pub fn allow(&mut self, repository: &Allowed) {
-        if let Some(old) = self.allowed.iter_mut().find(|r| r.path == repository.path) {
-            old.clone_from(repository);
+    pub fn tune(&mut self, language: &str, f: impl FnOnce(&mut Tuned)) {
+        let mut tuned = self.tuned(language);
+        f(&mut tuned);
+        if tuned == Tuned::default() {
+            self.known.remove(language);
         } else {
-            self.allowed.push(repository.clone());
+            self.known.insert(language.to_owned(), tuned);
         }
+    }
+
+    pub fn run_in(&self, repository: &Repository) -> Run {
+        let said = self.repositories.iter().find(|p| p.repository == *repository).map(|p| p.run);
+        said.unwrap_or(if self.refuse_new { Run::Never } else { Run::Ask })
+    }
+
+    /// Lets servers run in `repository` or not; what was said of another in its place goes.
+    pub fn set_run(&mut self, repository: &Repository, run: Run) {
+        let new = Permission { repository: repository.clone(), run };
+        match self.repositories.iter_mut().find(|p| p.repository.path == repository.path) {
+            Some(old) => *old = new,
+            None => self.repositories.push(new),
+        }
+    }
+
+    /// Whether servers may run in a repository with these that they may not with `next`.
+    pub fn allows_more_than(&self, next: &Navigation) -> bool {
+        self.repositories.iter().any(|p| p.run == Run::Allow && next.run_in(&p.repository) != Run::Allow)
+    }
+
+    /// The languages that aren't looked up with `next` as they are with these.
+    pub fn differs_in(&self, next: &Navigation) -> Vec<String> {
+        let off = next.off.iter().filter(|l| self.is_on(l)).cloned();
+        let own = self.servers.iter().filter(|s| !next.servers.contains(s)).map(|s| s.language.clone());
+        let known = self.known.keys().chain(next.known.keys()).filter(|l| self.known.get(*l) != next.known.get(*l)).cloned();
+        let all: std::collections::BTreeSet<String> = off.chain(own).chain(known).collect();
+        all.into_iter().collect()
     }
 }
 
@@ -553,14 +639,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn path_only_permissions_are_forgotten_alone() {
+    fn a_bad_entry_of_code_navigation_is_forgotten_alone() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        std::fs::write(&path, r#"{"word_wrap":true,"navigation":{"off":["go"],"allowed":["/r"]}}"#).unwrap();
+        std::fs::write(&path, r#"{"word_wrap":true,"navigation":{"off":["go",1],"definitions":"sometimes","known":[],"refuse_new":1,
+            "repositories":["/r",{"path":"/other","identity":"123","run":"allow"},{"path":"/third","identity":"4","run":"perhaps"}]}}"#).unwrap();
         let s = Settings::load(&path);
-        assert!(s.word_wrap && !s.navigation.is_on("go") && s.navigation.allowed.is_empty());
-        std::fs::write(&path, r#"{"navigation":{"allowed":["/r",{"path":"/other","identity":"123"}]}}"#).unwrap();
-        assert_eq!(Settings::load(&path).navigation.allowed, [Allowed { path: "/other".into(), identity: "123".into() }]);
+        assert!(s.word_wrap);
+        let other = Permission { repository: Repository { path: "/other".into(), identity: "123".into() }, run: Run::Allow };
+        assert_eq!(s.navigation, Navigation { off: vec!["go".into()], repositories: vec![other], ..Navigation::default() });
     }
 
     /// One set aside before stays as it was: the next is set aside beside it.
@@ -628,20 +715,57 @@ mod tests {
         let mut s = Settings::default();
         s.navigation.turn("go", false);
         s.navigation.turn("go", false);
-        let repo = Allowed { path: "/r".into(), identity: "123".into() };
-        s.navigation.allow(&repo);
-        s.navigation.allow(&repo);
+        let repo = Repository { path: "/r".into(), identity: "123".into() };
+        s.navigation.set_run(&repo, Run::Never);
+        s.navigation.set_run(&repo, Run::Allow);
+        s.navigation.tune("rust", |t| t.args.push("-v".into()));
+        s.navigation.definitions = Definitions::Command;
         let known = dv_navigation::servers::Known::Ty.server(Path::new("/bin/ty"), Path::new("/c"));
         s.navigation.servers.push(dv_navigation::Server { settings: serde_json::Value::Null, ..known });
-        assert_eq!((s.navigation.off.len(), s.navigation.allowed.len(), s.navigation.is_on("go")), (1, 1, false));
+        assert_eq!((s.navigation.off.len(), s.navigation.repositories.len(), s.navigation.is_on("go")), (1, 1, false));
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
-        let before = s.navigation.clone();
-        s.navigation.turn("go", true);
-        assert!(s.navigation.is_on("go"));
-        assert!(!before.allows_more_than(&s.navigation) && s.navigation.allows_more_than(&before));
-        s.navigation.allowed.clear();
-        assert!(before.allows_more_than(&s.navigation), "a server running there has to end");
+        s.navigation.tune("rust", |t| t.args.clear());
+        assert!(s.navigation.known.is_empty(), "what is as the app has it isn't kept");
+    }
+
+    #[test]
+    fn what_ends_is_what_may_not_run_as_it_does() {
+        let repo = Repository { path: "/r".into(), identity: "123".into() };
+        let mut was = Navigation::default();
+        was.set_run(&repo, Run::Allow);
+        was.servers.push(dv_navigation::servers::OFFERS[0].server(Path::new("/c")));
+        let after = |f: &dyn Fn(&mut Navigation)| {
+            let mut next = was.clone();
+            f(&mut next);
+            (was.allows_more_than(&next), was.differs_in(&next))
+        };
+        let of = |l: &str| (false, vec![l.to_owned()]);
+        assert_eq!(after(&|_| {}), (false, vec![]));
+        assert_eq!(after(&|n| n.turn("go", false)), of("go"));
+        assert_eq!(after(&|n| n.servers[0].args.clear()), of("swift"));
+        assert_eq!(after(&|n| n.servers.clear()), of("swift"));
+        assert_eq!(after(&|n| n.tune("rust", |t| t.args.push("-v".into()))), of("rust"));
+        assert_eq!(after(&|n| n.definitions = Definitions::Never), (false, vec![]));
+        assert_eq!(after(&|n| n.set_run(&repo, Run::Never)), (true, vec![]));
+        assert_eq!(after(&|n| n.set_run(&repo, Run::Ask)), (true, vec![]));
+        assert_eq!(after(&|n| n.refuse_new = true), (false, vec![]), "it was said of this one");
+        let mut off = was.clone();
+        off.turn("go", false);
+        assert!(off.differs_in(&was).is_empty(), "nothing of it runs yet");
+    }
+
+    #[test]
+    fn a_repository_nothing_was_said_of_is_as_new_ones_are() {
+        let (repo, replaced) = (Repository { path: "/r".into(), identity: "1".into() }, Repository { path: "/r".into(), identity: "2".into() });
+        let mut n = Navigation::default();
+        assert_eq!(n.run_in(&repo), Run::Ask);
+        n.set_run(&repo, Run::Allow);
+        assert_eq!((n.run_in(&repo), n.run_in(&replaced)), (Run::Allow, Run::Ask));
+        n.refuse_new = true;
+        assert_eq!((n.run_in(&repo), n.run_in(&replaced)), (Run::Allow, Run::Never));
+        n.set_run(&replaced, Run::Ask);
+        assert_eq!((n.repositories.len(), n.run_in(&replaced), n.run_in(&repo)), (1, Run::Ask, Run::Never));
     }
 
     #[test]

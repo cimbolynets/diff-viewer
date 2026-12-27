@@ -725,7 +725,7 @@ impl Review {
     }
 
     /// Summary line, the list, and the key hint.
-    pub fn render_commits(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_commits(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let message = |text: SharedString| note(text);
         let cs = match &self.commits {
             CommitsState::Loading => return message("Loading…".into()).into_any_element(),
@@ -774,7 +774,7 @@ impl Review {
             .flex()
             .flex_col()
             .child(summary)
-            .child(self.with_list_menu(self.side_list(&cs.layout, rows, cx), cx))
+            .child(self.with_list_menu(self.side_list(&cs.layout, rows, window, cx), cx))
             .when(!cs.rows.is_empty(), |d| d.child(footer))
             .into_any_element()
     }

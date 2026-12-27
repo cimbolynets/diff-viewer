@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 
 use self::document::{Document, Encoding, Places, Position, Worktree};
 use self::transport::Wire;
-use crate::{Action, Generation, Provider, Request, Results, Server};
+use crate::worker::What;
+use crate::{Action, Backend, Generation, Provider, Request, Results, Server};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Reading a project for the first time can mean building a part of it.
@@ -40,10 +41,13 @@ pub fn executable(command: &str) -> Option<PathBuf> {
     if command.is_empty() || command.contains('/') || matches!(command, "." | "..") {
         return None;
     }
-    executable_dirs()
-        .into_iter()
-        .map(|dir| dir.join(command))
-        .find(|path| is_executable(path))
+    executables(command).next()
+}
+
+/// Every program called `name` in the known installation directories, the one used first.
+pub fn executables(name: &str) -> impl Iterator<Item = PathBuf> + use<> {
+    let name = name.to_owned();
+    executable_dirs().into_iter().map(move |dir| dir.join(&name)).filter(|path| is_executable(path))
 }
 
 /// Whether `dir` is in a project's worktree. Homebrew and version managers are clones too, and a
@@ -108,6 +112,16 @@ impl Lsp {
 type Files = BTreeMap<String, String>;
 
 impl Provider for Lsp {
+    fn start(&mut self, root: &Path, project: &Path) -> Result<()> {
+        let tree = Worktree::new(root)?;
+        let on_disk = self.files(&tree.root)?;
+        let mut session = Session::start(&tree, project, &self.server, self.generation)?;
+        session.files = on_disk;
+        session.wait_until_read()?;
+        self.session = Some(session);
+        Ok(())
+    }
+
     fn query(&mut self, req: &Request) -> Result<Results> {
         ensure!(req.rev.is_none(), "Language servers can only query the working tree");
         let tree = Worktree::new(&req.root)?;
@@ -121,7 +135,7 @@ impl Provider for Lsp {
         let on_disk = self.files(&tree.root)?;
         let project = tree.root.join(self.server.project(&req.path, |p| on_disk.contains_key(p)));
         // One that failed is started again by the next lookup.
-        let mut session = match self.session.take().filter(|s| s.project == project) {
+        let mut session = match self.session.take().filter(|s| s.project == project && !(s.lags && s.files != on_disk)) {
             Some(mut session) => {
                 session.tell_changes(&tree.root, &on_disk)?;
                 session
@@ -129,6 +143,9 @@ impl Provider for Lsp {
             None => Session::start(&tree, &project, &self.server, self.generation)?,
         };
         session.files = on_disk;
+        if session.indexes && !self.server.project_files.iter().any(|f| project.join(f).exists()) {
+            return Ok(Results::none(&format!("Needs {}", self.server.project_files.join(" or "))));
+        }
         session.wait_until_read()?;
         let deadline = Instant::now() + QUERY_TIMEOUT;
         let mut places = Places::new(&tree, &source, session.encoding, deadline);
@@ -167,6 +184,11 @@ struct Session {
     files: Files,
     /// It says when it has read the project, and hasn't yet.
     reading: bool,
+    /// It answers from an index of the project, and says when that is complete if it is asked. With
+    /// no project there is none, and what it says of a name's uses isn't true.
+    indexes: bool,
+    /// It answers before it has taken in what it is told of changed files: it is started again then.
+    lags: bool,
     folder: Value,
     encoding: Encoding,
     open_close: bool,
@@ -188,13 +210,20 @@ impl Session {
         let path = env::join_paths(dirs)?;
         let uri = url::Url::from_directory_path(project).map_err(|()| anyhow::anyhow!("Can't name {}", project.display()))?;
         let name = project.file_name().and_then(|name| name.to_str()).unwrap_or("workspace");
+        // A folder for each project, where a server has to be told one to keep things in.
+        let folder = project.display().to_string().trim_matches('/').replace('/', "-");
+        let args: Vec<String> = server.args.iter().map(|a| a.replace("{project}", &folder)).collect();
+        let what = What { backend: Backend::Local(server.clone()), root: tree.root.clone(), project: project.to_owned() };
+        let is = |name: &str| program.file_name().is_some_and(|n| n == name);
         let mut session = Self {
-            wire: Wire::start(&program, &server.args, project, &path, generation)?,
+            wire: Wire::start(&program, &args, what, &path, generation)?,
             language: server.language.clone(),
             settings: server.settings.clone(),
             project: project.to_owned(),
             files: Files::new(),
             reading: false,
+            indexes: is("sourcekit-lsp"),
+            lags: is("lua-language-server"),
             folder: json!({ "uri": uri.as_str(), "name": name }),
             encoding: Encoding::Utf16,
             open_close: false,
@@ -278,6 +307,9 @@ impl Session {
         while self.reading {
             let message = self.wire.receive(deadline)?;
             self.handle(&message)?;
+        }
+        if self.indexes {
+            self.request("workspace/synchronize", json!({"index": true}), deadline).context("No answer about its index")?;
         }
         Ok(())
     }
@@ -380,16 +412,21 @@ impl Session {
     }
 }
 
-/// What servers are busy with, to show while waiting.
-static PROGRESS: Mutex<Option<String>> = Mutex::new(None);
+/// What servers are busy with, by their process, to show while waiting.
+static PROGRESS: Mutex<BTreeMap<u32, String>> = Mutex::new(BTreeMap::new());
 
 /// What a language server is busy with: "Indexing 43%".
 pub fn progress() -> Option<String> {
-    PROGRESS.lock().unwrap().clone()
+    PROGRESS.lock().unwrap().values().next().cloned()
+}
+
+/// The same of the one that process `pid` is.
+pub(crate) fn progress_of(pid: u32) -> Option<String> {
+    PROGRESS.lock().unwrap().get(&pid).cloned()
 }
 
 /// Takes in a `$/progress` notification.
-fn note_progress(params: &Value, titles: &mut BTreeMap<String, String>) {
+fn note_progress(pid: u32, params: &Value, titles: &mut BTreeMap<String, String>) {
     let (token, value) = (params["token"].to_string(), &params["value"]);
     match value["kind"].as_str() {
         Some("begin") => {
@@ -404,12 +441,17 @@ fn note_progress(params: &Value, titles: &mut BTreeMap<String, String>) {
         Some(percent) if percent > 0 => format!("{title} {percent}%"),
         _ => title.clone(),
     });
-    *PROGRESS.lock().unwrap() = said.or_else(|| titles.values().next().cloned()).filter(|s| !s.is_empty());
+    let said = said.or_else(|| titles.values().next().cloned()).filter(|s| !s.is_empty());
+    let mut all = PROGRESS.lock().unwrap();
+    match said {
+        Some(said) => all.insert(pid, said),
+        None => all.remove(&pid),
+    };
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        *PROGRESS.lock().unwrap() = None;
+        PROGRESS.lock().unwrap().remove(&self.wire.pid());
         if !self.initialized {
             return;
         }

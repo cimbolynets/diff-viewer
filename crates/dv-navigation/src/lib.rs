@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 pub use dv_core::snapshot::Hit;
-pub use lsp::{executable, progress};
-pub use worker::{Generation, WORKER_ARG, cancel, keep, prepare, query, run_worker, stop};
+pub use lsp::{executable, executables, progress};
+pub use worker::{Generation, Running, WORKER_ARG, cancel, cancel_one, keep, prepare, query, restart, run_worker, running, stop};
 
 /// Answers on this thread, without the compiler's process: in the app's tests there is no `dv` to
 /// start.
@@ -128,6 +128,11 @@ impl Results {
 trait Provider {
     fn query(&mut self, req: &Request) -> Result<Results>;
 
+    /// Gets ready for lookups in `project`, a folder of the worktree `root`.
+    fn start(&mut self, _root: &Path, _project: &Path) -> Result<()> {
+        Ok(())
+    }
+
     /// Does one part of it, counted from 0; whether there is another.
     fn prepare(&mut self, _: &Preparation, _part: usize) -> Result<bool> {
         Ok(false)
@@ -171,6 +176,13 @@ impl Server {
         Ok(())
     }
 
+    /// With the user's own arguments after these, and their settings over these.
+    pub fn with(mut self, args: &[String], settings: &serde_json::Value) -> Server {
+        self.args.extend_from_slice(args);
+        put_over(&mut self.settings, settings);
+        self
+    }
+
     /// The folder to start the server for, for `path`: the outermost with one of the files a
     /// project is known by.
     fn project(&self, path: &str, exists: impl Fn(&str) -> bool) -> PathBuf {
@@ -199,6 +211,15 @@ impl Server {
     pub fn matches(&self, path: &str) -> bool {
         let ext = extension(path);
         self.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))
+    }
+}
+
+/// `new` over `old`: objects are put together, anything else takes the place of what was there.
+fn put_over(old: &mut serde_json::Value, new: &serde_json::Value) {
+    match (old, new) {
+        (_, serde_json::Value::Null) => {}
+        (serde_json::Value::Object(old), serde_json::Value::Object(new)) => new.iter().for_each(|(k, v)| put_over(old.entry(k).or_insert_with(|| serde_json::json!({})), v)),
+        (old, new) => *old = new.clone(),
     }
 }
 
@@ -257,6 +278,16 @@ mod tests {
         commit_all(&root, "two", 1_700_000_100);
         assert!(!server.sees(&root, &first).unwrap(), "another commit is checked out");
         assert!(server.sees(&root, &commit("HEAD")).unwrap());
+    }
+
+    #[test]
+    fn the_users_settings_go_over_the_apps() {
+        use serde_json::json;
+        let app = Server { args: vec!["server".into()], settings: json!({"cargo": {"targetDir": "/c"}, "lru": 64}), ..servers::Known::Ty.server(Path::new("/bin/ty"), Path::new("/c")) };
+        let both = app.clone().with(&["-v".into()], &json!({"cargo": {"features": "all"}, "lru": {"capacity": 1}, "new": {"a": [1]}}));
+        assert_eq!(both.args, ["server", "-v"]);
+        assert_eq!(both.settings, json!({"cargo": {"targetDir": "/c", "features": "all"}, "lru": {"capacity": 1}, "new": {"a": [1]}}));
+        assert_eq!(app.clone().with(&[], &serde_json::Value::Null), app);
     }
 
     #[test]

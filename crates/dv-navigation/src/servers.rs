@@ -68,6 +68,15 @@ impl Known {
         }
     }
 
+    /// A file of the language, for its icon.
+    pub fn file(self) -> &'static str {
+        match self {
+            Known::RustAnalyzer => "a.rs",
+            Known::Ty => "a.py",
+            Known::Gopls => "a.go",
+        }
+    }
+
     /// As [`Server::language`] names it.
     pub fn language(self) -> &'static str {
         self.terms().0
@@ -77,10 +86,13 @@ impl Known {
         Known::ALL.into_iter().find(|k| k.terms().1.iter().any(|e| e.eq_ignore_ascii_case(crate::extension(path))))
     }
 
-    /// The one installed by the app into `dir`, else the user's own.
-    pub fn find(self, dir: &Path) -> Option<PathBuf> {
+    /// The user's own ones, with their versions, the one used first: where a program is there twice,
+    /// under another name (a link), once.
+    pub fn own(self) -> Vec<(PathBuf, String)> {
+        let mut seen = std::collections::HashSet::new();
+        let once = crate::executables(self.name()).filter(|p| seen.insert(p.canonicalize().ok()));
         // A rustup proxy is there without the component it runs: only an answer counts.
-        self.installed(dir).map(|(program, _)| program).or_else(|| crate::executable(self.name()).filter(|p| self.runs(p)))
+        once.filter_map(|p| self.version(&p).map(|v| (p, v))).collect()
     }
 
     /// The one installed by the app into `dir`, and its version.
@@ -91,10 +103,6 @@ impl Known {
             let program = entry.path().join(self.name());
             program.is_file().then(|| (program, version.to_owned()))
         })
-    }
-
-    fn runs(self, program: &Path) -> bool {
-        self.version(program).is_some()
     }
 
     /// The version `program` says it is, if it runs.
@@ -160,9 +168,14 @@ impl Known {
         })
     }
 
-    /// The version that [`Known::install`] gets, if that is fixed.
+    /// The version that [`Known::install`] gets, if that doesn't depend on what is installed here.
     pub fn offers(self) -> Option<&'static str> {
         self.download().map(|d| d.version)
+    }
+
+    /// The version that [`Known::install`] would get now. Blocking.
+    pub fn newest(self) -> Option<&'static str> {
+        self.offers().or_else(|| gopls_for(&crate::executable("go")?).ok())
     }
 
     /// Megabytes to download; `None` for one that is built here.
@@ -183,7 +196,7 @@ impl Known {
             }
             None => build_gopls(work.path())?,
         };
-        ensure!(self.runs(&made), "{} {version} doesn't run on this Mac", self.name());
+        ensure!(self.version(&made).is_some(), "{} {version} doesn't run on this Mac", self.name());
         let out = work.path().join("out");
         std::fs::create_dir(&out)?;
         std::fs::rename(made, out.join(self.name()))?;
@@ -215,6 +228,40 @@ impl Known {
             Known::Ty => json!({"diagnosticMode": "off"}),
             Known::Gopls => Value::Null,
         }
+    }
+}
+
+/// A server for another language, for the user to add: one that finds all there is to find with
+/// nothing to set up, and writes nothing into the repository.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Offer {
+    pub name: &'static str,
+    /// The language, as it is written.
+    pub title: &'static str,
+    language: &'static str,
+    extensions: &'static [&'static str],
+    project_files: &'static [&'static str],
+}
+
+pub const OFFERS: [Offer; 2] = [
+    Offer { name: "sourcekit-lsp", title: "Swift", language: "swift", extensions: &["swift"], project_files: &["Package.swift", "buildServer.json"] },
+    Offer { name: "lua-language-server", title: "Lua", language: "lua", extensions: &["lua"], project_files: &[".luarc.json", ".luarc.jsonc"] },
+];
+
+impl Offer {
+    /// The server; what it keeps goes into `cache`.
+    pub fn server(&self, cache: &Path) -> Server {
+        let owned = |s: &[&str]| s.iter().map(|s| (*s).to_owned()).collect();
+        let args = match self.name {
+            "sourcekit-lsp" => vec!["--scratch-path".to_owned(), cache.join(self.name).join("{project}").display().to_string()],
+            _ => Vec::new(),
+        };
+        // It leaves out files over these limits, which are low else, without saying so.
+        let settings = match self.name {
+            "lua-language-server" => json!({"workspace": {"maxPreload": 1_000_000, "preloadFileSize": 100_000}}),
+            _ => Value::Null,
+        };
+        Server { language: self.language.into(), extensions: owned(self.extensions), command: self.name.into(), args, settings, project_files: owned(self.project_files) }
     }
 }
 
@@ -279,25 +326,33 @@ fn unpack(archive: &Path, work: &Path, name: &str) -> Result<PathBuf> {
 /// Versions of gopls, and the Go each needs (1.x). Go checks them against its public log.
 const GOPLS: [(&str, u32); 6] = [("v0.25.0", 27), ("v0.23.0", 26), ("v0.21.1", 25), ("v0.20.0", 24), ("v0.18.1", 23), ("v0.16.2", 19)];
 
-/// Builds gopls with the user's Go, without Go getting itself a newer toolchain.
-fn build_gopls(work: &Path) -> Result<(PathBuf, &'static str)> {
-    let go = crate::executable("go").context("Needs Go")?;
-    let run = |args: &[&str]| {
-        Command::new(&go)
-            .args(args)
-            .current_dir(work)
-            .env("GOTOOLCHAIN", "local")
-            .env("GOBIN", work)
-            .env("GOFLAGS", "")
-            .env_remove("GOOS")
-            .env_remove("GOARCH")
-            .stdin(Stdio::null())
-            .output()
-            .context("Can't run Go")
-    };
-    let found = String::from_utf8_lossy(&run(&["env", "GOVERSION"])?.stdout).trim().to_owned();
+/// The user's `go`, which doesn't get itself a newer toolchain.
+fn go(go: &Path, args: &[&str], work: &Path) -> Result<std::process::Output> {
+    Command::new(go)
+        .args(args)
+        .current_dir(work)
+        .env("GOTOOLCHAIN", "local")
+        .env("GOBIN", work)
+        .env("GOFLAGS", "")
+        .env_remove("GOOS")
+        .env_remove("GOARCH")
+        .stdin(Stdio::null())
+        .output()
+        .context("Can't run Go")
+}
+
+/// The newest gopls that `program`, a Go, can build.
+fn gopls_for(program: &Path) -> Result<&'static str> {
+    let found = String::from_utf8_lossy(&go(program, &["env", "GOVERSION"], Path::new("/"))?.stdout).trim().to_owned();
     let minor = found.strip_prefix("go1.").and_then(|v| v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).unwrap_or(0);
-    let (version, _) = GOPLS.into_iter().find(|&(_, needs)| minor >= needs).with_context(|| format!("Needs Go 1.19, found {found}"))?;
+    GOPLS.into_iter().find(|&(_, needs)| minor >= needs).map(|(version, _)| version).with_context(|| format!("Needs Go 1.19, found {found}"))
+}
+
+/// Builds gopls with the user's Go.
+fn build_gopls(work: &Path) -> Result<(PathBuf, &'static str)> {
+    let program = crate::executable("go").context("Needs Go")?;
+    let version = gopls_for(&program)?;
+    let run = |args: &[&str]| go(&program, args, work);
     let package = format!("golang.org/x/tools/gopls@{version}");
     let build = |flags: &[&str]| {
         let out = run(&[&["install"], flags, &[package.as_str()]].concat())?;
@@ -309,7 +364,7 @@ fn build_gopls(work: &Path) -> Result<(PathBuf, &'static str)> {
     build(&[])?;
     // What older versions of Go link themselves doesn't start on newer versions of macOS. Linked by
     // the system it does, without symbols: Go breaks the signature when it moves those.
-    if !Known::Gopls.runs(&made) {
+    if Known::Gopls.version(&made).is_none() {
         build(&["-ldflags=-linkmode=external -s -w"])?;
     }
     Ok((made, version))
@@ -364,7 +419,9 @@ mod tests {
                 s.spawn(move || {
                     let start = std::time::Instant::now();
                     let place = known.install(dir).unwrap_or_else(|e| panic!("{}: {e:#}", known.name()));
-                    assert_eq!(known.find(dir).as_ref(), Some(&place));
+                    assert_eq!(known.installed(dir).map(|(program, _)| program).as_ref(), Some(&place));
+                    let version = known.installed(dir).unwrap().1;
+                    assert_eq!(known.newest(), Some(version.as_str()), "nothing to update");
                     println!("{} {} MB in {:?}", place.display(), place.metadata().unwrap().len() / 1_000_000, start.elapsed());
                 });
             }

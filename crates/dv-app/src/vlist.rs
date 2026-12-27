@@ -69,6 +69,13 @@ pub fn scroll_top(offset_y: f32, content: f32, viewport: f32) -> f32 {
     (-offset_y).clamp(0., (content - viewport).max(0.))
 }
 
+/// How much of a list to draw: from its top to the end of the window. How high it is itself is known
+/// only from an earlier frame, when the window may have been lower, and not at all in its first one;
+/// nothing may draw it again after.
+pub fn drawn_height(scroll: &gpui::ScrollHandle, window: &gpui::Window) -> f32 {
+    f32::from(window.viewport_size().height - scroll.bounds().top())
+}
+
 /// An animated scroll: eases out from `from` to `to` over the glide duration setting.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glide {

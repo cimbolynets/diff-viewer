@@ -3,6 +3,7 @@
 use super::*;
 use crate::backdrop::{self, Background};
 use crate::patterns::Pattern;
+use crate::settings::Section;
 
 /// The backgrounds of the light and the dark look.
 fn backgrounds(cx: &mut VisualTestContext) -> (Background, Background) {
@@ -20,14 +21,11 @@ fn shown(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (bool, usize) {
     (cx.debug_bounds("settings-close").is_some(), ws.read_with(cx, |w, _| w.active))
 }
 
-/// Scrolls the open settings to their end, where the editors are.
-fn to_the_end(ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    let view = ws.read_with(cx, |w, _| w.settings().cloned()).expect("open");
-    view.update(cx, |v, cx| {
-        v.scroll.set_offset(gpui::point(px(0.), -v.scroll.max_offset().y));
-        cx.notify();
-    });
-    cx.run_until_parked();
+/// Goes to a section of the open settings, as a click at their side does.
+pub(super) fn go_to(cx: &mut VisualTestContext, section: Section) {
+    let still = cx.update(|_, cx| (cx.reduce_motion(), cx.set_reduce_motion(true)).0);
+    click(cx, &format!("settings-{}", section.id()));
+    cx.update(|_, cx| cx.set_reduce_motion(still));
 }
 
 /// Scrolls the open settings so that `selector` is at their top.
@@ -74,7 +72,7 @@ fn the_settings_open_over_the_tabs_and_close_again(cx: &mut TestAppContext) {
     // From a text field too, and by a click beside them.
     cx.simulate_keystrokes("cmd-,");
     cx.run_until_parked();
-    to_the_end(&ws, cx);
+    go_to(cx, Section::Editor);
     click(cx, "editor-command");
     assert_eq!(shown(&ws, cx), (true, 1));
     cx.simulate_keystrokes("escape");
@@ -173,14 +171,14 @@ fn the_users_own_images_are_backgrounds_until_removed(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_editor_is_picked_from_the_installed_ones(cx: &mut TestAppContext) {
     let repo = search_repo();
-    let (ws, cx) = open(cx, &repo.path);
+    let (_ws, cx) = open(cx, &repo.path);
     let editor = |cx: &mut VisualTestContext| {
         let s = cx.update(|_, cx| crate::settings::settings(cx));
         (s.editor_app, s.editor)
     };
     cx.simulate_keystrokes("cmd-,");
     cx.run_until_parked();
-    to_the_end(&ws, cx);
+    go_to(cx, Section::Editor);
     assert_eq!(editor(cx), (None, None));
     click(cx, "editor-com.apple.TextEdit");
     assert_eq!(editor(cx), (Some("com.apple.TextEdit".into()), None));
@@ -380,6 +378,7 @@ fn a_change_is_made_to_the_settings_saved_now(cx: &mut TestAppContext) {
 /// when it is turned off in the settings.
 #[gpui::test]
 fn navigation_turned_off_by_hand_stops_when_read(cx: &mut TestAppContext) {
+    use dv_navigation::servers::Known;
     let repo = commits_repo();
     let (_ws, cx) = open(cx, &repo.path);
     let path = repo.path.join(".git/dv-state/settings.json");
@@ -387,10 +386,12 @@ fn navigation_turned_off_by_hand_stops_when_read(cx: &mut TestAppContext) {
         let mut s = crate::settings::settings(cx);
         s.navigation.turn("go", false);
         s.save(&path).unwrap();
+        let server = |known: Known| dv_navigation::Backend::Local(known.server(Path::new("/bin/none"), Path::new("/c")));
         let before = dv_navigation::Generation::current();
+        assert!(before.is_current(&server(Known::Gopls)));
         crate::settings::reread(cx);
         assert!(!crate::settings::settings(cx).navigation.is_on("go"));
-        assert!(before != dv_navigation::Generation::current(), "what was asked before still goes on");
+        assert!(!before.is_current(&server(Known::Gopls)), "what was asked before still goes on");
     });
 }
 
@@ -450,4 +451,86 @@ fn the_backgrounds_pictures_are_drawn_before_the_settings_open(cx: &mut TestAppC
     cx.executor().advance_clock(std::time::Duration::from_secs(2));
     cx.run_until_parked();
     assert_eq!(missing(cx), [0, 0]);
+}
+
+/// The sections are one under the other: the side goes to them, and follows the scrolling.
+#[gpui::test]
+fn the_side_goes_to_a_section_and_follows_the_scrolling(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    let view = ws.read_with(cx, |w, _| w.settings().cloned()).unwrap();
+    let shown = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.shown());
+    let top = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| f32::from(v.scroll.bounds().top()));
+    assert_eq!(shown(cx), Section::Appearance);
+    for section in [Section::Navigation, Section::Reading, Section::Text, Section::Editor, Section::Appearance] {
+        go_to(cx, section);
+        assert_eq!(shown(cx), section);
+        let heading = cx.debug_bounds(Box::leak(format!("section-{}", section.id()).into_boxed_str())).unwrap();
+        assert!((f32::from(heading.top()) - top(cx) - 24.).abs() < 1., "{section:?}, also the last one: {heading:?}");
+    }
+    scroll_to(&ws, cx, "smooth-scroll");
+    assert_eq!(shown(cx), Section::Editor, "its heading is near the top");
+    scroll_to(&ws, cx, "word-wrap");
+    assert_eq!(shown(cx), Section::Reading);
+}
+
+/// On the way there the side has the section already, and the wheel ends the way.
+#[gpui::test]
+fn the_wheel_takes_over_from_the_way_to_a_section(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    let view = ws.read_with(cx, |w, _| w.settings().cloned()).unwrap();
+    let state = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| (v.shown(), -f32::from(v.scroll.offset().y)));
+    let at = view.read_with(cx, |v, _| v.scroll.bounds().center());
+    click(cx, "settings-navigation");
+    assert_eq!(state(cx).0, Section::Navigation);
+    cx.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)), ..Default::default() });
+    cx.run_until_parked();
+    let (section, y) = state(cx);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(state(cx), (section, y), "it goes no further");
+}
+
+#[gpui::test]
+fn a_section_is_reset_alone(cx: &mut TestAppContext) {
+    use crate::persist::Settings;
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let d = Settings::default();
+    cx.update(|_, cx| crate::settings::update(cx, |s| {
+        (s.theme, s.code_font_size, s.word_wrap) = (crate::themes::ColorTheme::Sand, 17., !d.word_wrap);
+        s.editor = Some("my-editor {file}".into());
+        s.navigation.turn("go", false);
+    }));
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    let has = |cx: &mut VisualTestContext, s: Section| cx.debug_bounds(Box::leak(format!("reset-{}", s.id()).into_boxed_str())).is_some();
+    let resets = |cx: &mut VisualTestContext| Section::ALL.map(|s| has(cx, s));
+    assert_eq!(resets(cx), [true, true, true, true, false], "languages and repositories aren't reset");
+    let height = view_height(&ws, cx);
+    for (i, section) in [Section::Text, Section::Appearance, Section::Editor, Section::Reading].into_iter().enumerate() {
+        go_to(cx, section);
+        click(cx, &format!("reset-{}", section.id()));
+        assert!(!has(cx, section), "nothing is left to reset");
+        assert_eq!(resets(cx).iter().filter(|on| **on).count(), 3 - i, "the others are as they were");
+    }
+    assert_eq!(view_height(&ws, cx), height, "the button's place was kept");
+    let s = cx.update(|_, cx| crate::settings::settings(cx));
+    assert!(!s.navigation.is_on("go"));
+    assert_eq!(Settings { navigation: d.navigation.clone(), ..s }, d);
+    // The command typed goes with it, and doesn't come back when another setting changes.
+    click(cx, "editor-command");
+    assert_eq!(cx.update(|_, cx| crate::settings::settings(cx).editor), None);
+}
+
+/// How far the open settings scroll.
+fn view_height(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> f32 {
+    let view = ws.read_with(cx, |w, _| w.settings().cloned()).unwrap();
+    view.read_with(cx, |v, _| f32::from(v.scroll.max_offset().y))
 }

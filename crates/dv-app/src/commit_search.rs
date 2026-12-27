@@ -387,7 +387,7 @@ impl Review {
     }
 
     /// Results of the all-commits search.
-    pub fn render_all_hits(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_all_hits(&self, window: &gpui::Window, cx: &mut Context<Self>) -> AnyElement {
         let message = |text: &'static str| note(text).into_any_element();
         let (Some(all), CommitsState::Ready(cs)) = (&self.all_hits, &self.commits) else { return message("Searching…") };
         if all.failed {
@@ -526,7 +526,7 @@ impl Review {
                 }
             }
         };
-        self.side_list(&all.layout, rows, cx).into_any_element()
+        self.side_list(&all.layout, rows, window, cx).into_any_element()
     }
 }
 

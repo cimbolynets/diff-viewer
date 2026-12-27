@@ -7,21 +7,26 @@ use crate::editor::Editor;
 use crate::fonts::CodeFont;
 use crate::persist::{self, CODE_FONT_SIZES, SCROLL_SPEEDS, Settings, UI_FONT_SIZES};
 use crate::glass;
+use crate::language_servers as servers;
 use crate::markdown::pictures::AT_ONCE;
 use crate::review::app_icon;
 use crate::theme::*;
 use crate::themes::ColorTheme;
-use crate::ui::{TAG_RADIUS, UNAVAILABLE, RowExt, TipExt, button_if, heading, icon_button, inner_button, stepper, switch, tag};
+use crate::ui::{CONTROL_H, TAG_RADIUS, UNAVAILABLE, RowExt, TipExt, icon_button, inner_button, quiet_button, stepper, switch, tag};
 use dv_core::highlight::Style;
+use dv_navigation::servers::Known;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontFeatures, FontWeight, Global, HighlightStyle, Image,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Subscription, Window, div,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Icon, IconName};
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 impl Global for Settings {}
 
@@ -70,14 +75,28 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
 }
 
 /// Makes `s` the settings, applied everywhere: what navigation was doing that it may not any
-/// more stops.
+/// more stops, and servers that are run in another way now.
 fn take(s: Settings, cx: &mut App) {
-    if settings(cx).navigation.allows_more_than(&s.navigation) {
+    let was = settings(cx).navigation;
+    if was.allows_more_than(&s.navigation) {
         let stop = dv_navigation::cancel();
         cx.background_executor().spawn(async move { stop() }).detach();
+    } else {
+        for language in was.differs_in(&s.navigation) {
+            let stop = dv_navigation::cancel_one(Some(&*language).filter(|l| *l != persist::Navigation::TYPESCRIPT));
+            cx.background_executor().spawn(async move { stop() }).detach();
+        }
     }
+    // A program written in by hand may be one that wasn't looked at.
+    let strange = Known::ALL.into_iter().any(|k| {
+        let program = s.navigation.tuned(k.language()).program;
+        program.is_some_and(|p| was.tuned(k.language()).program.as_ref() != Some(&p) && servers::programs(k, cx).iter().all(|f| f.program != p))
+    });
     apply(&s, cx);
     cx.set_global(s);
+    if strange && cx.has_global::<servers::Servers>() {
+        servers::look_again(cx);
+    }
     cx.refresh_windows();
 }
 
@@ -172,12 +191,74 @@ impl Opener {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Page {
-    #[default]
-    General,
+/// The parts of the settings, one under the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Appearance,
+    Text,
+    Reading,
+    Editor,
     Navigation,
 }
+
+impl Section {
+    pub const ALL: [Section; 5] = [Section::Appearance, Section::Text, Section::Reading, Section::Editor, Section::Navigation];
+
+    fn title(self) -> &'static str {
+        match self {
+            Section::Appearance => "Appearance",
+            Section::Text => "Text",
+            Section::Reading => "Reading",
+            Section::Editor => "Editor",
+            Section::Navigation => "Code navigation",
+        }
+    }
+
+    /// In scripts and tests, and in the names of its controls.
+    pub fn id(self) -> &'static str {
+        match self {
+            Section::Appearance => "appearance",
+            Section::Text => "text",
+            Section::Reading => "reading",
+            Section::Editor => "editor",
+            Section::Navigation => "navigation",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Section::Appearance => "palette",
+            Section::Text => "type",
+            Section::Reading => "book-open-text",
+            Section::Editor => "square-arrow-out-up-right",
+            Section::Navigation => "route",
+        }
+    }
+
+    /// `s` with what is set here as it is by default. Languages and repositories aren't: they are
+    /// lists that the user made.
+    fn reset(self, s: &Settings) -> Settings {
+        let (d, s) = (Settings::default(), s.clone());
+        match self {
+            Section::Appearance => Settings { appearance: d.appearance, theme: d.theme, background_light: d.background_light, background_dark: d.background_dark, ..s },
+            Section::Text => Settings { code_font: d.code_font, ligatures: d.ligatures, code_font_size: d.code_font_size, ui_font_size: d.ui_font_size, ..s },
+            Section::Reading => Settings { word_wrap: d.word_wrap, markdown_preview: d.markdown_preview, scroll_speed: d.scroll_speed, smooth_scroll: d.smooth_scroll, ..s },
+            Section::Editor => Settings { editor: d.editor, editor_app: d.editor_app, ..s },
+            Section::Navigation => s,
+        }
+    }
+}
+
+/// The way to a section picked at the side.
+struct Glide {
+    to: Section,
+    from: f32,
+    start: Instant,
+}
+
+const GLIDE: Duration = Duration::from_millis(260);
+/// A section is the one looked at once its top is this near the view's.
+const NEAR: f32 = 90.;
 
 /// The settings were dismissed.
 pub struct Closed;
@@ -187,10 +268,11 @@ impl EventEmitter<Closed> for SettingsView {}
 /// The settings, over the window.
 pub struct SettingsView {
     focus: FocusHandle,
-    page: Page,
-    /// The page of code navigation, once it was opened.
-    navigation: Option<Entity<crate::navigation_settings::Pane>>,
+    pub navigation: Entity<crate::navigation_settings::Pane>,
     pub scroll: gpui::ScrollHandle,
+    /// Where each section starts in what scrolls, as drawn last.
+    tops: Rc<[Cell<f32>; Section::ALL.len()]>,
+    glide: Option<Glide>,
     wheel_input: crate::smooth::Smooth,
     /// The command that opens files.
     editor: Entity<InputState>,
@@ -209,7 +291,7 @@ pub struct SettingsView {
 }
 
 impl SettingsView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> SettingsView {
+    pub fn new(workspace: WeakEntity<crate::workspace::Workspace>, window: &mut Window, cx: &mut Context<Self>) -> SettingsView {
         reread(cx);
         let current = settings(cx).editor.unwrap_or_default();
         let editor = cx.new(|cx| {
@@ -232,13 +314,14 @@ impl SettingsView {
             }),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
         ];
-        // For the page of code navigation: one may have been installed since they were looked for.
-        crate::language_servers::look_again(cx);
+        // One may have been installed since they were looked for.
+        servers::look_again(cx);
         let mut view = SettingsView {
             focus: cx.focus_handle(),
-            page: Page::General,
-            navigation: None,
+            navigation: cx.new(|cx| crate::navigation_settings::Pane::new(workspace, window, cx)),
             scroll: gpui::ScrollHandle::new(),
+            tops: Rc::new(std::array::from_fn(|i| Cell::new(if i == 0 { 0. } else { f32::MAX }))),
+            glide: None,
             wheel_input: Default::default(),
             editor,
             editors: Editor::installed(),
@@ -257,18 +340,54 @@ impl SettingsView {
         view
     }
 
-    pub fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if page == self.page {
-            return;
-        }
-        self.page = page;
-        if page == Page::Navigation && self.navigation.is_none() {
-            self.navigation = Some(cx.new(|cx| crate::navigation_settings::Pane::new(window, cx)));
-        }
-        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
-        // A field of the other page may have had it.
-        window.focus(&self.focus, cx);
+    /// Goes to a section.
+    pub fn show(&mut self, to: Section, cx: &mut Context<Self>) {
+        self.wheel_input = Default::default();
+        self.glide = Some(Glide { to, from: -f32::from(self.scroll.offset().y), start: Instant::now() });
         cx.notify();
+    }
+
+    /// The section that is looked at.
+    pub fn shown(&self) -> Section {
+        let y = -f32::from(self.scroll.offset().y);
+        let near = |s: &Section| self.tops[*s as usize].get() - y <= NEAR;
+        self.glide.as_ref().map(|g| g.to).or_else(|| Section::ALL.into_iter().rfind(near)).unwrap_or(Section::Appearance)
+    }
+
+    /// The wheel takes over from the way to a section.
+    fn wheel(&mut self) -> Option<&mut crate::smooth::Smooth> {
+        self.glide = None;
+        Some(&mut self.wheel_input)
+    }
+
+    /// This frame's step of the way to a section.
+    fn step_glide(&mut self, window: &mut Window, cx: &App) {
+        let Some(g) = &self.glide else { return };
+        let top = self.tops[g.to as usize].get();
+        // Not laid out yet.
+        if top == f32::MAX {
+            return window.request_animation_frame();
+        }
+        let left = 1. - if cx.reduce_motion() { 1. } else { (g.start.elapsed().as_secs_f32() / GLIDE.as_secs_f32()).min(1.) };
+        let to = top.min(f32::from(self.scroll.max_offset().y));
+        self.scroll.set_offset(gpui::point(px(0.), px(-(to + (g.from - to) * left.powi(3)))));
+        if left > 0. {
+            window.request_animation_frame();
+        } else {
+            self.glide = None;
+        }
+    }
+
+    /// Takes down where a section starts, as it is laid out.
+    fn mark(&self, section: Section, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (tops, scroll, view) = (self.tops.clone(), self.scroll.clone(), cx.entity_id());
+        let measure = move |at: gpui::Bounds<gpui::Pixels>, _: &mut Window, cx: &mut App| {
+            let top = f32::from(at.top() - scroll.bounds().top() - scroll.offset().y);
+            if (tops[section as usize].replace(top) - top).abs() > 0.5 {
+                cx.defer(move |cx| cx.notify(view));
+            }
+        };
+        gpui::canvas(measure, |_, _, _, _| ()).absolute().inset_0()
     }
 
     fn add_editor(&mut self, e: Option<Editor>) {
@@ -436,7 +555,7 @@ impl SettingsView {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_images(cx)))
                 .into_any_element(),
         );
-        div().pt(px(6.)).pb(px(8.)).grid().grid_cols(5).gap(px(8.)).children(tiles)
+        self::tiles(5).children(tiles)
     }
 
     /// What can open files, as tiles.
@@ -465,132 +584,137 @@ impl SettingsView {
             tile("editor-command", glyph("square-terminal"), "Command", on == Opener::Command)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_command(window, cx))),
         );
-        div().pt(px(6.)).pb(px(8.)).grid().grid_cols(5).gap(px(8.)).children(tiles)
+        self::tiles(5).children(tiles)
     }
 
-    /// Everything but code navigation.
-    fn render_general(&self, s: &Settings, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
-        let code_steps = sizes(&CODE_FONT_SIZES);
-        let ui_steps = sizes(&UI_FONT_SIZES);
-        let fmt_speed = |v: f32| format!("{}×", (v * 100.).round() / 100.);
-        let reset_on = {
-            let d = Settings { editor: s.editor.clone(), editor_app: s.editor_app.clone(), navigation: s.navigation.clone(), ..Settings::default() };
-            d != *s
+    /// A section, under its heading.
+    fn section(&self, section: Section, s: &Settings, cx: &Context<Self>) -> gpui::Div {
+        let id = SharedString::from(format!("reset-{}", section.id()));
+        let reset = (section.reset(s) != *s).then(|| {
+            quiet_button(id.clone(), "Reset")
+                .debug_selector(move || id.to_string())
+                .h(px(24.))
+                .px(px(10.))
+                .text_size(tx(SECONDARY))
+                .text_color(c(FG_DIM))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    update(cx, |s| *s = section.reset(s));
+                    if section == Section::Editor {
+                        this.editor.update(cx, |i, cx| i.set_value("", window, cx));
+                    }
+                }))
+        });
+        div().relative().pt(px(24.)).flex().flex_col().child(self.mark(section, cx)).child(
+            div()
+                .debug_selector(move || format!("section-{}", section.id()))
+                .h(px(28.))
+                .mb(px(8.))
+                .px(px(4.))
+                .flex()
+                .items_center()
+                .child(div().flex_1().text_size(tx(15.)).font_weight(FontWeight::SEMIBOLD).child(section.title()))
+                .children(reset),
+        )
+    }
+
+    fn render_appearance(&self, s: &Settings, cx: &mut Context<Self>) -> gpui::Div {
+        use persist::Appearance;
+        let mode = |a: Appearance, label: &'static str| {
+            crate::ui::segment(SharedString::from(format!("appearance-{label}")), label, s.appearance == a, true).on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.appearance = a))
+        };
+        let look = |light: bool, id: &'static str, label: &'static str| {
+            crate::ui::segment(SharedString::from(id), label, self.look == light, true)
+                .debug_selector(move || id.into())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.look = light;
+                    cx.notify();
+                }))
+        };
+        let looks = crate::ui::segments().child(look(true, "background-for-light", "In light")).child(look(false, "background-for-dark", "In dark"));
+        let error = div().flex_1().min_w_0().text_size(tx(SMALL)).text_right().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(c(FG_DEL)).children(self.image_error.clone());
+        let modes = crate::ui::segments().child(mode(Appearance::System, "System")).child(mode(Appearance::Light, "Light")).child(mode(Appearance::Dark, "Dark"));
+        let backgrounds = self.render_backgrounds(s, cx).into_any_element();
+        self.section(Section::Appearance, s, cx).child(card([
+            row("Mode", modes).into_any_element(),
+            block("Theme", div(), render_themes(s)).into_any_element(),
+            block("Background", div().flex_1().min_w_0().flex().items_center().gap(px(12.)).child(error).child(looks), backgrounds).into_any_element(),
+        ]))
+    }
+
+    fn render_text(&self, s: &Settings, cx: &Context<Self>) -> gpui::Div {
+        let (code_steps, ui_steps) = (sizes(&CODE_FONT_SIZES), sizes(&UI_FONT_SIZES));
+        // Kept, dimmed, with a font that has none: its value is there for the next one.
+        let has = s.code_font.has_ligatures();
+        let size = |id, v: f32, range: &std::ops::RangeInclusive<f32>, set: fn(&mut Settings, bool, &[f32]), steps: Vec<f32>| {
+            stepper(id, format!("{v}"), [v > *range.start(), v < *range.end()], move |up, cx| update(cx, |s| set(s, up, &steps)))
+        };
+        self.section(Section::Text, s, cx).child(card([
+            block("Code font", div(), render_code_fonts(s)).into_any_element(),
+            row("Ligatures", switch("ligatures", s.ligatures, has, |cx| update(cx, |s| s.ligatures = !s.ligatures))).when(!has, |d| d.opacity(UNAVAILABLE)).into_any_element(),
+            row("Code size", size("code", s.code_font_size, &CODE_FONT_SIZES, |s, up, steps| s.code_font_size = step(s.code_font_size, up, steps), code_steps)).into_any_element(),
+            row("Interface size", size("ui", s.ui_font_size, &UI_FONT_SIZES, |s, up, steps| s.ui_font_size = step(s.ui_font_size, up, steps), ui_steps)).into_any_element(),
+        ]))
+    }
+
+    fn render_reading(&self, s: &Settings, cx: &Context<Self>) -> gpui::Div {
+        let speed = stepper(
+            "speed",
+            format!("{}×", (s.scroll_speed * 100.).round() / 100.),
+            [s.scroll_speed > *SCROLL_SPEEDS.start(), s.scroll_speed < *SCROLL_SPEEDS.end()],
+            |up, cx| update(cx, |s| s.scroll_speed = step(s.scroll_speed, up, &SPEEDS)),
+        );
+        self.section(Section::Reading, s, cx).child(card([
+            row("Word wrap", switch("word-wrap", s.word_wrap, true, |cx| update(cx, |s| s.word_wrap = !s.word_wrap))).into_any_element(),
+            row("Markdown as preview", switch("markdown-preview", s.markdown_preview, true, |cx| update(cx, |s| s.markdown_preview = !s.markdown_preview))).into_any_element(),
+            row("Scroll speed", speed).into_any_element(),
+            row("Smooth scrolling", switch("smooth-scroll", s.smooth_scroll, true, |cx| update(cx, |s| s.smooth_scroll = !s.smooth_scroll))).into_any_element(),
+        ]))
+    }
+
+    fn render_editor(&self, s: &Settings, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let on = Opener::of(s) == Opener::Command;
+        let command = crate::ui::text_field(&self.editor, window, cx).w(px(ux(320.))).when(!on, |d| d.opacity(0.6));
+        let editors = self.render_editors(s, cx).into_any_element();
+        self.section(Section::Editor, s, cx).child(card([block("Open files with", div(), editors).into_any_element(), row("Command", command).into_any_element()]))
+    }
+
+    /// What there is, to go to.
+    fn render_side(&self, cx: &Context<Self>) -> gpui::Div {
+        let shown = self.shown();
+        let item = |section: Section| {
+            let (on, id) = (section == shown, SharedString::from(format!("settings-{}", section.id())));
+            div()
+                .id(id.clone())
+                .debug_selector(move || id.to_string())
+                .h(px(ux(30.)))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .list_row(on)
+                .text_size(tx(TEXT))
+                .text_color(c(if on { FG } else { FG_MUTED }))
+                .whitespace_nowrap()
+                .child(app_icon(section.icon()).size(px(15.)).flex_none().text_color(c(if on { ICON_ACTIVE } else { FG_MUTED })))
+                .child(section.title())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(section, cx)))
         };
         div()
-            .px(px(24.))
-            .pb(px(28.))
+            .w(px(ux(SIDE_W)))
+            .flex_none()
+            .py(px(12.))
+            .px(px(10.))
             .flex()
             .flex_col()
-            .child(section("Theme"))
-            .child(render_themes(s))
-            .child(row("Appearance", {
-                use persist::Appearance;
-                let seg = |a: Appearance, label: &'static str| {
-                    crate::ui::segment(SharedString::from(format!("appearance-{label}")), label, s.appearance == a, true)
-                        .on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.appearance = a))
-                };
-                crate::ui::segments()
-                    .child(seg(Appearance::System, "System"))
-                    .child(seg(Appearance::Light, "Light"))
-                    .child(seg(Appearance::Dark, "Dark"))
-            }))
-            .child(
-                div()
-                    .pt(px(14.))
-                    .pb(px(2.))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(section("Background").pt(px(0.)).pb(px(0.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(tx(SMALL))
-                            .text_right()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .text_color(c(FG_DEL))
-                            .children(self.image_error.clone()),
-                    )
-                    .child({
-                        let seg = |light: bool, id: &'static str, label: &'static str| {
-                            crate::ui::segment(SharedString::from(id), label, self.look == light, true)
-                                .debug_selector(move || id.into())
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.look = light;
-                                    cx.notify();
-                                }))
-                        };
-                        crate::ui::segments()
-                            .child(seg(true, "background-for-light", "Light"))
-                            .child(seg(false, "background-for-dark", "Dark"))
-                    }),
-            )
-            .child(self.render_backgrounds(s, cx))
-            .child(section("Code"))
-            .child(render_code_fonts(s))
-            .child({
-                // Kept, dimmed, with a font that has none: its value is there for the next one.
-                let has = s.code_font.has_ligatures();
-                row("Ligatures", switch("ligatures", s.ligatures, has, |cx| update(cx, |s| s.ligatures = !s.ligatures))).when(!has, |d| d.opacity(UNAVAILABLE))
-            })
-            .child(row(
-                "Font size",
-                stepper(
-                    "code",
-                    format!("{}", s.code_font_size),
-                    [s.code_font_size > *CODE_FONT_SIZES.start(), s.code_font_size < *CODE_FONT_SIZES.end()],
-                    move |up, cx| update(cx, |s| s.code_font_size = step(s.code_font_size, up, &code_steps)),
-                ),
-            ))
-            .child(row("Word wrap", switch("word-wrap", s.word_wrap, true, |cx| update(cx, |s| s.word_wrap = !s.word_wrap))))
-            .child(section("Markdown"))
-            .child(row("Preview by default", switch("markdown-preview", s.markdown_preview, true, |cx| update(cx, |s| s.markdown_preview = !s.markdown_preview))))
-            .child(section("Interface"))
-            .child(row(
-                "Font size",
-                stepper(
-                    "ui",
-                    format!("{}", s.ui_font_size),
-                    [s.ui_font_size > *UI_FONT_SIZES.start(), s.ui_font_size < *UI_FONT_SIZES.end()],
-                    move |up, cx| update(cx, |s| s.ui_font_size = step(s.ui_font_size, up, &ui_steps)),
-                ),
-            ))
-            .child(section("Scrolling"))
-            .child(row(
-                "Speed",
-                stepper(
-                    "speed",
-                    fmt_speed(s.scroll_speed),
-                    [s.scroll_speed > *SCROLL_SPEEDS.start(), s.scroll_speed < *SCROLL_SPEEDS.end()],
-                    |up, cx| update(cx, |s| s.scroll_speed = step(s.scroll_speed, up, &SPEEDS)),
-                ),
-            ))
-            .child(row("Smooth scrolling", switch("smooth-scroll", s.smooth_scroll, true, |cx| update(cx, |s| s.smooth_scroll = !s.smooth_scroll))))
-            .child(section("Editor"))
-            .child(self.render_editors(s, cx))
-            .child(row("Command", {
-                let on = Opener::of(s) == Opener::Command;
-                crate::ui::text_field(&self.editor, window, cx).w(px(ux(320.))).when(!on, |d| d.opacity(0.6))
-            }))
-            .child(
-                div().pt(px(28.)).flex().child(
-                    button_if("settings-reset", reset_on)
-                        .child("Restore defaults")
-                        .when(reset_on, |d| {
-                            d.on_click(|_: &ClickEvent, _, cx| {
-                                update(cx, |s| {
-                                    *s = Settings { editor: s.editor.clone(), editor_app: s.editor_app.clone(), navigation: s.navigation.clone(), ..Settings::default() }
-                                })
-                            })
-                        }),
-                ),
-            )
+            .gap(px(2.))
+            .border_r_1()
+            .border_color(ca(HAIRLINE))
+            .children(Section::ALL.map(item))
     }
 }
+
+/// The list of sections.
+const SIDE_W: f32 = 188.;
 
 const TILE_ICON: f32 = 36.;
 
@@ -602,7 +726,7 @@ fn short_name(name: &str) -> String {
 /// The colour themes, as tiles.
 fn render_themes(s: &Settings) -> impl IntoElement {
     let on = s.theme;
-    div().pt(px(6.)).pb(px(8.)).grid().grid_cols(5).gap(px(8.)).children(ColorTheme::ALL.map(|t| {
+    tiles(5).children(ColorTheme::ALL.map(|t| {
         let id = format!("theme-{}", t.name().to_lowercase());
         choice(id, swatch(t), t.name(), on == t).on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.theme = t))
     }))
@@ -611,7 +735,7 @@ fn render_themes(s: &Settings) -> impl IntoElement {
 /// The fonts for the code, as tiles: each writes a line of code in its font, as the code would
 /// be (its ligatures on or off); those that join signs say so.
 fn render_code_fonts(s: &Settings) -> impl IntoElement {
-    div().pt(px(6.)).pb(px(8.)).grid().grid_cols(3).gap(px(8.)).children(CodeFont::ALL.map(|f| {
+    tiles(3).children(CodeFont::ALL.map(|f| {
         let on = s.code_font == f;
         let id = format!("code-font-{}", f.family().to_lowercase().replace(' ', "-"));
         let label = div()
@@ -740,7 +864,7 @@ fn choice_with(id: impl Into<SharedString>, picture: gpui::Div, label: gpui::Div
         .gap(px(6.))
         .rounded(px(glass::ROW_RADIUS))
         .border_1()
-        .border_color(if on { c(ACCENT) } else { ca(HAIRLINE) })
+        .border_color(if on { c(ACCENT) } else { ca(CLEAR) })
         .list_row(on)
         .child(picture)
         .child(label)
@@ -752,26 +876,31 @@ impl Focusable for SettingsView {
     }
 }
 
-pub fn section(title: &'static str) -> gpui::Div {
-    heading(title)
-        .pt(px(22.))
-        .pb(px(6.))
+/// Settings that belong together, a line between each and the next.
+pub fn card(rows: impl IntoIterator<Item = AnyElement>) -> gpui::Div {
+    let line = || div().h(px(1.)).bg(ca(HAIRLINE)).into_any_element();
+    let rows = rows.into_iter().enumerate().flat_map(|(i, row)| (i > 0).then(line).into_iter().chain([row]));
+    div().px(px(14.)).flex().flex_col().rounded(px(12.)).border_1().border_color(ca(HAIRLINE)).bg(ca(GLASS_CARD)).children(rows)
 }
 
-fn row(label: &'static str, control: impl IntoElement) -> gpui::Div {
-    div()
-        .min_h(px(ux(40.)))
-        .flex()
-        .items_center()
-        .gap(px(16.))
-        .border_b_1()
-        .border_color(ca(HAIRLINE))
-        .child(div().flex_1().text_size(tx(TEXT)).child(label))
-        .child(control)
+pub fn row(label: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
+    div().min_h(px(ux(44.))).flex().items_center().gap(px(16.)).child(div().flex_1().text_size(tx(TEXT)).child(label.into())).child(control)
+}
+
+/// One with what there is to choose from under it.
+fn block(label: &'static str, control: gpui::Div, choices: impl IntoElement) -> gpui::Div {
+    let head = div().min_h(px(CONTROL_H)).mb(px(8.)).flex().items_center().gap(px(16.)).child(div().flex_none().text_size(tx(TEXT)).child(label)).child(control);
+    div().pt(px(10.)).pb(px(10.)).child(head).child(choices)
+}
+
+/// Tiles, `n` in a row; their pictures are in line with the text over them.
+fn tiles(n: u16) -> gpui::Div {
+    div().mx(px(-6.)).grid().grid_cols(n).gap(px(4.))
 }
 
 /// Between the settings and the window's edges, at least.
 const MARGIN: f32 = 48.;
+const HEAD_H: f32 = 52.;
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -785,53 +914,51 @@ impl Render for SettingsView {
             let all = backdrop::offered(self.look, &self.images).into_iter().map(|b| (b, self.look)).collect();
             backdrop::draw_thumbs(all, AT_ONCE, cx).detach();
         }
+        self.step_glide(window, cx);
         let s = settings(cx);
         let view = window.viewport_size();
+        let (w, h) = (px(ux(860.)).min(view.width - px(2. * MARGIN)), px(ux(780.)).min(view.height - px(2. * MARGIN)));
         let title = div()
-            .h(px(52.))
+            .h(px(HEAD_H))
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(24.))
-            .pr(px(14.))
+            .pl(px(22.))
+            .pr(px(12.))
             .border_b_1()
             .border_color(ca(HAIRLINE))
             .child(div().flex_1().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
-            .child({
-                let seg = |page: Page, id: &'static str, label: &'static str| {
-                    crate::ui::segment(SharedString::from(id), label, self.page == page, true)
-                        .debug_selector(move || id.into())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open(page, window, cx)))
-                };
-                crate::ui::segments()
-                    .child(seg(Page::General, "settings-general", "General"))
-                    .child(seg(Page::Navigation, "settings-navigation", "Code Navigation"))
-            })
-            .child(div().flex_1().flex().justify_end().child(
+            .child(
                 icon_button("settings-close", Icon::new(IconName::Close))
                     .debug_selector(|| "settings-close".into())
                     .tip_keys("Close", Some("⌘W"))
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Closed))),
-            ));
-        let page = match (&self.navigation, self.page) {
-            (Some(pane), Page::Navigation) => div().px(px(24.)).pb(px(28.)).child(pane.clone()),
-            _ => self.render_general(&s, window, cx),
-        };
+            );
+        let all = div()
+            .pl(px(28.))
+            .pr(px(26.))
+            .flex()
+            .flex_col()
+            .child(self.render_appearance(&s, cx))
+            .child(self.render_text(&s, cx))
+            .child(self.render_reading(&s, cx))
+            .child(self.render_editor(&s, window, cx))
+            // The last one has room to come to the top, as the others do.
+            .child(self.section(Section::Navigation, &s, cx).min_h(h - px(HEAD_H + 2.)).pb(px(28.)).child(self.navigation.clone()));
         let rows = div()
             .id("settings")
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(crate::smooth::content(div(), cx, |v| Some(&mut v.wheel_input)).w_full().child(page));
+            .child(crate::smooth::content(div(), cx, Self::wheel).w_full().child(all));
         let panel = glass::popover(
             div()
                 .id("settings-panel")
                 .track_focus(&self.focus)
                 .key_context(SETTINGS)
                 .occlude()
-                .w(px(ux(620.)).min(view.width - px(2. * MARGIN)))
-                .h(px(ux(780.)).min(view.height - px(2. * MARGIN)))
+                .w(w)
+                .h(h)
                 .flex()
                 .flex_col()
                 .overflow_hidden()
@@ -839,7 +966,14 @@ impl Render for SettingsView {
                 .on_action(cx.listener(|_, _: &gpui_component::input::Escape, _, cx| cx.emit(Closed)))
                 .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| this.add_images(files.paths().to_vec(), cx)))
                 .child(title)
-                .child(div().relative().flex_1().min_h_0().flex().flex_col().child(rows).child(crate::ui::scrollbar("settings-scrollbar", &self.scroll))),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(self.render_side(cx))
+                        .child(div().relative().flex_1().min_w_0().h_full().child(rows).child(crate::ui::scrollbar("settings-scrollbar", &self.scroll))),
+                ),
         );
         div()
             .absolute()

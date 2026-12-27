@@ -121,7 +121,7 @@ impl Render for Sidebar {
         let total = listed.layout.total() + LIST_FOOT;
         let view = f32::from(self.scroll.bounds().size.height);
         let y = crate::vlist::scroll_top(f32::from(self.scroll.offset().y), total, view);
-        let h = view.max(600.);
+        let h = crate::vlist::drawn_height(&self.scroll, window);
         let rows: Vec<AnyElement> = listed.layout.visible(y, h, 4).map(|ix| {
             let (top, high) = (listed.layout.top(ix) - y, listed.layout.height(ix));
             let slot = |gap: f32| div().absolute().top(px(top + gap)).left_0().right_0().h(px(high - gap));

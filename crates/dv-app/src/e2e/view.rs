@@ -841,3 +841,46 @@ fn a_pinned_folder_has_its_own_menu(cx: &mut TestAppContext) {
     };
     assert_eq!([copied(0.), copied(1.), copied(0.)].map(Option::unwrap), ["src", "src/part1", "src"]);
 }
+
+/// The lowest of the rows `name` gives the names of that is drawn, against the end of `panel`.
+fn short_by(cx: &mut VisualTestContext, panel: &'static str, name: impl Fn(usize) -> String) -> f32 {
+    let mut end = 0f32;
+    for i in 0.. {
+        let Some(row) = cx.debug_bounds(Box::leak(name(i).into_boxed_str())) else { break };
+        end = end.max(f32::from(row.bottom()));
+    }
+    f32::from(cx.debug_bounds(panel).unwrap().bottom()) - end
+}
+
+/// A list isn't laid out yet in its first frame, and is as high as before in the first one of a
+/// higher window: nothing draws it again until it changes.
+#[gpui::test]
+fn a_list_is_drawn_to_its_end_from_its_first_frame(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..120).map(|i| format!("file_{i:03}.txt")).collect();
+    let files: Vec<(&str, String, String)> = names.iter().map(|n| (n.as_str(), "a\n".into(), "b\n".into())).collect();
+    let repo = Fixture::new(&files);
+    for i in 0..120 {
+        git(&repo.path, &["branch", &format!("topic-{i:03}"), "main"]);
+    }
+    let (ws, cx) = open(cx, &repo.path);
+    let show = |cx: &mut VisualTestContext, on: bool| {
+        ws.update(cx, |_, cx| {
+            crate::ui::set_panels(cx, |p| (p.sidebar_open, p.side_open) = (on, on));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    show(cx, false);
+    let ended = |cx: &mut VisualTestContext, when: &str| {
+        for (panel, short) in [("workspace-panel", short_by(cx, "workspace-panel", |i| format!("feature-0-{i}"))), ("side-panel", short_by(cx, "side-panel", |i| format!("tree-row-{i}")))] {
+            assert!(short <= 0., "{panel} {when}: {short} px are empty");
+        }
+    };
+    cx.simulate_resize(size(px(1440.), px(1200.)));
+    cx.run_until_parked();
+    show(cx, true);
+    ended(cx, "opened");
+    cx.simulate_resize(size(px(1440.), px(1900.)));
+    cx.run_until_parked();
+    ended(cx, "in a higher window");
+}

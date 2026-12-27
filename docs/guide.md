@@ -91,7 +91,7 @@ double-click the edge to reset its width.
 
 Markdown files are shown rendered, with their changes marked. Press P, or click the book icon in the
 header of a file, to switch between the preview and the source. To open Markdown files as source, turn
-off **Preview by default** in the settings.
+off **Settings › Reading › Markdown as preview**.
 
 - In unified view, removed words are struck through and added words are highlighted. A paragraph that
   was mostly rewritten is shown twice, with the old version above the new one.
@@ -197,7 +197,8 @@ dv agents remove Claude            # remove the agent and keep its messages
 
 ## Code navigation
 
-Hover over a name to see its definition.
+Hover over a name to see its definition. In the settings, the definition can also be shown only while ⌘
+is held, or not at all.
 
 | Shortcut | Action |
 |---|---|
@@ -209,11 +210,34 @@ Hover over a name to see its definition.
 TypeScript and JavaScript are supported out of the box, in any commit. Other languages use a language
 server and work in the working tree, and in a commit that is checked out without local changes.
 rust-analyzer (Rust), ty (Python) and gopls (Go) are used if they are installed, and downloaded on
-first use if not. Other language servers can be added in **Settings › Code Navigation**.
+first use if not.
 
 > [!NOTE]
 > Language servers can run a project's build scripts and macros, so the app asks for permission once
-> for each repository.
+> for each repository. **Settings › Code navigation › Repositories** sets it in advance: **Ask**,
+> **Allow** or **Never**.
+
+### Language servers
+
+**Settings › Code navigation** lists the languages. Click one to see its server:
+
+- **Program** chooses between the version installed by the app and your own. The app's version can be
+  updated or uninstalled here.
+- **Arguments** are added to the ones the app uses.
+- **Settings** is a JSON object in the server's own format, for example `{"cargo": {"features": "all"}}`
+  for rust-analyzer. It is merged into the settings the app uses.
+- **Status** shows which project the server is running in and how much memory it uses. A stopped server
+  starts again when you next look something up.
+- **Build output** is what the server has built in `~/Library/Caches/Diff Viewer`. Clearing it is safe,
+  but the next start takes longer.
+
+**Add language…** adds other language servers. Swift and Lua come with everything filled in and only
+need their server to be installed (`sourcekit-lsp`, which is part of Xcode, and `lua-language-server`).
+For any other language, choose **Other…** and enter the file extensions and the program. In the
+arguments, `{project}` is replaced by a name that is unique to the project's folder.
+
+Some servers, such as clangd, write their index into the repository, or leave out uses in files they
+haven't read yet.
 
 ## Files and tabs
 
@@ -233,7 +257,8 @@ other branch, tag or commit.
 ## Settings
 
 Press ⌘, to open the settings. They cover the theme, light and dark appearance, background, fonts, word
-wrap, Markdown preview, scrolling, language servers and the external editor (⌘E).
+wrap, Markdown preview, scrolling, the external editor (⌘E) and code navigation. **Reset** next to a
+section's title restores its defaults.
 
 They are stored in `~/Library/Application Support/Diff Viewer/settings.json`:
 

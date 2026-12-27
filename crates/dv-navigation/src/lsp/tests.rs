@@ -217,10 +217,58 @@ fn a_lone_carriage_return_is_not_a_server_line() {
     assert_eq!(found.note, Some(Note::Because("Unusual line ends".into())));
 }
 
+/// What runs is the process's: tests that start or stop some of it do so one at a time.
+static RUNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn one_server_ends_and_starts_again_by_itself() {
+    use std::time::{Duration, Instant};
+    let _alone = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+    let server = |language: &str| {
+        let mut f = Fake::new("rust-analyzer", "utf-8", &[("a.py", "a\n")]);
+        f.answers(json!({"textDocument/definition": null}));
+        f.lsp.server.language = language.into();
+        f
+    };
+    let (one, other) = (server("one"), server("other"));
+    let backend = |f: &Fake| crate::Backend::Local(f.lsp.server.clone());
+    let req = |f: &Fake| ask(&f.root, None, "a.py", "a\n", "‸a", Action::Definition);
+    let runs = |language: &str| crate::running().into_iter().find(|r| r.language.as_deref() == Some(language));
+    for f in [&one, &other] {
+        crate::query(backend(f), req(f)).unwrap();
+    }
+    let running = runs("one").unwrap();
+    assert_eq!(running.root, one.root.canonicalize().unwrap());
+    assert!(running.memory > 1 << 20, "{running:?}");
+    assert_eq!(running.busy.as_deref(), Some("Indexing 43%"));
+
+    // Started again, it reads the project without being asked anything.
+    crate::restart(Some("one"));
+    let until = Instant::now() + Duration::from_secs(10);
+    while one.told("quiescent").len() < 2 {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!((one.told("initialize").len(), one.told("textDocument/definition").len()), (2, 1));
+
+    let before = crate::Generation::current();
+    crate::cancel_one(Some("one"))();
+    assert!(runs("one").is_none() && runs("other").is_some());
+    assert!(before.query(backend(&one), req(&one)).is_err(), "asked before it ended");
+    before.query(backend(&other), req(&other)).unwrap();
+    assert_eq!(other.told("initialize").len(), 1, "it went on");
+    crate::restart(Some("one"));
+    assert!(runs("one").is_none(), "one that doesn't run isn't started");
+    crate::query(backend(&one), req(&one)).unwrap();
+    crate::stop();
+    assert!(crate::running().is_empty());
+}
+
 #[test]
 fn stop_ends_the_group_and_queued_lookups() {
     use std::time::{Duration, Instant};
     use std::thread;
+    let _alone = RUNS.lock().unwrap_or_else(|e| e.into_inner());
     let f = Fake::new("fake", "utf-8", &[("a.py", "a\n"), ("b.py", "b\n")]);
     f.answers(json!({"textDocument/definition": null, "slow": true}));
     let start = |file, text: &str, name| {
@@ -260,7 +308,7 @@ fn stop_ends_the_group_and_queued_lookups() {
 /// `DV_SERVERS=… cargo test -p dv-navigation real -- --ignored`.
 fn real(known: Known, files: &[(&str, &str)]) -> Option<(Sandbox, PathBuf, Lsp)> {
     let dir = PathBuf::from(std::env::var_os("DV_SERVERS").expect("DV_SERVERS"));
-    let command = known.find(&dir)?;
+    let command = known.installed(&dir)?.0;
     let sandbox = Sandbox::new();
     let root = sandbox.init("repo");
     for (path, text) in files {
@@ -333,4 +381,68 @@ fn real_go() {
     let r = look(&mut lsp, &root, "svc/main.go", "job.‸Run()");
     assert_eq!(places(&r.definitions), ["svc/jobs/jobs.go:7 Run"]);
     assert_eq!(git(&root, &["status", "--short", "-uall"]).lines().count(), 3, "nothing was written into the repository");
+}
+
+/// One of [`servers::OFFERS`], where it is installed.
+fn offered(name: &str, files: &[(&str, &str)]) -> (Sandbox, PathBuf, Lsp) {
+    let sandbox = Sandbox::new();
+    let root = sandbox.init("repo");
+    for (path, text) in files {
+        write(&root, path, text.as_bytes());
+    }
+    let offer = crate::servers::OFFERS.into_iter().find(|o| o.name == name).unwrap();
+    let lsp = Lsp::new(offer.server(&sandbox.join("cache")), None);
+    (sandbox, root, lsp)
+}
+
+#[test]
+#[ignore = "needs sourcekit-lsp"]
+fn real_swift() {
+    let job = "public struct Job {\n    public init() {}\n    public func run() {}\n}\npublic struct Timer {\n    public init() {}\n    public func run() {}\n}\n";
+    let package = "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"Tool\", targets: [.target(name: \"Jobs\"), .executableTarget(name: \"Tool\", dependencies: [\"Jobs\"])])\n";
+    let (_s, root, mut lsp) = offered("sourcekit-lsp", &[
+        ("Package.swift", package),
+        ("Sources/Jobs/Job.swift", job),
+        ("Sources/Jobs/Other.swift", "func other() { Job().run() }\n"),
+        ("Sources/Tool/main.swift", "import Jobs\nlet job = Job()\njob.run()\nTimer().run()\n"),
+    ]);
+    let r = look(&mut lsp, &root, "Sources/Tool/main.swift", "job.‸run()");
+    assert_eq!((places(&r.definitions), places(&r.references)), (vec!["Sources/Jobs/Job.swift:3 run".into()], vec!["Sources/Jobs/Other.swift:1 run".to_owned(), "Sources/Tool/main.swift:3 run".into()]));
+    write(&root, "Sources/Jobs/Job.swift", format!("\n\n{job}").as_bytes());
+    write(&root, "Sources/Jobs/Third.swift", b"func third() { Job().run() }\n");
+    let r = look(&mut lsp, &root, "Sources/Tool/main.swift", "job.‸run()");
+    assert_eq!((places(&r.definitions), r.references.len()), (vec!["Sources/Jobs/Job.swift:5 run".into()], 3));
+    assert_eq!(git(&root, &["status", "--short", "-uall"]).lines().count(), 5, "nothing was written into the repository");
+
+    let (_s, root, mut lsp) = offered("sourcekit-lsp", &[("main.swift", "func f() {}\nfunc g() { f() }\n")]);
+    let r = look(&mut lsp, &root, "main.swift", "func g() { ‸f() }");
+    assert!(r.definitions.is_empty() && r.references.is_empty());
+    assert_eq!(r.note, Some(Note::Because("Needs Package.swift or buildServer.json".into())));
+}
+
+#[test]
+#[ignore = "needs lua-language-server"]
+fn real_lua() {
+    let (_s, root, mut lsp) = offered("lua-language-server", &[
+        ("job.lua", "local Job = {}\nfunction Job.run() end\nreturn Job\n"),
+        ("timer.lua", "local Timer = {}\nfunction Timer.run() end\nreturn Timer\n"),
+        ("other.lua", "local Job = require('job')\nJob.run()\n"),
+        ("main.lua", "local job = require('job')\nlocal timer = require('timer')\njob.run()\ntimer.run()\n"),
+    ]);
+    let r = look(&mut lsp, &root, "main.lua", "job.‸run()");
+    assert_eq!((places(&r.definitions), places(&r.references)), (vec!["job.lua:2 run".into()], vec!["main.lua:3 run".to_owned(), "other.lua:2 run".into()]));
+    write(&root, "job.lua", b"\n\nlocal Job = {}\nfunction Job.run() end\nreturn Job\n");
+    write(&root, "third.lua", b"local Job = require('job')\nJob.run()\n");
+    let r = look(&mut lsp, &root, "main.lua", "job.‸run()");
+    assert_eq!((places(&r.definitions), r.references.len()), (vec!["job.lua:4 run".into()], 3));
+    assert_eq!(git(&root, &["status", "--short", "-uall"]).lines().count(), 5, "nothing was written into the repository");
+    // More of them than it reads unless it is told to, and one larger.
+    for i in 0..6000 {
+        write(&root, &format!("many/m{i}.lua"), b"local Job = require('job')\nJob.run()\n");
+    }
+    write(&root, "large.lua", format!("local Job = require('job')\nJob.run()\n{}", "-- filler\n".repeat(60_000)).as_bytes());
+    let r = look(&mut lsp, &root, "main.lua", "job.‸run()");
+    assert_eq!((places(&r.definitions), r.references.len(), r.more), (vec!["job.lua:4 run".into()], crate::LIMIT, true));
+    let r = look(&mut lsp, &root, "large.lua", "Job.‸run()");
+    assert_eq!(places(&r.definitions), ["job.lua:4 run"]);
 }

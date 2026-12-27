@@ -190,6 +190,8 @@ pub const CLEAR_BUTTON_EDGE: Tone = role(|r| if r.light { alpha(r.fg, 0.07) } el
 pub const GLASS_BUTTON_HOVER: Tone = t(0xffffff29, 0xfffffff2);
 pub const GLASS_FIELD: Tone = t(0x00000038, 0xffffff8c);
 pub const GLASS_FIELD_EDGE: Tone = role(|r| if r.light { alpha(r.fg, 0.1) } else { 0xffffff1a });
+/// A group of rows on a panel.
+pub const GLASS_CARD: Tone = t(0xffffff0a, 0xffffff73);
 pub const GLASS_TRACK: Tone = t(0xffffff0a, 0x3649630f);
 pub const GLASS_TRACK_EDGE: Tone = t(0xffffff0a, 0xffffff33);
 /// A little separation for an inactive tab over a dark sky.

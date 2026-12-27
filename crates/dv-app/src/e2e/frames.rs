@@ -17,11 +17,13 @@ use gpui::point;
 
 const FRAMES: usize = 200;
 
-/// Milliseconds per frame, the median and the 95th percentile, with `step` before each.
+/// Milliseconds per frame, the median and the 95th percentile, and millions of instructions, with
+/// `step` before each.
 fn time(what: &str, cx: &mut VisualTestContext, mut step: impl FnMut(usize, &mut VisualTestContext)) {
     for i in 0..20 {
         step(i, cx);
     }
+    let before = counted().ri_instructions;
     let mut took: Vec<Duration> = (20..20 + FRAMES)
         .map(|i| {
             let start = Instant::now();
@@ -29,9 +31,10 @@ fn time(what: &str, cx: &mut VisualTestContext, mut step: impl FnMut(usize, &mut
             start.elapsed()
         })
         .collect();
+    let done = (counted().ri_instructions - before) as f64 / FRAMES as f64 / 1e6;
     took.sort();
     let ms = |d: Duration| d.as_secs_f64() * 1000.;
-    println!("{what:<52} {:>7.2} {:>7.2}", ms(took[FRAMES / 2]), ms(took[FRAMES * 95 / 100]));
+    println!("{what:<52} {:>7.2} {:>7.2} {done:>7.2}", ms(took[FRAMES / 2]), ms(took[FRAMES * 95 / 100]));
 }
 
 /// Scrolls the diff a little further with each frame.
@@ -82,7 +85,7 @@ fn frames(cx: &mut TestAppContext) {
         review.update(cx, |r, cx| r.set_panel(p, cx));
         cx.run_until_parked();
     };
-    println!("\n{:<52} {:>7} {:>7}", "ms per frame", "median", "95%");
+    println!("\n{:<52} {:>7} {:>7} {:>7}", "ms per frame, and millions of instructions", "median", "95%", "instr.");
     panels(cx, false, false);
     time("scrolling the diff alone", cx, scroll_diff(&review));
     panels(cx, false, true);
@@ -121,6 +124,32 @@ fn frames(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     time("scrolling the list of comments (1,000)", cx, list_scroll);
+    panel(cx, Panel::Files);
+    time("moving the pointer over the code", cx, |i, cx| {
+        cx.simulate_mouse_move(point(px(500. + (i * 13 % 300) as f32), px(200. + (i * 7 % 400) as f32)), None, gpui::Modifiers::default());
+        cx.run_until_parked();
+    });
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    time("scrolling the settings", cx, |i, cx| {
+        let dy = if (i / 40).is_multiple_of(2) { -40. } else { 40. };
+        cx.simulate_event(gpui::ScrollEvent { position: point(px(800.), px(500.)), delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))), ..Default::default() });
+        cx.run_until_parked();
+    });
+    println!("\n{:<62} {:>8} {:>8} {:>8}", "ms, and millions of instructions", "median", "longest", "instr.");
+    let close = |_: usize, cx: &mut VisualTestContext| {
+        ws.update_in(cx, |w, window, cx| w.close_settings(window, cx));
+        cx.run_until_parked();
+    };
+    time_each("opening the settings, to their first frame", cx, close, |(), cx| {
+        ws.update_in(cx, |w, window, cx| {
+            w.open_settings(window, cx);
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    });
 }
 
 /// What macOS counts of this process.

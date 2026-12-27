@@ -312,10 +312,10 @@ impl Review {
         let list = match (has_query, commits) {
             _ if alone && !has_query => self.render_explorer(window, cx),
             _ if comments => self.render_comments(window, cx),
-            (true, _) if self.lists_found() => self.render_found(cx),
-            (true, _) if self.searching_all_commits() => self.render_all_hits(cx),
+            (true, _) if self.lists_found() => self.render_found(window, cx),
+            (true, _) if self.searching_all_commits() => self.render_all_hits(window, cx),
             (true, _) => self.render_results(window, cx),
-            (false, true) => self.render_commits(cx),
+            (false, true) => self.render_commits(window, cx),
             (false, false) => self.render_tree(window, cx),
         };
         // The other lists have one of their own.
@@ -411,25 +411,25 @@ impl Review {
     }
 
     /// Visible part of a side list.
-    pub(crate) fn side_list(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, cx: &Context<Self>) -> gpui::Div {
-        self.side_list_with(layout, rows, None, cx)
+    pub(crate) fn side_list(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, window: &Window, cx: &Context<Self>) -> gpui::Div {
+        self.side_list_with(layout, rows, None, window, cx)
     }
 
     /// [`Self::side_list`], with row `kept` also while it is out of view.
-    pub(crate) fn side_list_keeping(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, kept: Option<usize>, cx: &Context<Self>) -> gpui::Div {
-        self.side_rows(layout, rows, None, kept, cx)
+    pub(crate) fn side_list_keeping(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, kept: Option<usize>, window: &Window, cx: &Context<Self>) -> gpui::Div {
+        self.side_rows(layout, rows, None, kept, window, cx)
     }
 
     /// Visible part of a side list, with `overlay` (and its height) over its top: rows start
     /// under it.
-    pub fn side_list_with(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, overlay: Option<(AnyElement, f32)>, cx: &Context<Self>) -> gpui::Div {
-        self.side_rows(layout, rows, overlay, None, cx)
+    pub fn side_list_with(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, overlay: Option<(AnyElement, f32)>, window: &Window, cx: &Context<Self>) -> gpui::Div {
+        self.side_rows(layout, rows, overlay, None, window, cx)
     }
 
-    fn side_rows(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, overlay: Option<(AnyElement, f32)>, kept: Option<usize>, cx: &Context<Self>) -> gpui::Div {
+    fn side_rows(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, overlay: Option<(AnyElement, f32)>, kept: Option<usize>, window: &Window, cx: &Context<Self>) -> gpui::Div {
         let scroll = self.list_scroll();
         let y = scrolled_to(scroll, layout);
-        let h = f32::from(scroll.bounds().size.height).max(600.);
+        let h = crate::vlist::drawn_height(scroll, window);
         let clip = y + overlay.as_ref().map_or(0., |o| o.1);
         let visible = layout.visible(y, h, 4);
         let kept = kept.filter(|ix| !visible.contains(ix));
@@ -582,7 +582,7 @@ impl Review {
         self.shown.tree_rows.iter().position(|r| !matches!(r.kind, TreeRowKind::Dir { open: true, .. }) && r.files().contains(&place))
     }
 
-    fn render_tree(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let pinned = self.render_pinned_dirs(&self.shown.tree_rows, &self.shown.tree_layout, cx);
         let Some(doc) = &self.shown.doc else { return div().into_any_element() };
         let serial = self.shown.serial;
@@ -665,10 +665,10 @@ impl Review {
             };
             crate::menus::menu_row(el, target, cx)
         };
-        self.with_list_menu(self.side_list_with(&self.shown.tree_layout, rows, pinned, cx), cx).into_any_element()
+        self.with_list_menu(self.side_list_with(&self.shown.tree_layout, rows, pinned, window, cx), cx).into_any_element()
     }
 
-    fn render_results(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(doc) = &self.shown.doc else { return div().into_any_element() };
         if self.search.matches.is_empty() {
             // Not known yet while the search goes on.
@@ -708,7 +708,7 @@ impl Review {
             let target = MenuTarget::File { path: doc.diff.files[file].path().to_owned(), file, line: None, serial: self.shown.serial };
             crate::menus::menu_row(row_el(ix), target, cx)
         };
-        self.with_list_menu(self.side_list(&self.results_layout, rows, cx), cx).into_any_element()
+        self.with_list_menu(self.side_list(&self.results_layout, rows, window, cx), cx).into_any_element()
     }
 }
 
