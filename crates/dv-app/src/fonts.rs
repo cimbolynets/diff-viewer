@@ -137,7 +137,8 @@ mod tests {
 
     #[test]
     fn only_the_fonts_that_come_with_the_app_have_ligatures() {
-        let with: Vec<_> = fonts().code().iter().copied().filter(|f| f.has_ligatures()).map(CodeFont::family).collect();
+        let mut with: Vec<_> = fonts().code().iter().copied().filter(|f| f.has_ligatures()).map(CodeFont::family).collect();
+        with.sort_unstable();
         assert_eq!(with, ["Cascadia Code", "Fira Code", "JetBrains Mono"]);
     }
 }

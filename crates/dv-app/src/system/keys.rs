@@ -158,6 +158,23 @@ fn on_pc(key: &str) -> String {
 
 const MODIFIERS: [char; 4] = ['⌘', '⌃', '⇧', '⌥'];
 
+/// The keystroke of `system` that does what `mac` does on a Mac: for tests, which press keys.
+#[cfg(all(test, feature = "dev-tools"))]
+pub fn pressed(system: &dyn Keys, mac: &str) -> String {
+    use gpui::{Keystroke, OperatingSystem::Linux};
+    let command = system.command();
+    if command == Mac.command() {
+        return mac.to_owned();
+    }
+    let does = |b: &KeyBinding, k: &Keystroke| matches!(b.keystrokes(), [one] if (one.modifiers(), one.key()) == (&k.modifiers, k.key.as_str()));
+    let key = Keystroke::parse_with_os(mac, Linux).unwrap();
+    let same = |a: &KeyBinding, b: &KeyBinding| a.action().partial_eq(b.action()) && a.predicate() == b.predicate();
+    let own = Mac.own().into_iter().find(|b| does(b, &key));
+    // The last one is what menus show.
+    let here = own.and_then(|mac| system.own().into_iter().rfind(|b| same(b, &mac)));
+    here.map_or_else(|| mac.replace(Mac.command(), command), |b| b.keystrokes()[0].unparse(Linux))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +219,16 @@ mod tests {
     fn a_pc_has_none_with_ctrl_and_alt() {
         for b in bindings(&Pc) {
             assert!(b.keystrokes().iter().all(|k| !(k.modifiers().control && k.modifiers().alt) && !k.modifiers().platform), "{:?}", b.keystrokes());
+        }
+    }
+
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn tests_press_what_does_the_same_here() {
+        let keys = [("cmd-shift-f", "ctrl-shift-f"), ("cmd-[", "alt-left"), ("ctrl-3", "ctrl-#"), ("cmd-g", "f3"), ("alt-cmd-b", "ctrl-shift-b"), ("cmd-}", "ctrl-pagedown"), ("cmd--", "ctrl--"), ("ctrl-tab", "ctrl-tab"), ("j", "j")];
+        for (mac, pc) in keys {
+            assert_eq!(pressed(&Pc, mac), pc);
+            assert_eq!(pressed(&Mac, mac), mac);
         }
     }
 }

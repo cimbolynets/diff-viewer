@@ -47,7 +47,7 @@ fn v_marks_the_current_file_viewed_and_its_box_unmarks_it(cx: &mut TestAppContex
     focus_diff(&review, cx);
     let a = review.read_with(cx, |r, _| file_index(r, "src/a.ts"));
     review.read_with(cx, |r, _| assert_eq!((r.current_file(), r.viewed_shown()), (Some(a), Some(0))));
-    cx.simulate_keystrokes("v");
+    cx.press("v");
     review.read_with(cx, |r, _| {
         assert_eq!(views(r), [View::Yes, View::No, View::No]);
         assert!(folded(r, "src/a.ts"));
@@ -60,7 +60,7 @@ fn v_marks_the_current_file_viewed_and_its_box_unmarks_it(cx: &mut TestAppContex
     assert_eq!(kept(&repo).comparisons[&key].files.len(), 1);
 
     // Once more, V only says which file it was about.
-    cx.simulate_keystrokes("v");
+    cx.press("v");
     review.read_with(cx, |r, _| {
         assert_eq!(views(r), [View::Yes, View::No, View::No]);
         assert_eq!(r.notice.as_deref(), Some("a.ts is already viewed"));
@@ -97,7 +97,7 @@ fn marks_that_cant_be_read_are_begun_again(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("v");
+    cx.press("v");
     review.read_with(cx, |r, _| assert_eq!(views(r), [View::Yes, View::No, View::No]));
     assert_eq!(kept(&repo).comparisons["main...feature"].files.len(), 1);
 }
@@ -223,12 +223,12 @@ fn shift_v_goes_to_the_next_file_not_viewed(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     focus_diff(&review, cx);
     let current = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.shown.doc.as_ref().unwrap().diff.files[r.current_file().unwrap()].path().to_owned());
-    cx.simulate_keystrokes("v shift-v");
+    cx.press("v shift-v");
     assert_eq!(current(cx), "src/b.ts");
     // Past the last, from the first.
-    cx.simulate_keystrokes("shift-v shift-v");
+    cx.press("shift-v shift-v");
     assert_eq!(current(cx), "src/b.ts");
-    cx.simulate_keystrokes("v shift-v v shift-v");
+    cx.press("v shift-v v shift-v");
     review.read_with(cx, |r, _| assert_eq!(views(r), [View::Yes; 3]));
     assert_eq!(current(cx), "src/c.ts", "none left to go to");
 }
@@ -304,7 +304,7 @@ fn the_file_gone_to_stays_the_current_one_in_another_layout(cx: &mut TestAppCont
             review.update(cx, |r, cx| r.go_to_file(file_index(r, to), cx));
             cx.run_until_parked();
             for way in ["there", "and back"] {
-                cx.simulate_keystrokes(if keys == "cmd-=" && way == "and back" { "cmd--" } else { keys });
+                cx.press(if keys == "cmd-=" && way == "and back" { "cmd--" } else { keys });
                 cx.run_until_parked();
                 review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, to)), "{keys} {way}, at {to}"));
             }
@@ -312,7 +312,7 @@ fn the_file_gone_to_stays_the_current_one_in_another_layout(cx: &mut TestAppCont
     }
     // Scrolled on, it is whichever is read.
     review.update(cx, |r, cx| r.go_to_file(file_index(r, "src/f12.ts"), cx));
-    cx.simulate_keystrokes("s");
+    cx.press("s");
     scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/f20.ts", 6)) - 300.);
     review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, "src/f20.ts"))));
 }
@@ -333,13 +333,13 @@ fn the_files_the_filter_hides_are_told_once_all_others_are_viewed(cx: &mut TestA
     review.update_in(cx, |r, window, cx| r.set_filter_for_script("!c.ts", window, cx));
     cx.run_until_parked();
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("shift-v");
+    cx.press("shift-v");
     review.read_with(cx, |r, _| assert_eq!((r.notice.as_deref(), r.notice_done), (Some("All files viewed · 1 hidden"), true)));
     review.update_in(cx, |r, window, cx| r.set_filter_for_script("", window, cx));
     cx.run_until_parked();
     mark(cx, "src/c.ts");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("shift-v");
+    cx.press("shift-v");
     review.read_with(cx, |r, _| assert_eq!((r.notice.as_deref(), r.notice_done), (Some("All files viewed"), true)));
 }
 
@@ -357,13 +357,13 @@ fn a_file_the_layout_takes_out_of_view_isnt_marked(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.go_to_file(file_index(r, "z.ts"), cx));
     focus_diff(&review, cx);
     review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, "z.ts"))));
-    cx.simulate_keystrokes("s");
+    cx.press("s");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         assert!(!on_screen(r, row_of(r, "z.ts", 1)), "out of view");
         assert_eq!(r.current_file(), Some(file_index(r, "c.ts")));
     });
-    cx.simulate_keystrokes("v");
+    cx.press("v");
     review.read_with(cx, |r, _| assert_eq!(views(r), [View::No, View::No, View::Yes, View::No]));
 }
 
@@ -457,7 +457,7 @@ fn a_folder_all_viewed_is_closed(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     assert_eq!(shown(cx), "a/ [one.ts] two.ts b/ deep/ three.ts four.ts five.ts");
-    cx.simulate_keystrokes("v");
+    cx.press("v");
     assert_eq!(shown(cx), "a/ [one.ts] two.ts b/ deep/ three.ts four.ts five.ts");
     mark(cx, &["a/two.ts"], true);
     assert_eq!(shown(cx), "[a…] b/ deep/ three.ts four.ts five.ts", "what is read is in it");

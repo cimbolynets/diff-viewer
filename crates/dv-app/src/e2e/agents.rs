@@ -37,7 +37,7 @@ fn an_agents_comment_is_new_until_it_is_seen(cx: &mut TestAppContext) {
     wait(cx, SEEN_AFTER.as_millis() as u64 * 2);
     assert_eq!(unseen(&review, cx), [id], "its lines aren't on screen");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("u");
+    cx.press("u");
     cx.run_until_parked();
     assert!(bounds(cx, format!("unseen-{id}-1")).is_some());
     wait(cx, SEEN_AFTER.as_millis() as u64 * 2);
@@ -114,7 +114,7 @@ fn a_comment_resolved_is_seen(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(unseen(&review, cx), [ids[1]]);
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("u shift-c");
+    cx.press("u shift-c");
     cx.run_until_parked();
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
     assert!(threads(&repo).iter().all(|t| !t.is_open()));

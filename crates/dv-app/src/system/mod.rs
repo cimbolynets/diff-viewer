@@ -22,6 +22,8 @@ use current::System;
 pub use keys::Keys;
 #[cfg(test)]
 pub use keys::{Mac, Pc};
+#[cfg(all(test, feature = "dev-tools"))]
+pub use keys::pressed;
 use gpui::{Image, Point, TitlebarOptions, Window};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

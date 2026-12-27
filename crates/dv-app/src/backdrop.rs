@@ -695,11 +695,13 @@ mod tests {
         assert_eq!(kept.dimensions(), (800, 622), "no larger than is shown");
         let Some(Source::Image(kept, true)) = Source::load(&Background::Image("tile.png".into())) else { panic!("a tile") };
         assert_eq!((kept.dimensions(), kept.get_pixel(7, 0).0[3]), ((8, 8), 0));
-        // Read by macOS: an iPhone's photos, and drawings.
-        let heic = dir.path().join("phone.heic");
-        let made = std::process::Command::new("/usr/bin/sips").args(["-s", "format", "heic"]).arg(&photo).arg("--out").arg(&heic).output().unwrap();
-        assert!(made.status.success() && heic.exists());
-        assert_eq!(import(&heic), Ok("phone.jpg".into()));
+        // An iPhone's photos, which only macOS reads.
+        if cfg!(target_os = "macos") {
+            let heic = dir.path().join("phone.heic");
+            let made = std::process::Command::new("/usr/bin/sips").args(["-s", "format", "heic"]).arg(&photo).arg("--out").arg(&heic).output().unwrap();
+            assert!(made.status.success() && heic.exists());
+            assert_eq!(import(&heic), Ok("phone.jpg".into()));
+        }
         let svg = dir.path().join("dots.svg");
         std::fs::write(&svg, r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><circle cx="10" cy="10" r="8" fill="red"/></svg>"#).unwrap();
         assert_eq!(import(&svg), Ok("dots.png".into()));

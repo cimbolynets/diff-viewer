@@ -329,7 +329,7 @@ fn an_answer_gone_to_is_seen_in_its_moment(cx: &mut TestAppContext) {
     focus_diff(&review, cx);
     wait(cx, 2 * SEEN_AFTER.as_millis() as u64);
     assert_eq!(unseen(&review, cx), [id], "not on screen");
-    cx.simulate_keystrokes("u");
+    cx.press("u");
     wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
 }
@@ -366,17 +366,17 @@ fn u_goes_to_the_next_unseen_answer_in_the_order_of_the_list(cx: &mut TestAppCon
     assert!(cx.debug_bounds(Box::leak(format!("comment-row-unseen-{asked}").into_boxed_str())).is_none());
     // The newest first, as the list has them.
     let current = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.comments.current, r.comments.current_message));
-    cx.simulate_keystrokes("u");
+    cx.press("u");
     assert_eq!(current(cx), (Some(second), Some(2)));
-    cx.simulate_keystrokes("u");
+    cx.press("u");
     assert_eq!(current(cx), (Some(first), Some(2)));
-    cx.simulate_keystrokes("shift-u");
+    cx.press("shift-u");
     assert_eq!(current(cx), (Some(second), Some(2)));
 
     review.update(cx, |r, cx| r.see_all(cx));
     cx.run_until_parked();
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
-    cx.simulate_keystrokes("u");
+    cx.press("u");
     review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("No new messages")));
 }
 

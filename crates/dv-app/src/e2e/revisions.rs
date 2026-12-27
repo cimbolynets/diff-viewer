@@ -494,15 +494,15 @@ fn an_answer_for_a_revision_confirmed_before_doesnt_pick_it_typed_again(cx: &mut
     cx.run_until_parked();
     let first = hold("revision");
     cx.simulate_input("HEAD~1");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     let second = hold("revision");
-    cx.simulate_keystrokes("cmd-a");
+    cx.press("cmd-a");
     cx.simulate_input("HEAD~2");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     // Typed again, not confirmed.
-    cx.simulate_keystrokes("cmd-a");
+    cx.press("cmd-a");
     cx.simulate_input("HEAD~1");
     release(first, cx);
     release(second, cx);

@@ -131,7 +131,7 @@ fn frames(cx: &mut TestAppContext) {
         cx.simulate_mouse_move(point(px(500. + (i * 13 % 300) as f32), px(200. + (i * 7 % 400) as f32)), None, gpui::Modifiers::default());
         cx.run_until_parked();
     });
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     time("scrolling the settings", cx, |i, cx| {
         let dy = if (i / 40).is_multiple_of(2) { -40. } else { 40. };
@@ -362,7 +362,7 @@ fn what_is_kept_is_as_drawn_anew(cx: &mut TestAppContext) {
     for round in 0..3 {
         for keys in ["cmd-b", "cmd-b", "alt-cmd-b", "alt-cmd-b", "alt-cmd-b", "cmd-b", "cmd-b", "alt-cmd-b", "ctrl-3", "ctrl-1", "cmd-,", "escape"] {
             let before = cx.update(|_, cx| crate::ui::panels(cx));
-            cx.simulate_keystrokes(keys);
+            cx.press(keys);
             let now = cx.update(|_, cx| crate::ui::panels(cx));
             assert_eq!((now.side_open != before.side_open, now.sidebar_open != before.sidebar_open), (keys == "cmd-b", keys == "alt-cmd-b"), "{keys}");
             check(keys, cx);
@@ -431,7 +431,7 @@ fn the_comments_are_listed_once_and_only_those_in_view_are_made(cx: &mut TestApp
     add_comments(&repo.path, &names, 300);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("ctrl-3");
+    cx.press("ctrl-3");
     assert_eq!(review.read_with(cx, |r, _| r.comments.shown.len()), 300);
     assert!(cx.debug_bounds("comment-row-300").is_some(), "the newest, at the top");
     assert!(cx.debug_bounds("comment-row-1").is_none(), "far down the list, not made");
@@ -443,7 +443,7 @@ fn the_comments_are_listed_once_and_only_those_in_view_are_made(cx: &mut TestApp
     assert_eq!(made(cx), before, "the diff moved, the list didn't change");
     // Searched for, it is listed again: once for each change of the query.
     let query = "Comment 299:";
-    cx.simulate_keystrokes("ctrl-3");
+    cx.press("ctrl-3");
     cx.simulate_input(query);
     cx.run_until_parked();
     assert_eq!(made(cx), before + query.len());

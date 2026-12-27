@@ -50,41 +50,41 @@ fn the_settings_open_over_the_tabs_and_close_again(cx: &mut TestAppContext) {
     assert_eq!(shown(&ws, cx), (false, 0));
     // Every way to close them leaves the tabs alone and gives the diff its keys back.
     for close in ["cmd-w", "escape", "cmd-,"] {
-        cx.simulate_keystrokes("cmd-,");
+        cx.press("cmd-,");
         cx.run_until_parked();
         assert_eq!(shown(&ws, cx), (true, 0), "before {close}");
-        cx.simulate_keystrokes(close);
+        cx.press(close);
         cx.run_until_parked();
         assert_eq!((shown(&ws, cx), ws.read_with(cx, |w, _| w.tabs.len())), ((false, 0), 2), "{close}");
         let review = active(&ws, cx);
         assert!(cx.update(|window, cx| review.read(cx).diff_focus.is_focused(window)), "{close}");
     }
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     // The tabs behind are switched through, none skipped, and the settings keep the keys.
     for tab in [1, 0, 1] {
-        cx.simulate_keystrokes("ctrl-tab");
+        cx.press("ctrl-tab");
         cx.run_until_parked();
         assert_eq!(shown(&ws, cx), (true, tab));
     }
     click(cx, "settings-close");
     assert_eq!(shown(&ws, cx), (false, 1));
     // From a text field too, and by a click beside them.
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     go_to(cx, Section::Editor);
     click(cx, "editor-command");
     assert_eq!(shown(&ws, cx), (true, 1));
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     assert_eq!(shown(&ws, cx), (false, 1));
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     cx.simulate_click(gpui::point(px(20.), px(450.)), gpui::Modifiers::default());
     cx.run_until_parked();
     assert_eq!(shown(&ws, cx), (false, 1));
     // Once closed, ⌘W closes the tab.
-    cx.simulate_keystrokes("cmd-w");
+    cx.press("cmd-w");
     cx.run_until_parked();
     assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 1);
 }
@@ -101,7 +101,7 @@ fn each_look_has_its_own_background_behind_the_glass(cx: &mut TestAppContext) {
     assert_eq!(backgrounds(cx), (light.clone(), dark));
     let first = drawn(cx).expect("the first background");
     assert!(first.1.width > first.0.width, "the sharp one took the blurred one's place");
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     // The dark look is in effect: its backgrounds are offered, and only those.
     assert!(cx.debug_bounds("background-koi").is_none());
@@ -140,7 +140,7 @@ fn the_users_own_images_are_backgrounds_until_removed(cx: &mut TestAppContext) {
     image::RgbImage::from_fn(1000, 500, |x, _| image::Rgb([x as u8, 80, 200])).save(&photo).unwrap();
     let text = dir.path().join("notes.txt");
     std::fs::write(&text, "x").unwrap();
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     let view = ws.read_with(cx, |w, _| w.settings().cloned()).expect("open");
     // One that isn't an image doesn't stop the others.
@@ -170,26 +170,29 @@ fn the_users_own_images_are_backgrounds_until_removed(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_editor_is_picked_from_the_installed_ones(cx: &mut TestAppContext) {
+    // Which there are, the tests can't choose; without any there is nothing to pick.
+    let Some(app) = crate::system::editors().installed().into_iter().next() else { return };
+    let (tile, id) = (format!("editor-{}", app.id), Some(app.id));
     let repo = search_repo();
     let (_ws, cx) = open(cx, &repo.path);
     let editor = |cx: &mut VisualTestContext| {
         let s = cx.update(|_, cx| crate::settings::settings(cx));
         (s.editor_app, s.editor)
     };
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     go_to(cx, Section::Editor);
     assert_eq!(editor(cx), (None, None));
-    click(cx, "editor-com.apple.TextEdit");
-    assert_eq!(editor(cx), (Some("com.apple.TextEdit".into()), None));
+    click(cx, &tile);
+    assert_eq!(editor(cx), (id.clone(), None));
     // With no command yet, its tile only lets the user type one; that picks it.
     click(cx, "editor-command");
-    assert_eq!(editor(cx).0.as_deref(), Some("com.apple.TextEdit"));
+    assert_eq!(editor(cx).0, id);
     cx.simulate_input("vi {file}");
     assert_eq!(editor(cx), (None, Some("vi {file}".into())));
     // An app keeps the command for later.
-    click(cx, "editor-com.apple.TextEdit");
-    assert_eq!(editor(cx), (Some("com.apple.TextEdit".into()), Some("vi {file}".into())));
+    click(cx, &tile);
+    assert_eq!(editor(cx), (id, Some("vi {file}".into())));
     click(cx, "editor-command");
     assert_eq!(editor(cx), (None, Some("vi {file}".into())));
     click(cx, "editor-default");
@@ -202,7 +205,7 @@ fn the_theme_is_picked_in_settings_and_kept(cx: &mut TestAppContext) {
     use crate::themes::ColorTheme;
     let repo = search_repo();
     let (_ws, cx) = open(cx, &repo.path);
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     let theme = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::settings::settings(cx).theme);
     assert_eq!(theme(cx), ColorTheme::GitHub);
@@ -220,9 +223,10 @@ fn the_codes_font_is_picked_in_settings_and_kept(cx: &mut TestAppContext) {
     use crate::fonts::CodeFont;
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
-    scroll_to(&ws, cx, "code-font-menlo");
+    let first = CodeFont::default();
+    scroll_to(&ws, cx, Box::leak(format!("code-font-{}", first.family().to_lowercase().replace(' ', "-")).into_boxed_str()));
     let chosen = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
             let s = crate::settings::settings(cx);
@@ -230,10 +234,12 @@ fn the_codes_font_is_picked_in_settings_and_kept(cx: &mut TestAppContext) {
         })
     };
     let saved = || std::fs::read_to_string(crate::persist::dir().join("settings.json")).unwrap_or_default();
-    assert_eq!(chosen(cx), (CodeFont::Menlo, true));
-    // Menlo has no ligatures to turn off.
-    click(cx, "ligatures");
-    assert_eq!(chosen(cx), (CodeFont::Menlo, true));
+    assert_eq!(chosen(cx), (first, true));
+    if !first.has_ligatures() {
+        // There are none to turn off.
+        click(cx, "ligatures");
+        assert_eq!(chosen(cx), (first, true));
+    }
     click(cx, "code-font-fira-code");
     assert_eq!(chosen(cx), (CodeFont::FiraCode, true));
     assert_eq!(crate::theme::metrics().font, CodeFont::FiraCode, "in effect at once");
@@ -243,8 +249,10 @@ fn the_codes_font_is_picked_in_settings_and_kept(cx: &mut TestAppContext) {
     assert_eq!(crate::theme::code_font().features.is_calt_enabled(), Some(false));
     assert!(saved().contains(r#""ligatures": false"#), "{}", saved());
     // A font without them keeps the switch as it is, for the next one.
-    click(cx, "code-font-pt-mono");
-    assert_eq!(chosen(cx), (CodeFont::PtMono, false));
+    if crate::system::fonts().code().contains(&CodeFont::PtMono) {
+        click(cx, "code-font-pt-mono");
+        assert_eq!(chosen(cx), (CodeFont::PtMono, false));
+    }
     click(cx, "code-font-jetbrains-mono");
     assert_eq!(chosen(cx), (CodeFont::JetBrainsMono, false));
 }
@@ -260,7 +268,7 @@ fn a_request_from_the_command_line_is_not_shown_under_what_is_open(cx: &mut Test
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     for open in ["cmd-,", "cmd-k", "cmd-p"] {
-        cx.simulate_keystrokes(open);
+        cx.press(open);
         cx.run_until_parked();
         assert!(!diff_has_keys(&ws, cx), "{open}");
         let req = dv_cli::OpenRequest { path: Some(repo.path.clone()), file: Some("src/c.ts".into()), ..Default::default() };
@@ -282,12 +290,12 @@ fn nothing_is_left_open_without_the_keys(cx: &mut TestAppContext) {
     let palette = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| active(ws, cx).read_with(cx, |r, _| (r.palette.is_some(), r.ref_picker.is_some()));
     // The settings, the switcher and another tab each take the keys from the palette.
     for (there, back) in [("cmd-,", "escape"), ("cmd-k", "escape"), ("ctrl-tab", "ctrl-shift-tab")] {
-        cx.simulate_keystrokes("cmd-p");
+        cx.press("cmd-p");
         cx.run_until_parked();
         assert_eq!(palette(&ws, cx), (true, false));
-        cx.simulate_keystrokes(there);
+        cx.press(there);
         cx.run_until_parked();
-        cx.simulate_keystrokes(back);
+        cx.press(back);
         cx.run_until_parked();
         assert_eq!((palette(&ws, cx), diff_has_keys(&ws, cx)), ((false, false), true), "{there}");
     }
@@ -296,9 +304,9 @@ fn nothing_is_left_open_without_the_keys(cx: &mut TestAppContext) {
         review.update_in(cx, |r, window, cx| r.toggle_ref_picker(crate::ref_picker::PickSide::Base, window, cx));
         cx.run_until_parked();
         assert_eq!(palette(&ws, cx), (false, true));
-        cx.simulate_keystrokes(there);
+        cx.press(there);
         cx.run_until_parked();
-        cx.simulate_keystrokes("escape");
+        cx.press("escape");
         cx.run_until_parked();
         assert_eq!((palette(&ws, cx), diff_has_keys(&ws, cx)), ((false, false), true), "{there} over the ref picker");
     }
@@ -309,14 +317,14 @@ fn the_palette_closes_when_a_search_takes_the_keys(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     for there in ["cmd-f", "cmd-shift-f", "cmd-shift-p"] {
-        cx.simulate_keystrokes("cmd-p");
+        cx.press("cmd-p");
         cx.run_until_parked();
-        cx.simulate_keystrokes(there);
+        cx.press(there);
         cx.run_until_parked();
         let again = there == "cmd-shift-p";
         assert_eq!(active(&ws, cx).read_with(cx, |r, _| r.palette.is_some()), again, "{there}");
     }
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     assert!(active(&ws, cx).read_with(cx, |r, _| r.palette.is_none()));
     assert!(diff_has_keys(&ws, cx));
@@ -408,7 +416,7 @@ fn the_backgrounds_show_their_pictures_together(cx: &mut TestAppContext) {
     let counts = Rc::new(RefCell::new(vec![]));
     let seen = counts.clone();
     let _watch = cx.update(|_, cx| cx.observe_global::<backdrop::Backdrop>(move |cx| seen.borrow_mut().push(there(cx))));
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     let mut counts = counts.take();
     counts.dedup();
@@ -423,11 +431,11 @@ fn the_settings_have_their_scrollbar_from_the_first_frame(cx: &mut TestAppContex
     let (_ws, cx) = open(cx, &repo.path);
     // What they ask for as they open is there the second time, and draws no other frame.
     for keys in ["cmd-,", "escape"] {
-        cx.simulate_keystrokes(keys);
+        cx.press(keys);
         cx.run_until_parked();
     }
     assert!(cx.debug_bounds("settings-scrollbar-thumb").is_none());
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     let first = cx.debug_bounds("settings-scrollbar-thumb");
     assert!(first.is_some());
@@ -458,7 +466,7 @@ fn the_backgrounds_pictures_are_drawn_before_the_settings_open(cx: &mut TestAppC
 fn the_side_goes_to_a_section_and_follows_the_scrolling(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     let view = ws.read_with(cx, |w, _| w.settings().cloned()).unwrap();
     let shown = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.shown());
@@ -481,7 +489,7 @@ fn the_side_goes_to_a_section_and_follows_the_scrolling(cx: &mut TestAppContext)
 fn the_wheel_takes_over_from_the_way_to_a_section(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     let view = ws.read_with(cx, |w, _| w.settings().cloned()).unwrap();
     let state = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| (v.shown(), -f32::from(v.scroll.offset().y)));
@@ -508,7 +516,7 @@ fn a_section_is_reset_alone(cx: &mut TestAppContext) {
         s.editor = Some("my-editor {file}".into());
         s.navigation.turn("go", false);
     }));
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     let has = |cx: &mut VisualTestContext, s: Section| cx.debug_bounds(Box::leak(format!("reset-{}", s.id()).into_boxed_str())).is_some();
     let resets = |cx: &mut VisualTestContext| Section::ALL.map(|s| has(cx, s));

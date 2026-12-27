@@ -395,7 +395,7 @@ impl Metrics {
         let line_h = (code * 5. / 3.).round();
         let ui = ui_font / 13.;
         Metrics {
-            font: CodeFont::Menlo,
+            font: CodeFont::default(),
             ligatures: true,
             code,
             char_w,

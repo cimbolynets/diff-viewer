@@ -122,7 +122,7 @@ fn follow(cx: &mut TestAppContext, way: Way) {
                 Way::Shown => {}
                 Way::Opened | Way::OpenedInAnother => review.update(cx, |r, cx| r.select(listed(r, "third"), cx)),
                 Way::Found => review.update(cx, |r, cx| r.step_hit(true, cx)),
-                Way::GoneBackTo => cx.simulate_keystrokes("cmd-["),
+                Way::GoneBackTo => cx.press("cmd-["),
             }
             cx.run_until_parked();
             change.make(&repo);

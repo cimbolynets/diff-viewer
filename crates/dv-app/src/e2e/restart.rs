@@ -70,7 +70,7 @@ fn every_tab_is_where_it_was_read(cx: &mut TestAppContext) {
     assert_eq!(seen_in(&ws, cx), whole);
     let (ws, cx) = restart(&repo, ws, cx);
     assert_eq!(seen_in(&ws, cx), whole);
-    cx.simulate_keystrokes("cmd-1");
+    cx.press("cmd-1");
     cx.run_until_parked();
     assert_eq!(seen_in(&ws, cx), diff);
 }
@@ -210,7 +210,7 @@ fn a_file_shown_as_it_reads_is_where_it_was_read(cx: &mut TestAppContext) {
     drop(file);
     let (ws, cx) = restart(&repo, ws, cx);
     assert_eq!(scrolled(cx, &ws), whole);
-    cx.simulate_keystrokes("cmd-1");
+    cx.press("cmd-1");
     cx.run_until_parked();
     assert_eq!(scrolled(cx, &ws), diff);
 }
@@ -392,12 +392,12 @@ fn a_tab_never_shown_keeps_its_place_though_its_diff_was_read(cx: &mut TestAppCo
     drop(ws);
     let held = hold("diff");
     let (ws, cx) = start_again(state, cx);
-    cx.simulate_keystrokes("cmd-2");
+    cx.press("cmd-2");
     cx.run_until_parked();
     release(held, cx);
     ws.read_with(cx, |w, cx| assert!(w.tabs[0].read(cx).shown.doc.is_some(), "read out of sight"));
     let (ws, cx) = restart(&repo, ws, cx);
-    cx.simulate_keystrokes("cmd-1");
+    cx.press("cmd-1");
     cx.run_until_parked();
     assert_eq!(seen_in(&ws, cx), was);
 }
@@ -620,7 +620,7 @@ fn frames_of_tab(ws: &Entity<Workspace>, cx: &mut VisualTestContext, keys: &str)
     let before = active(ws, cx);
     after_frame(cx);
     let frames = frames_of(|| {
-        cx.simulate_keystrokes(keys);
+        cx.press(keys);
         cx.run_until_parked();
     });
     assert!(before != active(ws, cx) && !frames.is_empty());
@@ -666,7 +666,7 @@ fn a_tab_shown_first_is_where_it_was_read_in_every_frame(cx: &mut TestAppContext
             assert!(was[0].1 < 0 || was[0].0 != "docs/a.md: ", "{was:?}");
             let held = hold("read-comments");
             let frames = frames_of(|| {
-                cx.simulate_keystrokes("cmd-2");
+                cx.press("cmd-2");
                 cx.run_until_parked();
                 release(held, cx);
             });
@@ -703,7 +703,7 @@ fn a_tab_shown_first_waits_for_its_marks(cx: &mut TestAppContext) {
     let held = hold("marks");
     let (was, ws, cx) = started_beside(&repo, ws, cx);
     let frames = frames_of(|| {
-        cx.simulate_keystrokes("cmd-2");
+        cx.press("cmd-2");
         cx.run_until_parked();
         release(held, cx);
     });
@@ -723,12 +723,12 @@ fn a_tab_shown_again_is_laid_out_for_its_room_in_every_frame(cx: &mut TestAppCon
             let review = active(&ws, cx);
             review.update(cx, |r, cx| r.go_to_line(file_index(r, path), line, cx));
             cx.run_until_parked();
-            cx.simulate_keystrokes("cmd-1");
+            cx.press("cmd-1");
             cx.run_until_parked();
             match what {
                 "window" => cx.simulate_resize(size(px(1100.), px(700.))),
-                "side panel" => cx.simulate_keystrokes("cmd-b"),
-                _ => cx.simulate_keystrokes("alt-cmd-b"),
+                "side panel" => cx.press("cmd-b"),
+                _ => cx.press("alt-cmd-b"),
             }
             cx.run_until_parked();
             let frames = frames_of_tab(&ws, cx, "cmd-2");
@@ -748,7 +748,7 @@ fn a_tab_shown_after_another_is_closed_is_laid_out_for_its_room(cx: &mut TestApp
     let review = active(&ws, cx);
     review.update(cx, |r, cx| r.go_to_line(file_index(r, "docs/b.md"), 23, cx));
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-1");
+    cx.press("cmd-1");
     cx.simulate_resize(size(px(1100.), px(700.)));
     cx.run_until_parked();
     let frames = frames_of_tab(&ws, cx, "cmd-w");
@@ -788,9 +788,9 @@ fn a_tab_read_out_of_sight_is_where_it_was_read_in_every_frame(cx: &mut TestAppC
     drop(review);
     let (was, ws, cx) = started_beside(&repo, ws, cx);
     let held = hold("diff");
-    cx.simulate_keystrokes("cmd-2");
+    cx.press("cmd-2");
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-1");
+    cx.press("cmd-1");
     cx.run_until_parked();
     release(held, cx);
     ws.read_with(cx, |w, cx| assert!(w.tabs[1].read(cx).shown.doc.is_some(), "read out of sight"));
@@ -810,7 +810,7 @@ fn a_tab_shown_first_comes_at_once_with_its_comments(cx: &mut TestAppContext) {
     drop(review);
     let (was, ws, cx) = started_beside(&repo, ws, cx);
     let (diff, comments) = (hold("diff"), hold("read-comments"));
-    cx.simulate_keystrokes("cmd-2");
+    cx.press("cmd-2");
     cx.run_until_parked();
     let review = active(&ws, cx);
     let reading = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (matches!(r.commits, CommitsState::Ready(_)), r.comments.reading, r.shown.doc.is_some()));
@@ -836,7 +836,7 @@ fn a_tab_shown_first_waits_for_its_comments_only_so_long(cx: &mut TestAppContext
     let (ws, cx) = two_tabs(cx, &repo);
     let (_, ws, cx) = started_beside(&repo, ws, cx);
     let comments = hold("read-comments");
-    cx.simulate_keystrokes("cmd-2");
+    cx.press("cmd-2");
     cx.run_until_parked();
     let review = active(&ws, cx);
     for (waited, held) in [(crate::entrance::HOLD, true), (crate::entrance::REST - crate::entrance::HOLD, false)] {
@@ -875,7 +875,7 @@ fn a_tab_gone_back_to_shapes_nothing_anew(cx: &mut TestAppContext) {
     let was = shaped(cx);
     assert!(was.len() > 20, "{}", was.len());
     for keys in ["cmd-1", "cmd-2"] {
-        cx.simulate_keystrokes(keys);
+        cx.press(keys);
         cx.run_until_parked();
     }
     assert_eq!(shaped(cx), was);
@@ -890,7 +890,7 @@ fn going_to_a_tab_reads_no_answers_again(cx: &mut TestAppContext) {
     let reads = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.behind.reads);
     let was = reads(cx);
     for keys in ["cmd-1", "cmd-2", "cmd-1"] {
-        cx.simulate_keystrokes(keys);
+        cx.press(keys);
         cx.run_until_parked();
     }
     assert_eq!(reads(cx), was);

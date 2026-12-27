@@ -641,7 +641,7 @@ fn a_preset_picked_after_a_file_was_asked_for_is_what_is_shown(cx: &mut TestAppC
     ws.update_in(cx, |w, window, cx| w.handle_request(req, window, cx));
     cx.run_until_parked();
     let second = hold("diff");
-    cx.simulate_keystrokes("alt-1");
+    cx.press("alt-1");
     cx.run_until_parked();
     release(second, cx);
     release(held, cx);
@@ -827,14 +827,14 @@ fn a_deleted_file_picked_while_the_diff_is_read_again_opens_as_it_was(cx: &mut T
     git(&repo.path, &["commit", "-q", "-m", "drop legacy"]);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("legacy");
     cx.run_until_parked();
     write(&repo, "a.ts", "base\nfirst\nmore\n");
     git(&repo.path, &["commit", "-q", "-am", "more"]);
     refresh(&review, cx);
     assert!(review.read_with(cx, |r, _| r.palette.is_some()));
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let tab = active(&ws, cx);
     tab.read_with(cx, |r, _| assert_eq!((r.file.as_ref().map(|f| f.path.as_str()), contents(r).as_str()), (Some("legacy.ts"), "legacy\n")));
@@ -847,13 +847,13 @@ fn a_file_picked_while_the_diff_is_read_again_is_gone_to(cx: &mut TestAppContext
     let repo = Fixture::new(&files);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("c.ts");
     cx.run_until_parked();
     write(&repo, "b.ts", "b.ts\nchanged\nmore\n");
     git(&repo.path, &["commit", "-q", "-am", "more"]);
     refresh(&review, cx);
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         let at = r.current_file().map(|f| r.shown.doc.as_ref().unwrap().diff.files[f].path().to_owned());
@@ -873,15 +873,15 @@ fn an_answer_for_a_revision_confirmed_before_doesnt_confirm_it_typed_again(cx: &
     cx.run_until_parked();
     let first = hold("revision");
     cx.simulate_input("HEAD~1");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     let second = hold("revision");
-    cx.simulate_keystrokes("cmd-a");
+    cx.press("cmd-a");
     cx.simulate_input("HEAD~2");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     // Typed again, not confirmed.
-    cx.simulate_keystrokes("cmd-a");
+    cx.press("cmd-a");
     cx.simulate_input("HEAD~1");
     release(first, cx);
     release(second, cx);
@@ -1042,7 +1042,7 @@ fn back_to_uncommitted_changes_of_a_branch_checked_out_no_more_isnt_taken(cx: &m
     pick(Selection::All, cx);
     git(&repo.path, &["checkout", "-q", "main"]);
     refresh(&review, cx);
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_ne!(r.shown.sel, Selection::Wip));
 }

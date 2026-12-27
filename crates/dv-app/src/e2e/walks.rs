@@ -129,7 +129,7 @@ fn step(repo: &Fixture, ws: &Entity<Workspace>, dice: &mut Dice, cx: &mut Visual
             said
         }
         7 => {
-            cx.simulate_keystrokes(if n.is_multiple_of(3) { "cmd-]" } else { "cmd-[" });
+            cx.press(if n.is_multiple_of(3) { "cmd-]" } else { "cmd-[" });
             "back or forward".into()
         }
         // What is done in it.
@@ -171,9 +171,9 @@ fn step(repo: &Fixture, ws: &Entity<Workspace>, dice: &mut Dice, cx: &mut Visual
         }
         15 => {
             focus_diff(&review, cx);
-            cx.simulate_keystrokes("cmd-f");
+            cx.press("cmd-f");
             cx.simulate_input("c1");
-            cx.simulate_keystrokes(if n.is_multiple_of(2) { "enter" } else { "escape" });
+            cx.press(if n.is_multiple_of(2) { "enter" } else { "escape" });
             "find".into()
         }
         16 => {

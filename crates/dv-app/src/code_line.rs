@@ -245,7 +245,9 @@ mod tests {
     fn a_line_is_shaped_the_same_beside_others() {
         let shaped = |threads: usize| -> Vec<String> {
             let system = crate::system::text_system();
-            let fonts = [font("Menlo"), Font { weight: FontWeight::BOLD, ..font("Menlo") }, Font { style: FontStyle::Italic, ..font("Menlo") }];
+            crate::fonts::register(&gpui::TextSystem::new(system.clone()));
+            let family = crate::fonts::CodeFont::default().family();
+            let fonts = [font(family), Font { weight: FontWeight::BOLD, ..font(family) }, Font { style: FontStyle::Italic, ..font(family) }];
             let shape = |i: usize| {
                 let text = format!("let\tvalue_{i} = \"čaj – 茶 🫖\" != {i}; // {}", "words ".repeat(i % 7));
                 let cut = text.find('=').unwrap();

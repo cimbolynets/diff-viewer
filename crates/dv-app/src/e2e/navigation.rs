@@ -74,7 +74,7 @@ fn find(review: &Entity<Review>, cx: &mut VisualTestContext, (path, base): (&str
 }
 
 fn cmd_click(cx: &mut VisualTestContext, at: Point<Pixels>) {
-    cx.simulate_click(at, Modifiers::command());
+    cx.simulate_click(at, command());
     cx.run_until_parked();
 }
 
@@ -157,17 +157,17 @@ fn a_click_with_cmd_goes_to_the_definition_and_back(cx: &mut TestAppContext) {
     let there = file.read_with(cx, |r, _| r.scroll_y());
     assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), y);
 
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert_eq!(diff.read_with(cx, |r, _| (r.scroll_y(), r.nav.landed.is_none())), (y, true));
-    cx.simulate_keystrokes("cmd-]");
+    cx.press("cmd-]");
     cx.run_until_parked();
     assert_eq!(active(&ws, cx).read_with(cx, |r, _| r.scroll_y()), there);
     assert_eq!(place(&ws, cx), at("src/queue.ts", "src/queue.ts:105"));
     // By the buttons too; there is nothing further.
     click(cx, "go-back");
     assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), y);
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert_eq!(diff.read_with(cx, |r, _| r.scroll_y()), y);
     click(cx, "go-forward");
@@ -202,7 +202,7 @@ fn resting_on_a_name_shows_its_definition(cx: &mut TestAppContext) {
         assert_eq!(lines, ["  /** Drops a client. */", "  drop(id: string): void {", "    this.ids.delete(id)", "  }"]);
     });
     // ⌘ makes it a link to click, and leaves the card as it is.
-    cx.simulate_modifiers_change(Modifiers::command());
+    cx.simulate_modifiers_change(command());
     cx.run_until_parked();
     assert!(has(cx, "link") && has(cx, "peek"));
     cx.simulate_modifiers_change(Modifiers::default());
@@ -217,7 +217,7 @@ fn resting_on_a_name_shows_its_definition(cx: &mut TestAppContext) {
     wait(cx, 100);
     assert!(has(cx, "peek"));
     // The same while the keys go to the search field.
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     hover(cx, call, Modifiers::default());
     assert!(has(cx, "peek"));
     // A keyword, a comment, and beside the text show nothing, with ⌘ too.
@@ -225,9 +225,9 @@ fn resting_on_a_name_shows_its_definition(cx: &mut TestAppContext) {
     hover(cx, keyword, Modifiers::default());
     assert!(!has(cx, "peek"));
     let comment = find(&diff, cx, ("src/main.ts", false), "// drop", "drop");
-    hover(cx, comment, Modifiers::command());
+    hover(cx, comment, command());
     assert!(!has(cx, "link") && !has(cx, "peek"));
-    hover(cx, comment + point(px(300.), px(0.)), Modifiers::command());
+    hover(cx, comment + point(px(300.), px(0.)), command());
     assert!(!has(cx, "link") && !has(cx, "peek"));
 }
 
@@ -269,7 +269,7 @@ fn the_card_beside_a_name_holds_its_definition_and_the_pointer_can_go_in(cx: &mu
     cx.simulate_mouse_move(point(col(6.), text.center().y), Some(MouseButton::Left), Modifiers::default());
     cx.simulate_mouse_up(point(col(6.), text.center().y), MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-c");
+    cx.press("cmd-c");
     let copied = cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("Does it all. */\nexport"));
     assert_eq!(diff.read_with(cx, |r, _| r.selection_text()), None);
@@ -331,7 +331,7 @@ fn a_long_line_in_the_card_scrolls_sideways(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(point(end.right() + px(2.), y), Some(MouseButton::Left), Modifiers::default());
     cx.simulate_mouse_up(point(end.right() + px(2.), y), MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-c");
+    cx.press("cmd-c");
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("xx'"));
     // A wheel without shift scrolls it down.
     swipe(cx, gpui::ScrollDelta::Lines(point(0., -2.)), Modifiers::default());
@@ -364,7 +364,7 @@ fn resting_on_a_definition_shows_nothing_beside_it(cx: &mut TestAppContext) {
     hover(cx, definition, Modifiers::default());
     assert!(!has(cx, "peek"), "its own lines are there already");
     // It is a link all the same: a click there lists where it is used.
-    cx.simulate_modifiers_change(Modifiers::command());
+    cx.simulate_modifiers_change(command());
     cx.run_until_parked();
     assert!(has(cx, "link") && !has(cx, "peek"));
 }
@@ -399,8 +399,8 @@ fn cmd_r_over_a_name_lists_its_references(cx: &mut TestAppContext) {
     let diff = active(&ws, cx);
     let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
     focus_diff(&diff, cx);
-    hover(cx, call, Modifiers::command());
-    cx.simulate_keystrokes("cmd-r");
+    hover(cx, call, command());
+    cx.press("cmd-r");
     cx.run_until_parked();
     assert_eq!(active(&ws, cx).read_with(cx, |r, _| (r.scope(), r.query.clone())), (Scope::References, "drop".into()));
 }
@@ -413,7 +413,7 @@ fn references_are_listed_and_open_beside_their_list(cx: &mut TestAppContext) {
     let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
     hover(cx, call, Modifiers::default());
     focus_diff(&diff, cx);
-    cx.simulate_keystrokes("r");
+    cx.press("r");
     cx.run_until_parked();
     let results = active(&ws, cx);
     assert_ne!(results, diff);
@@ -431,7 +431,7 @@ fn references_are_listed_and_open_beside_their_list(cx: &mut TestAppContext) {
     assert_eq!(place(&ws, cx), at("src/tail.ts", "src/tail.ts:122"));
     assert_eq!(summary(&results, cx), "2 / 3");
     assert!(has(cx, "found-3"), "the list is still there");
-    cx.simulate_keystrokes("n");
+    cx.press("n");
     cx.run_until_parked();
     assert_eq!(place(&ws, cx), at("src/worker.ts", "src/worker.ts:122"));
     assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 2);
@@ -439,15 +439,15 @@ fn references_are_listed_and_open_beside_their_list(cx: &mut TestAppContext) {
     click(cx, "found-1");
     assert_eq!(place(&ws, cx), at("src/main.ts", "src/main.ts:104"));
     // Back through them, the tab's earlier file too.
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert_eq!(place(&ws, cx), at("src/worker.ts", "src/worker.ts:122"));
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert_eq!(place(&ws, cx), at("src/tail.ts", "src/tail.ts:122"));
     assert!(has(cx, "found-3"), "with their list");
     assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 2);
-    cx.simulate_keystrokes("cmd-] cmd-]");
+    cx.press("cmd-] cmd-]");
     cx.run_until_parked();
     assert_eq!(place(&ws, cx), at("src/main.ts", "src/main.ts:104"));
 }
@@ -475,11 +475,11 @@ fn a_name_without_a_definition_says_so(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
     let call = find(&diff, cx, ("a.ts", false), "missing()", "missing");
-    hover(cx, call, Modifiers::command());
+    hover(cx, call, command());
     assert!(!has(cx, "link") && !has(cx, "note"), "nothing to go to");
     cmd_click(cx, call);
     assert!(has(cx, "note"));
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     assert!(!has(cx, "note"));
     // It can be searched for as text.
@@ -497,7 +497,7 @@ fn the_search_covers_the_repository_on_request(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
     assert!(!has(cx, "scope-repository"), "nothing is searched");
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("drop");
     cx.run_until_parked();
     assert!(has(cx, "scope-repository") && diff.read_with(cx, |r, _| r.found().is_none()));
@@ -508,10 +508,10 @@ fn the_search_covers_the_repository_on_request(cx: &mut TestAppContext) {
     assert_eq!(summary(&diff, cx), "6 in 4 files");
     diff.read_with(cx, |r, _| assert_eq!(r.highlights().0.matches.len(), 4, "those in the diff are marked"));
     // Enter goes through them, and leaves the keys in the field.
-    cx.simulate_keystrokes("enter enter enter enter enter");
+    cx.press("enter enter enter enter enter");
     cx.run_until_parked();
     assert_eq!((place(&ws, cx), summary(&diff, cx)), (at("src/tail.ts", "src/tail.ts:122"), "5 / 6".into()));
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     assert_eq!(place(&ws, cx), at("src/worker.ts", "src/worker.ts:122"));
     // The same options as for the diff.
@@ -579,11 +579,11 @@ fn a_file_on_its_own_searches_the_repository(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(active(&ws, cx), file);
     assert!(!has(cx, "scope-repository"));
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("Queue().drop");
     wait(cx, 200);
     assert_eq!(listed(&file, cx), ["src/tail.ts:122", "src/worker.ts:122"]);
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     assert_eq!(place(&ws, cx), at("src/tail.ts", "src/tail.ts:122"));
     assert!(has(cx, "found-1"), "beside it");
@@ -627,7 +627,7 @@ fn back_opens_a_file_again_that_was_closed(cx: &mut TestAppContext) {
     ws.update_in(cx, |w, window, cx| w.close_tab(1, window, cx));
     cx.run_until_parked();
     assert_eq!(active(&ws, cx), diff, "what the files were opened from");
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert_eq!(place(&ws, cx).0, "src/tail.ts");
     assert!(has(cx, "found-0"), "beside the search it is from");
@@ -639,15 +639,15 @@ fn a_language_turned_off_is_not_looked_up(cx: &mut TestAppContext) {
     let repo = clients();
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     settings::go_to(cx, Section::Navigation);
     click(cx, "language-typescript");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     let off = cx.update(|_, _| crate::persist::Settings::load(&crate::persist::dir().join("settings.json")).navigation.off);
     assert_eq!(off, ["typescript"], "kept");
     let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
-    hover(cx, call, Modifiers::command());
+    hover(cx, call, command());
     assert!(!has(cx, "link"));
     cmd_click(cx, call);
     assert_eq!(place(&ws, cx), ("diff".into(), None));
@@ -656,9 +656,9 @@ fn a_language_turned_off_is_not_looked_up(cx: &mut TestAppContext) {
 /// Types a command of the menu that is open, by its place.
 fn pick(cx: &mut VisualTestContext, place: usize) {
     for _ in 0..place {
-        cx.simulate_keystrokes("down");
+        cx.press("down");
     }
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
 }
 
@@ -670,7 +670,7 @@ fn servers(cx: &mut VisualTestContext) -> Vec<Server> {
 fn a_server_of_the_users_is_set_up_in_the_settings(cx: &mut TestAppContext) {
     let repo = clients();
     let (ws, cx) = open(cx, &repo.path);
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     settings::scroll_to(&ws, cx, "add-language");
     click(cx, "add-language");
     // The last one is any other.
@@ -684,7 +684,7 @@ fn a_server_of_the_users_is_set_up_in_the_settings(cx: &mut TestAppContext) {
     next(cx, ".zig, zon");
     next(cx, "/bin/nothing-there");
     assert!(servers(cx).is_empty(), "there is no such program");
-    cx.simulate_keystrokes("cmd-a");
+    cx.press("cmd-a");
     cx.simulate_input("/bin/cat");
     next(cx, "--log 'a b'");
     next(cx, "{\"a\": ");
@@ -703,7 +703,7 @@ fn a_server_of_the_users_is_set_up_in_the_settings(cx: &mut TestAppContext) {
 fn a_server_offered_is_filled_in(cx: &mut TestAppContext) {
     let repo = clients();
     let (ws, cx) = open(cx, &repo.path);
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     settings::scroll_to(&ws, cx, "add-language");
     let below = cx.debug_bounds("add-language").unwrap();
     click(cx, "add-language");
@@ -716,7 +716,7 @@ fn a_server_offered_is_filled_in(cx: &mut TestAppContext) {
     // Escape closes the menu, and the settings only after that.
     settings::scroll_to(&ws, cx, "add-language");
     click(cx, "add-language");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     assert!(has(cx, "settings-close"));
 }
@@ -727,7 +727,7 @@ fn a_server_the_app_knows_is_tuned_in_the_settings(cx: &mut TestAppContext) {
     use dv_navigation::servers::Known;
     let repo = clients();
     let (ws, cx) = open(cx, &repo.path);
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     settings::go_to(cx, Section::Navigation);
     let found = Found { program: "/bin/cat".into(), version: "1".into(), ours: None };
     cx.update(|_, cx| set(Known::RustAnalyzer, State::Ready(found), cx));
@@ -763,7 +763,7 @@ fn a_server_the_app_knows_is_tuned_in_the_settings(cx: &mut TestAppContext) {
 fn what_runs_is_shown_with_its_language(cx: &mut TestAppContext) {
     let repo = clients();
     let (ws, cx) = open(cx, &repo.path);
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     settings::go_to(cx, Section::Navigation);
     let pane = ws.read_with(cx, |w, cx| w.settings().unwrap().read(cx).navigation.clone());
     let runs = |cx: &mut VisualTestContext, languages: &[Option<&str>]| {
@@ -823,11 +823,11 @@ fn a_language_server_runs_once_it_is_allowed_in_the_repository(cx: &mut TestAppC
     cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
     let log = repo.path.join(".git/fake/log");
     let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
-    hover(cx, call, Modifiers::command());
+    hover(cx, call, command());
     assert!(has(cx, "link") && !has(cx, "peek"), "it may be one");
     cmd_click(cx, call);
     assert!(has(cx, "need") && !log.exists(), "asks first");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     assert!(!has(cx, "need"));
     cmd_click(cx, call);
@@ -838,17 +838,17 @@ fn a_language_server_runs_once_it_is_allowed_in_the_repository(cx: &mut TestAppC
     let run = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::settings::settings(cx).navigation.run_in(&permission(&repo)));
     assert_eq!(run(cx), Run::Allow);
     // The settings list it, and take it back.
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     settings::go_to(cx, Section::Navigation);
     settings::scroll_to(&ws, cx, "never-0");
     click(cx, "never-0");
     assert_eq!(run(cx), Run::Never);
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     // Nobody is asked there any more: it is no link, and a key says why.
     click(cx, "tab-0");
     let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
-    hover(cx, call, Modifiers::command());
+    hover(cx, call, command());
     assert!(!has(cx, "link") && !has(cx, "need"));
     diff.update_in(cx, |r, window, cx| r.go_to_definition(r.name_at(call).unwrap(), window, cx));
     cx.run_until_parked();
@@ -867,10 +867,10 @@ fn permissions_are_set_ahead_in_the_settings(cx: &mut TestAppContext) {
         (n.run_in(&permission(&repo)), n.run_in(&other))
     };
     let choose = |cx: &mut VisualTestContext, id: &'static str| {
-        cx.simulate_keystrokes("cmd-,");
+        cx.press("cmd-,");
         settings::scroll_to(&ws, cx, id);
         click(cx, id);
-        cx.simulate_keystrokes("escape");
+        cx.press("escape");
         cx.run_until_parked();
     };
     // The one that is there already stays as it is.
@@ -899,7 +899,7 @@ fn the_definition_shows_when_the_settings_say(cx: &mut TestAppContext) {
     // Without ⌘ and with it: whether the card shows, and whether the name is a link.
     for (when, resting, held) in [(Definitions::Hover, (true, false), (true, true)), (Definitions::Command, (false, false), (true, true)), (Definitions::Never, (false, false), (false, true))] {
         cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.definitions = when));
-        for (modifiers, shows) in [(Modifiers::default(), resting), (Modifiers::command(), held)] {
+        for (modifiers, shows) in [(Modifiers::default(), resting), (command(), held)] {
             hover(cx, away, Modifiers::default());
             wait(cx, 400);
             hover(cx, call, modifiers);
@@ -950,7 +950,7 @@ fn a_language_server_isnt_asked_about_another_version(cx: &mut TestAppContext) {
     assert!(has(cx, "note") && !repo.path.join(".git/fake/log").exists());
     // Once it is checked out, the server reads the same files.
     git(&repo.path, &["checkout", "-q", "feature"]);
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cmd_click(cx, call);
     assert_eq!(place(&ws, cx), at("lib.py", "lib.py:1"));
 }
@@ -989,7 +989,7 @@ fn a_lookup_waits_for_a_server_to_be_installed(cx: &mut TestAppContext) {
     // On the first hover, discovery may still be running. No need to move the pointer again.
     click(cx, "go-back");
     state(cx, State::Unknown);
-    hover(cx, call, Modifiers::command());
+    hover(cx, call, command());
     assert!(!has(cx, "peek"));
     state(cx, ready);
     assert!(has(cx, "peek"));
@@ -1062,14 +1062,14 @@ fn permission_stays_with_the_repository(cx: &mut TestAppContext) {
     let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
     cmd_click(cx, call);
     click(cx, "need-allow");
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     let here = repo.path.join(".git");
     std::fs::rename(&here, other.path.join("aside.git")).unwrap();
     std::fs::rename(other.path.join(".git"), &here).unwrap();
     cmd_click(cx, call);
     assert!(!here.join("fake/log").exists(), "even before a refresh");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     refresh(&diff, cx);
     let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
@@ -1112,7 +1112,7 @@ fn a_preview_doesnt_show_a_different_line(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
     let call = find(&diff, cx, ("main.ts", false), "used();", "used");
-    hover(cx, call, Modifiers::command());
+    hover(cx, call, command());
     diff.read_with(cx, |r, _| {
         let Shows::Answer(a) = &r.nav.beside.as_ref().unwrap().shows else { panic!("no answer") };
         assert_eq!(a.results.definitions[0].line, 2);
@@ -1194,7 +1194,7 @@ fn back_drops_an_outline_on_a_changed_line(cx: &mut TestAppContext) {
     click(cx, "found-0");
     click(cx, "found-1");
     come_back(cx, || std::fs::write(repo.path.join("a.ts"), "// 😀 changed\nused;\n").unwrap());
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert_eq!(place(&ws, cx), ("diff".into(), None));
 }
@@ -1280,7 +1280,7 @@ fn a_servers_destination_must_also_match_the_commit(cx: &mut TestAppContext) {
     assert!(repo.path.join(".git/fake/log").exists());
     diff.read_with(cx, |r, _| assert!(matches!(r.nav.beside.as_ref().map(|b| &b.shows),
         Some(Shows::Note(note, _)) if note.as_ref() == "Only in the working tree")));
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     git(&repo.path, &["update-index", "--assume-unchanged", "func.inc"]);
     cmd_click(cx, call);
     assert_eq!(place(&ws, cx), ("diff".into(), None));
@@ -1375,7 +1375,7 @@ fn leaving_the_tab_cancels_the_jump(cx: &mut TestAppContext) {
     assert!(ws.read_with(cx, |w, _| w.history.can(false)), "opening the file is a jump");
     release(held, cx);
     assert_eq!(active(&ws, cx), file);
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert_eq!(active(&ws, cx), diff);
     assert_eq!(place(&ws, cx), ("diff".into(), None));
@@ -1452,7 +1452,7 @@ fn a_preview_only_needs_its_own_lines(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
     let call = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
-    hover(cx, call, Modifiers::command());
+    hover(cx, call, command());
     let added = |r: &Review| {
         let b = r.nav.beside.as_ref().unwrap();
         let Shows::Answer(a) = &b.shows else { panic!("no answer") };
@@ -1497,7 +1497,7 @@ fn clicking_during_a_hover_uses_that_lookup_and_keeps_the_source(cx: &mut TestAp
     let diff = active(&ws, cx);
     let call = find(&diff, cx, ("a.ts", false), "used;", "used");
     let held = hold("lookup");
-    hover(cx, call, Modifiers::command());
+    hover(cx, call, command());
     cmd_click(cx, call);
     assert_eq!(active(&ws, cx), diff, "no second request overtook the hover");
     release(held, cx);
@@ -1507,7 +1507,7 @@ fn clicking_during_a_hover_uses_that_lookup_and_keeps_the_source(cx: &mut TestAp
     cmd_click(cx, call);
     assert_eq!(active(&ws, cx), file, "a jump within a file stays in its tab");
     assert_eq!(place(&ws, cx), at("a.ts", "a.ts:1"));
-    cx.simulate_keystrokes("cmd-w");
+    cx.press("cmd-w");
     cx.run_until_parked();
     assert_eq!(active(&ws, cx), diff);
 }
@@ -1613,7 +1613,7 @@ fn a_list_goes_through_its_files_in_its_own_tab(cx: &mut TestAppContext) {
     assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "worker.ts".into(), "~queue.ts".into()], 2));
     assert!(!has(cx, "found-0"));
     // Other references take the temporary tab; back, the list that was there before comes again.
-    cx.simulate_keystrokes("cmd-[ cmd-w");
+    cx.press("cmd-[ cmd-w");
     cx.run_until_parked();
     assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "~queue.ts".into()], 0), "closed onto what it was opened from");
     references(&diff, cx, "src/main.ts", "queue.drop('a')", "drop");
@@ -1636,11 +1636,11 @@ fn back_returns_to_a_list_whose_tab_was_taken(cx: &mut TestAppContext) {
     cmd_click(cx, call);
     assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "~queue.ts".into()], 1));
     assert!(!has(cx, "found-0"));
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert_eq!((place(&ws, cx).0.as_str(), tabs(&ws, cx).0.len()), ("src/tail.ts", 2));
     assert!(has(cx, "found-3"), "with its list");
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert_eq!(place(&ws, cx), at("src/main.ts", "src/main.ts:104"));
     assert!(has(cx, "found-3"));
@@ -1689,7 +1689,7 @@ fn what_a_server_has_built_is_cleared_in_place(cx: &mut TestAppContext) {
     let dir = crate::language_servers::cache_of("rust-analyzer").unwrap();
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("built"), [0; 9000]).unwrap();
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     settings::go_to(cx, Section::Navigation);
     click(cx, "details-rust");
     let below = cx.debug_bounds("details-python").unwrap();

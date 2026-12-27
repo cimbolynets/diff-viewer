@@ -129,18 +129,18 @@ fn the_menu_closes_and_gives_the_diff_its_keys_back(cx: &mut TestAppContext) {
         match close {
             "outside" => cx.simulate_click(gpui::point(px(1200.), px(600.)), gpui::Modifiers::default()),
             "funnel" => click(cx, "filter-files"),
-            key => cx.simulate_keystrokes(key),
+            key => cx.press(key),
         }
         cx.run_until_parked();
         assert!(!has(cx, "filter-menu"), "{close}");
         assert_eq!(focused(cx), (false, true), "{close}");
     }
-    cx.simulate_keystrokes("cmd-b");
+    cx.press("cmd-b");
     click(cx, "filter-files");
     click(cx, "kind-Tests");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     assert!(!has(cx, "filter-menu") && focused(cx).1, "after a kind was changed");
-    cx.simulate_keystrokes("cmd-b");
+    cx.press("cmd-b");
     // The command opens the panel with it.
     assert!(!has(cx, "side-panel"));
     cx.dispatch_action(crate::actions::FilterFiles);
@@ -157,11 +157,11 @@ fn the_menu_and_the_comparisons_options_take_turns(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     let state = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.filter_open, r.compare_open));
     click(cx, "filter-files");
-    cx.simulate_keystrokes("cmd-l");
+    cx.press("cmd-l");
     assert_eq!(state(cx), (false, true));
     cx.dispatch_action(crate::actions::FilterFiles);
     assert_eq!(state(cx), (true, false));
-    cx.simulate_keystrokes("cmd-l escape");
+    cx.press("cmd-l escape");
     assert_eq!(state(cx), (false, false));
 }
 
@@ -194,10 +194,10 @@ fn the_palette_goes_to_a_hidden_file_in_the_diff(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     hide_tests(cx);
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("cart.test");
     cx.run_until_parked();
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 1);
     review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, "src/cart.test.ts"))));

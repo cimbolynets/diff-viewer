@@ -49,6 +49,24 @@ mod view;
 mod viewed;
 mod walks;
 
+/// Keys, as someone types them.
+trait Press {
+    /// Presses `keys`, given as they are on a Mac: elsewhere, those that do the same there.
+    fn press(&mut self, keys: &str);
+}
+
+impl Press for VisualTestContext {
+    fn press(&mut self, keys: &str) {
+        let here: Vec<String> = keys.split(' ').map(|k| crate::system::pressed(crate::system::keys(), k)).collect();
+        self.simulate_keystrokes(&here.join(" "));
+    }
+}
+
+/// The key of commands, held.
+fn command() -> gpui::Modifiers {
+    if crate::system::keys().command() == "cmd" { gpui::Modifiers::command() } else { gpui::Modifiers::control() }
+}
+
 /// Runs git in `dir` with a neutral config; panics on failure.
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -335,7 +353,7 @@ fn enter_in_the_diff_search_goes_to_the_first_match_wherever_the_view_is(cx: &mu
     scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 70)));
     let before = review.read_with(cx, |r, _| r.scroll_y());
 
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("assistant");
     review.read_with(cx, |r, _| {
         assert_eq!(r.search.matches.len(), 4);
@@ -345,7 +363,7 @@ fn enter_in_the_diff_search_goes_to_the_first_match_wherever_the_view_is(cx: &mu
 
     let steps = [("enter", 0, "a3"), ("enter", 1, "a97"), ("enter", 2, "b50"), ("enter", 3, "c10"), ("enter", 0, "a3"), ("shift-enter", 3, "c10")];
     for (key, ix, line) in steps {
-        cx.simulate_keystrokes(key);
+        cx.press(key);
         review.read_with(cx, |r, _| {
             assert_eq!(r.current_match, Some(ix), "{key} → match {ix}");
             assert!(current_text(r).unwrap().contains(&format!("{line} =")), "{key}: {:?}", current_text(r));
@@ -360,9 +378,9 @@ fn shift_enter_on_a_new_query_goes_to_the_last_match(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("submission");
-    cx.simulate_keystrokes("shift-enter");
+    cx.press("shift-enter");
     review.read_with(cx, |r, _| {
         assert_eq!(r.search.matches.len(), 3);
         assert_eq!(r.current_match, Some(2));
@@ -376,12 +394,12 @@ fn n_in_the_diff_steps_through_the_search_from_the_first_match(cx: &mut TestAppC
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/c.ts", 50)));
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("assistant");
     cx.update(|window, cx| review.update(cx, |r, cx| window.focus(&r.diff_focus, cx)));
-    cx.simulate_keystrokes("n");
+    cx.press("n");
     review.read_with(cx, |r, _| assert!(current_text(r).unwrap().contains("a3 =")));
-    cx.simulate_keystrokes("n n shift-n shift-n shift-n");
+    cx.press("n n shift-n shift-n shift-n");
     review.read_with(cx, |r, _| assert!(current_text(r).unwrap().contains("c10 ="), "{:?}", current_text(r)));
 }
 
@@ -400,7 +418,7 @@ fn find_searches_the_file_that_fills_the_view(cx: &mut TestAppContext) {
         r.scroll_y()
     });
 
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     cx.simulate_input("submission");
     review.read_with(cx, |r, _| {
         let f = r.find.as_ref().unwrap();
@@ -410,7 +428,7 @@ fn find_searches_the_file_that_fills_the_view(cx: &mut TestAppContext) {
         assert_eq!(r.scroll_y(), before, "typing doesn't move the diff");
     });
     for line in ["c30", "c60", "c30"] {
-        cx.simulate_keystrokes("enter");
+        cx.press("enter");
         review.read_with(cx, |r, _| {
             assert!(current_text(r).unwrap().contains(&format!("{line} =")), "{:?}", current_text(r));
             let row = r.shown.doc.as_ref().unwrap().line_row(r.highlights().1.unwrap().line).unwrap() as usize;
@@ -426,19 +444,19 @@ fn find_follows_the_view_once_it_left_the_current_match(cx: &mut TestAppContext)
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/c.ts", 12)));
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     cx.simulate_input("submission");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     review.read_with(cx, |r, _| assert!(current_text(r).unwrap().contains("c30 =")));
     // Scrolled up to the end of b.ts, which has its own match.
     scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 70)));
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     review.read_with(cx, |r, _| {
         assert_eq!(r.find.as_ref().unwrap().file, file_index(r, "src/b.ts"));
         assert!(current_text(r).unwrap().contains("b95 ="), "{:?}", current_text(r));
     });
     // Stepping keeps to b.ts while its match is on screen.
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     review.read_with(cx, |r, _| assert!(current_text(r).unwrap().contains("b95 =")));
 }
 
@@ -447,14 +465,14 @@ fn the_diff_highlights_the_search_or_while_it_has_a_query_the_find_bar(cx: &mut 
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("assistant");
     review.read_with(cx, |r, _| assert_eq!(r.highlights().0.matches.len(), 4));
     scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/c.ts", 12)));
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     cx.simulate_input("submission");
     review.read_with(cx, |r, _| assert_eq!(r.highlights().0.matches.len(), 2));
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     review.read_with(cx, |r, _| {
         assert!(r.find.is_none(), "escape closes the find bar");
         assert_eq!(r.highlights().0.matches.len(), 4, "the search's highlights are back");
@@ -505,10 +523,10 @@ fn j_and_k_step_through_hunks_across_files(cx: &mut TestAppContext) {
     // The first hunk starts at the top, under its file's header.
     review.read_with(cx, |r, _| assert_eq!(r.top_row(), hunks[0]));
     for (i, &h) in hunks.iter().enumerate().skip(1).take(4) {
-        cx.simulate_keystrokes("j");
+        cx.press("j");
         review.read_with(cx, |r, _| assert_eq!(r.top_row(), h, "j → hunk {i} at the top"));
     }
-    cx.simulate_keystrokes("k k");
+    cx.press("k k");
     review.read_with(cx, |r, _| assert_eq!(r.top_row(), hunks[2]));
 }
 
@@ -541,7 +559,7 @@ fn j_goes_to_the_change_under_lines_shown_over_it(cx: &mut TestAppContext) {
     // And K goes back over the same, no press for nothing.
     for y in before.windows(2).rev().take(3).map(|w| w[0]) {
         let from = review.read_with(cx, |r, _| r.nav_y());
-        cx.simulate_keystrokes("k");
+        cx.press("k");
         let to = review.read_with(cx, |r, _| r.nav_y());
         assert!(to < from, "K from {from} to {to} (J had been at {y})");
     }
@@ -559,10 +577,10 @@ fn j_and_k_step_over_a_first_line_taller_than_the_window(cx: &mut TestAppContext
     review.read_with(cx, |r, _| assert!(r.is_change(2) && r.shown.layout.height(2) > 2. * r.viewport_height()));
     let y = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.nav_y(), r.viewport_height()));
     let (from, view) = y(cx);
-    cx.simulate_keystrokes("j");
+    cx.press("j");
     assert!(y(cx).0 > from && y(cx).0 < from + view, "a page of it, from {from} to {}", y(cx).0);
     scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "b.ts", 1)) - r.head_h());
-    cx.simulate_keystrokes("k k");
+    cx.press("k k");
     review.read_with(cx, |r, _| assert!(r.top_row() <= 2, "K is back at the first hunk, not at row {}", r.top_row()));
 }
 
@@ -589,10 +607,10 @@ fn k_goes_to_the_change_of_another_file(cx: &mut TestAppContext) {
             assert!((0..r.shown.layout.len()).any(|i| r.is_change(i) && r.row_on_screen(i, crate::selection::SelSide::New)), "{what}: a change is on screen");
         })
     };
-    cx.simulate_keystrokes("k");
+    cx.press("k");
     on_change(cx, 0, "K into the file before");
     while review.read_with(cx, |r, _| r.shown.view_file) == 0 {
-        cx.simulate_keystrokes("j");
+        cx.press("j");
     }
     on_change(cx, 1, "J into the next file");
 }
@@ -608,7 +626,7 @@ fn shows_every_change(review: &Entity<Review>, cx: &mut VisualTestContext, n: us
     review.read_with(cx, |r, _| see(r, &mut seen));
     let mut at = Vec::new();
     for _ in 0..n {
-        cx.simulate_keystrokes("j");
+        cx.press("j");
         review.read_with(cx, |r, _| {
             see(r, &mut seen);
             let changes = seen.iter().filter(|&&i| r.is_change(i)).count();
@@ -631,10 +649,10 @@ fn shift_j_and_shift_k_step_through_files(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     focus_diff(&review, cx);
     for path in ["src/b.ts", "src/c.ts"] {
-        cx.simulate_keystrokes("shift-j");
+        cx.press("shift-j");
         review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, path)), "shift-j → {path}"));
     }
-    cx.simulate_keystrokes("shift-k");
+    cx.press("shift-k");
     review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, "src/b.ts"))));
 }
 
@@ -643,9 +661,9 @@ fn go_to_file_opens_the_file_picked_in_the_palette(cx: &mut TestAppContext) {
     let repo = nav_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("c.ts");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, "src/c.ts"))));
 }
 
@@ -661,17 +679,17 @@ fn a_file_found_opens_in_a_tab_that_stays_with_cmd(cx: &mut TestAppContext) {
     assert_eq!(tabs(cx), [("src/b.ts".to_owned(), true)]);
     // A changed file, which ↵ would show in the diff; the temporary tab is left alone.
     ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("c.ts");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert_eq!(tabs(cx), [("src/c.ts".to_owned(), false), ("src/b.ts".to_owned(), true)]);
     assert_eq!(ws.read_with(cx, |w, _| w.active), 1);
     // The one shown already is kept.
     ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("b.ts");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert_eq!(tabs(cx), [("src/c.ts".to_owned(), false), ("src/b.ts".to_owned(), false)]);
 }
@@ -682,14 +700,14 @@ fn search_finds_and_opens_a_match_in_a_collapsed_file(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("alt-cmd-[");
+    cx.press("alt-cmd-[");
     review.read_with(cx, |r, _| {
         let doc = r.shown.doc.as_ref().unwrap();
         assert!((0..doc.diff.files.len()).all(|f| doc.is_folded(f)), "all collapsed");
     });
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("needle");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     review.read_with(cx, |r, _| {
         assert_eq!(r.search.matches.len(), 1);
         let m = r.current().expect("the match is current");
@@ -727,7 +745,7 @@ fn find_starts_with_the_selected_text_at_its_match(cx: &mut TestAppContext) {
         assert_eq!(r.current_file(), Some(file_index(r, "src/c.ts")));
         r.scroll_y()
     });
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     review.read_with(cx, |r, cx| {
         let f = r.find.as_ref().unwrap();
         assert_eq!((f.input.read(cx).value().as_ref(), f.query.as_str()), ("submission", "submission"));
@@ -737,18 +755,18 @@ fn find_starts_with_the_selected_text_at_its_match(cx: &mut TestAppContext) {
     });
 
     // Enter goes on from the selected one.
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/c.ts", 50)));
     select_word(&review, cx, "src/c.ts", "c60 =", "submission");
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     review.read_with(cx, |r, _| assert_eq!(r.find.as_ref().unwrap().current, Some(1)));
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     review.read_with(cx, |r, _| assert!(current_text(r).unwrap().contains("c30 ="), "{:?}", current_text(r)));
 
     // The text is selected whole: typing replaces it, and ⌘F again keeps what was typed.
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     cx.simulate_input("c1");
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     review.read_with(cx, |r, _| assert_eq!(r.find.as_ref().unwrap().query, "c1"));
 }
 
@@ -757,27 +775,27 @@ fn the_search_starts_with_the_selected_text_at_its_match(cx: &mut TestAppContext
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("submission");
     scroll_to(&review, cx, |r| r.shown.layout.top(row_of(r, "src/b.ts", 45)));
     select_word(&review, cx, "src/b.ts", "b50 =", "assistant");
     let before = review.read_with(cx, |r, _| r.scroll_y());
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     review.read_with(cx, |r, cx| {
         assert_eq!((r.search_input.read(cx).value().as_ref(), r.query.as_str()), ("assistant", "assistant"));
         assert_eq!((r.search.matches.len(), r.current_match), (4, Some(2)));
         assert_eq!(r.scroll_y(), before, "the diff stays");
     });
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     review.read_with(cx, |r, _| assert!(current_text(r).unwrap().contains("c10 ="), "{:?}", current_text(r)));
     // From the find bar it takes the selection along too.
     cx.simulate_input("c1");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("cmd-f cmd-shift-f");
+    cx.press("cmd-f cmd-shift-f");
     review.read_with(cx, |r, _| assert!(r.find.is_none() && r.query == "assistant"));
     // Typed there since, it stays.
     cx.simulate_input("c1");
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     review.read_with(cx, |r, _| assert_eq!(r.query, "c1"));
 }
 
@@ -788,20 +806,20 @@ fn only_text_of_one_line_is_searched_and_a_regex_finds_it_as_it_is(cx: &mut Test
     let review = active(&ws, cx);
     review.update(cx, |r, cx| r.toggle_search_opt(|o| o.regex = true, cx));
     select_word(&review, cx, "a.ts", "call(a.b)", "call(a.b)");
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     review.read_with(cx, |r, _| {
         assert_eq!(r.query, r"call\(a\.b\)");
         assert_eq!((r.search.matches.len(), r.search_error), (2, false));
     });
     // Several lines, or only spaces: the fields stay as they are.
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("cmd-a cmd-shift-f");
+    cx.press("cmd-a cmd-shift-f");
     review.read_with(cx, |r, _| assert_eq!(r.query, r"call\(a\.b\)"));
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     review.read_with(cx, |r, _| assert_eq!(r.find.as_ref().unwrap().query, ""));
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     select_word(&review, cx, "a.ts", "  ", "  ");
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     review.read_with(cx, |r, _| assert_eq!(r.find.as_ref().unwrap().query, ""));
 }
 
@@ -820,7 +838,7 @@ fn the_current_file_is_the_one_in_the_middle_of_the_view(cx: &mut TestAppContext
     }
     // The next file is still the one that isn't at the top yet, and then the current one.
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("shift-j");
+    cx.press("shift-j");
     review.read_with(cx, |r, _| {
         let c = file_index(r, "src/c.ts");
         assert_eq!((r.current_file(), r.nav_y()), (Some(c), r.shown.layout.top(r.shown.doc.as_ref().unwrap().file_rows[c] as usize)));
@@ -853,9 +871,9 @@ fn scrolling_passes_every_file_in_order_also_the_short_ones_at_the_ends(cx: &mut
         review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file)));
         // And ⌘F finds in it.
         focus_diff(&review, cx);
-        cx.simulate_keystrokes("cmd-f");
+        cx.press("cmd-f");
         review.read_with(cx, |r, _| assert_eq!(r.find.as_ref().unwrap().file, file));
-        cx.simulate_keystrokes("escape");
+        cx.press("escape");
     }
 }
 
@@ -877,11 +895,11 @@ fn a_file_gone_to_is_outlined_for_a_moment(cx: &mut TestAppContext) {
     assert_eq!(outlined(cx), None, "not when the diff opens");
     focus_diff(&review, cx);
     let (b, c) = (path(cx, "src/b.ts"), path(cx, "src/c.ts"));
-    cx.simulate_keystrokes("shift-j");
+    cx.press("shift-j");
     assert_eq!(outlined(cx), Some(On::File(b)));
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("c.ts");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     assert_eq!(outlined(cx), Some(On::File(c)));
     review.update(cx, |r, cx| r.show_file("src/b.ts".into(), Some(60), cx));
     cx.run_until_parked();
@@ -892,7 +910,7 @@ fn a_file_gone_to_is_outlined_for_a_moment(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(outlined(cx), None);
     // Staying on a file while the layout changes isn't going to one.
-    cx.simulate_keystrokes("alt-cmd-[ alt-cmd-]");
+    cx.press("alt-cmd-[ alt-cmd-]");
     ws.update(cx, |w, cx| w.set_one_file(true, cx));
     cx.run_until_parked();
     assert_eq!(outlined(cx), None);
@@ -924,7 +942,7 @@ fn the_find_bar_survives_a_switch_to_an_empty_comparison(cx: &mut TestAppContext
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     cx.simulate_input("assistant");
     review.update(cx, |r, cx| r.load_doc(empty(), cx));
     cx.run_until_parked();
@@ -943,12 +961,12 @@ fn hunk_keys_without_files_in_one_file_mode(cx: &mut TestAppContext) {
     // Every file filtered out.
     set_filter(&review, cx, "nothing-matches");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("k j");
+    cx.press("k j");
     // And no files at all.
     review.update(cx, |r, cx| r.load_doc(empty(), cx));
     cx.run_until_parked();
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("j k");
+    cx.press("j k");
 }
 
 #[gpui::test]
@@ -1016,10 +1034,10 @@ fn shift_j_reaches_short_files_at_the_end(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     focus_diff(&review, cx);
     for path in ["src/b.ts", "src/c.ts"] {
-        cx.simulate_keystrokes("shift-j");
+        cx.press("shift-j");
         review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, path)), "shift-j → {path}"));
     }
-    cx.simulate_keystrokes("shift-k");
+    cx.press("shift-k");
     review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, "src/b.ts"))));
 }
 
@@ -1029,10 +1047,10 @@ fn a_folded_file_at_the_top_is_the_current_one(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("alt-cmd-[");
+    cx.press("alt-cmd-[");
     review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, "src/a.ts"))));
     for path in ["src/b.ts", "src/c.ts"] {
-        cx.simulate_keystrokes("shift-j");
+        cx.press("shift-j");
         review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file_index(r, path)), "shift-j → {path}"));
     }
 }
@@ -1049,7 +1067,7 @@ fn k_in_one_file_mode_stays_in_a_folded_file(cx: &mut TestAppContext) {
         r.toggle_fold(a, cx);
     });
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("k");
+    cx.press("k");
     review.read_with(cx, |r, _| assert_eq!(r.shown.view_file, file_index(r, "src/a.ts")));
 }
 
@@ -1104,7 +1122,7 @@ fn search_commits(review: &Entity<Review>, cx: &mut VisualTestContext, query: &s
         r.panel = crate::commits_view::Panel::Commits;
         r.commit_scope = crate::commit_search::CommitScope::All;
     });
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input(query);
 }
 
@@ -1379,9 +1397,9 @@ fn the_filter_files_command_leaves_the_filter_focused(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-shift-p");
+    cx.press("cmd-shift-p");
     cx.simulate_input("Filter files");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.update(|window, cx| assert!(review.read(cx).filter_input.focus_handle(cx).is_focused(window)));
 }
 
@@ -1585,16 +1603,16 @@ fn escape_in_the_search_field_goes_to_the_diff_and_then_ends_the_search(cx: &mut
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("assistant");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     review.read_with(cx, |r, _| assert_eq!((r.search.matches.len(), r.current_match), (4, Some(0))));
     // The keys are the diff's again, on the match, and go on from it.
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     review.read_with(cx, |r, _| assert_eq!((r.query.as_str(), r.current_match), ("assistant", Some(0))));
-    cx.simulate_keystrokes("n");
+    cx.press("n");
     review.read_with(cx, |r, cx| assert_eq!((r.search_input.read(cx).value().as_ref(), r.current_match), ("assistant", Some(1))));
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     review.read_with(cx, |r, cx| {
         assert_eq!(r.search_input.read(cx).value(), "");
         assert_eq!(r.query, "");
@@ -1616,21 +1634,21 @@ fn the_keys_come_back_from_the_fields_of_the_panel(cx: &mut TestAppContext) {
     for keys in ["cmd-shift-f", "ctrl-3 ctrl-3"] {
         for leave in ["escape", "cmd-b"] {
             focus_diff(&review, cx);
-            cx.simulate_keystrokes(keys);
+            cx.press(keys);
             cx.run_until_parked();
             assert!(!in_diff(cx), "{keys}: in the field");
-            cx.simulate_keystrokes(leave);
+            cx.press(leave);
             cx.run_until_parked();
             assert!(in_diff(cx), "{keys}, then {leave}");
         }
-        cx.simulate_keystrokes("cmd-b");
+        cx.press("cmd-b");
     }
     // What is written in a comment stays being written.
-    cx.simulate_keystrokes("ctrl-1");
+    cx.press("ctrl-1");
     review.update_in(cx, |r, window, cx| r.comment_on(0, dv_core::comments::Side::New, 1, 1, window, cx));
     cx.run_until_parked();
     assert!(!in_diff(cx));
-    cx.simulate_keystrokes("cmd-b");
+    cx.press("cmd-b");
     cx.run_until_parked();
     assert!(!in_diff(cx), "still in the comment");
 }
@@ -1642,7 +1660,7 @@ fn a_right_click_leaves_the_keys_to_the_diff(cx: &mut TestAppContext) {
     comments::leave(&repo, "src/a.ts", dv_core::comments::Side::New, (1, 1), "Why?");
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("ctrl-3");
+    cx.press("ctrl-3");
     cx.run_until_parked();
     for at in ["comment-row-1", "presets"] {
         focus_diff(&review, cx);
@@ -1652,13 +1670,13 @@ fn a_right_click_leaves_the_keys_to_the_diff(cx: &mut TestAppContext) {
         cx.run_until_parked();
         if at == "comment-row-1" {
             assert!(cx.update(|window, cx| !review.read(cx).diff_focus.is_focused(window)), "its menu has them");
-            cx.simulate_keystrokes("escape");
+            cx.press("escape");
             cx.run_until_parked();
         }
         assert!(cx.update(|window, cx| review.read(cx).diff_focus.is_focused(window)), "on {at}");
     }
     // A field keeps them.
-    cx.simulate_keystrokes("ctrl-3");
+    cx.press("ctrl-3");
     cx.run_until_parked();
     let at = cx.debug_bounds("comment-row-1").unwrap();
     let field = gpui::point(at.center().x - px(40.), px(114.));
@@ -1673,7 +1691,7 @@ fn the_clear_button_ends_the_search(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("assistant");
     cx.run_until_parked();
     let button = cx.debug_bounds("clear-search").expect("the clear button is shown");
@@ -1690,18 +1708,18 @@ fn escape_in_the_diff_ends_the_search_once_nothing_else_is_open(cx: &mut TestApp
     let repo = search_repo();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("assistant");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     // Reading on in the diff, a selection made.
     focus_diff(&review, cx);
     review.update(cx, |r, cx| r.select_file_at(0, cx));
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     review.read_with(cx, |r, _| {
         assert!(r.shown.text_sel.is_none(), "first the selection");
         assert_eq!(r.search.matches.len(), 4);
     });
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     review.read_with(cx, |r, cx| {
         assert_eq!((r.query.as_str(), r.search_input.read(cx).value().to_string()), ("", String::new()));
         assert!(r.highlights().0.matches.is_empty());
@@ -1725,13 +1743,13 @@ fn the_diff_follows_its_width_at_once(cx: &mut TestAppContext) {
     };
     let both = laid_out(cx);
     // Nothing but the keys: no pointer move to draw the window again.
-    cx.simulate_keystrokes("alt-cmd-b");
+    cx.press("alt-cmd-b");
     let no_sidebar = laid_out(cx);
     assert!(no_sidebar.0 > both.0 && no_sidebar.1 < both.1, "{no_sidebar:?} after {both:?}");
-    cx.simulate_keystrokes("cmd-b");
+    cx.press("cmd-b");
     let alone = laid_out(cx);
     assert!(alone.0 > no_sidebar.0 && alone.1 < no_sidebar.1, "{alone:?} after {no_sidebar:?}");
-    cx.simulate_keystrokes("alt-cmd-b cmd-b");
+    cx.press("alt-cmd-b cmd-b");
     assert_eq!(laid_out(cx), both);
     cx.simulate_resize(size(px(1000.), px(900.)));
     assert!(laid_out(cx).0 < both.0);
@@ -1758,11 +1776,11 @@ fn find_covers_the_lines_shown_around_the_hunks(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     review.update(cx, |r, cx| r.go_to_file(file_index(r, "b.ts"), cx));
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     cx.simulate_input("// line");
     let found = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.find.as_ref().unwrap().result.matches.len());
     let hunks = found(cx);
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     let current = review.read_with(cx, |r, _| current_text(r));
     review.update(cx, |r, cx| r.expand(file_index(r, "b.ts"), 1, true, cx));
     cx.run_until_parked();
@@ -1772,7 +1790,7 @@ fn find_covers_the_lines_shown_around_the_hunks(cx: &mut TestAppContext) {
     let mut seen = Vec::new();
     for _ in 0..hunks + 23 {
         seen.push(review.read_with(cx, |r, _| r.find.as_ref().unwrap().current_match().map(|m| r.shown.doc.as_ref().unwrap().line_row(m.line).unwrap())));
-        cx.simulate_keystrokes("enter");
+        cx.press("enter");
     }
     assert!(seen.is_sorted(), "{seen:?}");
 }
@@ -1783,9 +1801,9 @@ fn selecting_all_of_a_folded_file_selects_nothing(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("cmd-a");
+    cx.press("cmd-a");
     review.read_with(cx, |r, _| assert_eq!(r.selection_text().as_deref(), Some("before\nafter")));
     review.update(cx, |r, cx| r.set_all_folded(true, cx));
-    cx.simulate_keystrokes("cmd-a");
+    cx.press("cmd-a");
     review.read_with(cx, |r, _| assert_eq!(r.selection_text(), None));
 }
