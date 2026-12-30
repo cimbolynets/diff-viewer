@@ -10,6 +10,10 @@
 //! A mouse wheel moves a line per click, as VS Code does: macOS's acceleration (a slow
 //! click a tenth of a line, a fast spin many) made it feel sluggish and uneven. Steps jump,
 //! or glide with smooth scrolling.
+//!
+//! A glide slows down to its end, so glides of one length would stop the view between clicks that
+//! come slowly in a row (as from a trackpad that a virtual machine passes on as a wheel): each
+//! goes on at the speed the view has, and takes longer the further apart the clicks are.
 
 use gpui::{ScrollDelta, ScrollEvent, ScrollHandle, Window, point, px};
 use std::cell::Cell;
@@ -29,6 +33,16 @@ const IDLE: Duration = Duration::from_millis(40);
 pub const WHEEL_LINE: f32 = 40.;
 /// How long a glide takes (wheel steps and keyboard jumps with smooth scrolling).
 pub const GLIDE: Duration = Duration::from_millis(160);
+/// Wheel clicks no further apart than this are a row.
+const ROW: Duration = Duration::from_millis(300);
+/// A glide in a row takes this many times the time between two clicks, so that the next click
+/// comes well before its end, but no longer than `GLIDE_MAX`.
+const OVERLAP: f32 = 2.;
+const GLIDE_MAX: Duration = Duration::from_millis(400);
+/// The speed a glide begins with, as a multiple of its mean speed: the first one's, which only
+/// slows down from there (more would take it past its end), and the least of one in a row.
+const FIRST_SPEED: f32 = 3.;
+const ROW_SPEED: f32 = 1.5;
 
 /// The settings scrolling follows (set by `settings::apply`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,6 +78,44 @@ enum Source {
     Wheel,
 }
 
+/// The view on its way after a wheel click, by `way` px from `from`.
+#[derive(Clone, Copy)]
+struct Glide {
+    start: Instant,
+    takes: Duration,
+    from: f32,
+    way: f32,
+    /// What it begins with, as a multiple of the mean speed; it ends standing.
+    speed: f32,
+}
+
+impl Glide {
+    /// The part of its time that has passed.
+    fn part(&self, now: Instant) -> f32 {
+        (now.saturating_duration_since(self.start).as_secs_f32() / self.takes.as_secs_f32()).min(1.)
+    }
+
+    fn at(&self, now: Instant) -> f32 {
+        let (k, v) = (self.part(now), self.speed);
+        self.from + self.way * k * (v + k * (3. - 2. * v + k * (v - 2.)))
+    }
+
+    /// Px a second.
+    fn speed_at(&self, now: Instant) -> f32 {
+        let (k, v) = (self.part(now), self.speed);
+        self.way / self.takes.as_secs_f32() * (v + k * (2. * (3. - 2. * v) + k * 3. * (v - 2.)))
+    }
+}
+
+/// The last click of a row.
+#[derive(Clone, Copy)]
+struct Click {
+    at: Instant,
+    lines: f32,
+    /// The time between clicks lately, from the second click on.
+    apart: Option<Duration>,
+}
+
 /// One scroll area's input not yet shown: positions are px moved since the gesture began.
 #[derive(Default)]
 pub struct Smooth {
@@ -72,8 +124,8 @@ pub struct Smooth {
     samples: VecDeque<(Instant, f32)>,
     input: f32,
     shown: f32,
-    /// A wheel glide: (start, from, to).
-    glide: Option<(Instant, f32, f32)>,
+    glide: Option<Glide>,
+    clicked: Option<Click>,
 }
 
 impl Smooth {
@@ -99,7 +151,26 @@ impl Smooth {
         }
         let t = tuning();
         self.input += lines * WHEEL_LINE * t.wheel_speed;
-        self.glide = t.glide.then_some((now, self.shown, self.input));
+        let apart = self.click(now, lines);
+        self.glide = if t.glide { self.glide_on(now, apart) } else { None };
+    }
+
+    /// Notes a click; the time between clicks, if it goes on with a row.
+    fn click(&mut self, at: Instant, lines: f32) -> Option<Duration> {
+        let apart = self.clicked.filter(|c| c.lines * lines > 0.).and_then(|c| {
+            let last = at.saturating_duration_since(c.at);
+            (last <= ROW).then(|| c.apart.map_or(last, |lately| (lately + last) / 2))
+        });
+        self.clicked = Some(Click { at, lines, apart });
+        apart
+    }
+
+    /// The glide from where the view is at `now` to all of the input.
+    fn glide_on(&self, now: Instant, apart: Option<Duration>) -> Option<Glide> {
+        let (from, has) = self.glide.map_or((self.shown, 0.), |g| (g.at(now), g.speed_at(now)));
+        let way = self.input - from;
+        let (takes, least) = apart.map_or((GLIDE, FIRST_SPEED), |t| (t.mul_f32(OVERLAP).clamp(GLIDE, GLIDE_MAX), ROW_SPEED));
+        (way != 0.).then(|| Glide { start: now, takes, from, way, speed: (has * takes.as_secs_f32() / way).clamp(least, FIRST_SPEED) })
     }
 
     /// Forget what's in flight: it shows at once on the next step.
@@ -120,16 +191,11 @@ impl Smooth {
         }
         let want = match self.source {
             Source::Wheel => match self.glide {
-                Some((start, from, to)) => {
-                    let k = now.saturating_duration_since(start).as_secs_f32() / GLIDE.as_secs_f32();
-                    if k >= 1. {
-                        self.glide = None;
-                        self.input
-                    } else {
-                        from + (to - from) * (1. - (1. - k).powi(3))
-                    }
+                Some(g) if g.part(now) < 1. => g.at(now),
+                _ => {
+                    self.glide = None;
+                    self.input
                 }
-                None => self.input,
             },
             Source::Trackpad => match self.samples.back() {
                 Some(&(last, _)) if now.saturating_duration_since(last) <= IDLE => {
@@ -144,7 +210,7 @@ impl Smooth {
         let d = want - self.shown;
         self.shown = want;
         if !self.active() {
-            *self = Smooth { source: self.source, ..Smooth::default() };
+            *self = Smooth { source: self.source, clicked: self.clicked, ..Smooth::default() };
         }
         d
     }
@@ -393,11 +459,69 @@ mod tests {
         s.wheel(ms(t0, 200.), 1.);
         let a = s.step(ms(t0, 230.));
         s.wheel(ms(t0, 230.), 1.);
-        let b = s.step(ms(t0, 400.)) + s.step(ms(t0, 401.));
+        let b = s.step(ms(t0, 500.)) + s.step(ms(t0, 501.));
         assert_eq!(a + b, 120.);
         set_tuning(Tuning { glide: false, ..tuning() });
-        s.wheel(ms(t0, 500.), -2.);
-        assert_eq!(s.step(ms(t0, 500.)), -120.);
+        s.wheel(ms(t0, 600.), -2.);
+        assert_eq!(s.step(ms(t0, 600.)), -120.);
+    }
+
+    /// The view's move in each frame (60 a second) while the wheel is turned by a click after each
+    /// of `gaps` (ms), from the third click to the last.
+    fn turned(gaps: &[f32]) -> Vec<f32> {
+        set_tuning(Tuning { wheel_speed: 1.5, glide: true });
+        let t0 = Instant::now();
+        let mut s = Smooth::default();
+        s.wheel(t0, 1.);
+        let (mut clicked, mut next, mut moves) = (0., 0, Vec::new());
+        for frame in 1.. {
+            let at = frame as f32 * 1000. / 60.;
+            while next < gaps.len() && clicked + gaps[next] <= at {
+                clicked += gaps[next];
+                next += 1;
+                s.wheel(ms(t0, clicked), 1.);
+            }
+            let d = s.step(ms(t0, at));
+            if next == gaps.len() {
+                break;
+            }
+            if next >= 2 {
+                moves.push(d);
+            }
+        }
+        moves
+    }
+
+    #[test]
+    fn clicks_in_a_row_move_the_view_without_stops() {
+        for gap in [50., 100., 150., 200., 250.] {
+            let moves = turned(&[gap; 20]);
+            let (least, most) = moves.iter().fold((f32::MAX, 0f32), |(a, b), &d| (a.min(d), b.max(d)));
+            assert!(least > most / 2., "a click every {gap} ms: frames of {least} to {most} px");
+        }
+        // As a hand turns it, slowly.
+        let moves = turned(&[
+            121., 144., 100., 145., 112., 129., 120., 116., 187., 158., 166., 162., 137., 99., 137., 116., 133., 129.,
+            112., 208., 179., 150., 150., 116., 104., 147., 139., 195., 108., 172., 81., 99., 113., 99., 124., 74.,
+        ]);
+        let mean = moves.iter().sum::<f32>() / moves.len() as f32;
+        assert!(moves.iter().all(|&d| d > mean / 4.), "frames of {moves:?} px");
+    }
+
+    #[test]
+    fn a_click_after_a_pause_or_the_other_way_glides_as_the_first_one() {
+        set_tuning(Tuning { wheel_speed: 1.5, glide: true });
+        let t0 = Instant::now();
+        let glide = |s: &mut Smooth, at: f32, lines: f32| {
+            s.wheel(ms(t0, at), lines);
+            [40., 80., 120., 160.].map(|t| s.step(ms(t0, at + t)))
+        };
+        let mut s = Smooth::default();
+        let first = glide(&mut s, 0., 1.);
+        let same = |moves: [f32; 4]| moves.iter().zip(first).all(|(a, b)| (a - b).abs() < 1e-3);
+        assert!(same(glide(&mut s, 500., 1.)));
+        assert!(same(glide(&mut s, 700., -1.).map(|d| -d)));
+        assert!(!s.active());
     }
 
     #[test]
