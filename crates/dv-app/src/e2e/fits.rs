@@ -724,3 +724,42 @@ fn nothing_in_the_title_bar_moves_whatever_the_fetch_button_says(cx: &mut TestAp
     assert!(review.read_with(cx, |r, _| r.info.as_ref().unwrap().remote.is_none()));
     assert_eq!(title_bar(cx), was, "without a remote");
 }
+
+/// The app in a window whose frame it draws itself, with a shadow around it.
+struct Framed(Entity<Workspace>);
+
+impl gpui::Render for Framed {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::ParentElement;
+        gpui_component::window_border().shadow_size(px(20.)).child(self.0.clone())
+    }
+}
+
+#[gpui::test]
+fn in_a_frame_of_its_own_the_app_keeps_to_what_is_inside(cx: &mut TestAppContext) {
+    use gpui::{AppContext, Decorations};
+    let repo = search_repo();
+    open(cx, &repo.path);
+    let spec = TabSpec { path: repo.path.clone(), ..TabSpec::default() };
+    let (_, cx) = cx.add_window_view(|window, cx| Framed(cx.new(|cx| Workspace::new(unified(), Some(spec), window, cx))));
+    let window = cx.update(|window, _| window.window_handle());
+    cx.simulate_window_decorations_change(window, Decorations::Client { tiling: Default::default() });
+    sized(cx, 13., 1440., 320.);
+    let inside = cx.update(|window, _| crate::ui::inside(window));
+    assert_eq!(cx.debug_bounds("workspace").unwrap(), inside);
+    assert_eq!((inside.origin, inside.size), (gpui::point(px(21.), px(21.)), size(px(1398.), px(858.))));
+    // The panels' edges stay where they are under the pointer.
+    for (edge, panel) in [("resize-sidebar", "workspace-panel"), ("resize-side-panel", "side-panel")] {
+        let from = cx.debug_bounds(edge).unwrap().center();
+        let was = cx.debug_bounds(panel).unwrap().right();
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        for by in [10., 40.] {
+            cx.simulate_mouse_move(from + gpui::point(px(by), px(0.)), MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+        }
+        cx.simulate_mouse_up(from + gpui::point(px(40.), px(0.)), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let moved = f32::from(cx.debug_bounds(panel).unwrap().right() - was);
+        assert!((moved - 40.).abs() <= 4., "{panel} by {moved}");
+    }
+}

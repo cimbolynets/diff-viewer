@@ -357,14 +357,14 @@ impl Review {
         };
         let layout = p.layout();
         // What the window has room for, under the chip.
-        let room = f32::from(window.viewport_size().height - chip.bottom()) - ux(42. + 34.) - 12. - 4. - STATUS_BAR_H;
+        let room = f32::from(crate::ui::inside(window).bottom() - chip.bottom()) - ux(42. + 34.) - 12. - 4. - STATUS_BAR_H;
         let most = ((room / ux(popup::ROW_H)) as usize).clamp(3, VISIBLE_ROWS);
         let height = ux(popup::ROW_H) * p.items.len().min(most) as f32;
         let rows = (!p.items.is_empty())
             .then(|| popup::rows("revision-list", (&layout, height), &p.scroll, |r: &mut Self| r.revision_picker.as_mut().map(|p| &mut p.wheel_input), cx, row));
         let foot = popup::foot(&[("⌥↑ ⌥↓", "Step")])
             .when(of_file, |d| d.child(div().flex_1()).child(div().flex().items_center().gap(px(6.)).child(dot(true)).child("Changed this file")));
-        let width = ux(WIDTH).min(f32::from(window.viewport_size().width) - 16.);
+        let width = ux(WIDTH).min(f32::from(crate::ui::inside(window).size.width) - 16.);
         let menu = glass::popover(
             popup::frame("revisions", width)
                 .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_revision(-1, cx)))

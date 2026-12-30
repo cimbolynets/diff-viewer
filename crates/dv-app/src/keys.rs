@@ -126,7 +126,7 @@ impl Render for Keys {
         crate::smooth::apply(&mut self.wheel_input, &self.scroll, window);
         let columns = div().flex().gap(px(36.)).px(px(16.)).pb(px(14.)).children(COLUMNS.map(|groups| div().flex_1().min_w_0().children(groups.iter().map(group))));
         let top = TITLE_BAR_H + popup::TOP;
-        let room = f32::from(window.viewport_size().height) - top - popup::TOP;
+        let room = f32::from(crate::ui::inside(window).size.height) - top - popup::TOP;
         let panel = glass::popover(
             popup::frame("keys", popup::WIDTH)
                 .mt(px(top))

@@ -1158,7 +1158,7 @@ impl Review {
     pub(crate) fn lay_previews(&mut self, window: &gpui::Window, cx: &mut Context<Self>) {
         // More can come to be in view, the less high what was is.
         for _ in 0..4 {
-            if !self.lay_in_view(f32::from(window.viewport_size().height)) {
+            if !self.lay_in_view(f32::from(crate::ui::inside(window).size.height)) {
                 break;
             }
             self.heights_changed();
@@ -1236,7 +1236,7 @@ impl Review {
         if self.shown.previews.read.is_empty() {
             return;
         }
-        let (y, h) = (self.scroll_y(), f32::from(window.viewport_size().height));
+        let (y, h) = (self.scroll_y(), f32::from(crate::ui::inside(window).size.height));
         let rows = self.visible_preview_rows(y, h).chain(self.visible_preview_rows((y - h).max(0.), 3. * h));
         let mut near: Vec<Picture> = Vec::new();
         for row in rows {

@@ -859,8 +859,26 @@ pub fn resize_handle(edge: Edge) -> gpui::Stateful<gpui::Div> {
         })
 }
 
-/// New widths after dragging `edge` to window x `x`; `left` is where its panel starts.
-pub fn resized(p: Panels, edge: Edge, x: f32, left: f32, window_w: f32) -> Panels {
+/// The part of the window that the app draws in: not its shadow and its border, where those are the app's
+/// to draw. Only at the edges of the screen does it have none.
+pub fn inside(window: &Window) -> gpui::Bounds<gpui::Pixels> {
+    const BORDER: f32 = 1.;
+    let around = gpui_component::window_paddings(window).map(|shadow| if *shadow > px(0.) { *shadow + px(BORDER) } else { px(0.) });
+    let gpui::Size { width, height } = window.viewport_size();
+    gpui::Bounds {
+        origin: gpui::point(around.left, around.top),
+        size: gpui::size(width - around.left - around.right, height - around.top - around.bottom),
+    }
+}
+
+/// [`resized`], by the pointer at `x` in the window.
+pub fn dragged(p: Panels, edge: Edge, x: gpui::Pixels, left: f32, window: &Window) -> Panels {
+    let inside = inside(window);
+    resized(p, edge, f32::from(x - inside.left()), left, inside.size.width.into())
+}
+
+/// New widths after dragging `edge` to `x` in the window; `left` is where its panel starts.
+fn resized(p: Panels, edge: Edge, x: f32, left: f32, window_w: f32) -> Panels {
     let mut p = p;
     let min = minimum(edge);
     match edge {

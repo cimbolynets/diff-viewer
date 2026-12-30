@@ -137,14 +137,15 @@ pub fn is_there(cx: &App) -> bool {
 /// Where an image lies to fill the window: a pattern from the top left, where it is made to
 /// be seen, the user's images around their middle.
 pub fn cover(image: &RenderImage, window: &Window, cx: &App) -> Bounds<Pixels> {
-    let (view, own) = (window.viewport_size(), image.size(0));
+    let (inside, own) = (crate::ui::inside(window), image.size(0));
+    let view = inside.size;
     let (w, h) = (own.width.0.max(1) as f32, own.height.0.max(1) as f32);
     let scale = (f32::from(view.width) / w).max(f32::from(view.height) / h);
     let fit = size(gpui::px(w * scale), gpui::px(h * scale));
     if cx.try_global::<Backdrop>().is_some_and(|b| b.pattern) {
-        return Bounds::new(point(gpui::px(0.), gpui::px(0.)), fit);
+        return Bounds::new(inside.origin, fit);
     }
-    Bounds::new(point((view.width - fit.width) / 2., (view.height - fit.height) / 2.), fit)
+    Bounds::new(inside.origin + point((view.width - fit.width) / 2., (view.height - fit.height) / 2.), fit)
 }
 
 /// How windows are opened: see-through only when the desktop is the background.
@@ -357,7 +358,7 @@ pub fn import(from: &Path) -> Result<String, String> {
     }
     let dir = images_dir();
     let kept = || -> Result<String, Box<dyn std::error::Error>> {
-        std::fs::create_dir_all(&dir)?;
+        dv_platform::files().create_private_folders(&dir)?;
         let stem = from.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
         // See-through and small ones as they are; photos are far smaller as JPEG.
         let ext = if image.color().has_alpha() || is_tile(&image) { "png" } else { "jpg" };

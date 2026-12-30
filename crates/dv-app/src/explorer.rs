@@ -336,7 +336,7 @@ impl Review {
             let files = files.read(cx);
             // Not drawn yet: about what is left of the window.
             let view = match f32::from(self.side_scroll.bounds().size.height) {
-                0. => f32::from(window.viewport_size().height) - 250.,
+                0. => f32::from(crate::ui::inside(window).size.height) - 250.,
                 h => h,
             };
             // Its folders are pinned over the top.

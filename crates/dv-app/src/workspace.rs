@@ -1578,7 +1578,7 @@ impl Render for Workspace {
                 .flex()
                 .on_drag_move(cx.listener(|_, ev: &gpui::DragMoveEvent<crate::ui::Resize>, window, cx| {
                     let p = crate::ui::panels(cx);
-                    let next = crate::ui::resized(p, ev.drag(cx).0, f32::from(ev.event.position.x), 0., f32::from(window.viewport_size().width));
+                    let next = crate::ui::dragged(p, ev.drag(cx).0, ev.event.position.x, 0., window);
                     if next != p {
                         cx.set_global(next);
                         cx.notify();
@@ -1595,6 +1595,7 @@ impl Render for Workspace {
         };
         div()
             .id("workspace")
+            .debug_selector(|| "workspace".into())
             .track_focus(&self.focus)
             .relative()
             .size_full()

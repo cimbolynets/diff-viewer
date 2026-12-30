@@ -848,7 +848,7 @@ impl Review {
         let y = self.scroll_y();
         let mut h = self.viewport_height();
         if h <= 1. {
-            h = f32::from(window.viewport_size().height);
+            h = f32::from(crate::ui::inside(window).size.height);
         }
         let mut range = self.shown.layout.visible(y, h, 1);
         if self.one_file {

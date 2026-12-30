@@ -3334,7 +3334,7 @@ impl Review {
 type Around = (gpui::Size<gpui::Pixels>, crate::ui::Panels, crate::theme::Metrics);
 
 fn around(window: &Window, cx: &gpui::App) -> Around {
-    (window.viewport_size(), crate::ui::panels(cx), crate::theme::metrics())
+    (crate::ui::inside(window).size, crate::ui::panels(cx), crate::theme::metrics())
 }
 
 fn hint(keys: &'static str, says: &'static str) -> impl IntoElement {
@@ -3464,7 +3464,7 @@ impl Render for Review {
                     crate::ui::Edge::SidePanel if p.sidebar_open => p.sidebar_w,
                     crate::ui::Edge::SidePanel => 0.,
                 };
-                let next = crate::ui::resized(p, edge, f32::from(ev.event.position.x), left, f32::from(window.viewport_size().width));
+                let next = crate::ui::dragged(p, edge, ev.event.position.x, left, window);
                 if next != p {
                     cx.set_global(next);
                     cx.notify();

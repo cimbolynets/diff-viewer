@@ -921,7 +921,7 @@ impl Render for SettingsView {
         }
         self.step_glide(window, cx);
         let s = settings(cx);
-        let view = window.viewport_size();
+        let view = crate::ui::inside(window).size;
         let (w, h) = (px(ux(860.)).min(view.width - px(2. * MARGIN)), px(ux(780.)).min(view.height - px(2. * MARGIN)));
         let title = div()
             .h(px(HEAD_H))

@@ -50,7 +50,7 @@ impl Review {
         let line = || div().h(px(COMPARE_BAR_H)).pt(px(crate::glass::GAP)).flex().items_center().gap(px(10.));
         let Some(subject) = &self.subject else { return bar.child(line()) };
         let p = crate::ui::panels(cx);
-        let room = f32::from(window.viewport_size().width) - if p.sidebar_open { p.sidebar_w } else { 0. } - if p.side_open { p.side_w } else { 0. };
+        let room = f32::from(crate::ui::inside(window).size.width) - if p.sidebar_open { p.sidebar_w } else { 0. } - if p.side_open { p.side_w } else { 0. };
         let ctx = subject.ref_context();
         let cmp = self.cmp;
         let explicit = self.explicit.is_some();
