@@ -55,16 +55,17 @@ fn the_search_results_row_fits_its_panel(cx: &mut TestAppContext) {
     }
 }
 
-/// The buttons for a commit's files are in one column with the filter's, in the list and in a commit.
+/// The button for a commit's files is in one column with those above and below it in an opened commit,
+/// and inside its row in the list.
 #[gpui::test]
-fn the_icon_of_a_commits_files_is_in_line_with_the_buttons_around_it(cx: &mut TestAppContext) {
+fn the_button_for_a_commits_files_is_in_line_with_what_is_around_it(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (_, cx) = open(cx, &repo.path);
     cx.press("ctrl-2");
     cx.run_until_parked();
     for (font, side) in [(13., 300.), (14., 320.), (14., 645.)] {
         sized(cx, font, 1440., side);
-        assert_eq!(right_of(cx, "browse-row-1"), right_of(cx, "filter-files"), "the list, {font} px, {side} wide");
+        assert_eq!(right_of(cx, "browse-row-1"), right_of(cx, "commit-row-1") - 10., "the list, {font} px, {side} wide");
         click(cx, "commit-row-1");
         assert_eq!(right_of(cx, "browse-commit"), right_of(cx, "filter-files"), "a commit, {font} px, {side} wide");
         click(cx, "commit-back");

@@ -1032,7 +1032,8 @@ impl Review {
             .child(div().min_w_0().overflow_hidden().text_ellipsis().child(meta))
             .child(div().flex_1())
             .when(unpushed, |d| d.child(unpushed_badge()))
-            .child(browse_button("browse-commit", true).debug_selector(|| "browse-commit".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            // Past the end of the text, in one column with the buttons above and below.
+            .child(browse_button("browse-commit", true).mr(px(PANEL_INSET - PANEL_TEXT)).debug_selector(|| "browse-commit".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if let Some(version) = this.version_of(&shown, false) {
                     this.browse(version, cx);
                 }
@@ -1141,11 +1142,9 @@ impl Review {
     }
 }
 
-/// Opens the files of a version in a tab of their own; `shown`: of the one shown, which ⇧⌘E opens. It
-/// goes past the end of its line's text, in one column with the buttons above and below.
+/// Opens the files of a version in a tab of their own; `shown`: of the one shown, which ⇧⌘E opens.
 fn browse_button(id: impl Into<gpui::ElementId>, shown: bool) -> gpui::Stateful<gpui::Div> {
     icon_button(id, app_icon("folder-tree"))
-        .mr(px(PANEL_INSET - PANEL_TEXT))
         .tip_keys("Browse files", shown.then_some("⇧⌘E"))
         // Not the row's click as well.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
