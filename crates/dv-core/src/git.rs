@@ -258,7 +258,16 @@ impl Repo {
     /// Like [`Repo::run`], but exit code `allowed` is an expected outcome (e.g. "not
     /// found") and yields `Ok(None)`.
     pub fn run_allowing(&self, args: &[&str], allowed: i32) -> Result<Option<Vec<u8>>, GitError> {
-        let out = self.exec(args, None)?;
+        self.answer(args, None, allowed)
+    }
+
+    /// [`Repo::run_allowing`], with `input` given to it.
+    pub(crate) fn run_with_allowing(&self, args: &[&str], input: &[u8], allowed: i32) -> Result<Option<Vec<u8>>, GitError> {
+        self.answer(args, Some(input), allowed)
+    }
+
+    fn answer(&self, args: &[&str], input: Option<&[u8]>, allowed: i32) -> Result<Option<Vec<u8>>, GitError> {
+        let out = self.exec(args, input)?;
         match out.status.code() {
             Some(0) => Ok(Some(out.stdout)),
             Some(c) if c == allowed => Ok(None),
@@ -356,7 +365,7 @@ impl Repo {
     pub(crate) fn making(&self) -> Result<Making, GitError> {
         static N: AtomicU32 = AtomicU32::new(0);
         let own = OBJECTS.get().ok_or_else(|| std::io::Error::other("no folder for objects"))?;
-        std::fs::create_dir_all(own)?;
+        dv_platform::files().create_private_folders(own)?;
         Ok(Making {
             git: Repo { path: own.clone(), offline: self.offline, said: None },
             git_dir: self.git_path(&["--git-dir"])?,

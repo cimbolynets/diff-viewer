@@ -7,7 +7,7 @@ mod programs;
 pub mod testing;
 
 #[cfg_attr(target_os = "macos", allow(unused_imports))]
-pub(crate) use files::open_step_by_step;
+pub(crate) use files::{link_id, open_step_by_step};
 pub(crate) use programs::{become_installer, in_shell};
 
 use std::fs::File;
@@ -22,6 +22,10 @@ pub(crate) trait Differs: Sync + 'static {
     /// [`Files::by_number`](crate::Files::by_number).
     fn by_number(&self, was: &Path, number: u64) -> Option<PathBuf>;
 
+    /// How a folder is opened that is only gone through: one may be allowed to do that, but not to
+    /// list it.
+    const GO_THROUGH: libc::c_int;
+
     /// [`Files::watches_all_below`](crate::Files::watches_all_below).
     const WATCHES_ALL_BELOW: bool;
 
@@ -30,6 +34,17 @@ pub(crate) trait Differs: Sync + 'static {
 
     /// [`ThisProcess::check_display`](crate::ThisProcess::check_display).
     fn check_display(&self) -> Result<(), &'static str>;
+
+    /// [`ThisProcess::program`](crate::ThisProcess::program).
+    fn program(&self) -> io::Result<PathBuf> {
+        std::env::current_exe()
+    }
+
+    /// Has all but the standard streams closed when this process runs another program. False where
+    /// the system has no call for that. Only what is async-signal-safe may be done in it.
+    fn close_all_on_exec() -> bool {
+        false
+    }
 
     /// [`Tree::memory`](crate::Tree::memory) of the process group that `leader` leads.
     fn memory_of_group(leader: u32) -> Option<u64>;

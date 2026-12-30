@@ -11,7 +11,8 @@ use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry::WlRegistry;
-use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::{Capability, Event, ExtBackgroundEffectManagerV1};
 
 pub struct System;
 
@@ -32,7 +33,7 @@ impl Desktop for System {
     /// Only some desktops do, and only on Wayland: GNOME doesn't.
     fn blurs_desktop(&self) -> bool {
         static BLURS: OnceLock<bool> = OnceLock::new();
-        *BLURS.get_or_init(|| offered_by_desktop().is_some_and(|all| all.iter().any(|name| BLURS_BY.contains(&name.as_str()))))
+        *BLURS.get_or_init(|| ask_for_blur().unwrap_or(false))
     }
 
     fn reduce_motion(&self) -> bool {
@@ -101,18 +102,27 @@ fn smoothed(by: &str) -> TextRenderingMode {
     if by == "rgba" { TextRenderingMode::Subpixel } else { TextRenderingMode::Grayscale }
 }
 
-/// The protocols by which a desktop is told to blur what is behind a window: those that GPUI knows.
-const BLURS_BY: [&str; 2] = ["ext_background_effect_manager_v1", "org_kde_kwin_blur_manager"];
-
-/// The protocols the desktop has, on Wayland.
-fn offered_by_desktop() -> Option<Vec<String>> {
-    struct Asking;
-    impl Dispatch<WlRegistry, GlobalListContents> for Asking {
+/// Whether the desktop blurs what is behind a window, by one of the protocols that GPUI tells it with.
+/// KDE's own is there only while it does. The other one says so itself: it can be there without.
+fn ask_for_blur() -> Option<bool> {
+    struct Told(bool);
+    impl Dispatch<WlRegistry, GlobalListContents> for Told {
         fn event(_: &mut Self, _: &WlRegistry, _: <WlRegistry as Proxy>::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
     }
+    impl Dispatch<ExtBackgroundEffectManagerV1, ()> for Told {
+        fn event(told: &mut Self, _: &ExtBackgroundEffectManagerV1, event: Event, (): &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let Event::Capabilities { flags: WEnum::Value(can) } = event {
+                told.0 = can.contains(Capability::Blur);
+            }
+        }
+    }
     let desktop = Connection::connect_to_env().ok()?;
-    let (all, _) = registry_queue_init::<Asking>(&desktop).ok()?;
-    Some(all.contents().with_list(|all| all.iter().map(|one| one.interface.clone()).collect()))
+    let (all, mut events) = registry_queue_init::<Told>(&desktop).ok()?;
+    let mut told = Told(all.contents().with_list(|all| all.iter().any(|one| one.interface == "org_kde_kwin_blur_manager")));
+    if !told.0 && all.bind::<ExtBackgroundEffectManagerV1, _, _>(&events.handle(), 1..=1, ()).is_ok() {
+        events.roundtrip(&mut told).ok()?;
+    }
+    Some(told.0)
 }
 
 impl Frame for System {

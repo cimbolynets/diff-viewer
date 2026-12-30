@@ -367,7 +367,7 @@ struct Compiler {
 
 impl Compiler {
     fn start(root: &Path, generation: Generation) -> Result<Self> {
-        let mut command = Command::new(std::env::current_exe()?);
+        let mut command = Command::new(dv_platform::this_process().program()?);
         command.arg(WORKER_ARG).stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut process = Process::start(&mut command, What { backend: Backend::TypeScript, root: root.to_owned(), project: root.to_owned() }, Some(generation)).context("Can't start the compiler")?;
         let input = process.child.stdin.take().unwrap();
@@ -443,8 +443,7 @@ pub fn run_worker() -> Result<()> {
                 if tidied % (TIDYING / 2) == 1 {
                     compiler.tidy();
                 }
-                rest.rest(STEP);
-                tidied += 1;
+                tidied += u32::from(rest.rest(STEP));
                 continue;
             }
             Err(mpsc::TryRecvError::Empty) => lines.recv().ok(),

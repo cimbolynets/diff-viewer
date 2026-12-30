@@ -91,9 +91,10 @@ impl RunLoop {
 
 impl Rest for RunLoop {
     /// Runs the timers of this thread.
-    fn rest(&self, time: Duration) {
+    fn rest(&self, time: Duration) -> bool {
+        const STOPPED: i32 = 2;
         // SAFETY: The mode is a constant of the framework's.
-        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, time.as_secs_f64(), 0) };
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, time.as_secs_f64(), 0) != STOPPED }
     }
 
     fn waker(&self) -> Box<dyn Waker> {

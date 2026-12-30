@@ -95,9 +95,10 @@ fn drawn(_: &review::Review, _: f32) {}
 #[cfg(all(test, feature = "dev-tools"))]
 use e2e::drawn;
 
-use gpui::{App, AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, point, px, size};
+use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::Root;
 use persist::TabSpec;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use workspace::Workspace;
 
 fn main() {
@@ -210,7 +211,7 @@ fn main() {
         let background = background || bench_hook::active();
         if background {
             cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
-            BACKGROUND.store(true, std::sync::atomic::Ordering::Relaxed);
+            BACKGROUND.store(true, Relaxed);
         } else {
             system::desktop().app_starts();
         }
@@ -290,7 +291,7 @@ fn main() {
             cx.background_executor().spawn(async move { stop() })
         })
         .detach();
-        cx.open_window(options, move |window, cx| {
+        let opened = cx.open_window(options, move |window, cx| {
             // Light or dark with the system (when the setting says so).
             window.observe_window_appearance(|_, cx| settings::appearance_changed(cx)).detach();
             window.observe_button_layout_changed(|window, _| window.refresh()).detach();
@@ -328,8 +329,16 @@ fn main() {
                 }
             }
             cx.new(|cx| Root::new(workspace, window, cx))
+        });
+        cx.spawn(async move |cx| {
+            if let Err(e) = opened.await {
+                // It would go on, and take the requests of `dv`, without a window to show them in.
+                eprintln!("dv: can't open a window: {e:#}");
+                NO_WINDOW.store(true, Relaxed);
+                cx.update(|cx| cx.quit());
+            }
         })
-        .detach_and_log_err(cx);
+        .detach();
         if !bench {
             backdrop::draw_thumbs_ahead(cx);
         }
@@ -337,7 +346,12 @@ fn main() {
             cx.activate(true);
         }
     });
+    if NO_WINDOW.load(Relaxed) {
+        std::process::exit(1);
+    }
 }
 
+static NO_WINDOW: AtomicBool = AtomicBool::new(false);
+
 /// Set for scripted and benchmark runs (see `main`): nothing may activate the app.
-pub static BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static BACKGROUND: AtomicBool = AtomicBool::new(false);

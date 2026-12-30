@@ -10,7 +10,6 @@
 use crate::request::OpenRequest;
 use dv_platform::{Connection, Environment, Listener, channel, folders};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -213,7 +212,7 @@ pub fn serve(
 ) -> io::Result<Server> {
     check_length(path)?;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir)?;
+        dv_platform::files().create_private_folders(dir)?;
     }
     let (listener, listening) = channel().listen(path)?;
     let handler: Arc<Handler> = Arc::new(on_request);

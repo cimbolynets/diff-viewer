@@ -14,11 +14,11 @@ impl<S: Differs> Files for S {
     }
 
     fn open_folder(&self, path: &Path) -> io::Result<File> {
-        File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)
+        File::options().read(true).custom_flags(S::GO_THROUGH | libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)
     }
 
     fn open_beneath(&self, folder: &File, relative: &Path) -> io::Result<File> {
-        open_beneath(folder, relative)
+        open_beneath::<S>(folder, relative)
     }
 
     fn id(&self, path: &Path) -> Option<FileId> {
@@ -62,12 +62,16 @@ impl<S: Differs> Files for S {
         std::fs::DirBuilder::new().mode(0o700).create(path)
     }
 
+    fn create_private_folders(&self, path: &Path) -> io::Result<()> {
+        std::fs::DirBuilder::new().mode(0o700).recursive(true).create(path)
+    }
+
     fn os_string(&self, bytes: &[u8]) -> OsString {
         OsStr::from_bytes(bytes).to_owned()
     }
 }
 
-pub(super) fn link_id(path: &Path) -> Option<FileId> {
+pub(crate) fn link_id(path: &Path) -> Option<FileId> {
     path.symlink_metadata().ok().map(|m| id(&m))
 }
 
@@ -77,20 +81,18 @@ fn id(m: &Metadata) -> FileId {
 
 /// [`Files::open`], a folder after the other, for a system that has no way to ask for it at once.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-pub(crate) fn open_step_by_step(path: &Path) -> io::Result<File> {
+pub(crate) fn open_step_by_step<S: Differs>(path: &Path) -> io::Result<File> {
     let beneath = path.strip_prefix("/").map_err(io::Error::other)?;
-    open_beneath(&File::open("/")?, beneath)
+    open_beneath::<S>(&File::open("/")?, beneath)
 }
 
-fn open_beneath(folder: &File, relative: &Path) -> io::Result<File> {
+fn open_beneath<S: Differs>(folder: &File, relative: &Path) -> io::Result<File> {
     let mut parts = relative.components().peekable();
     let mut parent = folder.try_clone()?;
     while let Some(Component::Normal(part)) = parts.next() {
         let part = CString::new(part.as_bytes())?;
-        let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        if parts.peek().is_some() {
-            flags |= libc::O_DIRECTORY;
-        }
+        let how = if parts.peek().is_some() { S::GO_THROUGH | libc::O_DIRECTORY } else { libc::O_RDONLY | libc::O_NONBLOCK };
+        let flags = how | libc::O_CLOEXEC | libc::O_NOFOLLOW;
         // SAFETY: parent and part are live for the call, and no create flag needs a mode.
         let fd = unsafe { libc::openat(parent.as_raw_fd(), part.as_ptr(), flags) };
         if fd == -1 {
@@ -116,6 +118,7 @@ mod tests {
         std::os::unix::fs::symlink("real", root.join("folder")).unwrap();
         std::os::unix::fs::symlink("f", root.join("real/link")).unwrap();
         let mut text = String::new();
+        let open_step_by_step = open_step_by_step::<crate::System>;
         open_step_by_step(&root.join("real/f")).unwrap().read_to_string(&mut text).unwrap();
         assert_eq!(text, "text");
         for path in ["folder/f", "real/link", "real/none"] {

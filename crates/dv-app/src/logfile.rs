@@ -21,7 +21,7 @@ pub fn to_file(dir: &Path) {
     if fs::metadata(&path).is_ok_and(|m| m.len() > KEPT) {
         let _ = fs::rename(&path, dir.join(format!("{NAME}.1")));
     }
-    let _ = fs::create_dir_all(dir);
+    let _ = dv_platform::files().create_private_folders(dir);
     let Ok(mut log) = OpenOptions::new().create(true).append(true).open(&path) else { return };
     let _ = writeln!(log, "--- {} Diff Viewer {} (pid {})", local_time(), env!("CARGO_PKG_VERSION"), std::process::id());
     this_process().send_errors_to(&log);

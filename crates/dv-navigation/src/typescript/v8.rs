@@ -115,10 +115,10 @@ impl RunLoop {
 }
 
 impl Rest for RunLoop {
-    fn rest(&self, time: Duration) {
+    fn rest(&self, time: Duration) -> bool {
         let (woken, changed) = &*self.0;
         let (mut woken, _) = changed.wait_timeout_while(woken.lock().unwrap(), time, |woken| !*woken).unwrap();
-        *woken = false;
+        !std::mem::take(&mut *woken)
     }
 
     fn waker(&self) -> Box<dyn Waker> {

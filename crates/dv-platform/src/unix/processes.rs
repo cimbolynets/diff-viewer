@@ -21,6 +21,9 @@ impl<S: Differs> Processes for S {
         // in place by then; std's own pipe for an exec error is close-on-exec already.
         unsafe {
             cmd.pre_exec(move || {
+                if S::close_all_on_exec() {
+                    return Ok(());
+                }
                 for fd in 3..max {
                     let flags = libc::fcntl(fd, libc::F_GETFD);
                     if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
@@ -67,6 +70,10 @@ impl<S: Differs> ThisProcess for S {
 
     fn check_display(&self) -> Result<(), &'static str> {
         Differs::check_display(self)
+    }
+
+    fn program(&self) -> io::Result<std::path::PathBuf> {
+        Differs::program(self)
     }
 
     /// Told by a signal, whose handler may do next to nothing: it writes to a socket.

@@ -101,6 +101,9 @@ pub trait Files: Sync {
     /// Makes a folder that only the user can open.
     fn create_private_folder(&self, path: &Path) -> io::Result<()>;
 
+    /// The same with those above it, as far as they aren't there yet. No error if all are.
+    fn create_private_folders(&self, path: &Path) -> io::Result<()>;
+
     /// A path or an argument as git and the command line have it: in bytes.
     fn os_string(&self, bytes: &[u8]) -> OsString;
 }
@@ -153,6 +156,10 @@ pub trait ThisProcess: Sync {
 
     /// Why it couldn't open a window, if so.
     fn check_display(&self) -> Result<(), &'static str>;
+
+    /// Its program, to start another process of it. Where the system can tell, that is the one that
+    /// runs, also if there is another in its place by now: an update puts one there.
+    fn program(&self) -> io::Result<PathBuf>;
 
     /// Calls `then`, on a thread of its own, once the system asks this process to end (it is shutting
     /// down, or the user logs out). Asked again, the process ends at once. To be called once.

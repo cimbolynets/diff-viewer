@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 /// An app, as its entry has it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Entry {
-    /// The name of its file, without `.desktop`; the path of a program that has none.
+    /// The name of its file, without `.desktop`; its path if it isn't where the desktop has its entries,
+    /// or is a program without one.
     pub(super) id: String,
     pub(super) name: String,
     pub(super) path: PathBuf,
@@ -80,7 +81,7 @@ impl Entry {
         if keys.get("Type") != Some(&"Application") {
             return None;
         }
-        Some(Entry {
+        let entry = Entry {
             id: id.to_owned(),
             name: unescape(keys.get("Name")?),
             path: path.to_owned(),
@@ -88,7 +89,11 @@ impl Entry {
             exec: words(&unescape(keys.get("Exec")?)),
             shown: !is("NoDisplay") && !is("Hidden") && !is("Terminal"),
             edits_text: has("MimeType", &["text/plain"]) && has("Categories", &["TextEditor", "IDE"]),
-        })
+        };
+        // Without a program, the file it is given would be the one to run.
+        let mut words = entry.exec.iter().map(String::as_str);
+        let first = words.next().filter(|first| !Path::new(first).ends_with("env")).or_else(|| words.find(|word| !word.contains('=')))?;
+        (!first.is_empty() && !first.starts_with('%') && !first.starts_with("@@")).then_some(entry)
     }
 
     /// The app's program, whatever starts it.
@@ -106,8 +111,10 @@ impl Entry {
 
     /// The command that shows `file` at `line`.
     pub(super) fn command(&self, file: &Path, line: u32) -> Vec<String> {
+        let way = self.program().and_then(Line::of);
+        let address = address(file);
         let (file, line) = (file.to_string_lossy().into_owned(), line.max(1));
-        let mut file = Some(match self.program().and_then(Line::of) {
+        let mut file = Some(match way {
             Some(Line::Goto) => vec!["--goto".into(), format!("{file}:{line}")],
             Some(Line::Colon) => vec![format!("{file}:{line}")],
             Some(Line::Option) => vec!["--line".into(), line.to_string(), file],
@@ -117,17 +124,35 @@ impl Entry {
         let mut command = Vec::new();
         for word in &self.exec {
             match word.as_str() {
+                // Flatpak lets the app at the files that are between these, which it may not read itself. They
+                // are files alone: those that are told a line are apps that may read all.
+                "@@" | "@@u" | "--file-forwarding" if way.is_some() => {}
+                "%f" | "%F" | "%u" | "%U" if command.last().is_some_and(|last| last == "@@u") => {
+                    file = None;
+                    command.push(address.clone());
+                }
                 "%f" | "%F" | "%u" | "%U" => command.extend(file.take().into_iter().flatten()),
                 // An icon, a name, and names from before the specification.
                 "%i" | "%c" | "%k" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => {}
-                // Flatpak passes files on that are between these: only names of files, without a line.
-                "@@" | "@@u" | "--file-forwarding" => {}
                 word => command.push(word.replace("%%", "%")),
             }
         }
         command.extend(file.into_iter().flatten());
         command
     }
+}
+
+/// The address of the file at `path`: `file:///a%20b`.
+fn address(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for &b in path.as_os_str().as_encoded_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            out.push(b.into());
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// A value's escapes, as every value of an entry can have them.
@@ -190,6 +215,13 @@ impl Folders {
             }
         }
         Folders(all)
+    }
+
+    /// The entry in the file at `path`, or one for the program there, by a name that finds it again.
+    pub(super) fn at(&self, path: &Path) -> Option<Entry> {
+        let entry = Entry::at(path)?;
+        let found = self.entry(&entry.id).is_some_and(|found| found.path == path);
+        Some(if found { entry } else { Entry { id: path.to_str()?.to_owned(), ..entry } })
     }
 
     /// The first there is of the app `id`: it stands for those in later folders.
@@ -265,6 +297,10 @@ mod tests {
         assert!(code.shown);
         assert_eq!(Entry::parse("a", Path::new("/a"), "[Desktop Entry]\nType=Link\nName=A\nExec=a\n"), None);
         assert_eq!(Entry::parse("a", Path::new("/a"), "Type=Application\nName=A\nExec=a\n"), None);
+        // A file of the repository's must never be the program.
+        for exec in ["", "%F", "\"\" %F", "env", "env A=b %F", "@@ %f @@"] {
+            assert_eq!(Entry::parse("a", Path::new("/a"), &format!("[Desktop Entry]\nType=Application\nName=A\nExec={exec}\n")), None, "{exec}");
+        }
     }
 
     #[test]
@@ -274,6 +310,12 @@ mod tests {
             command("/usr/bin/flatpak run --branch=stable --command=codium --file-forwarding com.vscodium.codium @@ %F @@"),
             "/usr/bin/flatpak|run|--branch=stable|--command=codium|com.vscodium.codium|--goto|/a b/c.ts:12"
         );
+        // One that may not read all files, whose line can't be told.
+        assert_eq!(
+            command("/usr/bin/flatpak run --command=gnome-text-editor --file-forwarding org.gnome.TextEditor @@u %U @@"),
+            "/usr/bin/flatpak|run|--command=gnome-text-editor|--file-forwarding|org.gnome.TextEditor|@@u|file:///a%20b/c.ts|@@"
+        );
+        assert_eq!(command("flatpak run --file-forwarding org.x.Editor @@ %f @@"), "flatpak|run|--file-forwarding|org.x.Editor|@@|/a b/c.ts|@@");
         assert_eq!(command("zeditor %U"), "zeditor|/a b/c.ts:12");
         assert_eq!(command(r#""/opt/Web Storm/bin/webstorm.sh" %f"#), "/opt/Web Storm/bin/webstorm.sh|--line|12|/a b/c.ts");
         assert_eq!(command("kate -b %U"), "kate|-b|--line|12|/a b/c.ts");
@@ -330,6 +372,12 @@ mod tests {
         assert_eq!(names, [("kde-kate", "Kate"), ("org.gnome.TextEditor", "Text Editor"), ("code", "Visual Studio Code")]);
         for e in &found {
             assert_eq!(folders.entry(&e.id).as_ref(), Some(e));
+        }
+        // One picked by hand is found again too, also where another has its name.
+        put("mine/code.desktop", &app("Mine", "Exec=mine %F"));
+        for (path, id) in [("mine/code.desktop", None), ("shared/applications/code.desktop", None), ("own/applications/code.desktop", Some("code"))] {
+            let path = dir.path().join(path);
+            assert_eq!(folders.at(&path).unwrap().id, id.map_or(path.to_str().unwrap(), |id| id));
         }
         let icons: Vec<_> = found.iter().map(|e| folders.icon(e).map(|p| p.strip_prefix(dir.path()).unwrap().to_str().unwrap().to_owned())).collect();
         assert_eq!(icons, [Some("shared/icons/hicolor/scalable/apps/kate.svg".into()), None, Some("shared/icons/hicolor/256x256/apps/vscode.png".into())]);

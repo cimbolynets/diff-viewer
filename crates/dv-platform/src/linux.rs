@@ -1,13 +1,14 @@
 //! Linux: what isn't as on every Unix system, its programs, and how the app is updated.
 
 use crate::folders::Xdg;
-use crate::unix::{Differs, become_installer, in_shell, open_step_by_step};
-use crate::{Tools, Updates};
+use crate::unix::{Differs, become_installer, in_shell, link_id, open_step_by_step};
+use crate::{FileId, Tools, Updates};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::DirEntryExt;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirEntryExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -15,37 +16,19 @@ pub(crate) struct System;
 
 pub(crate) static FOLDERS: Xdg = Xdg;
 
-/// How many files are looked at for one that was moved.
+/// How many files are looked at for a folder that was moved.
 const LOOKED_AT: usize = 50_000;
 /// The program's name as the desktop's entry for the app has it. In a shell it is `dv`.
 const DESKTOP_NAME: &str = "diff-viewer";
 
 impl Differs for System {
     fn open(&self, path: &Path) -> io::Result<File> {
-        open_step_by_step(path)
+        open_step_by_step::<System>(path)
     }
 
-    /// In the folders above where it was, the nearest first, as far as they are the user's.
     fn by_number(&self, was: &Path, number: u64) -> Option<PathBuf> {
-        let home = std::env::home_dir();
-        let (mut left, mut looked) = (LOOKED_AT, None);
-        let above = was.ancestors().skip(1).filter(|a| a.is_dir()).enumerate();
-        for (_, around) in above.take_while(|(i, a)| *i == 0 || home.as_ref().is_some_and(|h| a.starts_with(h))) {
-            let mut next = VecDeque::from([around.to_owned()]);
-            while let Some(folder) = next.pop_front() {
-                for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-                    left = left.checked_sub(1)?;
-                    if e.ino() == number {
-                        return Some(e.path());
-                    }
-                    if e.file_type().is_ok_and(|t| t.is_dir()) && looked != Some(e.path()) {
-                        next.push_back(e.path());
-                    }
-                }
-            }
-            looked = Some(around.to_owned());
-        }
-        None
+        let disk = was.ancestors().find_map(|a| a.metadata().ok())?.dev();
+        look_around(was, FileId { disk, number }, LOOKED_AT)
     }
 
     fn started_by_desktop(&self) -> bool {
@@ -56,7 +39,20 @@ impl Differs for System {
         display(["WAYLAND_DISPLAY", "DISPLAY"].map(std::env::var_os))
     }
 
+    const GO_THROUGH: libc::c_int = libc::O_PATH;
+
     const WATCHES_ALL_BELOW: bool = false;
+
+    /// Its path is no more than what the program was called when it was replaced. The link to it
+    /// that every process has still leads to it.
+    fn program(&self) -> io::Result<PathBuf> {
+        Ok(std::env::current_exe().ok().filter(|exe| exe.exists()).unwrap_or_else(|| "/proc/self/exe".into()))
+    }
+
+    fn close_all_on_exec() -> bool {
+        // SAFETY: it takes numbers, and only marks descriptors.
+        unsafe { libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC) == 0 }
+    }
 
     /// Without what they share with others (program files, above all), as system monitors count it.
     fn memory_of_group(leader: u32) -> Option<u64> {
@@ -122,6 +118,54 @@ impl Tools for System {
     }
 }
 
+/// Looks for the file in the folders above where it `was`, the nearest first, and in those in them: at
+/// `left` files at most. What is in repositories and hidden folders is most of a home, and the last
+/// place for another repository: it comes after all else.
+fn look_around(was: &Path, wanted: FileId, mut left: usize) -> Option<PathBuf> {
+    let same_disk = |folder: &&Path| folder.metadata().is_ok_and(|m| m.dev() == wanted.disk);
+    // All of the system is no place to look in.
+    let above = was.ancestors().skip(1).filter(|a| a.is_dir() && a.parent().is_some()).take_while(same_disk);
+    let mut looked: Option<&Path> = None;
+    let mut unlikely = VecDeque::new();
+    // One of the files in `folder`, and which folders to look in next, with whether that is unlikely.
+    let mut look = |folder: &Path, looked: Option<&Path>| -> Result<(Vec<PathBuf>, bool), Option<PathBuf>> {
+        let (mut folders, mut repository) = (Vec::new(), false);
+        for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            left = left.checked_sub(1).ok_or(None)?;
+            let path = e.path();
+            if e.ino() == wanted.number && link_id(&path) == Some(wanted) {
+                return Err(Some(path));
+            }
+            repository |= e.file_name() == ".git";
+            if e.file_type().is_ok_and(|t| t.is_dir()) && looked != Some(&path) {
+                folders.push(path);
+            }
+        }
+        Ok((folders, repository))
+    };
+    for around in above {
+        let mut next = VecDeque::from([around.to_owned()]);
+        while let Some(folder) = next.pop_front() {
+            let (folders, repository) = match look(&folder, looked) {
+                Ok(more) => more,
+                Err(end) => return end,
+            };
+            for path in folders {
+                let hidden = path.file_name().is_some_and(|name| name.as_bytes().starts_with(b"."));
+                if repository || hidden { unlikely.push_back(path) } else { next.push_back(path) }
+            }
+        }
+        looked = Some(around);
+    }
+    while let Some(folder) = unlikely.pop_front() {
+        match look(&folder, None) {
+            Ok((folders, _)) => unlikely.extend(folders),
+            Err(end) => return end,
+        }
+    }
+    None
+}
+
 /// Whether one of the displays is named. GPUI opens windows that nobody sees otherwise.
 fn display(named: [Option<OsString>; 2]) -> Result<(), &'static str> {
     let any = named.iter().flatten().any(|name| !name.is_empty());
@@ -152,6 +196,52 @@ impl Updates for System {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_is_looked_for_in_other_repositories_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |path: &str| dir.path().join(path);
+        for i in 0..50 {
+            std::fs::create_dir_all(at(&format!("work/big/packages/{i}"))).unwrap();
+            std::fs::create_dir_all(at(&format!("work/.hidden/{i}"))).unwrap();
+        }
+        std::fs::create_dir_all(at("work/big/.git")).unwrap();
+        std::fs::create_dir_all(at("elsewhere/deep/moved/.git")).unwrap();
+        let wanted = link_id(&at("elsewhere/deep/moved/.git")).unwrap();
+        let was = at("work/project/.git");
+        assert_eq!(look_around(&was, wanted, 20), Some(at("elsewhere/deep/moved/.git")));
+        assert_eq!(look_around(&was, FileId { disk: wanted.disk + 1, ..wanted }, 1_000), None, "the same number on another disk");
+        // There too, in the end.
+        std::fs::rename(at("elsewhere/deep/moved"), at("work/big/packages/7/moved")).unwrap();
+        assert_eq!(look_around(&was, wanted, 1_000), Some(at("work/big/packages/7/moved/.git")));
+        assert_eq!(look_around(&was, wanted, 20), None);
+    }
+
+    /// The program of these tests, in another place, takes itself away and starts itself again.
+    #[test]
+    fn a_program_that_was_replaced_can_be_started_again() {
+        const STEP: &str = "DV_TEST_REPLACED";
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let me = format!("{module}::a_program_that_was_replaced_can_be_started_again");
+        let run = |program: &Path, step: &str| {
+            let ran = Command::new(program).args(["--exact", &me]).env(STEP, step).output().unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+            assert!(ran.status.success() && said.contains("1 passed"), "{step}: {said}");
+        };
+        match std::env::var(STEP).as_deref() {
+            Ok("again") => {}
+            Ok(_) => {
+                std::fs::remove_file(std::env::current_exe().unwrap()).unwrap();
+                run(&crate::this_process().program().unwrap(), "again");
+            }
+            Err(_) => {
+                let dir = tempfile::tempdir().unwrap();
+                let copy = dir.path().join("copy");
+                std::fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+                run(&copy, "first");
+            }
+        }
+    }
 
     #[test]
     fn a_display_is_one_with_a_name() {

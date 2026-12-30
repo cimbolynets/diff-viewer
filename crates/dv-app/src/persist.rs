@@ -624,7 +624,7 @@ fn is_link(path: &Path) -> bool {
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let path = if is_link(path) { &std::fs::canonicalize(path)? } else { path };
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
+        dv_platform::files().create_private_folders(d)?;
     }
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     std::fs::write(&tmp, bytes)?;

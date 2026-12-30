@@ -31,8 +31,8 @@ pub(super) fn start(host: Host) -> Result<Box<dyn ScriptEngine>> {
 
 /// How a thread waits while its engine isn't used: engines clean up meanwhile.
 pub(crate) trait Rest {
-    /// Waits for `time`, or until woken.
-    fn rest(&self, time: Duration);
+    /// Waits for `time`, or until woken. Whether it wasn't: it may have been before it began to wait.
+    fn rest(&self, time: Duration) -> bool;
 
     fn waker(&self) -> Box<dyn Waker>;
 }
@@ -106,10 +106,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
             waker.wake();
         });
-        rest.rest(Duration::from_secs(20));
+        assert!(!rest.rest(Duration::from_secs(20)));
         assert!(begun.elapsed() < Duration::from_secs(10));
         // One that nobody ends does so itself.
+        assert!(rest.rest(Duration::from_millis(20)));
+        // Nor does one end the rest after the next.
+        rest.waker().wake();
         rest.rest(Duration::from_millis(20));
+        assert!(rest.rest(Duration::from_millis(20)));
         assert_eq!(engine.call("fill", "").unwrap(), "");
     }
 }

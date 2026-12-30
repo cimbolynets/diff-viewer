@@ -384,7 +384,7 @@ mod tests {
         for (fold, unfold, layout) in [("ctrl-{", "ctrl-}", WORKSPACE), ("ctrl-Х", "ctrl-Ї", WORKSPACE), ("ctrl-/", "ctrl-(", WORKSPACE_SHIFTED)] {
             assert_eq!((does(fold, "", layout), does(unfold, "", layout)), (vec!["dv::CollapseAllFiles"], vec!["dv::ExpandAllFiles"]), "{fold}");
         }
-        for (key, types, action) in [("ctrl-0", "", "dv::TextReset"), ("ctrl-é", "", "dv::TextReset"), ("ctrl-eacute", "é", "dv::TextReset"), ("ctrl--", "", "dv::TextSmaller"), ("j", "о", "dv::NextHunk"), ("ctrl-p", "з", "dv::GoToFile")] {
+        for (key, types, action) in [("ctrl-0", "", "dv::TextReset"), ("ctrl-é", "", "dv::TextReset"), ("ctrl-eacute", "é", "dv::TextReset"), ("ctrl--", "", "dv::TextSmaller"), ("j", "о", "dv::NextHunk"), ("ctrl-p", "з", "dv::GoToFile"), ("alt-shift-c", "", "dv::CopyPath"), ("ctrl-shift-c", "", "dv::CopyRelativePath")] {
             assert_eq!(does(key, types, WORKSPACE_SHIFTED), [action], "{key}");
         }
         assert_eq!(does("ctrl-+", "", WORKSPACE), ["dv::TextBigger"]);

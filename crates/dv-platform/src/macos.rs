@@ -37,6 +37,9 @@ impl Differs for System {
         Ok(())
     }
 
+    /// `O_SEARCH`.
+    const GO_THROUGH: libc::c_int = 0x4000_0000 | libc::O_DIRECTORY;
+
     const WATCHES_ALL_BELOW: bool = true;
 
     /// As Activity Monitor counts it.

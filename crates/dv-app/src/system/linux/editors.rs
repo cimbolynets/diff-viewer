@@ -19,7 +19,7 @@ impl Editors for System {
 
     /// An entry of the desktop's, or a program.
     fn at(&self, path: PathBuf) -> Option<Editor> {
-        Entry::at(&path).map(editor)
+        Folders::of_the_desktop().at(&path).map(editor)
     }
 
     fn find(&self, id: &str) -> Option<Editor> {

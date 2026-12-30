@@ -65,7 +65,7 @@ impl Agents {
     /// which keeps its avatar if none is given. Whether it is new.
     pub fn add(&self, name: &str, avatar: Option<&[u8]>) -> Result<bool> {
         let name = clean_name(name)?;
-        fs::create_dir_all(&self.dir).map_err(io_at(&self.dir))?;
+        dv_platform::files().create_private_folders(&self.dir).map_err(io_at(&self.dir))?;
         let _lock = lock(&self.dir)?;
         let mut file = self.read()?;
         let avatar = match avatar {

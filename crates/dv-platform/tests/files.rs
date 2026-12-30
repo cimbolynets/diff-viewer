@@ -55,6 +55,23 @@ fn no_link_is_followed_anywhere_in_a_path() {
     assert!(files().open_folder(&d.path.join("folder")).is_err(), "a link to a folder isn't one");
 }
 
+/// As the folders that all the homes of a computer are in can be.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_not_to_be_listed_is_gone_through() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir();
+    let closed = d.path.join("closed");
+    fs::create_dir_all(closed.join("own")).unwrap();
+    fs::write(closed.join("own/f"), "text").unwrap();
+    let let_in = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
+    let_in(0o311);
+    let whole = files().open(&closed.join("own/f"));
+    let beneath = files().open_folder(&d.path).and_then(|folder| files().open_beneath(&folder, Path::new("closed/own/f")));
+    let_in(0o755);
+    assert_eq!((read(whole), read(beneath)), ("text".into(), "text".into()));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_pipe_without_a_writer_is_not_waited_for() {
@@ -92,7 +109,8 @@ fn a_folder_moved_nearby_is_found_by_its_number() {
     let found = files().by_number(&at("before"), id.number).unwrap();
     assert_eq!(files().id(&found), Some(id));
     fs::remove_dir(at("after")).unwrap();
-    assert_eq!(files().by_number(&at("before"), id.number), None);
+    // Its number can be another file's by now, but none here.
+    assert!(files().by_number(&at("before"), id.number).is_none_or(|p| !p.starts_with(&d.path)));
 }
 
 #[test]
@@ -134,6 +152,20 @@ fn a_private_folder_is_made_once() {
     assert!(files().create_private_folder(&folder).is_err(), "not one that someone else made");
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::MetadataExt::mode(&folder.metadata().unwrap()) & 0o777, 0o700);
+}
+
+#[test]
+fn private_folders_are_made_as_far_as_they_are_not_there() {
+    let d = dir();
+    let folder = d.path.join("a/b");
+    for _ in 0..2 {
+        files().create_private_folders(&folder).unwrap();
+    }
+    assert!(folder.is_dir());
+    #[cfg(unix)]
+    for made in ["a", "a/b"] {
+        assert_eq!(std::os::unix::fs::MetadataExt::mode(&d.path.join(made).metadata().unwrap()) & 0o777, 0o700, "{made}");
+    }
 }
 
 #[test]

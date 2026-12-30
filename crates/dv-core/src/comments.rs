@@ -289,8 +289,8 @@ impl Store {
         let here = |f: &RepoFile| f.root.as_ref().is_none_or(|r| self.has_commit(r));
         // One that was here, or whose place is empty now, with our first commit; not if it is
         // somewhere else on the disk: then this is a clone of it.
-        let found = folders.iter().find(|(_, f)| f.repository == self.common_dir && !self.elsewhere(f) && here(f)).or_else(|| {
-            let gone = folders.iter().filter(|(_, f)| f.root.is_some() && !f.repository.exists() && !self.elsewhere(f) && here(f));
+        let found = folders.iter().find(|(_, f)| f.repository == self.common_dir && here(f) && !self.elsewhere(f)).or_else(|| {
+            let gone = folders.iter().filter(|(_, f)| f.root.is_some() && !f.repository.exists() && here(f) && !self.elsewhere(f));
             gone.max_by_key(|(dir, _)| dir.join(REPO_FILE).metadata().and_then(|m| m.modified()).ok())
         });
         let Some((dir, _)) = found else {
@@ -335,7 +335,7 @@ impl Store {
         if let Some(d) = self.dir()? {
             return Ok(d);
         }
-        fs::create_dir_all(&self.all).map_err(io_at(&self.all))?;
+        dv_platform::files().create_private_folders(&self.all).map_err(io_at(&self.all))?;
         let _lock = lock(&self.all)?;
         // Another process may have made it meanwhile.
         if let Some(d) = self.dir()? {

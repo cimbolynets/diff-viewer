@@ -26,7 +26,10 @@ fn only_the_places_for_it_tell_systems_apart() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut all = Vec::new();
     for entry in std::fs::read_dir(crates).unwrap() {
-        sources(&entry.unwrap().path().join("src"), &mut all);
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            sources(&src, &mut all);
+        }
     }
     assert!(all.len() > 100, "the sources weren't found");
     let mut named = Vec::new();
@@ -41,7 +44,7 @@ fn only_the_places_for_it_tell_systems_apart() {
         for (i, line) in code.enumerate() {
             let comment = line.trim_start().starts_with("//");
             let in_text = |thing: &str| line.split('"').skip(1).step_by(2).any(|text| text.contains(thing));
-            if NAMES.iter().any(|n| line.contains(n)) || !comment && THINGS.iter().any(|t| in_text(&t)) {
+            if NAMES.iter().any(|n| line.contains(n)) || !comment && THINGS.iter().any(|t| in_text(t)) {
                 named.push(format!("{name}:{}: {}", i + 1, line.trim()));
             }
         }

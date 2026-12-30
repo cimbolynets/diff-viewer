@@ -189,7 +189,7 @@ impl Known {
 
     /// Gets the server into `dir`, whole or not at all. Blocking.
     pub fn install(self, dir: &Path) -> Result<PathBuf> {
-        std::fs::create_dir_all(dir)?;
+        dv_platform::files().create_private_folders(dir)?;
         // Moved to its place when it is complete.
         let work = tempfile::Builder::new().prefix(".installing-").tempdir_in(dir)?;
         let (made, version) = match self.download() {
