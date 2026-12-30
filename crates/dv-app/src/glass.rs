@@ -33,6 +33,11 @@ pub const ROW_RADIUS: f32 = 9.;
 /// Whether the user has windows see-through less, as of this frame: glass is solid then.
 static SOLID: AtomicBool = AtomicBool::new(false);
 
+#[cfg(test)]
+pub fn solid() -> bool {
+    SOLID.load(Relaxed)
+}
+
 /// The corners of what fills the window inside its frame, which is a point wide: nothing cuts what is
 /// painted there. Square at the edges of the screen.
 pub fn window_corners(window: &Window, cx: &App) -> Corners<Pixels> {
@@ -48,14 +53,14 @@ pub fn to_corners<E: Styled>(el: E, window: &Window, cx: &App) -> E {
 /// What everything lies on, the size of the window.
 pub fn ground(window: &Window, cx: &App) -> impl IntoElement {
     let desktop = crate::system::desktop();
-    let solid = desktop.reduce_transparency() || !desktop.blurs_desktop();
+    let solid = desktop.reduce_transparency();
     if SOLID.swap(solid, Relaxed) != solid {
         // Also what is kept as it was drawn.
         window.on_next_frame(|window, _| window.refresh());
     }
     let mut under = ca(GROUND);
     // In full screen there is no desktop behind the window.
-    if window.is_fullscreen() || SOLID.load(Relaxed) || !over_desktop(cx) {
+    if window.is_fullscreen() || solid || !over_desktop(cx) || !desktop.blurs_desktop() {
         under.a = 1.;
     }
     let corners = window_corners(window, cx);

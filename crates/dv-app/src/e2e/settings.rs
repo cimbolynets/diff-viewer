@@ -137,6 +137,14 @@ fn each_look_has_its_own_background_behind_the_glass(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("background-skyline").is_some(), "the choice follows the look");
 }
 
+/// Whether the system blurs the desktop is only about the desktop as the background.
+#[gpui::test]
+fn glass_is_solid_only_where_the_user_has_windows_less_see_through(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_, _cx) = open(cx, &repo.path);
+    assert_eq!(crate::glass::solid(), crate::system::desktop().reduce_transparency());
+}
+
 #[gpui::test]
 fn the_users_own_images_are_backgrounds_until_removed(cx: &mut TestAppContext) {
     let repo = search_repo();
