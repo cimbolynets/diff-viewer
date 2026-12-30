@@ -3,7 +3,7 @@
 
 use crate::actions::{Dismiss, SETTINGS};
 use crate::backdrop::{self, Background};
-use crate::editor::Editor;
+use crate::editor::{self, Installed};
 use crate::system::editors;
 use crate::fonts::CodeFont;
 use crate::persist::{self, CODE_FONT_SIZES, SCROLL_SPEEDS, Settings, UI_FONT_SIZES};
@@ -17,16 +17,14 @@ use crate::ui::{CONTROL_H, TAG_RADIUS, UNAVAILABLE, RowExt, TipExt, icon_button,
 use dv_core::highlight::Style;
 use dv_navigation::servers::Known;
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontFeatures, FontWeight, Global, HighlightStyle, Image,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontFeatures, FontWeight, Global, HighlightStyle,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Icon, IconName};
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 impl Global for Settings {}
@@ -168,12 +166,6 @@ fn sizes(range: &std::ops::RangeInclusive<f32>) -> Vec<f32> {
 
 const SPEEDS: [f32; 9] = [0.5, 0.75, 1., 1.25, 1.5, 2., 2.5, 3., 4.];
 
-/// Icons of apps by bundle identifier, kept once drawn.
-#[derive(Default)]
-struct AppIcons(HashMap<String, Option<Arc<Image>>>);
-
-impl Global for AppIcons {}
-
 /// What opens files.
 #[derive(Clone, Debug, PartialEq)]
 enum Opener {
@@ -277,8 +269,6 @@ pub struct SettingsView {
     wheel_input: crate::smooth::Smooth,
     /// The command that opens files.
     editor: Entity<InputState>,
-    /// The apps to choose from.
-    editors: Vec<Editor>,
     /// The user's own backgrounds, and why the last one couldn't be added.
     images: Vec<String>,
     pub image_error: Option<SharedString>,
@@ -314,10 +304,12 @@ impl SettingsView {
                 }
             }),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
+            cx.observe_global::<Installed>(|_, cx| cx.notify()),
         ];
         // One may have been installed since they were looked for.
         servers::look_again(cx);
-        let mut view = SettingsView {
+        editor::look(cx);
+        SettingsView {
             focus: cx.focus_handle(),
             navigation: cx.new(|cx| crate::navigation_settings::Pane::new(workspace, window, cx)),
             scroll: gpui::ScrollHandle::new(),
@@ -325,20 +317,13 @@ impl SettingsView {
             glide: None,
             wheel_input: Default::default(),
             editor,
-            editors: editors().installed(),
             images: backdrop::images(),
             image_error: None,
             look: is_light(),
             in_effect: is_light(),
             thumbs: None,
             _subs: subs,
-        };
-        // One picked by hand, if it is still there.
-        if let Some(id) = settings(cx).editor_app {
-            view.add_editor(editors().find(&id));
         }
-        view.load_icons(cx);
-        view
     }
 
     /// Goes to a section.
@@ -395,36 +380,6 @@ impl SettingsView {
         gpui::canvas(measure, |_, _, _, _| ()).absolute().inset_0()
     }
 
-    fn add_editor(&mut self, e: Option<Editor>) {
-        if let Some(e) = e.filter(|e| self.editors.iter().all(|o| o.id != e.id)) {
-            self.editors.push(e);
-        }
-    }
-
-    /// Draws the icons that weren't yet. The system may do it on this thread and the first time is
-    /// slow, so one at a time, with room for frames in between. They show together.
-    fn load_icons(&mut self, cx: &mut Context<Self>) {
-        let known = &cx.default_global::<AppIcons>().0;
-        let missing: Vec<Editor> = self.editors.iter().filter(|e| !known.contains_key(&e.id)).cloned().collect();
-        if missing.is_empty() {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            let mut drawn = Vec::new();
-            for e in missing {
-                cx.background_executor().timer(std::time::Duration::from_millis(1)).await;
-                if this.upgrade().is_none() {
-                    break;
-                }
-                let icon = editors().icon(&e);
-                drawn.push((e.id, icon));
-            }
-            cx.update(|cx| cx.default_global::<AppIcons>().0.extend(drawn));
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
-    }
-
     /// Opens files with the command typed below, or lets the user type one.
     fn pick_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let v = self.editor.read(cx).value().trim().to_owned();
@@ -439,17 +394,13 @@ impl SettingsView {
     fn pick_other(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options = gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) };
         let asked = crate::ui::ask_for_paths(options, window, cx);
-        cx.spawn(async move |this, cx| {
-            let Some(paths) = asked.await else { return };
-            this.update(cx, |this, cx| {
-                let Some(e) = paths.into_iter().next().and_then(|p| editors().at(p)) else { return };
-                let id = e.id.clone();
-                this.add_editor(Some(e));
-                this.load_icons(cx);
-                update(cx, |s| s.editor_app = Some(id));
-                cx.notify();
-            })
-            .ok();
+        cx.spawn(async move |_, cx| {
+            let Some(path) = asked.await.and_then(|paths| paths.into_iter().next()) else { return };
+            let Some(app) = cx.background_executor().spawn(async move { editors().at(path) }).await else { return };
+            cx.update(|cx| {
+                update(cx, |s| s.editor_app = Some(app.id));
+                editor::look(cx);
+            });
         })
         .detach();
     }
@@ -571,9 +522,9 @@ impl SettingsView {
             tile("editor-default", glyph("app-window"), "Default app", on == Opener::Default)
                 .on_click(|_: &ClickEvent, _, cx| update(cx, |s| (s.editor_app, s.editor) = (None, None))),
         ];
-        let icons = cx.try_global::<AppIcons>();
-        for e in &self.editors {
-            let icon = icons.and_then(|i| i.0.get(&e.id)).cloned().flatten();
+        let installed = cx.try_global::<Installed>();
+        for e in installed.iter().flat_map(|i| &i.editors) {
+            let icon = installed.and_then(|i| i.icons.get(&e.id)).cloned().flatten();
             // An empty space until it is drawn.
             let icon = icon.map_or_else(|| div().into_any_element(), |i| gpui::img(i).size(px(TILE_ICON)).into_any_element());
             let id = e.id.clone();

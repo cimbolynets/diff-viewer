@@ -2627,9 +2627,14 @@ impl Review {
         let Some(path) = self.checkout().map(|root| root.join(rel)) else { return };
         // Edits of the file by hand count.
         crate::settings::reread(cx);
-        if let Err(e) = crate::editor::open(&crate::settings::settings(cx), &path, line.unwrap_or(1)) {
-            self.say(format!("Editor: {e}").into(), cx);
-        }
+        let s = crate::settings::settings(cx);
+        let opened = cx.background_executor().spawn(async move { crate::editor::open(&s, &path, line.unwrap_or(1)) });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = opened.await {
+                this.update(cx, |this, cx| this.say(format!("Editor: {e}").into(), cx)).ok();
+            }
+        })
+        .detach();
     }
 
     /// Shows `notice`, of something that went wrong or couldn't be done, for a few seconds.

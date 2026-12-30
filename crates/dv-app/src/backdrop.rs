@@ -65,7 +65,7 @@ const TILE: u32 = 640;
 
 type Key = (Background, bool);
 /// By then the app has started, and what is seen of it is drawn.
-const STARTED: std::time::Duration = std::time::Duration::from_secs(1);
+pub const STARTED: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The background as it is drawn.
 #[derive(Clone)]

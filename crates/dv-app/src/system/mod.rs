@@ -37,7 +37,17 @@ pub fn desktop() -> &'static dyn Desktop {
 }
 
 pub fn editors() -> &'static dyn Editors {
+    #[cfg(test)]
+    if let Some(of) = EDITORS.get() {
+        return of;
+    }
     &System
+}
+
+#[cfg(test)]
+thread_local! {
+    /// In place of the system's, in a test that says which are installed.
+    pub static EDITORS: std::cell::Cell<Option<&'static dyn Editors>> = const { std::cell::Cell::new(None) };
 }
 
 pub fn frame() -> &'static dyn Frame {
@@ -94,7 +104,7 @@ pub trait Desktop: Sync {
     fn memory(&self) -> Option<String>;
 }
 
-/// The installed apps that edit code.
+/// The installed apps that edit code. Finding them can take long: it can be done on any thread.
 pub trait Editors: Sync {
     /// The command that opens a file in its default app.
     fn default_command(&self) -> &'static str;

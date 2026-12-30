@@ -341,6 +341,7 @@ fn main() {
         .detach();
         if !bench {
             backdrop::draw_thumbs_ahead(cx);
+            editor::look_ahead(cx);
         }
         if !background {
             cx.activate(true);

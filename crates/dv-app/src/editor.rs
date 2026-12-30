@@ -3,11 +3,16 @@
 //! without either, the system picks the default app. Which apps there are, and how each is told
 //! the line, is the system's part ([`crate::system::Editors`]).
 
+use crate::backdrop::STARTED;
 use crate::persist::Settings;
+use crate::settings::settings;
 use crate::system::editors;
 use dv_platform::{processes, tools};
+use gpui::{App, BorrowAppContext, Global, Image, Task};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 /// An installed app that edits code.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,6 +21,59 @@ pub struct Editor {
     pub id: String,
     pub name: String,
     pub path: PathBuf,
+}
+
+/// The apps to choose from, as they were found last.
+#[derive(Default)]
+pub struct Installed {
+    pub editors: Vec<Editor>,
+    /// By the id of the app, once drawn; none for an app without one.
+    pub icons: HashMap<String, Option<Arc<Image>>>,
+    /// Stops when another takes its place.
+    looking: Option<Task<()>>,
+}
+
+impl Global for Installed {}
+
+/// Looks for the installed editors, and the one that is picked, whatever it is. Not on the thread that
+/// draws: every app's files are read for it, which takes seconds on a slow disk.
+pub fn look(cx: &mut App) {
+    let picked = settings(cx).editor_app;
+    let looking = cx.spawn(async move |cx| {
+        let found = cx.background_executor().spawn(async move {
+            let mut found = editors().installed();
+            let other = picked.filter(|id| found.iter().all(|e| e.id != *id));
+            found.extend(other.and_then(|id| editors().find(&id)));
+            found
+        });
+        let found = found.await;
+        let missing: Vec<Editor> = cx.update(|cx| {
+            cx.update_default_global(|here: &mut Installed, _| {
+                here.editors = found;
+                here.editors.iter().filter(|e| !here.icons.contains_key(&e.id)).cloned().collect()
+            })
+        });
+        if missing.is_empty() {
+            return;
+        }
+        // They show together.
+        let icon = |e: Editor| {
+            let icon = editors().icon(&e);
+            (e.id, icon)
+        };
+        let drawn = cx.background_executor().spawn(async move { missing.into_iter().map(icon).collect::<Vec<_>>() }).await;
+        cx.update(|cx| cx.update_default_global(|here: &mut Installed, _| here.icons.extend(drawn)));
+    });
+    cx.update_default_global(|here: &mut Installed, _| here.looking = Some(looking));
+}
+
+/// Looks for them once the app has started, so that the settings open with them.
+pub fn look_ahead(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(STARTED).await;
+        cx.update(look);
+    })
+    .detach();
 }
 
 /// The command's arguments with placeholders filled in. Each word is one argument, so a
@@ -38,7 +96,7 @@ pub fn args(template: &str, file: &Path, line: u32) -> Vec<String> {
     template.split_whitespace().map(fill).collect()
 }
 
-/// Opens `file` at `line` as the settings say.
+/// Opens `file` at `line` as the settings say. It looks for the app, so not on the thread that draws.
 pub fn open(s: &Settings, file: &Path, line: u32) -> std::io::Result<()> {
     match &s.editor_app {
         Some(id) => {

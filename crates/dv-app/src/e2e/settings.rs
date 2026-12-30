@@ -3,7 +3,10 @@
 use super::*;
 use crate::backdrop::{self, Background};
 use crate::patterns::Pattern;
+use crate::editor::Editor;
 use crate::settings::Section;
+use crate::system::{EDITORS, Editors};
+use std::cell::Cell;
 
 /// The backgrounds of the light and the dark look.
 fn backgrounds(cx: &mut VisualTestContext) -> (Background, Background) {
@@ -183,11 +186,90 @@ fn the_users_own_images_are_backgrounds_until_removed(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("background-Lake.jpg").is_none());
 }
 
+/// Apps One and Two, which are found, and Three, which is there without being an editor.
+struct Shelf;
+
+thread_local! {
+    /// How often the shelf was looked through.
+    static LOOKED: Cell<usize> = const { Cell::new(0) };
+}
+
+impl Shelf {
+    fn put_up() {
+        LOOKED.set(0);
+        EDITORS.set(Some(&Shelf));
+    }
+}
+
+fn app(id: &str) -> Editor {
+    Editor { id: id.into(), name: format!("Editor {id}"), path: format!("/apps/{id}").into() }
+}
+
+impl Editors for Shelf {
+    fn default_command(&self) -> &'static str {
+        "open {file}"
+    }
+
+    fn at(&self, path: PathBuf) -> Option<Editor> {
+        self.find(path.file_name()?.to_str()?)
+    }
+
+    fn find(&self, id: &str) -> Option<Editor> {
+        LOOKED.set(LOOKED.get() + 1);
+        ["one", "two", "three"].contains(&id).then(|| app(id))
+    }
+
+    fn installed(&self) -> Vec<Editor> {
+        LOOKED.set(LOOKED.get() + 1);
+        vec![app("one"), app("two")]
+    }
+
+    fn icon(&self, _: &Editor) -> Option<std::sync::Arc<gpui::Image>> {
+        LOOKED.set(LOOKED.get() + 1);
+        None
+    }
+
+    fn command(&self, editor: &Editor, file: &Path, _: u32) -> Vec<String> {
+        vec![editor.id.clone(), file.to_string_lossy().into_owned()]
+    }
+}
+
+/// Which of the shelf's apps are offered.
+fn offered(cx: &mut VisualTestContext) -> [bool; 3] {
+    ["editor-one", "editor-two", "editor-three"].map(|tile| cx.debug_bounds(tile).is_some())
+}
+
+#[gpui::test]
+fn the_settings_open_without_waiting_for_the_disk_that_the_editors_are_on(cx: &mut TestAppContext) {
+    Shelf::put_up();
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    ws.update_in(cx, |w, window, cx| w.open_settings(window, cx));
+    // Drawn, and nothing of what goes on beside has run yet.
+    assert_eq!((shown(&ws, cx).0, LOOKED.get(), offered(cx)), (true, 0, [false; 3]));
+    cx.run_until_parked();
+    assert_eq!(offered(cx), [true, true, false]);
+}
+
+#[gpui::test]
+fn the_settings_open_with_the_editors_known_since_the_app_started(cx: &mut TestAppContext) {
+    Shelf::put_up();
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.editor_app = Some("three".into())));
+    cx.update(|_, cx| crate::editor::look_ahead(cx));
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    let looked = LOOKED.get();
+    ws.update_in(cx, |w, window, cx| w.open_settings(window, cx));
+    // The one that is picked is among them, whatever it is.
+    assert_eq!((offered(cx), LOOKED.get()), ([true; 3], looked));
+}
+
 #[gpui::test]
 fn the_editor_is_picked_from_the_installed_ones(cx: &mut TestAppContext) {
-    // Which there are, the tests can't choose; without any there is nothing to pick.
-    let Some(app) = crate::system::editors().installed().into_iter().next() else { return };
-    let (tile, id) = (format!("editor-{}", app.id), Some(app.id));
+    Shelf::put_up();
+    let (tile, id) = ("editor-two", Some("two".to_owned()));
     let repo = search_repo();
     let (_ws, cx) = open(cx, &repo.path);
     let editor = |cx: &mut VisualTestContext| {
@@ -198,7 +280,7 @@ fn the_editor_is_picked_from_the_installed_ones(cx: &mut TestAppContext) {
     cx.run_until_parked();
     go_to(cx, Section::Editor);
     assert_eq!(editor(cx), (None, None));
-    click(cx, &tile);
+    click(cx, tile);
     assert_eq!(editor(cx), (id.clone(), None));
     // With no command yet, its tile only lets the user type one; that picks it.
     click(cx, "editor-command");
@@ -206,7 +288,7 @@ fn the_editor_is_picked_from_the_installed_ones(cx: &mut TestAppContext) {
     cx.simulate_input("vi {file}");
     assert_eq!(editor(cx), (None, Some("vi {file}".into())));
     // An app keeps the command for later.
-    click(cx, &tile);
+    click(cx, tile);
     assert_eq!(editor(cx), (id, Some("vi {file}".into())));
     click(cx, "editor-command");
     assert_eq!(editor(cx), (None, Some("vi {file}".into())));
