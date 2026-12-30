@@ -113,6 +113,7 @@ impl Commits {
 /// since the comments, what the base is behind, and the range's ends.
 type Listed = ((Arc<Vec<Commit>>, bool), Option<HashSet<String>>, Option<Box<Since>>, Option<Box<Behind>>, String, String);
 
+#[expect(clippy::large_enum_variant, reason = "a tab has one")]
 pub enum CommitsState {
     Loading,
     Ready(Commits),

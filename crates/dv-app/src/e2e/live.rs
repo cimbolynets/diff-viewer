@@ -390,7 +390,7 @@ fn tells_what_changes(all_below: bool) {
     let (tell, told) = mpsc::channel();
     let tell = std::sync::Mutex::new(tell);
     let watch = Watch::with(all_below, move |n| tell.lock().unwrap().send(n).unwrap());
-    let next = || told.recv_timeout(Duration::from_secs(10)).expect("news");
+    let next = || told.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("no news, with all below: {all_below}"));
     // Until none came for a while.
     let quiet = |ms: u64| while told.recv_timeout(Duration::from_millis(ms)).is_ok() {};
     watch.follow(places(&repo.path), false);

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 /// Copies of the files a text is on (name, text): kept with it, unless they are.
 pub type Copies = Vec<(String, Arc<str>)>;
 
+#[expect(clippy::large_enum_variant, reason = "few are waiting at a time")]
 enum Job {
     /// The record, and the files it is on that may not be kept yet.
     Put(PathBuf, Record, Copies),

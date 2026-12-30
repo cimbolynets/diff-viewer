@@ -37,6 +37,16 @@ cargo test -p dv-navigation --features v8  # the same on macOS, with the script 
 cargo test -p dv-app --features dev-tools  # the app, including end-to-end tests
 ```
 
+`.github/workflows/tests.yml` runs them on Linux (x64 and Arm) and on macOS for every push, with
+Clippy.
+
+On Linux, the build downloads V8 from its GitHub releases. This makes it use a copy whose checksum is
+checked:
+
+```sh
+export $(scripts/v8.sh target/v8)
+```
+
 On macOS, this compares how the renderer of Linux draws the glass with how Metal does:
 
 ```sh

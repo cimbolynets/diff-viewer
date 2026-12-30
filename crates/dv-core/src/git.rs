@@ -523,7 +523,7 @@ impl Repo {
         let name = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         // Records of `R<similarity> NUL <old> NUL <new> NUL`.
         let fields: Vec<&[u8]> = out.split(|&b| b == 0).collect();
-        Ok(fields.chunks_exact(3).map(|f| (name(f[1]), name(f[2]))).collect())
+        Ok(fields.as_chunks::<3>().0.iter().map(|[_, old, new]| (name(old), name(new))).collect())
     }
 
     /// Patches that add every untracked, non-ignored file (of `paths`, or all), as `git diff

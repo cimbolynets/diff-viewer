@@ -1,0 +1,88 @@
+# Builds the app and runs its tests on every system it is for.
+name: Tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The oldest that Cargo.toml allows.
+  RUSTUP_TOOLCHAIN: "1.100"
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  tests:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x64, os: ubuntu-24.04 }
+          - { name: Linux Arm, os: ubuntu-24.04-arm }
+          - { name: macOS, os: macos-26 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+
+      # The last package draws in software where there is no graphics card.
+      - name: Install libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers
+
+      - name: Install the Metal toolchain
+        if: runner.os == 'macOS'
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+
+      # Cargo builds what is newer than it was at the last build, and a checkout makes every file new.
+      # The sources in vendor can be older than any build: the cache is another one when they change.
+      - name: Date the vendored sources
+        run: git ls-files -z vendor | xargs -0 touch -t 202001010000
+
+      - name: Restore what was built of the dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: tests-${{ matrix.os }}-${{ hashFiles('vendor/**', 'scripts/v8.sh') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: tests-${{ matrix.os }}-${{ hashFiles('vendor/**', 'scripts/v8.sh') }}-
+
+      - name: Download V8
+        if: runner.os == 'Linux'
+        run: scripts/v8.sh "$RUNNER_TEMP/v8" >> "$GITHUB_ENV"
+
+      - name: Build the tests
+        run: cargo test --locked --workspace --features dv-app/dev-tools --no-run
+
+      - name: Test
+        run: cargo test --locked --workspace --features dv-app/dev-tools --no-fail-fast
+
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --workspace --all-targets --features dv-app/dev-tools -- -D warnings
+
+      # The cache is for what changes rarely.
+      - name: Remove the app from what is cached
+        run: cargo clean -p dv-app -p dv-bench -p dv-cli -p dv-core -p dv-navigation -p dv-platform
