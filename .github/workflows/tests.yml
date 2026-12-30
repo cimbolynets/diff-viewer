@@ -37,18 +37,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # With the parent, to show what changed since.
+          fetch-depth: 2
 
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
 
-      # The last package draws in software where there is no graphics card.
+      # Mesa draws in software where there is no graphics card. Sway is a display without a screen, and
+      # grim photographs it.
       - name: Install libraries
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends \
             libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers
+            libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers sway grim
 
       - name: Install the Metal toolchain
         if: runner.os == 'macOS'
@@ -78,6 +81,30 @@ jobs:
 
       - name: Test
         run: cargo test --locked --workspace --features dv-app/dev-tools --no-fail-fast
+
+      - name: Open the app in a window
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          cargo build --locked --workspace --features dv-app/dev-tools
+          export XDG_RUNTIME_DIR=$(mktemp -d) DV_STATE_DIR=$(mktemp -d) WAYLAND_DISPLAY=wayland-1
+          echo 'output HEADLESS-1 resolution 1600x1000' > "$XDG_RUNTIME_DIR/config"
+          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+            sway -c "$XDG_RUNTIME_DIR/config" > "$RUNNER_TEMP/sway.txt" 2>&1 &
+          timeout 20 sh -c 'until [ -S "$XDG_RUNTIME_DIR/wayland-1" ]; do sleep 0.1; done'
+          DV_WINDOW=1600x1000 DV_SCRIPT="settled;wait:2000;log:shown;wait:5000;quit" \
+            timeout 120 target/debug/dv open . --base HEAD~1 --foreground 2>&1 |
+            while read -r line; do
+              echo "$line"
+              case $line in "dv script: shown"*) grim "$RUNNER_TEMP/window.png" ;; esac
+            done
+          test -s "$RUNNER_TEMP/window.png"
+
+      - name: Keep the picture of it
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Window on ${{ matrix.name }}
+          path: ${{ runner.temp }}/window.png
 
       - name: Clippy
         if: ${{ !cancelled() }}
