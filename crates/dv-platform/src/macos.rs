@@ -33,7 +33,7 @@ impl Differs for System {
         std::os::unix::process::parent_id() == 1
     }
 
-    fn check_display(&self) -> Result<(), &'static str> {
+    fn check_display(&self) -> Result<(), String> {
         Ok(())
     }
 

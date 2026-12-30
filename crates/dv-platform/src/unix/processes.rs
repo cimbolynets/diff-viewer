@@ -68,7 +68,7 @@ impl<S: Differs> ThisProcess for S {
         Differs::started_by_desktop(self)
     }
 
-    fn check_display(&self) -> Result<(), &'static str> {
+    fn check_display(&self) -> Result<(), String> {
         Differs::check_display(self)
     }
 

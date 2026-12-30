@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirEntryExt, MetadataExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -35,8 +36,8 @@ impl Differs for System {
         std::env::args_os().next().is_some_and(|name| Path::new(&name).file_name() == Some(OsStr::new(DESKTOP_NAME)))
     }
 
-    fn check_display(&self) -> Result<(), &'static str> {
-        display(["WAYLAND_DISPLAY", "DISPLAY"].map(std::env::var_os))
+    fn check_display(&self) -> Result<(), String> {
+        display(["WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR"].map(|name| std::env::var_os(name).filter(|v| !v.is_empty())))
     }
 
     const GO_THROUGH: libc::c_int = libc::O_PATH;
@@ -166,16 +167,24 @@ fn look_around(was: &Path, wanted: FileId, mut left: usize) -> Option<PathBuf> {
     None
 }
 
-/// Whether one of the displays is named. GPUI opens windows that nobody sees otherwise.
-fn display(named: [Option<OsString>; 2]) -> Result<(), &'static str> {
-    let any = named.iter().flatten().any(|name| !name.is_empty());
-    any.then_some(()).ok_or("there is no display (neither WAYLAND_DISPLAY nor DISPLAY is set)")
+/// Whether the display answers that GPUI would use, of the one of Wayland, that of X11 and the folder
+/// that Wayland's is in. It opens windows that nobody sees if none is named, and ends the app if the
+/// one it uses is gone, as in a shell that outlived its session or its connection.
+fn display([wayland, x11, folder]: [Option<OsString>; 3]) -> Result<(), String> {
+    let gone = |kind: &str, name: &OsStr, why: &dyn std::fmt::Display| format!("the {kind} display {} doesn't answer ({why})", name.display());
+    if let Some(name) = wayland {
+        let socket = PathBuf::from(folder.unwrap_or_default()).join(&name);
+        return UnixStream::connect(socket).map(drop).map_err(|e| gone("Wayland", &name, &e));
+    }
+    let name = x11.ok_or("there is no display (neither WAYLAND_DISPLAY nor DISPLAY is set)")?;
+    x11rb::connect(name.to_str()).map(drop).map_err(|e| gone("X11", &name, &e))
 }
 
 /// Where the script puts the app, in the home folder.
 const APP: &str = ".local/lib/diff-viewer";
 /// Where the package puts it.
 const PACKAGED: &str = "/usr/lib/diff-viewer";
+const LATEST: &str = "https://github.com/cimbolynets/diff-viewer/releases/latest";
 
 impl Updates for System {
     fn check(&self, exe: &Path) -> Result<(), String> {
@@ -183,7 +192,7 @@ impl Updates for System {
             return Ok(());
         }
         if exe.starts_with(PACKAGED) {
-            return Err("this one was installed from a .deb file and is updated with a newer one".into());
+            return Err(format!("this one was installed from a .deb file; a newer one is at {LATEST}"));
         }
         Err(format!("only the app in ~/{APP} can be updated, not {}", exe.display()))
     }
@@ -244,9 +253,18 @@ mod tests {
     }
 
     #[test]
-    fn a_display_is_one_with_a_name() {
-        let named = |names: [Option<&str>; 2]| display(names.map(|n| n.map(OsString::from))).is_ok();
-        assert!(named([Some("wayland-0"), None]) && named([None, Some(":0")]) && named([Some(""), Some(":0")]));
-        assert!(!named([None, None]) && !named([Some(""), Some("")]));
+    fn a_display_is_one_that_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let _listening = std::os::unix::net::UnixListener::bind(dir.path().join("wayland-7")).unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let check = |names: [Option<&str>; 3]| display(names.map(|n| n.map(OsString::from)));
+        assert_eq!(check([Some("wayland-7"), None, Some(folder)]), Ok(()));
+        assert_eq!(check([Some(&format!("{folder}/wayland-7")), None, None]), Ok(()));
+        // The other one isn't used in its place.
+        let gone = check([Some("wayland-8"), Some(":0"), Some(folder)]).unwrap_err();
+        assert_eq!(gone, "the Wayland display wayland-8 doesn't answer (No such file or directory (os error 2))");
+        let gone = check([None, Some("localhost:7777.0"), Some(folder)]).unwrap_err();
+        assert!(gone.starts_with("the X11 display localhost:7777.0 doesn't answer ("), "{gone}");
+        assert_eq!(check([None, None, Some(folder)]).unwrap_err(), "there is no display (neither WAYLAND_DISPLAY nor DISPLAY is set)");
     }
 }

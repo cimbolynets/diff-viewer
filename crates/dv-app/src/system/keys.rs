@@ -119,6 +119,7 @@ impl Keys for Pc {
 }
 
 /// A key's name, as Linux and Windows have it written; nothing if there is none to show.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn on_pc(key: &str) -> String {
     let known = match key {
         "⌘" => "Ctrl",
@@ -156,6 +157,7 @@ fn on_pc(key: &str) -> String {
     known.to_owned()
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const MODIFIERS: [char; 4] = ['⌘', '⌃', '⇧', '⌥'];
 
 /// The keystroke of `system` that does what `mac` does on a Mac: for tests, which press keys.

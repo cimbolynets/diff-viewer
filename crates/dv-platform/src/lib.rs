@@ -155,7 +155,7 @@ pub trait ThisProcess: Sync {
     fn started_by_desktop(&self) -> bool;
 
     /// Why it couldn't open a window, if so.
-    fn check_display(&self) -> Result<(), &'static str>;
+    fn check_display(&self) -> Result<(), String>;
 
     /// Its program, to start another process of it. Where the system can tell, that is the one that
     /// runs, also if there is another in its place by now: an update puts one there.

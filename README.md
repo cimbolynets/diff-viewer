@@ -21,7 +21,11 @@ A fast, native, lean git diff viewer.
 
 ## Supported platforms
 
-macOS 13 or later on Apple silicon. Windows and Linux support coming soon.
+- macOS 13 or later on Apple silicon
+- Linux on x64 and Arm with glibc 2.39 and Git 2.43 or later, such as Ubuntu 24.04, Debian 13 and
+  Fedora 40
+
+Windows support coming soon.
 
 ## Install
 
@@ -29,8 +33,13 @@ macOS 13 or later on Apple silicon. Windows and Linux support coming soon.
 curl -fsSL https://raw.githubusercontent.com/cimbolynets/diff-viewer/main/scripts/install.sh | sh
 ```
 
-This [script](scripts/install.sh) installs the latest release in `/Applications` and adds the `dv`
-command. Run `dv` in a repository to open it, and `dv update` to update it.
+This [script](scripts/install.sh) installs the latest release, in `/Applications` on macOS and in your
+home folder on Linux, and adds the `dv` command. Run `dv` in a repository to open it, and `dv update`
+to update it.
+
+On Debian and Ubuntu, you can install the `.deb` file of the
+[latest release](https://github.com/cimbolynets/diff-viewer/releases/latest) instead, and update with
+a newer one.
 
 You can also [build it from source](docs/development.md#building-and-running).
 

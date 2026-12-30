@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the licenses of everything the app contains into one text file.
+"""Writes the licenses of everything the app contains into one text file, for the system it runs on.
 
   scripts/licenses.py FILE
 
@@ -13,7 +13,6 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TARGET = "aarch64-apple-darwin"
 RULE = "-" * 80
 
 INTRO = """Diff Viewer contains the software and assets below, under their own licenses.
@@ -38,6 +37,9 @@ OWN = [
 
 def run(*args, cwd=ROOT):
     return subprocess.run(args, cwd=cwd, check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+TARGET = re.search(r"^host: (.*)$", run("rustc", "--version", "--verbose"), re.M)[1]
 
 
 def section(title, text):
@@ -67,11 +69,26 @@ def notices():
                 yield section(f"{name} {version}: {inside}", file.read_text(errors="replace"))
 
 
+def v8():
+    """V8's own, if it is in the app."""
+    for name, version, _ in linked():
+        if name == "v8":
+            text = (ROOT / "scripts/licenses/v8.txt").read_text()
+            if not text.startswith(f"V8 {version},"):
+                sys.exit(f"scripts/licenses/v8.txt is that of another version than {version}: run scripts/licenses/v8.py")
+            return text
+    return ""
+
+
 def rust():
     home = Path(run("rustc", "--print", "sysroot").strip())
     for folder in [home, home / "share/doc/rust"]:
         if (folder / "LICENSE-MIT").is_file():
             return section("The Rust standard library", (folder / "LICENSE-MIT").read_text())
+    # rustup's toolchains have the text without the name in it.
+    text = home / "share/doc/rust/licenses/MIT.txt"
+    if text.is_file():
+        return section("The Rust standard library", text.read_text().replace("<year> <copyright holders>", "The Rust Project Contributors"))
     sys.exit(f"no license of the Rust standard library in {home}")
 
 
@@ -79,7 +96,7 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     crates = run(
-        "cargo", "about", "generate", "--locked", "-c", str(ROOT / "scripts/licenses/about.toml"),
+        "cargo", "about", "generate", "--locked", "--target", TARGET, "-c", str(ROOT / "scripts/licenses/about.toml"),
         str(ROOT / "scripts/licenses/crates.hbs"), cwd=ROOT / "crates/dv-app",
     )
     for name, version, _ in linked():
@@ -87,7 +104,7 @@ def main():
             sys.exit(f"no license for {name} {version}")
     parts = [INTRO + "\n"]
     parts += [section(title, (ROOT / file).read_text()) for title, file in OWN]
-    parts += [rust(), run("cargo", "run", "--quiet", "--locked", "-p", "dv-core", "--example", "syntax_licenses"), crates]
+    parts += [v8(), rust(), run("cargo", "run", "--quiet", "--locked", "-p", "dv-core", "--example", "syntax_licenses"), crates]
     parts += notices()
     Path(sys.argv[1]).write_text("".join(parts))
 

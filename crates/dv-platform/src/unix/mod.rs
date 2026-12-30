@@ -33,7 +33,7 @@ pub(crate) trait Differs: Sync + 'static {
     fn started_by_desktop(&self) -> bool;
 
     /// [`ThisProcess::check_display`](crate::ThisProcess::check_display).
-    fn check_display(&self) -> Result<(), &'static str>;
+    fn check_display(&self) -> Result<(), String>;
 
     /// [`ThisProcess::program`](crate::ThisProcess::program).
     fn program(&self) -> io::Result<PathBuf> {

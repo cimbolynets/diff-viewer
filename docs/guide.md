@@ -41,6 +41,19 @@ Press `?` in the app for the full list. The most common ones:
 
 The shortcuts also work with Slovak and Ukrainian keyboard layouts.
 
+On Linux, press Ctrl for ⌘, Alt for ⌥ and Shift for ⇧. These shortcuts are different there:
+
+| macOS | Linux | Action |
+|---|---|---|
+| ⌘[ / ⌘] | Alt+← / Alt+→ | Go back / forward |
+| ⇧⌘[ / ⇧⌘] | Ctrl+PgUp / Ctrl+PgDn | Switch to the previous / next tab |
+| ⌘G / ⇧⌘G | F3 / Shift+F3 | Go to the next / previous match |
+| ⌃1–⌃3 | Ctrl+Shift+1–3 | Open the files, commits or comments |
+| ⌥⌘B | Ctrl+Shift+B | Show or hide the workspace sidebar |
+| ⌥⌘[ / ⌥⌘] | Ctrl+Shift+[ / Ctrl+Shift+] | Collapse / expand all files |
+| ⌥⌘C / ⌥⇧⌘C | Shift+Alt+C / Ctrl+Shift+C | Copy the file's full path / its path in the repository |
+| ⌘↑ / ⌘↓ | Ctrl+Home / Ctrl+End | Scroll to the top / bottom |
+
 ## Command line
 
 ```sh
@@ -228,8 +241,8 @@ first use if not.
   for rust-analyzer. It is merged into the settings the app uses.
 - **Status** shows which project the server is running in and how much memory it uses. A stopped server
   starts again when you next look something up.
-- **Build output** is what the server has built in `~/Library/Caches/Diff Viewer`. Clearing it is safe,
-  but the next start takes longer.
+- **Build output** is what the server has built in the app's [cache folder](#files-on-disk). Clearing it
+  is safe, but the next start takes longer.
 
 **Add language…** adds other language servers. Swift and Lua come with everything filled in and only
 need their server to be installed (`sourcekit-lsp`, which is part of Xcode, and `lua-language-server`).
@@ -260,7 +273,7 @@ Press ⌘, to open the settings. They cover the theme, light and dark appearance
 wrap, Markdown preview, scrolling, the external editor (⌘E) and code navigation. **Reset** next to a
 section's title restores its defaults.
 
-They are stored in `~/Library/Application Support/Diff Viewer/settings.json`:
+They are stored in `settings.json` in the app's [data folder](#files-on-disk):
 
 ```json
 {
@@ -282,8 +295,16 @@ that updates one is `git fetch`, when you press **Fetch**. Git itself may also w
 folder while the app reads from it: in a partial clone it downloads missing files, and it can update
 the timestamps of a shared index or of existing objects.
 
-| Location | Contents |
-|---|---|
-| `~/Library/Application Support/Diff Viewer` | Settings, open tabs, comments, viewed marks and downloaded language servers |
-| `~/Library/Application Support/Diff Viewer/dv.log` | Error log |
-| `~/Library/Caches/Diff Viewer` | Build output of language servers |
+| Folder | macOS | Linux | Contents |
+|---|---|---|---|
+| Data | `~/Library/Application Support/Diff Viewer` | `~/.local/share/diff-viewer` | Settings, open tabs, comments, viewed marks, downloaded language servers and the error log, `dv.log` |
+| Cache | `~/Library/Caches/Diff Viewer` | `~/.cache/diff-viewer` | Build output of language servers |
+
+On Linux, `XDG_DATA_HOME` and `XDG_CACHE_HOME` are respected.
+
+To uninstall the app, delete these folders and the app itself:
+
+- **macOS:** `/Applications/Diff Viewer.app`, and `dv` in `/opt/homebrew/bin` or `/usr/local/bin`
+- **Linux:** `~/.local/lib/diff-viewer`, `~/.local/bin/dv` and
+  `~/.local/share/applications/diff-viewer.desktop`, or `sudo apt remove diff-viewer` if you installed
+  the `.deb` file

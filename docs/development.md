@@ -2,8 +2,15 @@
 
 ## Building and running
 
-Building requires [Rust](https://rustup.rs) 1.100 or later and Xcode with the Metal toolchain
-(`xcodebuild -downloadComponent MetalToolchain`).
+Building requires [Rust](https://rustup.rs) 1.100 or later and:
+
+- **macOS:** Xcode with the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`)
+- **Linux:** a C compiler, pkg-config and the headers of these libraries, on Debian and Ubuntu:
+
+  ```sh
+  sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libwayland-dev \
+    libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+  ```
 
 ```sh
 git clone https://github.com/cimbolynets/diff-viewer.git
@@ -11,8 +18,8 @@ cd diff-viewer
 scripts/bundle.sh --install
 ```
 
-`scripts/bundle.sh` builds `target/bundle/Diff Viewer.app`. With `--install`, it puts the app into
-`/Applications` instead and links the `dv` command.
+`scripts/bundle.sh` builds the app in `target/bundle`. With `--install`, `scripts/install.sh` puts it
+where it installs releases, in place of the version there, and links the `dv` command.
 
 To run a development build:
 
@@ -68,14 +75,27 @@ cargo install --locked cargo-about --features cli
 scripts/package.sh
 ```
 
-This builds `target/bundle/Diff-Viewer-<version>-arm64.tar.gz`, the file that is attached to releases,
-with the app in it. The app includes the licenses of everything it contains, which
-`scripts/licenses.py` collects.
+This builds the files that are attached to releases, in `target/bundle`, for the system and processor it
+runs on:
+
+| System | Files |
+|---|---|
+| macOS | `Diff-Viewer-<version>-arm64.tar.gz` |
+| Linux | `Diff-Viewer-<version>-linux-<x64 or arm64>.tar.gz` with its `.sha256`, and `diff-viewer_<version>_<amd64 or arm64>.deb` |
+
+A program for Linux runs with the version of glibc it was built with or a newer one. Build it on
+Ubuntu 24.04, the oldest system the README names.
+
+The app includes the licenses of everything it contains, which `scripts/licenses.py` collects. Those of
+V8 are kept in `scripts/licenses/v8.txt`: run `scripts/licenses/v8.py` when its version changes.
+
+`.github/workflows/packages.yml` builds the files for Linux on GitHub, for both processors, and keeps them
+with its run.
 
 `scripts/install.sh`, which the README's install command and `dv update` run from the `main` branch,
-installs the app from the latest release's file. It relies on the names of the release's tag
-(`v<version>`) and file. The app is not notarized by Apple, so macOS blocks a copy downloaded with a
-browser. It doesn't block what the script downloads.
+installs the app from the latest release's files. It relies on the names of the release's tag
+(`v<version>`) and files, so every release needs those for all systems. The app is not notarized by
+Apple, so macOS blocks a copy downloaded with a browser. It doesn't block what the script downloads.
 
 ## Performance
 

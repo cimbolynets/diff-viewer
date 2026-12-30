@@ -21,5 +21,9 @@ Rust dependencies are listed in `Cargo.lock` and are not part of this repository
 [bat](https://github.com/sharkdp/bat). `crates/dv-core/build.rs` leaves out those without a license
 that allows them to be included.
 
-The app from a release contains the licenses of all its components, in
-`Diff Viewer.app/Contents/Resources`.
+On Linux, the app also contains [V8](https://v8.dev), whose licenses and those of its parts are in
+[`scripts/licenses/v8.txt`](../scripts/licenses/v8.txt).
+
+The app from a release contains the licenses of all its components: on macOS in
+`Diff Viewer.app/Contents/Resources`, on Linux beside the program, or in
+`/usr/share/doc/diff-viewer/copyright` if it was installed from a `.deb` file.
