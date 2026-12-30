@@ -152,7 +152,7 @@ pub fn error_panel(title: impl Into<SharedString>, detail: impl Into<SharedStrin
 /// How high a control is, and one that is in a field, in a tab or in a line of text.
 pub const CONTROL_H: f32 = 28.;
 /// The icon of an [`icon_button`], in its middle.
-pub const ICON: f32 = 16.;
+const ICON: f32 = 16.;
 pub const INNER_H: f32 = 22.;
 /// The top of a panel: its name or its tabs, in line with a file's header.
 pub const PANEL_HEAD_H: f32 = 40.;

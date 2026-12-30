@@ -8,7 +8,7 @@ use crate::shown::{ShownDiff, Source};
 use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::ui::{
-    CONTROL_H, ICON, PANEL_GAP, PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, UNDER_PANEL_HEAD, RowExt, TipExt, button, equal, icon_button, icon_button_if,
+    CONTROL_H, PANEL_GAP, PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, UNDER_PANEL_HEAD, RowExt, TipExt, button, equal, icon_button, icon_button_if,
     list_line, note, segment, segments, tag, text_button,
 };
 use crate::vlist::Layout;
@@ -1141,11 +1141,11 @@ impl Review {
     }
 }
 
-/// Opens the files of a version in a tab of their own; `shown`: of the one shown, which ⇧⌘E opens. At
-/// the end of a line: its icon ends where text would.
+/// Opens the files of a version in a tab of their own; `shown`: of the one shown, which ⇧⌘E opens. It
+/// goes past the end of its line's text, in one column with the buttons above and below.
 fn browse_button(id: impl Into<gpui::ElementId>, shown: bool) -> gpui::Stateful<gpui::Div> {
     icon_button(id, app_icon("folder-tree"))
-        .mr(px(-(CONTROL_H - ICON) / 2.))
+        .mr(px(PANEL_INSET - PANEL_TEXT))
         .tip_keys("Browse files", shown.then_some("⇧⌘E"))
         // Not the row's click as well.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

@@ -55,23 +55,18 @@ fn the_search_results_row_fits_its_panel(cx: &mut TestAppContext) {
     }
 }
 
-/// The button for a commit's files ends its line: the icon where the text does, in the list as far
-/// from the row's end as the rail is from its start.
+/// The buttons for a commit's files are in one column with the filter's, in the list and in a commit.
 #[gpui::test]
-fn the_icon_of_a_commits_files_is_at_the_end_of_its_line(cx: &mut TestAppContext) {
+fn the_icon_of_a_commits_files_is_in_line_with_the_buttons_around_it(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (_, cx) = open(cx, &repo.path);
     cx.press("ctrl-2");
     cx.run_until_parked();
-    let icon_ends = |cx: &mut VisualTestContext, name| right_of(cx, name) - (crate::ui::CONTROL_H - crate::ui::ICON) / 2.;
     for (font, side) in [(13., 300.), (14., 320.), (14., 645.)] {
         sized(cx, font, 1440., side);
-        let row = cx.debug_bounds("commit-row-1").unwrap();
-        let ends = icon_ends(cx, "browse-row-1");
-        assert!((f32::from(row.right()) - ends - 10.).abs() <= 2., "{font} px, {side} wide: the row ends at {:?}, its icon at {ends}", row.right());
+        assert_eq!(right_of(cx, "browse-row-1"), right_of(cx, "filter-files"), "the list, {font} px, {side} wide");
         click(cx, "commit-row-1");
-        let (text, ends) = (right_of(cx, "commit-subject"), icon_ends(cx, "browse-commit"));
-        assert_eq!(ends, text, "{font} px, {side} wide");
+        assert_eq!(right_of(cx, "browse-commit"), right_of(cx, "filter-files"), "a commit, {font} px, {side} wide");
         click(cx, "commit-back");
     }
 }
