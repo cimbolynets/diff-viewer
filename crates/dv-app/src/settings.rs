@@ -987,7 +987,7 @@ impl Render for SettingsView {
             .items_center()
             .justify_center()
             .child(
-                div()
+                crate::glass::to_corners(div(), window, cx)
                     .id("settings-scrim")
                     .absolute()
                     .inset_0()

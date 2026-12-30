@@ -69,6 +69,11 @@ impl Frame for System {
         Default::default()
     }
 
+    /// The system cuts them.
+    fn radius(&self) -> f32 {
+        0.
+    }
+
     fn double_clicked(&self, window: &Window) {
         window.titlebar_double_click();
     }

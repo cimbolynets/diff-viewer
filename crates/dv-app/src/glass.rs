@@ -33,6 +33,18 @@ pub const ROW_RADIUS: f32 = 9.;
 /// Whether the user has windows see-through less, as of this frame: glass is solid then.
 static SOLID: AtomicBool = AtomicBool::new(false);
 
+/// The corners of what fills the window inside its frame, which is a point wide: nothing cuts what is
+/// painted there. Square at the edges of the screen.
+pub fn window_corners(window: &Window, cx: &App) -> Corners<Pixels> {
+    gpui_component::window_corner_radii(window, cx).map(|r| (*r - px(1.)).max(px(0.)))
+}
+
+/// `el`, which fills the window, with the window's corners.
+pub fn to_corners<E: Styled>(el: E, window: &Window, cx: &App) -> E {
+    let Corners { top_left, top_right, bottom_right, bottom_left } = window_corners(window, cx);
+    el.rounded_tl(top_left).rounded_tr(top_right).rounded_br(bottom_right).rounded_bl(bottom_left)
+}
+
 /// What everything lies on, the size of the window.
 pub fn ground(window: &Window, cx: &App) -> impl IntoElement {
     let solid = crate::system::desktop().reduce_transparency();
@@ -45,13 +57,14 @@ pub fn ground(window: &Window, cx: &App) -> impl IntoElement {
     if window.is_fullscreen() || SOLID.load(Relaxed) || !over_desktop(cx) {
         under.a = 1.;
     }
-    div().absolute().inset_0().bg(under).child(
+    let corners = window_corners(window, cx);
+    to_corners(div(), window, cx).absolute().inset_0().bg(under).child(
         canvas(
             |_, _, _| (),
-            |bounds, _, window, cx| {
+            move |bounds, _, window, cx| {
                 if let Some(Images { sharp, .. }) = backdrop::shown(cx) {
                     let (image, at) = (sharp.clone(), backdrop::cover(sharp, window, cx));
-                    let _ = window.paint_image(bounds, at, Corners::default(), image, 0, false);
+                    let _ = window.paint_image(bounds, at, corners, image, 0, false);
                 }
             },
         )
@@ -260,7 +273,7 @@ pub fn over_code(el: impl Styled + IntoElement) -> Pane {
     Pane { kind: Kind::OverCode, child: edged(el).rounded_full().into_any_element() }
 }
 
-/// A bar of the window with text in it.
+/// The bar at the bottom of the window, with text in it.
 pub fn strip(el: impl IntoElement) -> Pane {
     Pane { kind: Kind::Strip, child: el.into_any_element() }
 }
@@ -304,8 +317,9 @@ impl Pane {
         };
         let tint = kind.tint();
         if kind == Kind::Strip {
+            let corners = Corners { top_left: px(0.), top_right: px(0.), ..window_corners(window, cx) };
             show((bounds, corners), at, window);
-            return window.paint_quad(fill(bounds, tint));
+            return window.paint_quad(fill(bounds, tint).corner_radii(corners));
         }
         let mut shadows = kind.shadows();
         if kind != Kind::Head {

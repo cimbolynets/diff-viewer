@@ -18,6 +18,29 @@ fn right_of(cx: &mut VisualTestContext, name: &'static str) -> f32 {
     f32::from(cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}")).right())
 }
 
+/// What fills the window follows its round corners, inside the frame's border; at the edges of the
+/// screen, and where the system draws the frame, they are square.
+#[gpui::test]
+fn what_fills_the_window_has_its_corners(cx: &mut TestAppContext) {
+    use gpui::{Decorations, Tiling};
+    let repo = search_repo();
+    let (_, cx) = open(cx, &repo.path);
+    cx.update(|_, cx| gpui_component::Theme::global_mut(cx).window_radius = px(12.));
+    let at_left = Tiling { top: true, bottom: true, left: true, right: false };
+    for (decorations, round) in [
+        (Decorations::Server, [0.; 4]),
+        (Decorations::Client { tiling: Tiling::default() }, [11.; 4]),
+        (Decorations::Client { tiling: Tiling { right: true, ..Tiling::default() } }, [11., 0., 0., 11.]),
+        (Decorations::Client { tiling: at_left }, [0.; 4]),
+        (Decorations::Client { tiling: Tiling::tiled() }, [0.; 4]),
+    ] {
+        let window = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_decorations_change(window, decorations);
+        let c = cx.update(|window, cx| crate::glass::window_corners(window, cx));
+        assert_eq!([c.top_left, c.top_right, c.bottom_right, c.bottom_left], round.map(px), "{decorations:?}");
+    }
+}
+
 #[gpui::test]
 fn the_search_results_row_fits_its_panel(cx: &mut TestAppContext) {
     let repo = search_repo();

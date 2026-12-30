@@ -97,6 +97,11 @@ impl Frame for System {
         [layout.left, layout.right].map(|side| side.into_iter().flatten().filter(there).collect())
     }
 
+    /// GNOME's.
+    fn radius(&self) -> f32 {
+        12.
+    }
+
     fn double_clicked(&self, window: &Window) {
         window.zoom_window();
     }

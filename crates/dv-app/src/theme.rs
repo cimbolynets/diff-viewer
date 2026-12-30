@@ -678,6 +678,7 @@ pub fn set_mode(theme: ColorTheme, light: bool, ui: f32, code: f32, cx: &mut App
         k.title_bar = c(TITLE_BG);
         k.title_bar_border = c(BORDER);
         t.radius = px(9.);
+        t.window_radius = px(crate::system::frame().radius());
     });
     crate::glass::paint_kit_menus(cx);
 }

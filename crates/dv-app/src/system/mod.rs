@@ -123,6 +123,9 @@ pub trait Frame: Sync {
     /// the title bar, and at the right.
     fn buttons(&self, window: &Window, cx: &App) -> [Vec<WindowButton>; 2];
 
+    /// How round the window's corners are, where the app draws them.
+    fn radius(&self) -> f32;
+
     /// What a double-click on the title bar does.
     fn double_clicked(&self, window: &Window);
 
