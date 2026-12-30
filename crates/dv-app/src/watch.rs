@@ -5,7 +5,7 @@
 use notify::event::{EventKind, ModifyKind};
 use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use dv_core::repo;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
@@ -67,7 +67,7 @@ impl Places {
     fn counts(&self, path: &Path) -> bool {
         if self.of_git(path) {
             let lock = path.extension() == Some(OsStr::new("lock"));
-            return !lock && path.strip_prefix(&self.common_dir).map_or_else(|_| of_submodule(path), |inside| self.counts_to_git(inside));
+            return !lock && path.strip_prefix(&self.common_dir).map_or_else(|_| of_submodule(path.strip_prefix(&self.root).unwrap_or(path)), |inside| self.counts_to_git(inside));
         }
         path.starts_with(&self.root) && !is_in(path, &self.left_out)
     }
@@ -75,7 +75,6 @@ impl Places {
     /// Whether the folder `path` has something in it that [`counts`](Self::counts), or folders that
     /// have: what a system that watches each folder by itself has to be told of.
     fn holds(&self, path: &Path) -> bool {
-        const NEVER: [&str; 4] = ["objects", "logs", "hooks", "lfs"];
         if path == self.common_dir {
             return true;
         }
@@ -84,23 +83,26 @@ impl Places {
             return self.asked && path.starts_with(&self.root) && !is_in(path, &self.left_out);
         }
         let Ok(inside) = path.strip_prefix(&self.common_dir) else {
-            return path.starts_with(&self.root) && !path.iter().any(|p| NEVER.iter().any(|n| p == *n));
+            return path.starts_with(&self.root) && !never_has_news(path);
         };
         let mut parts = inside.iter();
         match (parts.next().and_then(OsStr::to_str), &self.linked) {
-            (Some("modules"), _) => !inside.iter().any(|p| NEVER.iter().any(|n| p == *n)),
-            (Some("worktrees"), Some(name)) => parts.next().is_none_or(|p| p == name.as_str()) && !inside.iter().any(|p| NEVER.iter().any(|n| p == *n)),
+            (Some("modules"), _) => !never_has_news(path),
+            (Some("worktrees"), Some(name)) => parts.next().is_none_or(|p| p == name.as_str()) && !never_has_news(path),
             _ => self.counts_to_git(inside),
         }
     }
 
-    /// The folders at and below `from` that [`hold`](Self::holds) something.
-    fn folders(&self, from: &Path, out: &HashSet<PathBuf>) -> HashSet<PathBuf> {
-        let (mut found, mut next) = (HashSet::new(), vec![from.to_owned()]);
-        while let Some(folder) = next.pop() {
+    /// The folders at and below `from` that [`hold`](Self::holds) something, but for `out`. Each is
+    /// given to `watch` before it is looked into, so that none is missed that comes meanwhile; the
+    /// nearest first.
+    fn folders(&self, from: &Path, out: &HashSet<PathBuf>, mut watch: impl FnMut(&Path)) -> HashSet<PathBuf> {
+        let (mut found, mut next) = (HashSet::new(), VecDeque::from([from.to_owned()]));
+        while let Some(folder) = next.pop_front() {
             if !self.holds(&folder) || is_in(&folder, out) {
                 continue;
             }
+            watch(&folder);
             let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
             // Not links to them.
             next.extend(entries.filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
@@ -126,7 +128,14 @@ impl Places {
 
 /// Of a submodule only the commit it is at shows.
 fn of_submodule(path: &Path) -> bool {
-    path.file_name() == Some(OsStr::new("HEAD")) && !path.iter().any(|p| p == "logs") || path.iter().any(|p| p == "refs")
+    path.file_name() == Some(OsStr::new("HEAD")) && !path.parent().is_some_and(|p| p.ends_with("logs")) || path.iter().any(|p| p == "refs")
+}
+
+/// Whether the folder `path`, in a git directory, is one that git writes a lot into and nothing that
+/// shows. Those are beside a `HEAD`: a worktree or a submodule can be called the same.
+fn never_has_news(path: &Path) -> bool {
+    const THOSE: [&str; 4] = ["objects", "logs", "hooks", "lfs"];
+    THOSE.iter().any(|name| path.ends_with(name)) && path.with_file_name("HEAD").exists()
 }
 
 fn is_in(path: &Path, any: &HashSet<PathBuf>) -> bool {
@@ -145,6 +154,9 @@ struct Watched {
     asked: HashSet<PathBuf>,
     /// Something did that isn't.
     sure: bool,
+    /// Not all folders are watched that are to be: the system allowed no more, or didn't tell of all
+    /// that came.
+    partly: bool,
 }
 
 impl Watched {
@@ -160,7 +172,7 @@ impl Watched {
             }
         };
         let Some(paths) = paths else {
-            self.sure = true;
+            (self.sure, self.partly) = (true, true);
             return true;
         };
         let mut counts = false;
@@ -185,6 +197,17 @@ fn lock(w: &Shared) -> MutexGuard<'_, Watched> {
     w.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// `paths` by the repository they are in: the worktree at `root`, or a submodule in it. Each has rules of
+/// its own for what is ignored.
+fn by_repository<'a>(root: &'a Path, paths: impl IntoIterator<Item = &'a PathBuf>) -> HashMap<&'a Path, Vec<PathBuf>> {
+    let mut of: HashMap<&Path, Vec<PathBuf>> = HashMap::new();
+    for p in paths {
+        let mut above = p.ancestors().skip(1).take_while(|a| a.starts_with(root));
+        of.entry(above.find(|a| a.join(".git").exists()).unwrap_or(root)).or_default().push(p.clone());
+    }
+    of
+}
+
 /// Asks git whether what changed is ignored.
 fn any_counts(watched: &Shared) -> bool {
     let (root, asked, sure) = {
@@ -194,20 +217,14 @@ fn any_counts(watched: &Shared) -> bool {
     if sure {
         return true;
     }
-    // Each submodule has rules of its own.
-    let mut of: HashMap<&Path, Vec<PathBuf>> = HashMap::new();
-    for p in &asked {
-        let above = p.ancestors().skip(1).take_while(|a| a.starts_with(&root));
-        of.entry(above.into_iter().find(|a| a.join(".git").exists()).unwrap_or(&root)).or_default().push(p.clone());
-    }
-    of.into_iter().any(|(repo, mut paths)| {
+    by_repository(&root, &asked).into_iter().any(|(repo, mut paths)| {
         if repo != root
             && let Ok((_, out)) = repo::status_and_left_out(repo)
         {
             paths.retain(|p| !is_in(p, &out));
             lock(watched).also_out.extend(out);
         }
-        !paths.is_empty() && !repo::all_ignored(repo, &paths).unwrap_or(false)
+        !paths.is_empty() && repo::ignored(repo, &paths).map_or(true, |ignored| ignored.len() < paths.len())
     })
 }
 
@@ -267,99 +284,157 @@ struct Thread<F> {
     news: Arc<F>,
     /// Where folders that come are told, if each is watched by itself.
     folders: Option<Weak<mpsc::Sender<Ask>>>,
-    /// With what it watches.
-    watching: Option<(RecommendedWatcher, HashSet<PathBuf>)>,
+    watching: Option<Watching>,
+}
+
+/// The system's part, and the folders it watches.
+struct Watching {
+    watcher: RecommendedWatcher,
+    folders: HashSet<PathBuf>,
+}
+
+impl Watching {
+    /// Watches `folder`, also if it was: there can be another in its place by now. Whether it wasn't.
+    fn add(&mut self, folder: &Path, mode: RecursiveMode) -> notify::Result<bool> {
+        self.watcher.watch(folder, mode)?;
+        Ok(self.folders.insert(folder.to_owned()))
+    }
+
+    /// Watches only those that are `wanted` from now on. Whether there were others.
+    fn keep(&mut self, wanted: impl Fn(&Path) -> bool) -> bool {
+        let others: Vec<PathBuf> = self.folders.extract_if(|p| !wanted(p)).collect();
+        for folder in &others {
+            // It may be deleted.
+            self.watcher.unwatch(folder).ok();
+        }
+        !others.is_empty()
+    }
+
+    /// Watches the folders of `places` at and below `from`, but for `out`, each by itself: `again` also
+    /// those that are watched. These folders; `full` once the system allows no more.
+    fn add_below(&mut self, places: &Places, from: &Path, out: &HashSet<PathBuf>, again: bool, full: &mut bool) -> HashSet<PathBuf> {
+        places.folders(from, out, |folder| {
+            if *full || !again && self.folders.contains(folder) {
+                return;
+            }
+            match self.add(folder, RecursiveMode::NonRecursive) {
+                Ok(_) => {}
+                Err(e) if matches!(e.kind, notify::ErrorKind::MaxFilesWatch) => *full = true,
+                // Deleted meanwhile, or the user may not read it: then git can't either.
+                Err(e) => log::debug!("can't watch {folder:?}: {e}"),
+            }
+        })
+    }
 }
 
 impl<F: Fn(News) + Send + Sync + 'static> Thread<F> {
     fn run(mut self, asked: &mpsc::Receiver<Ask>) {
-        while let Ok(ask) = asked.recv() {
+        let mut next = None;
+        while let Some(ask) = next.take().or_else(|| asked.recv().ok()) {
             match ask {
-                Ask::Follow(places, read) => self.follow(places, read),
-                Ask::Folder(path) => self.add(&path),
+                Ask::Follow(places, read) => self.follow(&places, read),
+                Ask::Folder(path) => {
+                    // A checkout can bring thousands: those that have come by now are looked at together.
+                    let mut new = HashSet::from([path]);
+                    while next.is_none() {
+                        match asked.try_recv() {
+                            Ok(Ask::Folder(path)) => drop(new.insert(path)),
+                            Ok(other) => next = Some(other),
+                            Err(_) => break,
+                        }
+                    }
+                    self.add(&new);
+                }
             }
         }
     }
 
-    fn follow(&mut self, to: Places, read: bool) {
-        let roots: HashSet<PathBuf> = to.roots().into_iter().map(Path::to_owned).collect();
-        let same = {
+    fn follow(&mut self, to: &Places, read: bool) {
+        let whole = {
             // What submodules leave out is looked for again: their rules can be others.
             let mut w = lock(&self.watched);
-            let same = w.places == to;
+            let whole = w.places == *to && !w.partly;
             (w.places, w.also_out) = (to.clone(), HashSet::new());
-            same
+            whole
         };
-        let wanted = match (&self.folders, &self.watching) {
-            (None, _) => roots.clone(),
-            // Folders that came since were added as they did.
-            (Some(_), Some((_, watched))) if same => watched.union(&roots).cloned().collect(),
-            (Some(_), _) => roots.iter().flat_map(|root| to.folders(root, &HashSet::new())).collect(),
-        };
-        // Also those watched already: a directory can be another one by now.
-        match self.watch(&wanted, &roots) {
+        match self.watch(to, whole) {
             Ok(true) if !read => (self.news)(News::Began),
             Ok(_) => {}
             // Tried again the next time. Until then coming back to the app reads what changed.
             Err(e) => {
-                log::warn!("can't watch {roots:?}: {e}");
+                log::warn!("can't watch {:?}: {e}", to.root);
                 self.watching = None;
             }
         }
     }
 
-    /// Watches `wanted` and nothing else, `again` also if it did. Whether that is anything else.
-    fn watch(&mut self, wanted: &HashSet<PathBuf>, again: &HashSet<PathBuf>) -> notify::Result<bool> {
-        let (watcher, watched) = match &mut self.watching {
+    /// Watches `places` and nothing else. `whole`: that is what is watched, with the folders that have
+    /// come since. Whether anything else was watched.
+    fn watch(&mut self, places: &Places, whole: bool) -> notify::Result<bool> {
+        let whole = whole && self.watching.is_some();
+        let w = match &mut self.watching {
             Some(w) => w,
-            none => none.insert((watcher(self.watched.clone(), self.news.clone(), self.folders.clone())?, HashSet::new())),
+            none => none.insert(Watching { watcher: watcher(self.watched.clone(), self.news.clone(), self.folders.clone())?, folders: HashSet::new() }),
         };
-        let gone: Vec<PathBuf> = watched.extract_if(|p| !wanted.contains(p)).collect();
-        for gone in &gone {
-            // It may be deleted.
-            watcher.unwatch(gone).ok();
-        }
-        let mut more = false;
-        for path in wanted {
-            let is_new = !watched.contains(path);
-            if !is_new && !again.contains(path) {
-                continue;
+        let roots = places.roots();
+        if self.folders.is_none() {
+            let mut other = w.keep(|p| roots.contains(&p));
+            for root in roots {
+                other |= w.add(root, RecursiveMode::Recursive)?;
             }
-            let mode = if self.folders.is_some() { RecursiveMode::NonRecursive } else { RecursiveMode::Recursive };
-            match watcher.watch(path, mode) {
-                Ok(()) => more |= watched.insert(path.clone()),
-                // Deleted since it was listed.
-                Err(_) if !again.contains(path) && !path.exists() => {}
-                Err(e) if matches!(e.kind, notify::ErrorKind::MaxFilesWatch) => {
-                    log::warn!("{} folders are watched, and the system allows no more", watched.len());
-                    break;
-                }
-                Err(e) => return Err(e),
-            }
+            return Ok(other);
         }
-        Ok(more || !gone.is_empty())
+        // The others go first: the system allows only so many.
+        let mut other = w.keep(|p| roots.iter().any(|root| p.starts_with(root)));
+        for root in roots.iter().filter(|root| places.holds(root)) {
+            other |= w.add(root, RecursiveMode::NonRecursive)?;
+        }
+        if whole {
+            return Ok(other);
+        }
+        let before = w.folders.len();
+        let (mut all, mut full) = (HashSet::new(), false);
+        // What git writes, which is in few folders, is told also where there is no room for the rest.
+        for from in places.asked.then_some(places.common_dir.as_path()).into_iter().chain(roots) {
+            all.extend(w.add_below(places, from, &HashSet::new(), false, &mut full));
+        }
+        other |= w.folders.len() > before;
+        other |= w.keep(|p| all.contains(p));
+        if full {
+            log::warn!("{} of {} folders are watched, and the system allows no more", w.folders.len(), all.len());
+        }
+        lock(&self.watched).partly = full;
+        Ok(other)
     }
 
-    /// Watches the folder `path`, which has come, and those in it. What came into them before that
-    /// is told now.
-    fn add(&mut self, path: &Path) {
-        let (places, out) = {
+    /// Watches the folders `new`, which have come, and those in them. What came into them before that is
+    /// told now.
+    fn add(&mut self, new: &HashSet<PathBuf>) {
+        let (places, mut out) = {
             let w = lock(&self.watched);
             (w.places.clone(), w.also_out.clone())
         };
-        let Some((_, watched)) = &self.watching else { return };
-        if !places.of_git(path) && repo::all_ignored(&places.root, &[path.to_owned()]).unwrap_or(false) {
-            lock(&self.watched).also_out.insert(path.to_owned());
-            return;
+        let Some(w) = &mut self.watching else { return };
+        for (repo, paths) in by_repository(&places.root, new.iter().filter(|p| !places.of_git(p))) {
+            match repo::ignored(repo, &paths) {
+                Ok(ignored) => out.extend(ignored),
+                Err(e) => log::debug!("not known what is ignored in {repo:?}: {e}"),
+            }
         }
-        let below = places.folders(path, &out);
-        let missed: Vec<PathBuf> = below.iter().flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten()).map(|e| e.path()).collect();
-        let wanted = watched.union(&below).cloned().collect();
-        // One that was moved away and back is watched anew.
-        if let Err(e) = self.watch(&wanted, &below) {
-            log::warn!("can't watch {path:?}: {e}");
+        let mut full = false;
+        let mut missed = Vec::new();
+        // Those in another one that is new come with it.
+        for path in new.iter().filter(|p| !p.ancestors().skip(1).any(|a| new.contains(a))) {
+            // One that was moved away and back is watched anew.
+            let below = w.add_below(&places, path, &out, true, &mut full);
+            missed.extend(below.iter().flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten()).map(|e| e.path()));
         }
-        if !missed.is_empty() && lock(&self.watched).told(Ok(notify::Event { paths: missed, ..Default::default() })) {
+        let mut w = lock(&self.watched);
+        w.partly |= full;
+        w.also_out.extend(out);
+        let counts = !missed.is_empty() && w.told(Ok(notify::Event { paths: missed, ..Default::default() }));
+        drop(w);
+        if counts {
             (self.news)(News::Changed);
         }
     }
@@ -400,6 +475,8 @@ mod tests {
         assert_eq!(main.roots(), [Path::new("/r")]);
         let yes = ["/r/src/a.ts", "/r/a.log.ts", "/r/Cargo.lock", "/r/.gitignore", "/r/sub/.git", "/r/sub/.git/HEAD", "/r/sub/.git/refs/heads/x"];
         assert_eq!(counted(&main, &yes), [true; 7]);
+        let of = |root: &str| Places { root: root.into(), common_dir: Path::new(root).join(".git"), ..Default::default() };
+        assert!(of("/logs/r").counts(Path::new("/logs/r/logs/sub/.git/HEAD")) && !of("/refs/r").counts(Path::new("/refs/r/sub/.git/index")));
         let no = ["/r/target/debug/a", "/r/target", "/r/a.log", "/r/.claude/worktrees/x/a.ts", "/elsewhere/a.ts", "/r/sub/.git/index", "/r/sub/.git/refs/heads/x.lock"];
         assert_eq!(counted(&main, &no), [false; 7]);
         let git = |name: &str| main.counts(&Path::new("/r/.git").join(name));
@@ -435,21 +512,27 @@ mod tests {
     fn folders_that_hold_nothing_to_see_are_not_watched() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let in_git = ["refs/heads/feat", "info", "objects/ab", "logs/refs", "hooks", "worktrees/x/logs", "worktrees/y", "modules/a/refs/heads", "modules/a/objects/ab"];
+        let in_git = ["refs/heads/feat", "info", "objects/ab", "logs/refs", "hooks", "worktrees/x/logs", "worktrees/y", "worktrees/hooks/logs", "modules/a/refs/heads", "modules/a/objects/ab", "modules/logs/hooks"];
         for folder in ["src/deep", "target/debug/deps", "sub/.git/refs", "sub/.git/objects/ab"].into_iter().map(str::to_owned).chain(in_git.map(|g| format!(".git/{g}"))) {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
+        for of in [".git", ".git/worktrees/x", ".git/worktrees/hooks", ".git/modules/a", ".git/modules/logs", "sub/.git"] {
+            std::fs::write(root.join(of).join("HEAD"), "").unwrap();
+        }
         let watched = |places: &Places| {
-            let mut all: Vec<String> = places.roots().iter().flat_map(|r| places.folders(r, &HashSet::new())).map(|p| p.strip_prefix(root).unwrap().display().to_string()).collect();
+            let mut all: Vec<String> = places.roots().iter().flat_map(|r| places.folders(r, &HashSet::new(), |_| {})).map(|p| p.strip_prefix(root).unwrap().display().to_string()).collect();
             all.sort();
             all.join(" ")
         };
         let git = root.join(".git");
         let main = Places { root: root.into(), common_dir: git.clone(), linked: None, left_out: Arc::new([root.join("target")].into()), asked: true };
-        assert_eq!(watched(&main), " .git .git/info .git/modules .git/modules/a .git/modules/a/refs .git/modules/a/refs/heads .git/refs .git/refs/heads .git/refs/heads/feat src src/deep sub sub/.git sub/.git/refs");
+        assert_eq!(watched(&main), " .git .git/info .git/modules .git/modules/a .git/modules/a/refs .git/modules/a/refs/heads .git/modules/logs .git/refs .git/refs/heads .git/refs/heads/feat src src/deep sub sub/.git sub/.git/refs");
         // Not before it is known what is left out.
         assert!(!watched(&Places { asked: false, ..main.clone() }).contains("target"));
-        let x = Places { root: root.join("src"), linked: Some("x".into()), ..main };
-        assert_eq!(watched(&x), ".git .git/info .git/modules .git/modules/a .git/modules/a/refs .git/modules/a/refs/heads .git/refs .git/refs/heads .git/refs/heads/feat .git/worktrees .git/worktrees/x src src/deep");
+        // Also one that is called as a folder of git's.
+        for name in ["x", "hooks"] {
+            let linked = Places { root: root.join("src"), linked: Some(name.into()), ..main.clone() };
+            assert_eq!(watched(&linked), format!(".git .git/info .git/modules .git/modules/a .git/modules/a/refs .git/modules/a/refs/heads .git/modules/logs .git/refs .git/refs/heads .git/refs/heads/feat .git/worktrees .git/worktrees/{name} src src/deep"));
+        }
     }
 }

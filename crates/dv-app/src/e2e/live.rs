@@ -362,6 +362,13 @@ fn the_system_tells_what_changes() {
 
 fn tells_what_changes(all_below: bool) {
     let repo = at_work();
+    // As what a container keeps there for another user. git leaves it out too.
+    let closed = repo.path.join("closed");
+    let let_in = |mode| std::fs::set_permissions(&closed, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    if !all_below {
+        std::fs::create_dir(&closed).unwrap();
+        let_in(0);
+    }
     std::fs::write(repo.path.join(".gitignore"), "out/\n*.log\n").unwrap();
     std::fs::create_dir(repo.path.join("out")).unwrap();
     std::fs::write(repo.path.join("out/x"), "").unwrap();
@@ -428,6 +435,22 @@ fn tells_what_changes(all_below: bool) {
     std::fs::remove_dir_all(repo.path.join("made")).unwrap();
     assert_eq!(next(), News::Changed);
     quiet(800);
+    // Many at once, of which one is ignored.
+    for n in 0..200 {
+        std::fs::create_dir_all(repo.path.join(format!("many/{n}/out"))).unwrap();
+    }
+    std::fs::write(repo.path.join("many/199/a.ts"), "1").unwrap();
+    assert_eq!(next(), News::Changed);
+    quiet(1_500);
+    assert!(watch.counts()());
+    std::fs::write(repo.path.join("many/199/out/x"), "1").unwrap();
+    quiet(1_500);
+    assert!(!watch.counts()());
+    std::fs::write(repo.path.join("many/7/a.ts"), "1").unwrap();
+    assert_eq!(next(), News::Changed);
+    quiet(800);
+    std::fs::remove_dir_all(repo.path.join("many")).unwrap();
+    quiet(1_500);
     watch.forget();
     git(&repo.path, &["commit", "-q", "-am", "more"]);
     assert_eq!(next(), News::Changed);
@@ -440,4 +463,7 @@ fn tells_what_changes(all_below: bool) {
     assert_eq!(told.recv_timeout(Duration::from_millis(1_500)), Err(mpsc::RecvTimeoutError::Timeout));
     git(&side, &["commit", "-q", "--allow-empty", "-m", "of the side"]);
     assert_eq!(next(), News::Changed);
+    if !all_below {
+        let_in(0o755);
+    }
 }

@@ -544,13 +544,17 @@ impl State {
     }
 }
 
-/// Whether git ignores all of `paths`: files of the worktree `worktree`, not of another repository in
-/// it, there or not.
-pub fn all_ignored(worktree: &Path, paths: &[PathBuf]) -> Result<bool, GitError> {
-    let Some(paths) = paths.iter().map(|p| p.to_str()).collect::<Option<Vec<&str>>>() else { return Ok(false) };
-    let ignored = Repo::new(worktree).offline().run_allowing(&[&["check-ignore", "--"][..], &paths].concat(), 1)?;
-    // One a line: a line break in a name is quoted.
-    Ok(ignored.is_some_and(|out| out.iter().filter(|&&b| b == b'\n').count() == paths.len()))
+/// Which of `paths` git ignores: files and folders of the worktree `worktree`, not of another repository
+/// in it, there or not.
+pub fn ignored(worktree: &Path, paths: &[PathBuf]) -> Result<HashSet<PathBuf>, GitError> {
+    let mut asked = Vec::new();
+    for path in paths {
+        asked.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        asked.push(0);
+    }
+    let answer = Repo::new(worktree).offline().run_with_allowing(&["check-ignore", "-z", "--stdin"], &asked, 1)?.unwrap_or_default();
+    let ignored: HashSet<&[u8]> = answer.split(|&b| b == 0).collect();
+    Ok(paths.iter().filter(|p| ignored.contains(p.as_os_str().as_encoded_bytes())).cloned().collect())
 }
 
 fn read_status(worktree: &Path, ignored: &str) -> Result<Vec<StatusEntry>, GitError> {
