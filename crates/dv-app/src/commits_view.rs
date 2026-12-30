@@ -9,7 +9,7 @@ use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::ui::{
     CONTROL_H, PANEL_GAP, PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, UNDER_PANEL_HEAD, RowExt, TipExt, button, equal, icon_button, icon_button_if,
-    list_line, note, segment, segments, tag, text_button,
+    list_line, segment, segments, tag, text_button,
 };
 use crate::vlist::Layout;
 use dv_core::behind::{self, Behind};
@@ -729,9 +729,8 @@ impl Review {
 
     /// Summary line, the list, and the key hint.
     pub fn render_commits(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let message = |text: SharedString| note(text);
         let cs = match &self.commits {
-            CommitsState::Loading => return message("Loading…".into()).into_any_element(),
+            CommitsState::Loading => return crate::ui::busy_note("commits-loading", "Loading…").into_any_element(),
             CommitsState::Failed(e) => return crate::ui::error_panel("Can't list commits", e.trim().to_owned(), Vec::new()).into_any_element(),
             CommitsState::Ready(cs) => cs,
         };

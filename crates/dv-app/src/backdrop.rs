@@ -103,7 +103,7 @@ pub struct Backdrop {
     pattern: bool,
     /// The one chosen isn't shown yet.
     drawing: bool,
-    thumbs: HashMap<Key, Arc<RenderImage>>,
+    thumbs: HashMap<Key, Thumb>,
 }
 
 impl Global for Backdrop {}
@@ -124,7 +124,6 @@ pub fn shown(cx: &App) -> Option<&Images> {
 }
 
 /// Whether a background chosen isn't shown yet.
-#[cfg(feature = "dev-tools")]
 pub fn drawing(cx: &App) -> bool {
     cx.try_global::<Backdrop>().is_some_and(|b| b.drawing)
 }
@@ -280,15 +279,18 @@ impl Images {
     }
 }
 
-/// A small picture of a background, once [`draw_thumbs`] has drawn it.
-pub fn thumb(b: &Background, light: bool, cx: &App) -> Option<Arc<RenderImage>> {
+/// A small picture of a background, none if it can't be drawn.
+type Thumb = Option<Arc<RenderImage>>;
+
+/// That of `b`, once [`draw_thumbs`] is done with it.
+pub fn thumb(b: &Background, light: bool, cx: &App) -> Option<Thumb> {
     cx.try_global::<Backdrop>()?.thumbs.get(&(b.clone(), light)).cloned()
 }
 
 /// Draws the small pictures of `all` that aren't there yet, so many at a time. They show together.
 pub fn draw_thumbs(all: Vec<Key>, at_once: usize, cx: &mut App) -> Task<()> {
     let have = &cx.default_global::<Backdrop>().thumbs;
-    let missing: Vec<Key> = all.into_iter().filter(|k| k.0 != Background::Desktop && !have.contains_key(k)).collect();
+    let missing: Vec<Key> = all.into_iter().filter(|k| k.0 != Background::Desktop && !matches!(have.get(k), Some(Some(_)))).collect();
     if missing.is_empty() {
         return Task::ready(());
     }
@@ -296,13 +298,17 @@ pub fn draw_thumbs(all: Vec<Key>, at_once: usize, cx: &mut App) -> Task<()> {
         let drawn = cx.background_executor().spawn(async move {
             let dir = images_dir();
             let drawn = pictures::each(&missing, at_once, |(b, light)| Some(Source::load_from(&dir, b)?.thumb(*light)));
-            missing.into_iter().zip(drawn).filter_map(|(k, image)| Some((k, image?))).collect::<Vec<_>>()
+            missing.into_iter().zip(drawn).collect::<Vec<_>>()
         });
         let drawn = drawn.await;
+        crate::pause("thumbs").await;
         cx.update(|cx| {
             let thumbs = &mut cx.default_global::<Backdrop>().thumbs;
             for (k, image) in drawn {
-                thumbs.entry(k).or_insert(image);
+                let known = thumbs.entry(k).or_default();
+                if known.is_none() {
+                    *known = image;
+                }
             }
             cx.refresh_windows();
         });

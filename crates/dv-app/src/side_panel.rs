@@ -673,8 +673,7 @@ impl Review {
     fn render_results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(doc) = &self.shown.doc else { return div().into_any_element() };
         if self.search.matches.is_empty() {
-            // Not known yet while the search goes on.
-            return if self.searching.is_some() { div().into_any_element() } else { note("No matches").into_any_element() };
+            return if self.searching.is_some() { crate::ui::busy_note("results-loading", "Searching…") } else { note("No matches") }.into_any_element();
         }
         let mono = code_font();
         let row_el = |ix: usize| -> AnyElement {

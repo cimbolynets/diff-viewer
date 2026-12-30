@@ -37,6 +37,9 @@ struct Here {
     /// The version that would be installed now.
     newest: Option<&'static str>,
     installing: bool,
+    removing: bool,
+    /// A program is asked whether it is this server.
+    asking: bool,
     /// Why it couldn't be installed, or removed.
     failed: Option<SharedString>,
 }
@@ -68,6 +71,15 @@ pub fn state(known: Known, cx: &App) -> State {
 
 pub fn installing(known: Known, cx: &App) -> bool {
     here(known, cx).is_some_and(|h| h.installing)
+}
+
+pub fn removing(known: Known, cx: &App) -> bool {
+    here(known, cx).is_some_and(|h| h.removing)
+}
+
+/// Whether a program that was chosen is being asked what it is.
+pub fn asking(known: Known, cx: &App) -> bool {
+    here(known, cx).is_some_and(|h| h.asking)
 }
 
 /// Why it couldn't be installed, or removed.
@@ -168,18 +180,19 @@ pub fn look(cx: &mut App) {
 pub fn look_again(cx: &mut App) {
     cx.default_global::<Servers>();
     for known in Known::ALL {
-        if installing(known, cx) {
+        if installing(known, cx) || removing(known, cx) {
             continue;
         }
         let (dir, chosen) = (dir(), chosen(known, cx));
         let found = cx.background_executor().spawn(async move { find(known, &dir, chosen) });
         cx.spawn(async move |cx| {
             let found = found.await;
+            crate::pause("servers").await;
             cx.update(|cx| {
                 // One installed meanwhile is known better; one that couldn't be still says why.
-                if !installing(known, cx) {
+                if !installing(known, cx) && !removing(known, cx) {
                     let failed = failure(known, cx).filter(|_| found.programs.is_empty());
-                    change(known, cx, |here| *here = Here { failed, ..found });
+                    change(known, cx, |here| *here = Here { failed, asking: here.asking, ..found });
                 }
             });
         })
@@ -219,7 +232,7 @@ pub fn install(known: Known, cx: &mut App) {
 /// is one.
 pub fn uninstall(known: Known, cx: &mut App) {
     let (dir, cache, chosen) = (dir(), cache().join(known.name()), chosen(known, cx));
-    change(known, cx, |here| *here = Here::default());
+    change(known, cx, |here| *here = Here { removing: true, ..Here::default() });
     let stop = dv_navigation::cancel_one(Some(known.language()));
     let left = cx.background_executor().spawn(async move {
         stop();
@@ -231,6 +244,7 @@ pub fn uninstall(known: Known, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let left = left.await;
+        crate::pause("uninstall").await;
         cx.update(|cx| change(known, cx, |here| *here = left));
     })
     .detach();
@@ -238,10 +252,14 @@ pub fn uninstall(known: Known, cx: &mut App) {
 
 /// Runs `program` from now on, one of the user's; says why if it isn't `known`.
 pub fn choose(known: Known, program: PathBuf, cx: &mut App) -> gpui::Task<Result<(), SharedString>> {
+    change(known, cx, |here| here.asking = true);
     let asked = program.clone();
     let version = cx.background_executor().spawn(async move { known.version(&asked) });
     cx.spawn(async move |cx| {
-        let Some(version) = version.await else {
+        let version = version.await;
+        crate::pause("choose").await;
+        cx.update(|cx| change(known, cx, |here| here.asking = false));
+        let Some(version) = version else {
             return Err(format!("{} doesn't run as {}", program.file_name().unwrap_or_default().display(), known.name()).into());
         };
         cx.update(|cx| {

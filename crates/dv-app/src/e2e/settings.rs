@@ -186,17 +186,24 @@ fn the_users_own_images_are_backgrounds_until_removed(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("background-Lake.jpg").is_none());
 }
 
-/// Apps One and Two, which are found, and Three, which is there without being an editor.
+/// Apps One and Two, which are found, with as many more as a test wants, and Three, which is there
+/// without being an editor.
 struct Shelf;
 
 thread_local! {
     /// How often the shelf was looked through.
     static LOOKED: Cell<usize> = const { Cell::new(0) };
+    static MORE: Cell<usize> = const { Cell::new(0) };
 }
 
 impl Shelf {
     fn put_up() {
+        Shelf::put_up_with(0);
+    }
+
+    fn put_up_with(more: usize) {
         LOOKED.set(0);
+        MORE.set(more);
         EDITORS.set(Some(&Shelf));
     }
 }
@@ -221,7 +228,7 @@ impl Editors for Shelf {
 
     fn installed(&self) -> Vec<Editor> {
         LOOKED.set(LOOKED.get() + 1);
-        vec![app("one"), app("two")]
+        [app("one"), app("two")].into_iter().chain((0..MORE.get()).map(|n| app(&format!("more-{n}")))).collect()
     }
 
     fn icon(&self, _: &Editor) -> Option<std::sync::Arc<gpui::Image>> {
@@ -249,6 +256,78 @@ fn the_settings_open_without_waiting_for_the_disk_that_the_editors_are_on(cx: &m
     assert_eq!((shown(&ws, cx).0, LOOKED.get(), offered(cx)), (true, 0, [false; 3]));
     cx.run_until_parked();
     assert_eq!(offered(cx), [true, true, false]);
+}
+
+#[gpui::test]
+fn editors_that_take_long_to_find_show_as_loading(cx: &mut TestAppContext) {
+    Shelf::put_up();
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let held = hold("editors");
+    cx.press("cmd-,");
+    go_to(cx, Section::Editor);
+    let loading = |cx: &mut VisualTestContext| cx.debug_bounds("editors-loading").is_some();
+    let wait = |cx: &mut VisualTestContext, ms| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    wait(cx, 150);
+    assert!(!loading(cx), "it would only flash");
+    wait(cx, 100);
+    assert_eq!((loading(cx), offered(cx)), (true, [false; 3]));
+    // What there is without them can be picked.
+    assert!(cx.debug_bounds("editor-default").is_some() && cx.debug_bounds("editor-command").is_some());
+    release(held, cx);
+    assert_eq!((loading(cx), offered(cx)), (false, [true, true, false]));
+    // Looked for again, those that are known stay.
+    cx.press("cmd-,");
+    let held = hold("editors");
+    cx.press("cmd-,");
+    wait(cx, 500);
+    assert_eq!((loading(cx), offered(cx)), (false, [true, true, false]));
+    release(held, cx);
+}
+
+#[gpui::test]
+fn a_search_for_editors_that_is_under_way_goes_on(cx: &mut TestAppContext) {
+    Shelf::put_up();
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let held = hold("editors");
+    cx.update(|_, cx| crate::editor::look_ahead(cx));
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    ws.update_in(cx, |w, window, cx| w.open_settings(window, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(crate::ui::PATIENCE);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("editors-loading").is_some());
+    assert_eq!(offered(cx), [false; 3], "no other one was started");
+    // One that is picked meanwhile isn't left out.
+    cx.update(|_, cx| {
+        crate::settings::update(cx, |s| s.editor_app = Some("three".into()));
+        crate::editor::look(cx);
+    });
+    release(held, cx);
+    assert_eq!((offered(cx), cx.debug_bounds("editors-loading")), ([true; 3], None));
+}
+
+#[gpui::test]
+fn what_is_read_below_the_editors_stays_as_they_come(cx: &mut TestAppContext) {
+    Shelf::put_up_with(12);
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let held = hold("editors");
+    cx.press("cmd-,");
+    go_to(cx, Section::Navigation);
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    let at = |cx: &mut VisualTestContext| cx.debug_bounds("section-navigation").expect("drawn").top();
+    let (before, editor) = (at(cx), cx.debug_bounds("section-editor").expect("drawn").top());
+    release(held, cx);
+    assert!(cx.debug_bounds("editor-more-11").is_some());
+    assert_eq!(at(cx), before);
+    assert!(cx.debug_bounds("section-editor").expect("drawn").top() < editor, "they take rows of their own");
 }
 
 #[gpui::test]

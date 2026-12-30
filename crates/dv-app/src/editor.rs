@@ -8,8 +8,8 @@ use crate::persist::Settings;
 use crate::settings::settings;
 use crate::system::editors;
 use dv_platform::{processes, tools};
-use gpui::{App, BorrowAppContext, Global, Image, Task};
-use std::collections::HashMap;
+use gpui::{App, BorrowAppContext, Global, Image};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -26,45 +26,55 @@ pub struct Editor {
 /// The apps to choose from, as they were found last.
 #[derive(Default)]
 pub struct Installed {
-    pub editors: Vec<Editor>,
-    /// By the id of the app, once drawn; none for an app without one.
+    /// None until they were looked for.
+    pub editors: Option<Vec<Editor>>,
+    /// By the id of the app; none for an app without one.
     pub icons: HashMap<String, Option<Arc<Image>>>,
-    /// Stops when another takes its place.
-    looking: Option<Task<()>>,
+    looking: bool,
 }
 
 impl Global for Installed {}
 
-/// Looks for the installed editors, and the one that is picked, whatever it is. Not on the thread that
-/// draws: every app's files are read for it, which takes seconds on a slow disk.
+impl Installed {
+    /// Whether they, or the one that is `picked`, are still looked for: those that are known are there
+    /// meanwhile.
+    pub fn is_loading(&self, picked: Option<&str>) -> bool {
+        self.looking && self.editors.as_ref().is_none_or(|all| picked.is_some_and(|id| all.iter().all(|e| e.id != id)))
+    }
+}
+
+/// Looks for the installed editors with their icons, and the one that is picked, whatever it is; one
+/// look at a time. Not on the thread that draws: every app's files are read for it, which takes seconds
+/// on a slow disk.
 pub fn look(cx: &mut App) {
+    let known = cx.update_default_global(|here: &mut Installed, _| (!std::mem::replace(&mut here.looking, true)).then(|| here.icons.keys().cloned().collect::<HashSet<_>>()));
+    let Some(known) = known else { return };
     let picked = settings(cx).editor_app;
-    let looking = cx.spawn(async move |cx| {
+    let also = picked.clone();
+    cx.spawn(async move |cx| {
+        crate::pause("editors").await;
         let found = cx.background_executor().spawn(async move {
             let mut found = editors().installed();
-            let other = picked.filter(|id| found.iter().all(|e| e.id != *id));
+            let other = also.filter(|id| found.iter().all(|e| e.id != *id));
             found.extend(other.and_then(|id| editors().find(&id)));
-            found
+            let new = found.iter().filter(|e| !known.contains(&e.id));
+            let icons: Vec<_> = new.map(|e| (e.id.clone(), editors().icon(e))).collect();
+            (found, icons)
         });
-        let found = found.await;
-        let missing: Vec<Editor> = cx.update(|cx| {
+        let (found, icons) = found.await;
+        cx.update(|cx| {
+            // Another one can have been picked meanwhile.
+            let other = settings(cx).editor_app.filter(|id| picked.as_ref() != Some(id) && found.iter().all(|e| e.id != *id));
             cx.update_default_global(|here: &mut Installed, _| {
-                here.editors = found;
-                here.editors.iter().filter(|e| !here.icons.contains_key(&e.id)).cloned().collect()
-            })
+                here.icons.extend(icons);
+                (here.editors, here.looking) = (Some(found), false);
+            });
+            if other.is_some() {
+                look(cx);
+            }
         });
-        if missing.is_empty() {
-            return;
-        }
-        // They show together.
-        let icon = |e: Editor| {
-            let icon = editors().icon(&e);
-            (e.id, icon)
-        };
-        let drawn = cx.background_executor().spawn(async move { missing.into_iter().map(icon).collect::<Vec<_>>() }).await;
-        cx.update(|cx| cx.update_default_global(|here: &mut Installed, _| here.icons.extend(drawn)));
-    });
-    cx.update_default_global(|here: &mut Installed, _| here.looking = Some(looking));
+    })
+    .detach();
 }
 
 /// Looks for them once the app has started, so that the settings open with them.

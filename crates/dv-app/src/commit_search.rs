@@ -389,7 +389,7 @@ impl Review {
     /// Results of the all-commits search.
     pub fn render_all_hits(&self, window: &gpui::Window, cx: &mut Context<Self>) -> AnyElement {
         let message = |text: &'static str| note(text).into_any_element();
-        let (Some(all), CommitsState::Ready(cs)) = (&self.all_hits, &self.commits) else { return message("Searching…") };
+        let (Some(all), CommitsState::Ready(cs)) = (&self.all_hits, &self.commits) else { return crate::ui::busy_note("all-hits-loading", "Searching…").into_any_element() };
         if all.failed {
             return message("Search failed.");
         }

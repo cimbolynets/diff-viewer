@@ -30,6 +30,7 @@ mod keys;
 mod late;
 mod left;
 mod live;
+mod loading;
 mod named;
 mod navigation;
 mod popups;

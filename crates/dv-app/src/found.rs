@@ -678,6 +678,9 @@ impl Review {
         if let Progress::Note(note) = &list.progress {
             return crate::ui::note(note.clone()).into_any_element();
         }
+        if list.progress == Progress::Looking && list.rows.is_empty() {
+            return crate::ui::busy_note("found-loading", "Searching…").into_any_element();
+        }
         let mono = code_font();
         let diff = self.shown.doc.as_ref().filter(|_| self.file.is_none());
         let status = |file: Option<usize>| -> Option<FileStatus> { Some(diff?.diff.files.get(file?)?.status) };

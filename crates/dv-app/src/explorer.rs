@@ -99,6 +99,7 @@ impl Explorer {
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
             let files = cx.background_executor().spawn(async move { repo.list_files(of.as_deref()).map(PathTree::new) }).await;
+            crate::pause("explorer").await;
             this.update(cx, |this, cx| {
                 this.reading = false;
                 match files {
@@ -386,8 +387,13 @@ impl Review {
         let Some(e) = &self.explorer else { return div().into_any_element() };
         let shown = files.read(cx);
         let Some(tree) = &shown.files else {
-            let note = shown.failed.clone().unwrap_or_default();
-            return crate::ui::note(note).flex_1().into_any_element();
+            let note = match &shown.failed {
+                Some(why) => crate::ui::note(why.clone()),
+                // They aren't listed for a version that can't be read.
+                None if !shown.reading && matches!(self.state, crate::review::LoadState::Failed(_)) => crate::ui::note(""),
+                None => crate::ui::busy_note("explorer-loading", "Loading files…"),
+            };
+            return note.flex_1().into_any_element();
         };
         let pinned = self.render_pinned_dirs(&shown.rows, &shown.layout, cx);
         let rows = |ix: usize| -> AnyElement {

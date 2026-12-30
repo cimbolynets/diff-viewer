@@ -145,6 +145,9 @@ pub struct Review {
     pub notice: Option<SharedString>,
     /// The notice says something was done, not that something went wrong.
     pub notice_done: bool,
+    /// What is going on that shows nowhere else, each with its number.
+    under_way: Vec<(u64, SharedString)>,
+    begun: u64,
     /// Notices said so far: each new one rises into view.
     notice_count: u64,
     /// The notice going away, as it was (what it said, whether done, its count): it sinks out
@@ -658,6 +661,8 @@ impl Review {
             ruler: crate::ruler::Ruler::default(),
             notice: None,
             notice_done: false,
+            under_way: Vec::new(),
+            begun: 0,
             notice_count: 0,
             notice_leaving: None,
             project: title.as_ref().map(|t| SharedString::from(t.project.clone())).unwrap_or_default(),
@@ -2628,13 +2633,33 @@ impl Review {
         // Edits of the file by hand count.
         crate::settings::reread(cx);
         let s = crate::settings::settings(cx);
+        let begun = self.begin("Opening in the editor…", cx);
         let opened = cx.background_executor().spawn(async move { crate::editor::open(&s, &path, line.unwrap_or(1)) });
         cx.spawn(async move |this, cx| {
-            if let Err(e) = opened.await {
-                this.update(cx, |this, cx| this.say(format!("Editor: {e}").into(), cx)).ok();
-            }
+            let opened = opened.await;
+            crate::pause("open").await;
+            this.update(cx, |this, cx| {
+                this.end(begun, cx);
+                if let Err(e) = opened {
+                    this.say(format!("Editor: {e}").into(), cx);
+                }
+            })
+            .ok();
         })
         .detach();
+    }
+
+    /// Says that `what` is going on, once it takes long, until [`Review::end`] is told of the number.
+    pub(crate) fn begin(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) -> u64 {
+        self.begun += 1;
+        self.under_way.push((self.begun, what.into()));
+        cx.notify();
+        self.begun
+    }
+
+    pub(crate) fn end(&mut self, begun: u64, cx: &mut Context<Self>) {
+        self.under_way.retain(|(n, _)| *n != begun);
+        cx.notify();
     }
 
     /// Shows `notice`, of something that went wrong or couldn't be done, for a few seconds.
@@ -3478,6 +3503,9 @@ impl Render for Review {
         self.register_actions(root, cx)
             .child(body)
             .child(self.render_status_bar())
+            .when_some(self.under_way.last().cloned().filter(|_| self.notice.is_none()), |el, (key, what)| {
+                el.child(div().absolute().bottom(px(STATUS_BAR_H + 14.)).left_0().right_0().flex().justify_center().child(crate::ui::under_way(what, key)))
+            })
             .when_some(
                 self.notice
                     .clone()

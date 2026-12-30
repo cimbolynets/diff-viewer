@@ -1,14 +1,13 @@
 //! The settings of code navigation: when a definition shows, the languages and the servers they are
 //! asked of, and the repositories that those may run in.
 
-use crate::beside::spinner;
 use crate::language_servers::{self as servers, State, says_size};
 use crate::navigation::title;
 use crate::persist::{Definitions, Navigation, Repository, Run, Settings};
 use crate::review::app_icon;
 use crate::settings::{card, row, settings, update};
 use crate::theme::*;
-use crate::ui::{CONTROL_H, MenuButton, TipExt, arrow, icon_button, picker_button, quiet_button, segment, segments, switch, text_button};
+use crate::ui::{CONTROL_H, MenuButton, TipExt, arrow, busy, icon_button, picker_button, quiet_button, segment, segments, spinner, switch, text_button};
 use crate::workspace::{Workspace, display_path};
 use dv_navigation::servers::{Known, OFFERS, Offer};
 use dv_navigation::{Running, Server};
@@ -19,7 +18,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::{Icon, IconName};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -70,6 +69,10 @@ pub struct Pane {
     running: Vec<Running>,
     /// The bytes that each server's folder in the caches takes, by its program's name.
     built: HashMap<String, u64>,
+    /// The programs whose output is being removed.
+    clearing: HashSet<String>,
+    /// The servers that are being ended, by language, and whether each is started again.
+    ending: HashMap<Option<String>, bool>,
     _watch: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -222,7 +225,7 @@ impl Pane {
             }
         });
         let known = Known::ALL.into_iter().map(|k| Tuning::new(k, window, cx)).collect();
-        let mut pane = Pane { workspace, known, forms: Vec::new(), made: 0, open: BTreeSet::new(), running: Vec::new(), built: HashMap::new(), _watch: watch, _subs: subs };
+        let mut pane = Pane { workspace, known, forms: Vec::new(), made: 0, open: BTreeSet::new(), running: Vec::new(), built: HashMap::new(), clearing: HashSet::new(), ending: HashMap::new(), _watch: watch, _subs: subs };
         for server in settings(cx).navigation.servers {
             pane.push(Some(server), true, window, cx);
         }
@@ -312,6 +315,7 @@ impl Pane {
         let size = cx.background_executor().spawn(async move { servers::size(&dir) });
         cx.spawn(async move |this, cx| {
             let size = size.await;
+            crate::pause("size").await;
             this.update(cx, |this, cx| {
                 this.built.insert(program, size);
                 cx.notify();
@@ -322,8 +326,11 @@ impl Pane {
     }
 
     /// Removes what the server of `language` has built, which ends it.
-    fn clear(&self, language: String, program: String, cx: &mut Context<Self>) {
+    fn clear(&mut self, language: String, program: String, cx: &mut Context<Self>) {
         let Some(dir) = servers::cache_of(&program) else { return };
+        self.built.remove(&program);
+        self.clearing.insert(program.clone());
+        cx.notify();
         let stop = dv_navigation::cancel_one(Some(&language));
         let cleared = cx.background_executor().spawn(async move {
             stop();
@@ -331,13 +338,22 @@ impl Pane {
         });
         cx.spawn(async move |this, cx| {
             cleared.await;
-            this.update(cx, |this, cx| this.measure(Some(program), cx)).ok();
+            crate::pause("clear").await;
+            this.update(cx, |this, cx| {
+                this.clearing.remove(&program);
+                this.measure(Some(program), cx);
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }
 
     /// Ends the server of `language` (none is the compiler), or starts it again.
-    fn stop(&self, language: Option<String>, again: bool, cx: &mut Context<Self>) {
+    fn stop(&mut self, language: Option<String>, again: bool, cx: &mut Context<Self>) {
+        self.ending.insert(language.clone(), again);
+        cx.notify();
+        let ended = language.clone();
         let running = cx.background_executor().spawn(async move {
             if again {
                 dv_navigation::restart(language.as_deref());
@@ -348,7 +364,13 @@ impl Pane {
         });
         cx.spawn(async move |this, cx| {
             let running = running.await;
-            this.update(cx, |this, cx| this.take_running(running, cx)).ok();
+            crate::pause("stop").await;
+            this.update(cx, |this, cx| {
+                this.ending.remove(&ended);
+                this.take_running(running, cx);
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }
@@ -388,6 +410,9 @@ impl Pane {
     /// Where it runs, how much it takes and what it is busy with, and what can be done about it.
     fn status(&self, language: Option<&str>, name: &str, cx: &Context<Self>) -> AnyElement {
         let line = div().flex().items_center().gap(px(8.));
+        if let Some(&again) = self.ending.get(&language.map(str::to_owned)) {
+            return line.child(busy(format!("ending-{name}"), if again { "Restarting…" } else { "Stopping…" })).into_any_element();
+        }
         let Some(r) = self.runs(language) else { return line.child(says("Not running")).into_any_element() };
         let busy = r.busy.as_ref().map(|b| format!(" · {b}")).unwrap_or_default();
         let (again, stop) = (language.map(str::to_owned), language.map(str::to_owned));
@@ -407,9 +432,9 @@ impl Pane {
     fn build_output(&self, language: &str, program: String, name: &str, cx: &Context<Self>) -> (&'static str, AnyElement) {
         let line = div().flex().items_center();
         let size = match self.built.get(&program) {
+            _ if self.clearing.contains(&program) => return ("Build output", line.child(busy(format!("clearing-{name}"), "Clearing…")).into_any_element()),
             Some(0) => return ("Build output", line.child(says("None")).into_any_element()),
-            // Not measured yet.
-            None => return ("Build output", line.into_any_element()),
+            None => return ("Build output", line.child(busy(format!("measuring-{name}"), "Loading…")).into_any_element()),
             Some(&size) => size,
         };
         let (id, language) = (format!("clear-{name}"), language.to_owned());
@@ -424,6 +449,8 @@ impl Pane {
         let now = if let State::Ready(f) = &state { Some(f.clone()) } else { None };
         let path = |f: &servers::Found| if f.ours.is_some() { "Installed by Diff Viewer".to_owned() } else { display_path(&f.program) };
         let label = match &now {
+            _ if servers::asking(known, cx) => div().child(busy(format!("asking-{}", known.language()), "Checking…")),
+            None if state == servers::State::Unknown => div(),
             Some(f) => div().min_w_0().flex().gap(px(6.)).child(div().min_w_0().overflow_hidden().text_ellipsis().child(path(f))).child(div().flex_none().text_color(c(FG_DIM)).child(f.version.clone())),
             None => div().child("None"),
         };
@@ -495,7 +522,8 @@ impl Pane {
         };
         let action = match &state {
             _ if servers::installing(known, cx) => Some(div().flex().items_center().gap(px(8.)).text_size(tx(TEXT)).whitespace_nowrap().child(spinner()).child("Installing…").into_any_element()),
-            State::Unknown => None,
+            _ if servers::removing(known, cx) => Some(div().text_size(tx(TEXT)).child(busy(format!("uninstalling-{language}"), "Uninstalling…")).into_any_element()),
+            State::Unknown => Some(div().text_size(tx(TEXT)).child(busy(format!("looking-{language}"), "Loading…")).into_any_element()),
             State::Missing | State::Installing => Some(act("install", format!("Install{}", download(known))).into_any_element()),
             State::Failed(_) => Some(act("install", "Try Again".into()).into_any_element()),
             State::Ready(_) => servers::update_for(known, cx).map(|v| act("update", "Update".into()).tip(format!("To {v}")).into_any_element()),
@@ -503,7 +531,7 @@ impl Pane {
         let typed = |input: &Entity<InputState>| crate::ui::text_field(input, window, cx).w_full().into_any_element();
         let mut details = vec![("Program", self.program_picker(known, cx)), ("Arguments", typed(&tuning.args)), ("Settings", typed(&tuning.settings)), ("Status", self.status(Some(language), language, cx))];
         details.push(self.build_output(language, known.name().into(), language, cx));
-        if servers::programs(known, cx).iter().any(|f| f.ours.is_some()) && !servers::installing(known, cx) {
+        if servers::programs(known, cx).iter().any(|f| f.ours.is_some()) && !servers::installing(known, cx) && !servers::removing(known, cx) {
             let uninstall = remove_button(format!("uninstall-{language}"), "Uninstall").on_click(move |_: &ClickEvent, _, cx| servers::uninstall(known, cx));
             details.push(("", div().flex().child(uninstall).into_any_element()));
         }

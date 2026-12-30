@@ -90,6 +90,8 @@ pub struct RevisionPicker {
     error: Option<SharedString>,
     /// Edits and confirmations so far: an answer is for the one it was asked at.
     edits: u64,
+    /// The one whose answer is still to come.
+    asked: Option<u64>,
     _sub: Subscription,
 }
 
@@ -130,12 +132,13 @@ impl Review {
             }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        let picker = RevisionPicker { input, refs: Vec::new(), line: None, items: Vec::new(), selected: 0, scroll: ScrollHandle::new(), wheel_input: Default::default(), error: None, edits: 0, _sub };
+        let picker = RevisionPicker { input, refs: Vec::new(), line: None, items: Vec::new(), selected: 0, scroll: ScrollHandle::new(), wheel_input: Default::default(), error: None, edits: 0, asked: None, _sub };
         self.revision_picker = Some(picker);
         self.list_revisions(cx);
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
             let refs = cx.background_executor().spawn(async move { repo::list_refs(&repo) }).await;
+            crate::pause("refs").await;
             this.update(cx, |this, cx| {
                 let Some(p) = this.revision_picker.as_mut() else { return };
                 p.refs = refs.unwrap_or_default();
@@ -211,6 +214,7 @@ impl Review {
             Some(Item::Rev(rev)) => {
                 let Some(p) = self.revision_picker.as_mut() else { return };
                 p.edits += 1;
+                p.asked = Some(p.edits);
                 let (repo, input, typed, edits) = (self.repo.clone(), p.input.clone(), rev.clone(), p.edits);
                 cx.spawn_in(window, async move |this, cx| {
                     let found = cx.background_executor().spawn(async move { repo::resolve(&repo, &typed) }).await;
@@ -226,6 +230,7 @@ impl Review {
                         }
                         _ => {
                             if let Some(p) = this.revision_picker.as_mut() {
+                                p.asked = None;
                                 p.error = Some(format!("No commit named {rev}").into());
                             }
                             cx.notify();
@@ -234,6 +239,7 @@ impl Review {
                     .ok();
                 })
                 .detach();
+                cx.notify();
             }
             None => {}
         }
@@ -324,8 +330,9 @@ impl Review {
             Some(e) => Some((e.clone(), true)),
             None if !p.items.is_empty() => None,
             None if p.line.is_some() => Some(("No revision matches".into(), false)),
-            None => Some(failed.map_or_else(|| ("Reading commits…".into(), false), |e| (e, true))),
+            None => failed.map(|e| (e, true)),
         };
+        let loading = p.items.is_empty() && status.is_none();
         let changed = |i: usize| placed.as_ref().and_then(|p| p.trail.as_ref()).is_some_and(|t| t.changed[i]);
         let of_file = self.file.as_ref().is_some_and(|f| f.is_chosen());
         let name = |text: String| div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(mono_font()).text_size(tx(SECONDARY)).child(text);
@@ -371,7 +378,8 @@ impl Review {
                 .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_revision(1, cx)))
                 .on_action(cx.listener(|this, _: &PaletteConfirm, window, cx| this.confirm_revision(None, window, cx)))
                 .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.close_revisions(window, cx)))
-                .child(popup::search(&p.input, false, None))
+                .child(popup::search(&p.input, false, (p.asked == Some(p.edits)).then(|| popup::busy("revision-asked", "Looking up…"))))
+                .when(loading, |d| d.child(popup::busy_note("revisions-loading", "Loading commits…")))
                 .children(status.map(|(s, wrong)| popup::note(s).when(wrong, |d| d.text_color(c(FG_DEL)))))
                 .children(rows)
                 .child(foot),

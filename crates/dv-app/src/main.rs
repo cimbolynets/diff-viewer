@@ -84,8 +84,10 @@ mod workspace;
 mod wrap;
 
 /// Where a test can hold up what was read, to see what happens meanwhile.
-#[cfg(not(all(test, feature = "dev-tools")))]
+#[cfg(not(feature = "dev-tools"))]
 async fn pause(_: &str) {}
+#[cfg(all(not(test), feature = "dev-tools"))]
+use dev::pause;
 #[cfg(all(test, feature = "dev-tools"))]
 use e2e::pause;
 

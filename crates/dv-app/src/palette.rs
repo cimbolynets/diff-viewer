@@ -439,6 +439,7 @@ pub struct Palette {
     /// The version's other files, once read; asked for when first needed.
     others: Vec<String>,
     others_asked: bool,
+    others_read: bool,
     items: Vec<Item>,
     mode: Mode,
     /// The line asked for with a file's name.
@@ -489,6 +490,7 @@ impl Palette {
             source,
             others: Vec::new(),
             others_asked: false,
+            others_read: false,
             items: Vec::new(),
             mode,
             line: None,
@@ -534,6 +536,7 @@ impl Palette {
             let listed = cx.background_executor().spawn(async move { repo.list_files(rev.as_deref()) }).await;
             crate::pause("palette-files").await;
             this.update(cx, |this, cx| {
+                this.others_read = true;
                 this.others = listed.unwrap_or_default().into_iter().filter(|p| !this.status.contains_key(p)).collect();
                 this.loaded(cx);
             })
@@ -686,11 +689,17 @@ impl Palette {
         Layout::new(self.items.iter().map(|i| if matches!(i, Item::Heading(..)) { ux(popup::LABEL_H) } else { ux(popup::ROW_H) }))
     }
 
+    /// More files are on their way.
+    fn is_loading(&self) -> bool {
+        self.mode == Mode::Files && self.others_asked && !self.others_read
+    }
+
     /// What the list says when it is empty.
     fn nothing(&self, text: &str) -> &'static str {
         match self.mode {
             Mode::Commands => "No command matches",
             Mode::Line => "Line number",
+            _ if self.is_loading() => "",
             Mode::Files if self.others_asked && self.others.is_empty() && text.is_empty() => "",
             Mode::Files => "No file matches",
         }
@@ -880,8 +889,8 @@ impl Render for Palette {
             .on_action(cx.listener(|this, _: &PaletteConfirmNewTab, _, cx| this.confirm(How::NewTab, cx)))
             .on_action(cx.listener(|this, _: &PaletteConfirmEditor, _, cx| this.confirm(How::Editor, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
-            .child(popup::search(&self.input, false, None))
-            .child(rows.when_some(nothing, |d, text| d.child(popup::note(text).absolute().top_0().left_0())))
+            .child(popup::search(&self.input, false, self.is_loading().then(|| popup::busy("palette-loading", "Loading files…"))))
+            .child(rows.when_some(nothing, |d, text| d.child(popup::note(text).when(!text.is_empty(), |d| d.debug_selector(|| "palette-nothing".into())).absolute().top_0().left_0())))
             .child(popup::foot(keys)));
         crate::ui::dialog(crate::ui::backdrop("palette-backdrop", cx.listener(|this, _, _, cx| this.dismiss(cx))), panel)
     }

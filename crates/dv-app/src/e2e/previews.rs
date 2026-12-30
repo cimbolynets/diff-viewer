@@ -55,7 +55,7 @@ fn passage(r: &Review, path: &str, text: &str) -> usize {
 }
 
 /// Where the middle of `word` is drawn, in the passage of `path` that has it.
-fn place(r: &Review, path: &str, word: &str, side: SelSide) -> Point<Pixels> {
+pub(super) fn place(r: &Review, path: &str, word: &str, side: SelSide) -> Point<Pixels> {
     let row = passage(r, path, word);
     let at = r.shown.doc.as_ref().unwrap().said(row, side == SelSide::New).unwrap().text.find(word).unwrap();
     let b = r.read_boxes(row, side, &(at..at + word.len()))[0];

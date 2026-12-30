@@ -8,7 +8,7 @@ use crate::theme::*;
 use crate::ui::RowExt;
 use crate::vlist::Layout;
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, FontWeight, InteractiveElement, ParentElement, ScrollHandle,
+    AnyElement, Context, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputState};
@@ -99,9 +99,23 @@ pub fn aside(text: impl Into<SharedString>) -> Div {
     div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(text.into())
 }
 
+/// What is going on, at the end of the field.
+pub fn busy(id: &'static str, says: &'static str) -> AnyElement {
+    div().flex_none().text_size(tx(SECONDARY)).child(crate::ui::busy(id, says)).into_any_element()
+}
+
 /// In place of the rows.
 pub fn note(text: impl Into<SharedString>) -> Div {
-    div().px(px(PAD + 10.)).py(px(10.)).text_color(c(FG_DIM)).child(text.into())
+    in_place().text_color(c(FG_DIM)).child(text.into())
+}
+
+/// What is going on, there.
+pub fn busy_note(id: &'static str, says: &'static str) -> Div {
+    in_place().child(crate::ui::busy(id, says))
+}
+
+fn in_place() -> Div {
+    div().px(px(PAD + 10.)).py(px(10.))
 }
 
 /// The rows that are in view of those that `layout` places, `height` of them at a time.

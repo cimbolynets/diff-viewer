@@ -25,6 +25,9 @@
 //! `<dir>`, named by its time; an empty `<dir>` only prints, which disturbs the times less.
 //! A `film:<ms>` step films again, for that long from the step after it.
 //!
+//! `DV_SLOW=<what>:<ms>,…` as well: what is read in the background comes that much later, to see what
+//! the app shows until then. The names are those given to `crate::pause`; `all` is each of them.
+//!
 //! `DV_KEYS=mac|pc` as well: the keys of that system, whichever this one is.
 //!
 //! `DV_WINDOW=<width>x<height>` as well: the window is on the screen, in its corner, and this large.
@@ -50,6 +53,22 @@ pub fn on_screen() -> Option<gpui::Size<gpui::Pixels>> {
     let asked = std::env::var("DV_WINDOW").ok()?;
     let (w, h) = asked.split_once('x')?;
     Some(gpui::size(gpui::px(w.parse().ok()?), gpui::px(h.parse().ok()?)))
+}
+
+/// Waits for as long as `DV_SLOW` says for `at`.
+#[cfg(not(test))]
+pub async fn pause(at: &str) {
+    static SLOW: std::sync::LazyLock<Vec<(String, u64)>> = std::sync::LazyLock::new(|| {
+        let asked = std::env::var("DV_SLOW").unwrap_or_default();
+        asked.split(',').filter_map(|one| one.split_once(':')).filter_map(|(at, ms)| Some((at.to_owned(), ms.parse().ok()?))).collect()
+    });
+    let Some(&(_, ms)) = SLOW.iter().find(|(name, _)| name == at || name == "all") else { return };
+    let (over, waits) = futures::channel::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(ms));
+        over.send(()).ok();
+    });
+    waits.await.ok();
 }
 
 fn action(name: &str) -> Option<Box<dyn Action>> {

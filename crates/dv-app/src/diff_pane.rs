@@ -556,7 +556,8 @@ pub fn file_span(doc: &DiffDocument, file: usize) -> std::ops::Range<usize> {
 }
 
 /// Gutter-wide button that shows hidden lines (⌥-click: all of them).
-pub(crate) fn expand_button(id: ElementId, on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static) -> gpui::Stateful<gpui::Div> {
+/// `loading`: they are on their way.
+pub(crate) fn expand_button(id: ElementId, loading: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .w(px(metrics().gutter_w * 2.))
@@ -570,7 +571,10 @@ pub(crate) fn expand_button(id: ElementId, on_click: impl Fn(&ClickEvent, &mut W
         .cursor_pointer()
         .hover(|s| s.bg(c(HUNK_HOVER)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(app_icon("unfold-vertical").size(px(14.)))
+        .map(|d| {
+            let icon = app_icon("unfold-vertical").size(px(14.));
+            if loading { d.child(crate::ui::later("expand-loading", crate::ui::spinner()).after(icon)) } else { d.child(icon) }
+        })
         .tip_keys("Show more lines", Some("⌥-click: all"))
         .on_click(on_click)
 }
@@ -1005,7 +1009,7 @@ impl Review {
                                     .bg(c(HUNK_BG))
                                     .border_t_1()
                                     .border_color(c(HUNK_BORDER))
-                                    .child(expand_button(eid("expand-end", file), cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                    .child(expand_button(eid("expand-end", file), self.is_revealing(file, gap), cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                         this.expand(file, gap, ev.modifiers().alt, cx)
                                     }))),
                             )
@@ -1287,7 +1291,7 @@ impl Review {
                     .overflow_hidden()
                     .child(if doc.hidden_lines(file, row.index as usize, None).is_some() {
                         let gap = row.index as usize;
-                        expand_button(eid("expand", ix), cx.listener(move |this, ev: &ClickEvent, _, cx| this.expand(file, gap, ev.modifiers().alt, cx)))
+                        expand_button(eid("expand", ix), self.is_revealing(file, gap), cx.listener(move |this, ev: &ClickEvent, _, cx| this.expand(file, gap, ev.modifiers().alt, cx)))
                             .into_any_element()
                     } else {
                         div().w(px(metrics().gutter_w * 2.)).h_full().flex_none().bg(c(HUNK_GUTTER_BG)).into_any_element()

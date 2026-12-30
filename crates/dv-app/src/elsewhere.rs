@@ -331,6 +331,7 @@ impl Review {
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
             let ways = cx.background_executor().spawn(async move { ways_to(&repo, &others, &presets, &bases) }).await;
+            crate::pause("ways").await;
             this.update(cx, |this, cx| {
                 if this.comments.ways_read == read {
                     this.comments.ways.extend(ways);
@@ -646,6 +647,9 @@ impl Review {
             )
             .child(div().flex_1())
             .children(way)
+            .when(!self.comments.ways.contains_key(&id) && self.subject.is_some(), |d| {
+                d.child(div().h(px(crate::ui::CONTROL_H)).flex().items_center().child(crate::ui::later(format!("comment-way-loading-{id}"), crate::ui::spinner())))
+            })
             .into_any_element()
     }
 }

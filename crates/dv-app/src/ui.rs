@@ -198,10 +198,18 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Icon) -> Stateful<Div> {
 
 /// One that may have nothing to do now.
 pub fn icon_button_if(id: impl Into<ElementId>, icon: Icon, enabled: bool) -> Stateful<Div> {
+    icon_box(id, enabled).child(icon.size(px(ICON)))
+}
+
+/// One whose work isn't done yet: that shows in place of the icon, as `loading`.
+pub fn icon_button_busy(id: impl Into<ElementId>, icon: Icon, loading: impl Into<SharedString>) -> Stateful<Div> {
+    icon_box(id, true).child(later(loading, spinner()).after(icon.size(px(ICON))))
+}
+
+fn icon_box(id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
     outlined(round(id, CONTROL_H))
         .text_color(c(if enabled { FG_MUTED } else { FG_DISABLED }))
         .when(enabled, |d| d.cursor_pointer().hover(pointed))
-        .child(icon.size(px(ICON)))
 }
 
 /// An icon to click in a field, in a tab or in a line of text.
@@ -557,6 +565,72 @@ pub fn note(text: impl Into<SharedString>) -> Div {
     div().px(px(16.)).py(px(10.)).text_size(tx(TEXT)).text_color(c(FG_DIM)).child(text.into())
 }
 
+/// Something is going on.
+pub fn spinner() -> impl IntoElement {
+    let turns = Animation::new(Duration::from_millis(900)).repeat();
+    app_icon("loader-circle").size(px(14.)).flex_none().text_color(c(ICON_ACTIVE)).with_animation("spinner", turns, |icon, done| icon.rotate(gpui::percentage(done)))
+}
+
+/// How long nothing is said of what is going on: if it is over by then, that would only flash.
+pub const PATIENCE: Duration = Duration::from_millis(200);
+
+/// What says that something is going on, shown once it has been there for [`PATIENCE`]. It has its room
+/// from the start.
+#[derive(IntoElement)]
+pub struct Later {
+    id: SharedString,
+    says: AnyElement,
+    until_then: Option<AnyElement>,
+}
+
+pub fn later(id: impl Into<SharedString>, says: impl IntoElement) -> Later {
+    Later { id: id.into(), says: says.into_any_element(), until_then: None }
+}
+
+impl Later {
+    /// `el` is there until then, and keeps its room.
+    pub fn after(mut self, el: impl IntoElement) -> Later {
+        self.until_then = Some(el.into_any_element());
+        self
+    }
+}
+
+impl gpui::RenderOnce for Later {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let long = window.use_keyed_state(ElementId::Name(self.id.clone()), cx, |_, cx| {
+            cx.spawn(async move |long, cx| {
+                cx.background_executor().timer(PATIENCE).await;
+                long.update(cx, |long, cx| {
+                    *long = true;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+            false
+        });
+        let (long, id) = (*long.read(cx), self.id);
+        let says = div().when(!long, |d| d.opacity(0.)).when(long, |d| d.debug_selector(move || id.to_string())).child(self.says);
+        match self.until_then {
+            Some(el) => div()
+                .relative()
+                .child(div().when(long, |d| d.opacity(0.)).child(el))
+                .child(says.absolute().inset_0().flex().items_center().justify_center()),
+            None => says,
+        }
+    }
+}
+
+/// `says` what is going on, beside something that turns.
+pub fn busy(id: impl Into<SharedString>, says: impl Into<SharedString>) -> Later {
+    later(id, div().flex().items_center().gap(px(8.)).whitespace_nowrap().text_color(c(FG_DIM)).child(spinner()).child(says.into()))
+}
+
+/// That in place of a list.
+pub fn busy_note(id: impl Into<SharedString>, says: impl Into<SharedString>) -> Div {
+    div().px(px(16.)).py(px(10.)).text_size(tx(TEXT)).child(busy(id, says))
+}
+
 /// How many files aren't committed.
 pub fn uncommitted(files: usize) -> Div {
     div()
@@ -607,6 +681,12 @@ pub fn toast(text: SharedString, done: bool, key: u64, leaving: bool, on_close: 
             |toast, t| toast.top(px((1. - t) * TOAST_RISE)).opacity(t.clamp(0., 1.)),
         )
         .into_any_element()
+}
+
+/// What is going on and shows nowhere else, where a toast says how it ended.
+pub fn under_way(says: SharedString, key: u64) -> impl IntoElement {
+    let says = div().flex().items_center().gap(px(10.)).max_w(px(640.)).px(px(14.)).py(px(9.)).text_size(tx(TEXT)).text_color(c(FG)).child(spinner()).child(div().min_w_0().child(says));
+    later(format!("under-way-{key}"), glass::message(says, false))
 }
 
 /// How far a toast rises as it appears, and in how long; how long it takes to go.

@@ -397,13 +397,13 @@ impl Review {
         }
         let Some(Listed { rows, layout, .. }) = self.comments.listed.as_ref() else { return div().into_any_element() };
         let list: AnyElement = if rows.is_empty() {
-            // Nothing is said before they are read.
             let none = match (self.comments.placed, self.comments.shown.is_empty()) {
-                (false, _) => "",
-                (_, true) => "No comments",
-                _ => "No matches",
+                (false, _) if self.comments_are_coming() => crate::ui::busy_note("comments-loading", "Loading…"),
+                (false, _) => note(""),
+                (_, true) => note("No comments"),
+                _ => note("No matches"),
             };
-            note(none).flex_1().min_h_0().into_any_element()
+            none.flex_1().min_h_0().into_any_element()
         } else {
             let shown = &self.comments.shown;
             let current = rows.iter().position(|r| matches!(*r, Row::Card { at, .. } if self.comments.current == Some(shown[at].thread.id)));

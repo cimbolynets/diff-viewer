@@ -1120,7 +1120,10 @@ impl Review {
                 .into_any_element(),
             main_button(eid("draft-save", id as usize), save, !off)
                 .debug_selector(|| "draft-save".into())
-                .child(div().text_size(tx(SMALL)).opacity(0.75).child(crate::system::keys().written("⌘↩")))
+                .map(|b| {
+                    let keys = div().text_size(tx(SMALL)).opacity(0.75).child(crate::system::keys().written("⌘↩"));
+                    if d.saving { b.child(crate::ui::later(format!("draft-saving-{id}"), crate::ui::spinner()).after(keys)) } else { b.child(keys) }
+                })
                 .when(!off, |d| {
                     d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.save_draft(id, cx);

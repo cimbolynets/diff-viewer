@@ -931,6 +931,11 @@ impl Review {
         }
     }
 
+    /// Whether they are still to come: they never do in a comparison that can't be shown.
+    pub(crate) fn comments_are_coming(&self) -> bool {
+        matches!(self.state, LoadState::Loading) || self.comments.reading || self.comments.stale && self.read_for().is_some()
+    }
+
     /// Comments read for a comparison on its way go: another is, or it can't be read.
     pub(crate) fn drop_comments_ahead(&mut self) {
         self.comments.ahead = None;
@@ -1051,6 +1056,8 @@ impl Review {
             })
         });
         let by = cx.entity_id();
+        // That of a text shows on its button.
+        let begun = (changes && !saving.as_ref().is_some_and(Option::is_some)).then(|| self.begin("Saving…", cx));
         cx.spawn(async move |this, cx| {
             if write.is_some() {
                 crate::pause("write").await;
@@ -1106,6 +1113,9 @@ impl Review {
             }
             let lost = saving.as_ref().is_some_and(|s| s.is_some()) && changed.is_err();
             let open = this.update(cx, |this, cx| {
+                if let Some(begun) = begun {
+                    this.end(begun, cx);
+                }
                 if let Some(s) = saving.flatten() {
                     let (draft, key) = (s.draft, s.key);
                     crate::drafts::end_send(key);
