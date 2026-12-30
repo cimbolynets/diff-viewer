@@ -159,6 +159,11 @@ fn open_spec<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (En
     (ws, vcx)
 }
 
+/// Where most tests start: with one column, whose rows are one version's each.
+fn unified() -> State {
+    State { split: false, ..State::default() }
+}
+
 /// [`open_spec`], whatever has loaded by then.
 fn start<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     // Settings and the workspace are kept in the repository's `.git`.
@@ -173,12 +178,12 @@ fn start<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (Entity
     cx.update(|cx| {
         gpui_component::init(cx);
         crate::settings::init(cx);
-        // Whatever the Mac running the tests is set to.
+        // Whatever the computer running the tests is set to.
         cx.set_reduce_motion(false);
         crate::actions::bind(cx);
     });
     let spec = TabSpec { path: repo.to_owned(), explicit: Some(spec), ..TabSpec::default() };
-    let (ws, vcx) = cx.add_window_view(|window, cx| Workspace::new(State::default(), Some(spec), window, cx));
+    let (ws, vcx) = cx.add_window_view(|window, cx| Workspace::new(unified(), Some(spec), window, cx));
     vcx.simulate_resize(size(px(1440.), px(900.)));
     vcx.run_until_parked();
     (ws, vcx)
