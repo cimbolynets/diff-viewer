@@ -35,10 +35,11 @@ pub const WHEEL_LINE: f32 = 40.;
 pub const GLIDE: Duration = Duration::from_millis(160);
 /// Wheel clicks no further apart than this are a row.
 const ROW: Duration = Duration::from_millis(300);
-/// A glide in a row takes this many times the time between two clicks, so that the next click
-/// comes well before its end, but no longer than `GLIDE_MAX`.
-const OVERLAP: f32 = 2.;
-const GLIDE_MAX: Duration = Duration::from_millis(400);
+/// A glide in a row takes this many times the time between two clicks, within these bounds. With
+/// less the view stops when a click comes late; with more it trails behind the hand.
+const OVERLAP: f32 = 1.6;
+const ROW_GLIDE_MIN: Duration = Duration::from_millis(100);
+const ROW_GLIDE_MAX: Duration = Duration::from_millis(300);
 /// The speed a glide begins with, as a multiple of its mean speed: the first one's, which only
 /// slows down from there (more would take it past its end), and the least of one in a row.
 const FIRST_SPEED: f32 = 3.;
@@ -169,7 +170,7 @@ impl Smooth {
     fn glide_on(&self, now: Instant, apart: Option<Duration>) -> Option<Glide> {
         let (from, has) = self.glide.map_or((self.shown, 0.), |g| (g.at(now), g.speed_at(now)));
         let way = self.input - from;
-        let (takes, least) = apart.map_or((GLIDE, FIRST_SPEED), |t| (t.mul_f32(OVERLAP).clamp(GLIDE, GLIDE_MAX), ROW_SPEED));
+        let (takes, least) = apart.map_or((GLIDE, FIRST_SPEED), |t| (t.mul_f32(OVERLAP).clamp(ROW_GLIDE_MIN, ROW_GLIDE_MAX), ROW_SPEED));
         (way != 0.).then(|| Glide { start: now, takes, from, way, speed: (has * takes.as_secs_f32() / way).clamp(least, FIRST_SPEED) })
     }
 
@@ -497,7 +498,7 @@ mod tests {
         for gap in [50., 100., 150., 200., 250.] {
             let moves = turned(&[gap; 20]);
             let (least, most) = moves.iter().fold((f32::MAX, 0f32), |(a, b), &d| (a.min(d), b.max(d)));
-            assert!(least > most / 2., "a click every {gap} ms: frames of {least} to {most} px");
+            assert!(least > most / 4., "a click every {gap} ms: frames of {least} to {most} px");
         }
         // As a hand turns it, slowly.
         let moves = turned(&[
@@ -505,7 +506,23 @@ mod tests {
             112., 208., 179., 150., 150., 116., 104., 147., 139., 195., 108., 172., 81., 99., 113., 99., 124., 74.,
         ]);
         let mean = moves.iter().sum::<f32>() / moves.len() as f32;
-        assert!(moves.iter().all(|&d| d > mean / 4.), "frames of {moves:?} px");
+        let still = moves.iter().filter(|&&d| d < mean / 4.).count();
+        assert!(still * 20 < moves.len(), "{still} of {} frames nearly still", moves.len());
+    }
+
+    #[test]
+    fn the_view_stays_less_than_a_click_behind_the_wheel() {
+        set_tuning(Tuning { wheel_speed: 1.5, glide: true });
+        for gap in [50., 100., 150., 200., 250.] {
+            let t0 = Instant::now();
+            let (mut s, mut shown) = (Smooth::default(), 0.);
+            for n in 0..20 {
+                s.wheel(ms(t0, n as f32 * gap), 1.);
+                shown += s.step(ms(t0, (n + 1) as f32 * gap));
+                let behind = (n + 1) as f32 * 60. - shown;
+                assert!(behind < 45., "a click every {gap} ms: {behind} px behind as the next one comes");
+            }
+        }
     }
 
     #[test]
