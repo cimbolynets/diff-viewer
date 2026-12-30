@@ -33,6 +33,10 @@ impl Differs for System {
         std::os::unix::process::parent_id() == 1
     }
 
+    fn check_display(&self) -> Result<(), &'static str> {
+        Ok(())
+    }
+
     const WATCHES_ALL_BELOW: bool = true;
 
     /// As Activity Monitor counts it.
@@ -104,6 +108,16 @@ impl Tools for System {
     /// Homebrew is a clone.
     fn is_package_manager(&self, folder: &Path) -> bool {
         folder == Path::new("/opt/homebrew") || folder == Path::new("/usr/local")
+    }
+
+    fn builds(&self) -> &'static str {
+        "apple-darwin"
+    }
+
+    /// What older versions of Go link themselves doesn't start on newer versions of macOS. Linked by
+    /// the system it does, without symbols: Go breaks the signature when it moves those.
+    fn go_flags(&self) -> Option<&'static str> {
+        Some("-ldflags=-linkmode=external -s -w")
     }
 }
 

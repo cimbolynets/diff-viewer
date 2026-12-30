@@ -156,13 +156,13 @@ impl Name {
                 takes: "[...flags] [<command>]",
                 about: "Who answers comments, with the name and the picture that the app shows.",
                 commands: &[("list", "Those registered; the same as no command"), ("add NAME", "Register one, or change its picture"), ("remove NAME", "Forget one; its messages stay")],
-                flags: &[("--avatar=<FILE>", "With add: its picture (PNG, JPEG, SVG, HEIC…)"), JSON],
+                flags: &[("--avatar=<FILE>", "With add: its picture (PNG, JPEG, SVG…)"), JSON],
                 examples: &[("dv agents add Claude --avatar=claude.svg", "")],
                 ..none
             },
             Name::Update => Page {
                 takes: "[...flags]",
-                about: "Update the app in /Applications to the latest release, from GitHub.",
+                about: "Update the app to the latest release, from GitHub.",
                 examples: &[("dv update", "")],
                 ..none
             },

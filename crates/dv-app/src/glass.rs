@@ -9,8 +9,8 @@
 //! (dialogs, menus, tooltips, the controls over the code) has anything behind it, and blurs
 //! what the frame has there.
 //!
-//! With the desktop as the background the window is see-through instead, over a blur macOS
-//! makes of it, and what lies on it is translucent.
+//! With the desktop as the background the window is see-through instead, over a blur the
+//! system makes of it, and what lies on it is translucent.
 //!
 //! Glass hides nothing, so what scrolls under a pinned row is clipped there instead.
 
@@ -47,7 +47,8 @@ pub fn to_corners<E: Styled>(el: E, window: &Window, cx: &App) -> E {
 
 /// What everything lies on, the size of the window.
 pub fn ground(window: &Window, cx: &App) -> impl IntoElement {
-    let solid = crate::system::desktop().reduce_transparency();
+    let desktop = crate::system::desktop();
+    let solid = desktop.reduce_transparency() || !desktop.blurs_desktop();
     if SOLID.swap(solid, Relaxed) != solid {
         // Also what is kept as it was drawn.
         window.on_next_frame(|window, _| window.refresh());

@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 /// Where the systems are told apart.
 const PLACES: [&str; 3] = ["dv-platform/", "dv-app/src/system/", "dv-navigation/src/typescript/"];
 const NAMES: [&str; 6] = ["target_os", "target_family", "cfg(unix)", "cfg(windows)", "std::os::", "libc::"];
+/// What only one system has, in a text: its folders and programs, and what it is called.
+const THINGS: [&str; 15] = [
+    "/Applications", "/Library", "Library/", "/opt/", "/usr/", "/bin/", "/etc/", "/proc/", "/snap/", "HEIC", "Finder", "Homebrew", "macOS", " Mac", "Linux",
+];
 
 fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -35,7 +39,9 @@ fn only_the_places_for_it_tell_systems_apart() {
         let text = std::fs::read_to_string(&path).unwrap();
         let code = text.lines().take_while(|l| *l != "mod tests {");
         for (i, line) in code.enumerate() {
-            if NAMES.iter().any(|n| line.contains(n)) {
+            let comment = line.trim_start().starts_with("//");
+            let in_text = |thing: &str| line.split('"').skip(1).step_by(2).any(|text| text.contains(thing));
+            if NAMES.iter().any(|n| line.contains(n)) || !comment && THINGS.iter().any(|t| in_text(&t)) {
                 named.push(format!("{name}:{}: {}", i + 1, line.trim()));
             }
         }

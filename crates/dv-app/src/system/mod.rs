@@ -24,7 +24,7 @@ pub use keys::Keys;
 pub use keys::{Mac, Pc};
 #[cfg(all(test, feature = "dev-tools"))]
 pub use keys::pressed;
-use gpui::{App, Image, Pixels, Point, TitlebarOptions, Window, WindowButton};
+use gpui::{App, Image, Pixels, Point, TextRenderingMode, TitlebarOptions, Window, WindowButton};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -61,6 +61,10 @@ pub fn keys() -> &'static dyn Keys {
 pub trait Desktop: Sync {
     /// The user's setting to see less through windows.
     fn reduce_transparency(&self) -> bool;
+
+    /// Whether the desktop is blurred behind a window that is see-through: text over it can't be read
+    /// otherwise.
+    fn blurs_desktop(&self) -> bool;
 
     /// The user's setting to see less move.
     fn reduce_motion(&self) -> bool;
@@ -140,6 +144,9 @@ pub trait Fonts: Sync {
 
     /// Code in the interface.
     fn mono(&self) -> &'static str;
+
+    /// How the user has the edges of characters smoothed.
+    fn smoothing(&self) -> TextRenderingMode;
 
     /// Those the code can be shown in, the first being the one it is shown in at first.
     fn code(&self) -> &'static [CodeFont];

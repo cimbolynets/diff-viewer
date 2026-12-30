@@ -249,7 +249,7 @@ fn owner(uri: &str) -> String {
     if let Some(rest) = after("/registry/src/").and_then(|r| r.split_once('/')) {
         return first(rest.1);
     }
-    if let Some(rest) = after("/rust/library/").or_else(|| after("/site-packages/")) {
+    if let Some(rest) = ["/rust/library/", "/site-packages/", "/dist-packages/"].into_iter().find_map(after) {
         return first(rest).trim_end_matches(".py").to_owned();
     }
     if let Some(rest) = after("/pkg/mod/") {
@@ -265,4 +265,23 @@ fn percent_decoded(path: &str) -> String {
         .ok()
         .and_then(|u| u.to_file_path().ok())
         .map_or_else(|| path.to_owned(), |p| p.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_outside_is_named_by_the_package_it_is_in() {
+        for (path, of) in [
+            ("/home/u/.cargo/registry/src/index.crates.io-1/serde-1.0.1/src/lib.rs", "serde-1.0.1"),
+            ("/home/u/.rustup/toolchains/stable/lib/rustlib/src/rust/library/alloc/src/vec.rs", "alloc"),
+            ("/home/u/p/.venv/lib/python3.12/site-packages/six.py", "six"),
+            ("/usr/lib/python3/dist-packages/yaml/loader.py", "yaml"),
+            ("/home/u/go/pkg/mod/golang.org/x/text@v0.3.0/doc.go", "golang.org/x/text@v0.3.0"),
+            ("/usr/include/stdio.h", "stdio.h"),
+        ] {
+            assert_eq!(owner(&format!("file://{path}")), of);
+        }
+    }
 }

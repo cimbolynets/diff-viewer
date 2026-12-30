@@ -4,7 +4,7 @@ mod editors;
 
 use super::{Desktop, Fonts, Frame};
 use crate::fonts::CodeFont;
-use gpui::{App, Pixels, Point, TitlebarOptions, Window, WindowButton, point, px};
+use gpui::{App, Pixels, Point, TextRenderingMode, TitlebarOptions, Window, WindowButton, point, px};
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSEvent, NSEventType, NSView, NSWorkspace};
 use objc2_foundation::{MainThreadMarker, NSProcessInfo};
@@ -17,6 +17,10 @@ pub static KEYS: super::keys::Mac = super::keys::Mac;
 impl Desktop for System {
     fn reduce_transparency(&self) -> bool {
         NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
+    }
+
+    fn blurs_desktop(&self) -> bool {
+        true
     }
 
     fn reduce_motion(&self) -> bool {
@@ -88,6 +92,10 @@ impl Fonts for System {
 
     fn mono(&self) -> &'static str {
         "Menlo"
+    }
+
+    fn smoothing(&self) -> TextRenderingMode {
+        TextRenderingMode::PlatformDefault
     }
 
     /// macOS's first, then those that come with the app.

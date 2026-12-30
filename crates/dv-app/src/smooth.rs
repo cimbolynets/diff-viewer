@@ -217,7 +217,7 @@ pub(crate) fn per_click(lines: gpui::Point<f32>, clicks: gpui::Point<f32>) -> gp
 }
 
 /// A wheel or trackpad event for `state`: true if it's vertical (taken), false if it's
-/// sideways (left to the scroll area's own handling).
+/// sideways.
 pub fn take(state: &mut Smooth, ev: &ScrollEvent) -> bool {
     match ev.delta {
         ScrollDelta::Pixels(d) if d.y.abs() >= d.x.abs() => state.trackpad(event_time(), f32::from(d.y)),
@@ -235,15 +235,16 @@ pub fn take(state: &mut Smooth, ev: &ScrollEvent) -> bool {
 
 /// The content of a list GPUI scrolls (`overflow_y_scroll`): wheel input over it goes to
 /// the view's `Smooth`, which [`apply`] steps when `drawn`, the view that shows the list, renders.
+/// None of it is left to GPUI, which moves such a list up or down by a movement to the side, at
+/// once: fingers that go slowly are never quite straight, and the list would twitch.
 pub fn content<T: 'static>(el: gpui::Div, drawn: gpui::EntityId, cx: &gpui::Context<T>, state: fn(&mut T) -> Option<&mut Smooth>) -> gpui::Div {
     use gpui::InteractiveElement;
     el.on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-        if let Some(s) = state(this)
-            && take(s, ev)
-        {
-            cx.stop_propagation();
+        let Some(s) = state(this) else { return };
+        if take(s, ev) {
             gpui::App::notify(cx, drawn);
         }
+        cx.stop_propagation();
     }))
 }
 

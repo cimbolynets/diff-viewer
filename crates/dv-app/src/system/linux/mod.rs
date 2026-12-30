@@ -6,9 +6,12 @@ mod entries;
 use super::{Desktop, Fonts, Frame};
 use crate::fonts::CodeFont;
 use ashpd::desktop::settings::{ReducedMotion, Settings};
-use gpui::{App, Decorations, Pixels, Point, TitlebarOptions, Window, WindowButton, WindowButtonLayout};
+use gpui::{App, Decorations, Pixels, Point, TextRenderingMode, TitlebarOptions, Window, WindowButton, WindowButtonLayout};
 use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_registry::WlRegistry;
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 
 pub struct System;
 
@@ -26,14 +29,14 @@ impl Desktop for System {
         false
     }
 
-    /// As it was when first asked for.
+    /// Only some desktops do, and only on Wayland: GNOME doesn't.
+    fn blurs_desktop(&self) -> bool {
+        static BLURS: OnceLock<bool> = OnceLock::new();
+        *BLURS.get_or_init(|| offered_by_desktop().is_some_and(|all| all.iter().any(|name| BLURS_BY.contains(&name.as_str()))))
+    }
+
     fn reduce_motion(&self) -> bool {
-        static REDUCED: OnceLock<bool> = OnceLock::new();
-        *REDUCED.get_or_init(|| {
-            let (tell, told) = mpsc::channel();
-            std::thread::spawn(move || tell.send(futures::executor::block_on(motion_is_reduced())));
-            told.recv_timeout(PATIENCE).ok().flatten().unwrap_or(false)
-        })
+        set().still
     }
 
     fn app_starts(&self) {}
@@ -63,13 +66,53 @@ impl Desktop for System {
     }
 }
 
-/// What the desktop says, by the setting that all have or else by GNOME's own.
-async fn motion_is_reduced() -> Option<bool> {
+/// What the user has set for all apps.
+#[derive(Clone, Copy)]
+struct Set {
+    still: bool,
+    smoothing: TextRenderingMode,
+}
+
+/// As it was when first asked for.
+fn set() -> Set {
+    static SET: OnceLock<Set> = OnceLock::new();
+    *SET.get_or_init(|| {
+        let (tell, told) = mpsc::channel();
+        std::thread::spawn(move || tell.send(futures::executor::block_on(ask())));
+        told.recv_timeout(PATIENCE).ok().flatten().unwrap_or(Set { still: false, smoothing: TextRenderingMode::PlatformDefault })
+    })
+}
+
+/// GNOME's settings, which other desktops answer for too.
+const GNOME: &str = "org.gnome.desktop.interface";
+
+async fn ask() -> Option<Set> {
     let settings = Settings::new().await.ok()?;
-    if let Ok(motion) = settings.reduced_motion().await {
-        return Some(motion == ReducedMotion::ReducedMotion);
+    let still = match settings.reduced_motion().await {
+        Ok(motion) => motion == ReducedMotion::ReducedMotion,
+        Err(_) => settings.read::<bool>(GNOME, "enable-animations").await.is_ok_and(|on| !on),
+    };
+    let smoothing = settings.read::<String>(GNOME, "font-antialiasing").await.map_or(TextRenderingMode::PlatformDefault, |by| smoothed(&by));
+    Some(Set { still, smoothing })
+}
+
+/// By GNOME's name for it. There is always some smoothing, also with "none".
+fn smoothed(by: &str) -> TextRenderingMode {
+    if by == "rgba" { TextRenderingMode::Subpixel } else { TextRenderingMode::Grayscale }
+}
+
+/// The protocols by which a desktop is told to blur what is behind a window: those that GPUI knows.
+const BLURS_BY: [&str; 2] = ["ext_background_effect_manager_v1", "org_kde_kwin_blur_manager"];
+
+/// The protocols the desktop has, on Wayland.
+fn offered_by_desktop() -> Option<Vec<String>> {
+    struct Asking;
+    impl Dispatch<WlRegistry, GlobalListContents> for Asking {
+        fn event(_: &mut Self, _: &WlRegistry, _: <WlRegistry as Proxy>::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
     }
-    settings.read::<bool>("org.gnome.desktop.interface", "enable-animations").await.ok().map(|on| !on)
+    let desktop = Connection::connect_to_env().ok()?;
+    let (all, _) = registry_queue_init::<Asking>(&desktop).ok()?;
+    Some(all.contents().with_list(|all| all.iter().map(|one| one.interface.clone()).collect()))
 }
 
 impl Frame for System {
@@ -120,6 +163,10 @@ impl Fonts for System {
         CodeFont::JetBrainsMono.family()
     }
 
+    fn smoothing(&self) -> TextRenderingMode {
+        set().smoothing
+    }
+
     fn code(&self) -> &'static [CodeFont] {
         &[CodeFont::JetBrainsMono, CodeFont::CascadiaCode, CodeFont::FiraCode]
     }
@@ -141,4 +188,15 @@ pub fn text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
 #[cfg(test)]
 pub fn renderer() -> Box<dyn gpui::PlatformHeadlessRenderer> {
     Box::new(gpui_renderer_wgpu::WgpuHeadlessRenderer::new().unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_smoothed_as_gnome_is_set_to() {
+        let modes = ["rgba", "grayscale", "none"].map(smoothed);
+        assert_eq!(modes, [TextRenderingMode::Subpixel, TextRenderingMode::Grayscale, TextRenderingMode::Grayscale]);
+    }
 }

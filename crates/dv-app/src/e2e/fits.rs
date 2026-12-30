@@ -55,6 +55,27 @@ fn the_search_results_row_fits_its_panel(cx: &mut TestAppContext) {
     }
 }
 
+/// The button for a commit's files ends its line: the icon where the text does, in the list as far
+/// from the row's end as the rail is from its start.
+#[gpui::test]
+fn the_icon_of_a_commits_files_is_at_the_end_of_its_line(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_, cx) = open(cx, &repo.path);
+    cx.press("ctrl-2");
+    cx.run_until_parked();
+    let icon_ends = |cx: &mut VisualTestContext, name| right_of(cx, name) - (crate::ui::CONTROL_H - crate::ui::ICON) / 2.;
+    for (font, side) in [(13., 300.), (14., 320.), (14., 645.)] {
+        sized(cx, font, 1440., side);
+        let row = cx.debug_bounds("commit-row-1").unwrap();
+        let ends = icon_ends(cx, "browse-row-1");
+        assert!((f32::from(row.right()) - ends - 10.).abs() <= 2., "{font} px, {side} wide: the row ends at {:?}, its icon at {ends}", row.right());
+        click(cx, "commit-row-1");
+        let (text, ends) = (right_of(cx, "commit-subject"), icon_ends(cx, "browse-commit"));
+        assert_eq!(ends, text, "{font} px, {side} wide");
+        click(cx, "commit-back");
+    }
+}
+
 #[gpui::test]
 fn the_files_of_a_commit_show_their_counts(cx: &mut TestAppContext) {
     let name = "src/a-file-with-quite-a-long-name-for-the-panel.service.spec.ts";

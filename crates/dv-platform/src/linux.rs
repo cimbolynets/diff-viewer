@@ -4,7 +4,7 @@ use crate::folders::Xdg;
 use crate::unix::{Differs, become_installer, in_shell, open_step_by_step};
 use crate::{Tools, Updates};
 use std::collections::VecDeque;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::DirEntryExt;
@@ -50,6 +50,10 @@ impl Differs for System {
 
     fn started_by_desktop(&self) -> bool {
         std::env::args_os().next().is_some_and(|name| Path::new(&name).file_name() == Some(OsStr::new(DESKTOP_NAME)))
+    }
+
+    fn check_display(&self) -> Result<(), &'static str> {
+        display(["WAYLAND_DISPLAY", "DISPLAY"].map(std::env::var_os))
     }
 
     const WATCHES_ALL_BELOW: bool = false;
@@ -108,6 +112,20 @@ impl Tools for System {
     fn is_package_manager(&self, folder: &Path) -> bool {
         folder == Path::new("/home/linuxbrew/.linuxbrew") || folder == Path::new("/home/linuxbrew/.linuxbrew/Homebrew")
     }
+
+    fn builds(&self) -> &'static str {
+        "unknown-linux-gnu"
+    }
+
+    fn go_flags(&self) -> Option<&'static str> {
+        None
+    }
+}
+
+/// Whether one of the displays is named. GPUI opens windows that nobody sees otherwise.
+fn display(named: [Option<OsString>; 2]) -> Result<(), &'static str> {
+    let any = named.iter().flatten().any(|name| !name.is_empty());
+    any.then_some(()).ok_or("there is no display (neither WAYLAND_DISPLAY nor DISPLAY is set)")
 }
 
 /// Where the script puts the app, in the home folder.
@@ -128,5 +146,17 @@ impl Updates for System {
 
     fn run(&self) -> String {
         become_installer(self.curl())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_display_is_one_with_a_name() {
+        let named = |names: [Option<&str>; 2]| display(names.map(|n| n.map(OsString::from))).is_ok();
+        assert!(named([Some("wayland-0"), None]) && named([None, Some(":0")]) && named([Some(""), Some(":0")]));
+        assert!(!named([None, None]) && !named([Some(""), Some("")]));
     }
 }

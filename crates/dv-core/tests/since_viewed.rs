@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Sandbox, commit_all, git, write};
+use common::{Sandbox, commit_all, git, git_status, write};
 use dv_core::carried::Carried;
 use dv_core::comments::Store;
 use dv_core::doc::{DiffDocument, now_at};
@@ -609,6 +609,7 @@ fn a_clean_rebase_brings_nothing_new() {
         (seed >> 33) as usize % n
     };
     let f = Fixture::new();
+    f.sandbox.init("texts");
     let mut clean = 0;
     for round in 0..rounds(12) {
         let mut code = Vec::new();
@@ -634,17 +635,23 @@ fn a_clean_rebase_brings_nothing_new() {
         };
         let (viewed, on) = (edit(3), edit(2));
         let text = |l: &[String]| l.iter().map(|l| format!("{l}\n")).collect::<String>();
-        for (name, text) in [("old", text(&code)), ("viewed", text(&viewed)), ("on", text(&on))] {
-            write(&f.sandbox.join("texts"), name, text.as_bytes());
-        }
-        let at = |name: &str| f.sandbox.join("texts").join(name).display().to_string();
-        // As a rebase merges them.
-        let out = std::process::Command::new("git").args(["merge-file", "-p", "-q", "--diff-algorithm=histogram", &at("on"), &at("old"), &at("viewed")]).output().unwrap();
-        if out.status.code() != Some(0) {
+        // As a rebase merges them: `on` and `viewed`, both made from the code there was.
+        let texts = f.sandbox.join("texts");
+        let commit = |of: &[String], from: &str| {
+            write(&texts, "a", text(of).as_bytes());
+            let tree = git(&texts, &["add", "a"]) + &git(&texts, &["write-tree"]);
+            let parent = if from.is_empty() { vec![] } else { vec!["-p", from] };
+            git(&texts, &[&["commit-tree", "-m", "a", &tree][..], &parent].concat())
+        };
+        let old = commit(&code, "");
+        let (on_it, viewed_it) = (commit(&on, &old), commit(&viewed, &old));
+        let merged = std::process::Command::new("git").arg("-C").arg(&texts).args(["merge-tree", "--write-tree", &on_it, &viewed_it]).output().unwrap();
+        if !merged.status.success() {
             continue;
         }
+        let file = format!("{}:a", String::from_utf8(merged.stdout).unwrap().trim());
+        let now = String::from_utf8(git_status(&texts, &["cat-file", "-p", &file], &[0])).unwrap();
         clean += 1;
-        let now = String::from_utf8(out.stdout).unwrap();
         let doc = f.viewed_then(&text(&code), &text(&viewed), &text(&on), &now);
         if let Some(a) = doc.diff.files.iter().position(|f| f.path() == "a") {
             let new = doc.news.get(&a).map(|n| n.news);

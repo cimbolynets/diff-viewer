@@ -155,7 +155,7 @@ impl Form {
         let of = |f: fn(&Server) -> String| server.as_ref().map(f).unwrap_or_default();
         let (language, a) = field(of(|s| s.language.clone()), "zig", Pane::save, window, cx);
         let (extensions, b) = field(of(|s| s.extensions.join(", ")), "zig, zon", Pane::save, window, cx);
-        let (command, c) = field(of(|s| s.command.clone()), "/opt/homebrew/bin/zls", Pane::save, window, cx);
+        let (command, c) = field(of(|s| s.command.clone()), "zls", Pane::save, window, cx);
         let (args, d) = field(of(|s| join_args(&s.args)), "none", Pane::save, window, cx);
         let (settings, e) = field(of(|s| write_settings(&s.settings)), "JSON", Pane::save, window, cx);
         let project_files = server.as_ref().map(|s| s.project_files.clone()).unwrap_or_default();
@@ -354,11 +354,11 @@ impl Pane {
     }
 
     /// Asks for a program, and gives it to `then`.
-    fn pick_program(window: &Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static) {
+    fn pick_program(window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static) {
         let options = gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) };
-        let asked = cx.prompt_for_paths(options);
+        let asked = crate::ui::ask_for_paths(options, window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = asked.await else { return };
+            let Some(paths) = asked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             this.update_in(cx, |this, window, cx| then(this, path, window, cx)).ok();
         })

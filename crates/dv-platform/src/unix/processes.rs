@@ -1,13 +1,15 @@
 use super::Differs;
 use crate::{Processes, ThisProcess, Tree, Usage};
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::marker::PhantomData;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, IntoRawFd};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
 impl<S: Differs> Processes for S {
     /// On macOS std makes a pipe and only then marks it close-on-exec: a process started from
@@ -61,6 +63,35 @@ impl<S: Differs> Tree for Group<S> {
 impl<S: Differs> ThisProcess for S {
     fn started_by_desktop(&self) -> bool {
         Differs::started_by_desktop(self)
+    }
+
+    fn check_display(&self) -> Result<(), &'static str> {
+        Differs::check_display(self)
+    }
+
+    /// Told by a signal, whose handler may do next to nothing: it writes to a socket.
+    fn when_asked_to_end(&self, then: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        static TELL: AtomicI32 = AtomicI32::new(-1);
+        extern "C" fn asked(_: libc::c_int) {
+            // SAFETY: `write` is async-signal-safe, and the socket stays open.
+            unsafe { libc::write(TELL.load(Relaxed), [0u8].as_ptr().cast(), 1) };
+        }
+        let (mut told, tell) = UnixStream::pair()?;
+        TELL.store(tell.into_raw_fd(), Relaxed);
+        std::thread::Builder::new().name("dv-end".into()).spawn(move || {
+            if told.read_exact(&mut [0]).is_ok() {
+                then();
+            }
+        })?;
+        // SAFETY: the action is filled in whole, and `asked` lives as long as the program.
+        let set = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = asked as *const () as usize;
+            action.sa_flags = libc::SA_RESTART | libc::SA_RESETHAND;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut())
+        };
+        if set == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
 
     /// It goes to /dev/null, or is closed.

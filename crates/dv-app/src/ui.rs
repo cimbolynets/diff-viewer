@@ -100,6 +100,20 @@ pub trait TipExt: StatefulInteractiveElement + Sized {
 
 impl<T: StatefulInteractiveElement> TipExt for T {}
 
+/// Asks for files or folders. Says so if the system has nothing to ask with: `None`, as when the
+/// user picks nothing.
+pub fn ask_for_paths(options: gpui::PathPromptOptions, window: &mut Window, cx: &mut App) -> gpui::Task<Option<Vec<std::path::PathBuf>>> {
+    let asked = cx.prompt_for_paths(options);
+    window.spawn(cx, async move |cx| match asked.await.ok()? {
+        Ok(paths) => paths,
+        Err(e) => {
+            let said = cx.update(|window, cx| window.prompt(gpui::PromptLevel::Warning, "Can't ask for a file", Some(&format!("{e:#}")), &["OK"], cx));
+            said.ok()?.await.ok();
+            None
+        }
+    })
+}
+
 /// Why something couldn't be shown: a title, git's (or the system's) message, and actions.
 pub fn error_panel(title: impl Into<SharedString>, detail: impl Into<SharedString>, actions: Vec<AnyElement>) -> gpui::Div {
     let detail: SharedString = detail.into();
@@ -137,6 +151,8 @@ pub fn error_panel(title: impl Into<SharedString>, detail: impl Into<SharedStrin
 
 /// How high a control is, and one that is in a field, in a tab or in a line of text.
 pub const CONTROL_H: f32 = 28.;
+/// The icon of an [`icon_button`], in its middle.
+pub const ICON: f32 = 16.;
 pub const INNER_H: f32 = 22.;
 /// The top of a panel: its name or its tabs, in line with a file's header.
 pub const PANEL_HEAD_H: f32 = 40.;
@@ -185,7 +201,7 @@ pub fn icon_button_if(id: impl Into<ElementId>, icon: Icon, enabled: bool) -> St
     outlined(round(id, CONTROL_H))
         .text_color(c(if enabled { FG_MUTED } else { FG_DISABLED }))
         .when(enabled, |d| d.cursor_pointer().hover(pointed))
-        .child(icon.size(px(16.)))
+        .child(icon.size(px(ICON)))
 }
 
 /// An icon to click in a field, in a tab or in a line of text.

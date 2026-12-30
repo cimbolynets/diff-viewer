@@ -436,11 +436,11 @@ impl SettingsView {
     }
 
     /// Asks for an app to open files with.
-    fn pick_other(&mut self, cx: &mut Context<Self>) {
+    fn pick_other(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options = gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) };
-        let asked = cx.prompt_for_paths(options);
+        let asked = crate::ui::ask_for_paths(options, window, cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = asked.await else { return };
+            let Some(paths) = asked.await else { return };
             this.update(cx, |this, cx| {
                 let Some(e) = paths.into_iter().next().and_then(|p| editors().at(p)) else { return };
                 let id = e.id.clone();
@@ -455,11 +455,11 @@ impl SettingsView {
     }
 
     /// Asks for images to use as backgrounds.
-    fn pick_images(&mut self, cx: &mut Context<Self>) {
+    fn pick_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options = gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Add".into()) };
-        let asked = cx.prompt_for_paths(options);
+        let asked = crate::ui::ask_for_paths(options, window, cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = asked.await else { return };
+            let Some(paths) = asked.await else { return };
             this.update(cx, |this, cx| this.add_images(paths, cx)).ok();
         })
         .detach();
@@ -557,7 +557,7 @@ impl SettingsView {
                 .px(px(5.))
                 .pt(px(5.))
                 .pb(px(7.))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_images(cx)))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_images(window, cx)))
                 .into_any_element(),
         );
         self::tiles(5).children(tiles)
@@ -583,7 +583,7 @@ impl SettingsView {
             );
         }
         tiles.push(
-            tile("editor-other", glyph("ellipsis"), "Other app…", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_other(cx))),
+            tile("editor-other", glyph("ellipsis"), "Other app…", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_other(window, cx))),
         );
         tiles.push(
             tile("editor-command", glyph("square-terminal"), "Command", on == Opener::Command)

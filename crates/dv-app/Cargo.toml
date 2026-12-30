@@ -55,6 +55,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(target_os = "linux")'.dependencies]
 # What the user has set for all apps (the version GPUI has).
 ashpd = { version = "0.13", default-features = false, features = ["async-io"] }
+# What the desktop can do with a window (the version GPUI has).
+wayland-client = "0.31"
 
 [dev-dependencies]
 libc = "0.2"

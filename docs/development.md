@@ -115,7 +115,8 @@ and each system has its own implementation of them. They are in three places:
 - `crates/dv-navigation/src/typescript`: the script engine that runs the TypeScript compiler
 
 The tests in `crates/dv-platform/tests` describe what every implementation has to do. One of them,
-`names.rs`, fails when other code names a system or uses `libc` or `std::os`.
+`names.rs`, fails when other code names a system, has the path of one of its folders or programs, or
+uses `libc` or `std::os`.
 
 ## Contributing
 

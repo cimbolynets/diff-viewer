@@ -123,7 +123,14 @@ fn each_look_has_its_own_background_behind_the_glass(cx: &mut TestAppContext) {
     }
     set_appearance(cx, Appearance::Light);
     assert_ne!(drawn(cx).unwrap().2, skyline.2, "each is shown in its look");
-    click(cx, "background-desktop");
+    let blurs = crate::system::desktop().blurs_desktop();
+    assert_eq!(cx.debug_bounds("background-desktop").is_some(), blurs, "offered where it is blurred");
+    if blurs {
+        click(cx, "background-desktop");
+    } else {
+        cx.update(|_, cx| crate::settings::update(cx, |s| *s.background_mut(true) = Background::Desktop));
+        cx.run_until_parked();
+    }
     assert_eq!((backgrounds(cx), drawn(cx)), ((Background::Desktop, pattern(Pattern::Skyline)), None));
     set_appearance(cx, Appearance::Dark);
     assert_eq!(drawn(cx).unwrap().2, skyline.2);
@@ -503,6 +510,30 @@ fn the_wheel_takes_over_from_the_way_to_a_section(cx: &mut TestAppContext) {
     view.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     assert_eq!(state(cx), (section, y), "it goes no further");
+}
+
+/// Fingers that go slowly are never quite straight: what they do to the side doesn't scroll.
+#[gpui::test]
+fn a_movement_to_the_side_doesnt_scroll_the_settings(cx: &mut TestAppContext) {
+    use gpui::ScrollDelta::{Lines, Pixels};
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    cx.press("cmd-,");
+    cx.run_until_parked();
+    let view = ws.read_with(cx, |w, _| w.settings().cloned()).unwrap();
+    let at = view.read_with(cx, |v, _| v.scroll.bounds().center());
+    let mut scrolled = |delta: gpui::ScrollDelta| {
+        cx.simulate_event(gpui::ScrollEvent { position: at, delta, ..Default::default() });
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| -f32::from(v.scroll.offset().y))
+    };
+    let y = scrolled(Pixels(gpui::point(px(0.), px(-200.))));
+    assert_eq!(y, 200.);
+    for delta in [Lines(gpui::point(-0.5, 0.)), Lines(gpui::point(0.5, 0.1)), Pixels(gpui::point(px(-12.), px(0.))), Pixels(gpui::point(px(12.), px(3.)))] {
+        assert_eq!(scrolled(delta), y, "{delta:?}");
+    }
 }
 
 #[gpui::test]

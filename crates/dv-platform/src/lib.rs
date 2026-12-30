@@ -151,6 +151,13 @@ pub trait ThisProcess: Sync {
     /// Whether the desktop started it (an icon was clicked), not a shell.
     fn started_by_desktop(&self) -> bool;
 
+    /// Why it couldn't open a window, if so.
+    fn check_display(&self) -> Result<(), &'static str>;
+
+    /// Calls `then`, on a thread of its own, once the system asks this process to end (it is shutting
+    /// down, or the user logs out). Asked again, the process ends at once. To be called once.
+    fn when_asked_to_end(&self, then: Box<dyn FnOnce() + Send>) -> io::Result<()>;
+
     /// Whether nobody would see its error output.
     fn errors_go_nowhere(&self) -> bool;
 
@@ -257,6 +264,12 @@ pub trait Tools: Sync {
 
     /// Whether `folder`, although under version control, holds installed programs.
     fn is_package_manager(&self, folder: &Path) -> bool;
+
+    /// How published builds for this system are named, after the processor: `apple-darwin`.
+    fn builds(&self) -> &'static str;
+
+    /// What to tell `go install` when the program it built doesn't start here, if anything helps.
+    fn go_flags(&self) -> Option<&'static str>;
 }
 
 /// Replacing the installed app by the latest release.

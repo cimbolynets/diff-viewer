@@ -1016,14 +1016,10 @@ impl Workspace {
     }
 
     pub fn prompt_add_repo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: true,
-            prompt: Some("Add".into()),
-        });
+        let options = PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some("Add".into()) };
+        let paths = crate::ui::ask_for_paths(options, window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(paths) = paths.await else { return };
             let loaded = cx
                 .background_executor()
                 .spawn(async move { paths.into_iter().map(|p| RepoInfo::load(&p)).collect::<Vec<_>>() })

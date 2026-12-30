@@ -319,10 +319,12 @@ pub fn draw_thumbs_ahead(cx: &mut App) {
     .detach();
 }
 
-/// Every background to choose from for a look: `own` are the user's.
+/// Every background to choose from for a look: `own` are the user's. The desktop only where it is
+/// blurred.
 pub fn offered(light: bool, own: &[String]) -> Vec<Background> {
     let patterns = Background::patterns(light).iter().copied().map(Background::Pattern);
-    [Background::Desktop].into_iter().chain(patterns).chain(own.iter().cloned().map(Background::Image)).collect()
+    let desktop = crate::system::desktop().blurs_desktop().then_some(Background::Desktop);
+    desktop.into_iter().chain(patterns).chain(own.iter().cloned().map(Background::Image)).collect()
 }
 
 // ---- the user's images ----------------------------------------------------------------

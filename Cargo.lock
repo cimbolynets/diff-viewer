@@ -1479,6 +1479,7 @@ dependencies = [
  "smallvec",
  "tempfile",
  "unicode-width",
+ "wayland-client",
 ]
 
 [[package]]

@@ -28,6 +28,9 @@ pub(crate) trait Differs: Sync + 'static {
     /// [`ThisProcess::started_by_desktop`](crate::ThisProcess::started_by_desktop).
     fn started_by_desktop(&self) -> bool;
 
+    /// [`ThisProcess::check_display`](crate::ThisProcess::check_display).
+    fn check_display(&self) -> Result<(), &'static str>;
+
     /// [`Tree::memory`](crate::Tree::memory) of the process group that `leader` leads.
     fn memory_of_group(leader: u32) -> Option<u64>;
 

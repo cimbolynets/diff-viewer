@@ -113,6 +113,12 @@ pub fn dispatch(args: Vec<OsString>) -> Invocation {
         let mut out = io::BufWriter::new(io::stdout().lock());
         run(args, &env, &mut out, &mut err)
     };
+    if matches!(outcome, Outcome::Gui(_) | Outcome::Spawn(_))
+        && let Err(why) = dv_platform::this_process().check_display()
+    {
+        let _ = writeln!(err, "dv: cannot start the app: {why}");
+        return Invocation::Exit(1);
+    }
     match outcome {
         Outcome::Gui(req) => Invocation::Gui(req),
         Outcome::Exit(code) => Invocation::Exit(code),

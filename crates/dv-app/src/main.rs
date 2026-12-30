@@ -217,8 +217,20 @@ fn main() {
         gpui_component::init(cx);
         // Light or dark (and Kit's theme) before the first window.
         settings::init(cx);
+        cx.set_text_rendering_mode(system::fonts().smoothing());
         actions::bind(cx);
         cx.on_action(|_: &actions::Quit, cx| cx.quit());
+        // What is only written as the app quits is kept when the user logs out.
+        let (ask, asked) = futures::channel::oneshot::channel();
+        if let Err(e) = dv_platform::this_process().when_asked_to_end(Box::new(move || ask.send(()).unwrap_or_default())) {
+            eprintln!("dv: won't quit in order when the system ends it: {e}");
+        }
+        cx.spawn(async move |cx| {
+            if asked.await.is_ok() {
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         // The saved frame, if it is still on a connected display.
         let saved = state.window.map(|w| Bounds::new(point(px(w.x), px(w.y)), size(px(w.w.max(640.)), px(w.h.max(400.)))));
         let on_screen = |b: &Bounds<gpui::Pixels>| cx.displays().iter().any(|d| d.bounds().intersects(b));
