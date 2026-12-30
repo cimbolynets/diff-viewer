@@ -15,10 +15,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 RULE = "-" * 80
 SOURCE = "https://github.com/denoland/rusty_v8.git"
-# What only builds or tests it.
-NOT_IN_IT = {"build", "buildtools", "third_party/jinja2", "third_party/markupsafe", "third_party/rust", "tools/clang", "tools/win"}
+# What isn't in the library: it builds or tests it, or is Chromium's allocator, which is left out.
+NOT_IN_IT = {"build", "buildtools", "third_party/jinja2", "third_party/markupsafe", "third_party/partition_alloc", "third_party/rust", "tools/clang", "tools/win"}
 UNUSED = re.compile(r"(^|/)(tests?|testing|tools|benchmarks?|docs|examples|samples|scripts|fuzz(ing|test)?|subproject|googletest|jsoncpp|colorama|valgrind|vtune)(/|$)")
-LICENSE = re.compile(r"(LICEN[CS]E|COPYING|NOTICE)([-.](?!cc$|h$|html$).*)?", re.I)
+LICENSE = re.compile(r"(LICEN[CS]E|COPYING|NOTICE)([-.].*)?(?<!\.cc)(?<!\.h)(?<!\.html)", re.I)
 
 
 class Repository:
