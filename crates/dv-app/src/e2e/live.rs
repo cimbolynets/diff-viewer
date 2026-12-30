@@ -435,15 +435,17 @@ fn tells_what_changes(all_below: bool) {
     std::fs::remove_dir_all(repo.path.join("made")).unwrap();
     assert_eq!(next(), News::Changed);
     quiet(800);
-    // Many at once, of which one is ignored.
-    for n in 0..200 {
+    // Many at once, of which one is ignored. On a system that watches all below, what stands in for the
+    // other way begins anew for each folder, which takes long.
+    let many = if all_below || !dv_platform::files().watches_all_below() { 200 } else { 10 };
+    for n in 0..many {
         std::fs::create_dir_all(repo.path.join(format!("many/{n}/out"))).unwrap();
     }
-    std::fs::write(repo.path.join("many/199/a.ts"), "1").unwrap();
+    std::fs::write(repo.path.join(format!("many/{}/a.ts", many - 1)), "1").unwrap();
     assert_eq!(next(), News::Changed);
     quiet(1_500);
     assert!(watch.counts()());
-    std::fs::write(repo.path.join("many/199/out/x"), "1").unwrap();
+    std::fs::write(repo.path.join(format!("many/{}/out/x", many - 1)), "1").unwrap();
     quiet(1_500);
     assert!(!watch.counts()());
     std::fs::write(repo.path.join("many/7/a.ts"), "1").unwrap();
