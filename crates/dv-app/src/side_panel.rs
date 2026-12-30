@@ -431,7 +431,7 @@ impl Review {
     fn side_rows(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, overlay: Option<(AnyElement, f32)>, kept: Option<usize>, window: &Window, cx: &Context<Self>) -> gpui::Div {
         let scroll = self.list_scroll();
         let y = scrolled_to(scroll, layout);
-        let h = crate::vlist::drawn_height(scroll, window);
+        let h = crate::vlist::drawn_height(window);
         let clip = y + overlay.as_ref().map_or(0., |o| o.1);
         let visible = layout.visible(y, h, 1);
         let kept = kept.filter(|ix| !visible.contains(ix));

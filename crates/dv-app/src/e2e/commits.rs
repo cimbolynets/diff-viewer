@@ -390,3 +390,56 @@ fn a_commit_shown_is_of_its_branch_as_that_is_called_by_now(cx: &mut TestAppCont
         cx.update(|window, _| window.remove_window());
     }
 }
+
+/// The files are under a commit's header in the commits, and right under the panel's tabs beside them:
+/// each list is drawn to its end at once, wherever the one before it stood.
+#[gpui::test]
+fn the_files_are_drawn_to_their_end_after_a_commit(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..120).map(|i| format!("file_{i:03}.txt")).collect();
+    let files: Vec<(&str, String, String)> = names.iter().map(|n| (n.as_str(), "a\n".into(), "b\n".into())).collect();
+    let repo = Fixture::new(&files);
+    for i in 0..60 {
+        std::fs::write(repo.path.join("file_000.txt"), format!("c{i}\n")).unwrap();
+        git(&repo.path, &["commit", "-q", "-am", &format!("change {i}")]);
+    }
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let filled = |cx: &mut VisualTestContext, name: &str, when: &str| {
+        let list = review.read_with(cx, |r, _| r.list_scroll().bounds());
+        let rows: Vec<_> = (0..130).filter_map(|i| cx.debug_bounds(Box::leak(format!("{name}-{i}").into_boxed_str()))).collect();
+        let (top, end) = (rows.iter().map(|b| b.top()).min().unwrap(), rows.iter().map(|b| b.bottom()).max().unwrap());
+        assert!(top <= list.top() + px(1.) && end >= list.bottom() - px(11.), "{when}: rows from {top} to {end} in a list from {} to {}", list.top(), list.bottom());
+    };
+    filled(cx, "tree-row", "the files");
+    click(cx, "panel-commits");
+    filled(cx, "commit-row", "the commits");
+    // The first one has all of the files.
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
+    cx.run_until_parked();
+    filled(cx, "tree-row", "a commit's files");
+    click(cx, "commit-back");
+    filled(cx, "commit-row", "back in the commits");
+    click(cx, "panel-files");
+    filled(cx, "tree-row", "the files after a commit");
+    // The same from the end of each.
+    let to_end = |cx: &mut VisualTestContext| {
+        review.update(cx, |r, cx| {
+            r.list_scroll().set_offset(gpui::point(px(0.), px(-100_000.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    to_end(cx);
+    filled(cx, "tree-row", "the end of the files");
+    click(cx, "panel-commits");
+    to_end(cx);
+    filled(cx, "commit-row", "the end of the commits");
+    review.update(cx, |r, cx| r.select(nth(r, 0), cx));
+    cx.run_until_parked();
+    to_end(cx);
+    filled(cx, "tree-row", "the end of a commit's files");
+    click(cx, "commit-back");
+    filled(cx, "commit-row", "back at the end of the commits");
+    click(cx, "panel-files");
+    filled(cx, "tree-row", "the end of the files after a commit");
+}
