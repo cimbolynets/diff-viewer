@@ -34,7 +34,7 @@ pub fn log_to_stderr() {
     struct Stderr;
     impl log::Log for Stderr {
         fn enabled(&self, m: &log::Metadata) -> bool {
-            m.level() <= log::Level::Error
+            m.level() <= log::max_level()
         }
         fn log(&self, r: &log::Record) {
             if self.enabled(r.metadata()) {
@@ -44,7 +44,11 @@ pub fn log_to_stderr() {
         fn flush(&self) {}
     }
     if log::set_logger(&Stderr).is_ok() {
-        log::set_max_level(log::LevelFilter::Error);
+        #[cfg(feature = "dev-tools")]
+        let level = crate::dev::log_level().unwrap_or(log::LevelFilter::Error);
+        #[cfg(not(feature = "dev-tools"))]
+        let level = log::LevelFilter::Error;
+        log::set_max_level(level);
     }
 }
 

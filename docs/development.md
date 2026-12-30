@@ -101,7 +101,7 @@ To use a different diff, set `DV_REPO`, `DV_BASE` and `DV_TARGET`.
 | `crates/dv-cli` | The `dv` command line and the socket it uses to talk to the app |
 | `crates/dv-platform` | What the other crates need of the operating system |
 | `crates/dv-bench` | Benchmarks |
-| `vendor` | Patched copies of syntect and of two of GPUI's crates; the changes are described in their `Cargo.toml` |
+| `vendor` | Patched copies of syntect, of three of GPUI's crates and of wgpu-hal; the changes are described in their `Cargo.toml` |
 
 GPUI and GPUI Kit are pinned to exact versions, because updates can change how the app renders.
 

@@ -18,6 +18,8 @@ syntect = { path = "vendor/syntect" }
 gpui = { path = "vendor/gpui" }
 gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+# wgpu that finds OpenGL with more drivers (vendor/wgpu-hal/Cargo.toml).
+wgpu-hal = { path = "vendor/wgpu-hal" }
 
 [profile.release]
 debug = "line-tables-only"

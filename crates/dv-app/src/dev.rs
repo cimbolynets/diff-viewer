@@ -30,12 +30,20 @@
 //! `DV_WINDOW=<width>x<height>` as well: the window is on the screen, in its corner, and this large.
 //! For a screen of its own (Xvfb's), where GPUI can't take pictures of a window: `log:` says when to
 //! take one of the screen.
+//!
+//! `DV_LOG=warn|info|debug` as well: what the libraries under the app say, down to that level
+//! (which graphics adapter GPUI takes, and why not another).
 
 use crate::actions::*;
 use crate::review::{LoadState, Review};
 use crate::workspace::Workspace;
 use gpui::{Action, App, AppContext, Entity, Focusable, Window};
 use std::time::Duration;
+
+/// How much of what the libraries say is printed, if more than their errors.
+pub fn log_level() -> Option<log::LevelFilter> {
+    std::env::var("DV_LOG").ok()?.parse().ok()
+}
 
 /// The size of the window if it is to be on the screen.
 pub fn on_screen() -> Option<gpui::Size<gpui::Pixels>> {
