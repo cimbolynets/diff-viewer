@@ -275,15 +275,11 @@ impl Review {
     }
 
     /// Over the tree, as the totals are over a diff's.
-    pub fn render_explorer_line(&self, cx: &Context<Self>) -> AnyElement {
-        let files = self.explorer.as_ref().and_then(|e| Some(e.files.read(cx).files.as_ref()?.files()));
-        list_line()
-            .debug_selector(|| "explorer-line".into())
-            .children(files.map(|n| {
-                let many = div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(dv_core::doc::fmt_thousands(n as u64));
-                div().flex().gap(px(4.)).child(many).child(if n == 1 { "file" } else { "files" })
-            }))
-            .into_any_element()
+    pub fn render_explorer_line(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let n = self.explorer.as_ref()?.files.read(cx).files.as_ref()?.files();
+        let many = div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(dv_core::doc::fmt_thousands(n as u64));
+        let says = div().flex().gap(px(4.)).child(many).child(if n == 1 { "file" } else { "files" });
+        Some(list_line().debug_selector(|| "explorer-line".into()).child(says).into_any_element())
     }
 
     pub fn fold_explorer(&mut self, cx: &mut Context<Self>) {

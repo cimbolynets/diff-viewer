@@ -218,7 +218,7 @@ impl Review {
         self.on_find_input(&input, &InputEvent::Change, window, cx);
     }
 
-    pub fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_find_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let f = self.find.as_ref()?;
         let n = f.result.matches.len();
         let total = crate::review::count(n, f.result.more);
@@ -226,8 +226,6 @@ impl Review {
             "Invalid regex".to_owned()
         } else if f.query.is_empty() {
             String::new()
-        } else if f.searching.is_some() {
-            "…".to_owned()
         } else if n == 0 {
             "No results".to_owned()
         } else {
@@ -237,6 +235,8 @@ impl Review {
                 None => format!("{total} matches"),
             }
         };
+        let known = f.searching.is_none().then(|| count.into());
+        let count = crate::ui::said("said-in-file", known, || "…".into(), window, cx);
         let button = |id: &'static str, icon: IconName, tip: &'static str, keys: &'static str| icon_button(id, Icon::new(icon)).tip_keys(tip, Some(keys));
         // Fainter couldn't be read over some of the code.
         let soft = |d: Stateful<Div>| d.text_color(c(FG_MUTED));

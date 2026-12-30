@@ -14,7 +14,7 @@ use crate::review::{MenuTarget, Review, app_icon, kbd};
 use crate::side_panel::{clear_button, search_field};
 use crate::theme::*;
 use crate::vlist::Layout;
-use crate::ui::{PANEL_INSET, note, tag};
+use crate::ui::{PANEL_GAP, PANEL_INSET, note, tag};
 use dv_core::comments::{Message, Side};
 use dv_core::follow::Place;
 use dv_core::search::{SearchOptions, matcher};
@@ -30,6 +30,8 @@ use std::ops::Range;
 
 // Heights, at an interface font of 13 px.
 const H_SECTION: f32 = 32.;
+/// Under the field that searches them: a section has some room over its text.
+const UNDER_SEARCH: f32 = 4.;
 pub(crate) const H_HEAD: f32 = 18.;
 const H_TEXT: f32 = 18.;
 const H_REPLY: f32 = 18.;
@@ -403,7 +405,9 @@ impl Review {
                 (_, true) => note("No comments"),
                 _ => note("No matches"),
             };
-            none.flex_1().min_h_0().into_any_element()
+            // As far under what is over it as in the other lists.
+            let over = if self.comments.shown.is_empty() { self.under_head() } else { PANEL_GAP - UNDER_SEARCH };
+            none.mt(px(over)).flex_1().min_h_0().into_any_element()
         } else {
             let shown = &self.comments.shown;
             let current = rows.iter().position(|r| matches!(*r, Row::Card { at, .. } if self.comments.current == Some(shown[at].thread.id)));
@@ -444,7 +448,7 @@ impl Review {
             div()
                 .px(px(PANEL_INSET))
                 .pt(px(self.under_head()))
-                .pb(px(4.))
+                .pb(px(UNDER_SEARCH))
                 .flex()
                 .gap(px(PANEL_INSET))
                 .child(search_field(&self.comments_input, window, cx).debug_selector(|| "comment-search".into()).children(clear).flex_1().min_w_0())

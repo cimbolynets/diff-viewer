@@ -323,7 +323,7 @@ impl Review {
         // The other lists have one of their own.
         let line = match (alone, has_query || comments || commits) {
             (_, true) => None,
-            (true, _) => Some(self.render_explorer_line(cx)),
+            (true, _) => self.render_explorer_line(cx),
             (false, _) => self.render_totals(window, cx),
         };
         glass::panel(div()
@@ -362,15 +362,15 @@ impl Review {
             );
         let all_commits = self.searching_all_commits();
         let found = self.lists_found();
-        let summary: SharedString = if found {
-            self.found_summary()
-        } else if let Some(s) = self.all_hits_summary().filter(|_| all_commits && !self.search_error) {
-            s
+        let (list, known) = if found {
+            ("said-found", (!self.found_looking()).then(|| self.found_summary()))
         } else if all_commits && !self.search_error {
-            "…".into()
+            ("said-all-commits", self.all_hits_summary())
         } else {
-            self.results_summary()
+            ("said-diff", self.searching.is_none().then(|| self.results_summary()))
         };
+        let meanwhile = || if found { self.found_summary() } else { "…".into() };
+        let summary = crate::ui::said(list, known, meanwhile, window, cx);
         let scope = |id: &'static str, sign: &'static str, on: bool| sign_toggle(id, sign, on).size(px(CONTROL_H)).text_size(tx(TEXT));
         let controls = div()
             .flex()

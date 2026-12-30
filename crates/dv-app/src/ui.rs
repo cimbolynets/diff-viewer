@@ -403,10 +403,12 @@ impl RowExt for Stateful<Div> {
     }
 }
 
+const LIST_LINE_H: f32 = 20.;
+
 /// Over a list of the side panel: what is listed.
 pub fn list_line() -> Div {
     div()
-        .h(px(20.))
+        .h(px(LIST_LINE_H))
         .mb(px(4.))
         .flex_none()
         .flex()
@@ -560,9 +562,9 @@ pub fn heading(text: impl Into<SharedString>) -> Div {
     div().flex_none().whitespace_nowrap().text_size(tx(SECONDARY)).font_weight(FontWeight::SEMIBOLD).text_color(c(FG_DIM)).child(text.into())
 }
 
-/// In place of a list.
+/// In place of a list of the side panel, where the line over it ([`list_line`]) would be.
 pub fn note(text: impl Into<SharedString>) -> Div {
-    div().px(px(16.)).py(px(10.)).text_size(tx(TEXT)).text_color(c(FG_DIM)).child(text.into())
+    div().px(px(PANEL_TEXT)).text_size(tx(TEXT)).line_height(px(LIST_LINE_H)).text_color(c(FG_DIM)).child(text.into())
 }
 
 /// Something is going on.
@@ -573,6 +575,8 @@ pub fn spinner() -> impl IntoElement {
 
 /// How long nothing is said of what is going on: if it is over by then, that would only flash.
 pub const PATIENCE: Duration = Duration::from_millis(200);
+/// How long it takes to appear then: of what is over soon after, no more than a trace is seen.
+const APPEARS: Duration = Duration::from_millis(200);
 
 /// What says that something is going on, shown once it has been there for [`PATIENCE`]. It has its room
 /// from the start.
@@ -610,25 +614,67 @@ impl gpui::RenderOnce for Later {
             false
         });
         let (long, id) = (*long.read(cx), self.id);
-        let says = div().when(!long, |d| d.opacity(0.)).when(long, |d| d.debug_selector(move || id.to_string())).child(self.says);
+        let instead = self.until_then.is_some();
+        let says = div().when(instead, |d| d.absolute().inset_0().flex().items_center().justify_center()).child(self.says);
+        let says = if !long {
+            says.opacity(0.).into_any_element()
+        } else {
+            let name = ElementId::Name(format!("{id}-appears").into());
+            let says = says.debug_selector(move || id.to_string());
+            match cx.reduce_motion() {
+                true => says.into_any_element(),
+                false => says.with_animation(name, Animation::new(APPEARS), |d, done| d.opacity(done)).into_any_element(),
+            }
+        };
         match self.until_then {
-            Some(el) => div()
-                .relative()
-                .child(div().when(long, |d| d.opacity(0.)).child(el))
-                .child(says.absolute().inset_0().flex().items_center().justify_center()),
-            None => says,
+            Some(el) => div().relative().child(div().when(long, |d| d.opacity(0.)).child(el)).child(says),
+            None => div().child(says),
         }
     }
 }
 
-/// `says` what is going on, beside something that turns.
-pub fn busy(id: impl Into<SharedString>, says: impl Into<SharedString>) -> Later {
-    later(id, div().flex().items_center().gap(px(8.)).whitespace_nowrap().text_color(c(FG_DIM)).child(spinner()).child(says.into()))
+/// What is said in few signs, such as a count: `now`, or while that isn't known, what was said before.
+/// Once that has taken [`PATIENCE`], it is `meanwhile`.
+pub fn said(id: impl Into<ElementId>, now: Option<SharedString>, meanwhile: impl FnOnce() -> SharedString, window: &mut Window, cx: &mut App) -> SharedString {
+    #[derive(Default)]
+    struct Said {
+        last: SharedString,
+        long: bool,
+        waits: Option<gpui::Task<()>>,
+    }
+    window.use_keyed_state(id, cx, |_, _| Said::default()).update(cx, |said, cx| {
+        if let Some(now) = now {
+            *said = Said { last: now.clone(), ..Said::default() };
+            return now;
+        }
+        if said.waits.is_none() {
+            said.waits = Some(cx.spawn(async move |said, cx| {
+                cx.background_executor().timer(PATIENCE).await;
+                said.update(cx, |said: &mut Said, cx| {
+                    said.long = true;
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+        if said.long { meanwhile() } else { said.last.clone() }
+    })
 }
 
-/// That in place of a list.
+/// `says` what is going on, beside something that turns.
+pub fn busy(id: impl Into<SharedString>, says: impl Into<SharedString>) -> Later {
+    busy_with(id, says, 8.)
+}
+
+fn busy_with(id: impl Into<SharedString>, says: impl Into<SharedString>, gap: f32) -> Later {
+    later(id, div().flex().items_center().gap(px(gap)).whitespace_nowrap().text_color(c(FG_DIM)).child(spinner()).child(says.into()))
+}
+
+/// That where a [`note`] would be. What turns is under the icon of the search field, and the text under
+/// what is typed there.
 pub fn busy_note(id: impl Into<SharedString>, says: impl Into<SharedString>) -> Div {
-    div().px(px(16.)).py(px(10.)).text_size(tx(TEXT)).child(busy(id, says))
+    let line = div().h(px(LIST_LINE_H)).flex().items_center().child(busy_with(id, says, 6.));
+    div().pl(px(PANEL_INSET + 7.)).text_size(tx(TEXT)).child(line)
 }
 
 /// How many files aren't committed.

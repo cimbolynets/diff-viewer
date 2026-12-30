@@ -259,7 +259,11 @@ fn repo_row(workspace: &WeakEntity<Workspace>, ri: usize, repo: &RepoEntry, coun
                 .text_color(c(if repo.error.is_some() { FG_DEL } else { FG_DIM }))
                 .group_hover(group.clone(), |s| s.opacity(0.))
                 .when_some(repo.error.clone(), |d, e| d.tip(e))
-                .child(if repo.error.is_some() { "error".to_owned() } else if repo.info.is_some() { count.to_string() } else { "…".to_owned() }),
+                .child(match (&repo.error, &repo.info) {
+                    (Some(_), _) => "error".into_any_element(),
+                    (None, Some(_)) => count.to_string().into_any_element(),
+                    (None, None) => crate::ui::later(format!("repo-loading-{ri}"), "…").into_any_element(),
+                }),
         )
         // Shown on hover in place of the count, so nothing moves.
         .child(

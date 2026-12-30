@@ -219,10 +219,10 @@ mod tests {
         let wanted = link_id(&at("elsewhere/deep/moved/.git")).unwrap();
         let was = at("work/project/.git");
         assert_eq!(look_around(&was, wanted, 20), Some(at("elsewhere/deep/moved/.git")));
-        assert_eq!(look_around(&was, FileId { disk: wanted.disk + 1, ..wanted }, 1_000), None, "the same number on another disk");
+        assert_eq!(look_around(&was, FileId { disk: wanted.disk + 1, ..wanted }, LOOKED_AT), None, "the same number on another disk");
         // There too, in the end.
         std::fs::rename(at("elsewhere/deep/moved"), at("work/big/packages/7/moved")).unwrap();
-        assert_eq!(look_around(&was, wanted, 1_000), Some(at("work/big/packages/7/moved/.git")));
+        assert_eq!(look_around(&was, wanted, LOOKED_AT), Some(at("work/big/packages/7/moved/.git")));
         assert_eq!(look_around(&was, wanted, 20), None);
     }
 

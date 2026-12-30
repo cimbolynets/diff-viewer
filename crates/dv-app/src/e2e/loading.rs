@@ -77,6 +77,86 @@ fn the_first_results_of_a_search(cx: &mut TestAppContext) {
     says(cx, "results-loading", held);
 }
 
+/// In the side panel it is where the line over a list is, as far under what is over it in all of them, and
+/// what turns is under the icon of the search field.
+#[gpui::test]
+fn it_is_in_line_with_what_is_around_it(cx: &mut TestAppContext) {
+    let repo = repo();
+    leave(&repo, "src/a.ts", Side::New, (22, 22), "why?");
+    let (comments, commits) = (hold("read-comments"), hold("commits"));
+    let (ws, cx) = open(cx, &repo.path);
+    let at = |cx: &mut VisualTestContext, name: &'static str| cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}"));
+    // How far its middle is from the lower end of `over`.
+    let under = |cx: &mut VisualTestContext, name: &'static str, over: &'static str| f32::from(at(cx, name).center().y - at(cx, over).bottom());
+    let icon = f32::from(at(cx, "search-field").left()) + 14.;
+    let turns = |cx: &mut VisualTestContext, name: &'static str| f32::from(at(cx, name).left()) + 7.;
+
+    click(cx, "panel-comments");
+    wait(cx, 250);
+    let gap = under(cx, "comments-loading", "panel-tabs");
+    assert_eq!(turns(cx, "comments-loading"), icon);
+    release(comments, cx);
+    click(cx, "panel-commits");
+    wait(cx, 250);
+    assert_eq!((under(cx, "commits-loading", "search-field"), turns(cx, "commits-loading")), (gap, icon));
+    release(commits, cx);
+    assert_eq!(under(cx, "commits-summary", "search-field"), gap);
+
+    click(cx, "panel-files");
+    active(&ws, cx).update(cx, |r, cx| r.toggle_search_opt(|o| o.regex = true, cx));
+    cx.press("cmd-shift-f");
+    let held = hold("search");
+    cx.simulate_input("n");
+    wait(cx, 250);
+    assert_eq!((under(cx, "results-loading", "prev-match"), turns(cx, "results-loading")), (gap, icon));
+    release(held, cx);
+
+    let held = hold("explorer");
+    open_file(&ws, cx, "src/a.ts", version(Some("feature")));
+    cx.executor().advance_clock(crate::entrance::HOLD);
+    wait(cx, 250);
+    assert_eq!((under(cx, "explorer-loading", "search-field"), turns(cx, "explorer-loading")), (gap, icon));
+    release(held, cx);
+    assert_eq!(under(cx, "explorer-line", "search-field"), gap);
+}
+
+/// A count stays while the next is looked for, unless that takes long.
+#[gpui::test]
+fn a_count_doesnt_flash(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    struct Counts(Option<gpui::SharedString>, Rc<RefCell<String>>);
+    impl gpui::Render for Counts {
+        fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            let said = crate::ui::said("said", self.0.clone(), || "…".into(), window, cx);
+            *self.1.borrow_mut() = said.to_string();
+            gpui::div()
+        }
+    }
+    let shown = Rc::new(RefCell::new(String::new()));
+    let (counts, cx) = cx.add_window_view({
+        let shown = shown.clone();
+        |_, _| Counts(None, shown)
+    });
+    let mut after = |now: Option<&str>, ms: u64| {
+        let now = now.map(|n| n.to_owned().into());
+        counts.update(cx, |c, cx| {
+            c.0 = now;
+            cx.notify();
+        });
+        wait(cx, ms);
+        shown.borrow().clone()
+    };
+    assert_eq!(after(None, 150), "");
+    assert_eq!(after(Some("12"), 0), "12");
+    assert_eq!(after(None, 150), "12");
+    assert_eq!(after(Some("7"), 0), "7");
+    // From the start again.
+    assert_eq!(after(None, 150), "7");
+    assert_eq!(after(None, 100), "…");
+    assert_eq!(after(Some("3"), 300), "3");
+}
+
 #[gpui::test]
 fn refs_and_a_typed_one(cx: &mut TestAppContext) {
     let repo = repo();

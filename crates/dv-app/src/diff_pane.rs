@@ -1210,7 +1210,7 @@ impl Review {
             .children(flash)
             .children(tools)
             .children(beside)
-            .children(self.render_find_bar(cx))
+            .children(self.render_find_bar(window, cx))
             .children(follow)
             .context_menu(crate::menus::diff_menu(cx.entity().downgrade()));
         let ruler = self.render_ruler(cx);
