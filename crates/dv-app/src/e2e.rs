@@ -45,6 +45,7 @@ mod settings;
 mod since;
 mod since_viewed;
 mod state;
+mod tabs;
 mod unseen;
 mod view;
 mod viewed;

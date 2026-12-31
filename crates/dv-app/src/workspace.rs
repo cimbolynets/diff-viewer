@@ -9,13 +9,13 @@ use crate::sidebar::Sidebar;
 use crate::switcher::{SwitchEntry, Switcher, SwitcherEvent};
 use crate::glass::{self, Glass};
 use crate::theme::*;
-use crate::ui::{TipExt, button, button_if, icon_button, icon_button_if, inner_button, lit, segment, segments};
+use crate::ui::{TipExt, button, button_if, icon_button, icon_button_busy, icon_button_if, lit, segment, segments};
 use dv_core::{DiffSpec, RepoInfo};
 use dv_core::compare::Preset;
 use dv_core::repo::{self, Head};
 use gpui::{
-    AnyElement, AnyView, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, NavigationDirection, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    AnyElement, AnyView, AppContext, ClickEvent, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, NavigationDirection, ParentElement, PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, WindowButton, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, IconName, InteractiveElementExt};
@@ -93,7 +93,7 @@ fn main_worktree(info: &RepoInfo) -> Option<PathBuf> {
 
 impl RepoEntry {
     /// Whether it is the repository of `info`, whichever worktree either was read in.
-    fn is(&self, info: &RepoInfo) -> bool {
+    pub(crate) fn is(&self, info: &RepoInfo) -> bool {
         self.info.as_ref().is_some_and(|i| i.common_dir == info.common_dir)
     }
 
@@ -222,11 +222,7 @@ pub struct Workspace {
     /// Bumped with each read of the repositories: an older one that ends later is dropped.
     repo_reads: u64,
     focus: FocusHandle,
-    /// The tabs, when there are more than fit.
-    tab_scroll: ScrollHandle,
-    /// The active tab, and how many there were, when the user scrolled the tabs. Until then,
-    /// and from the next change on, the active one is kept in view.
-    tabs_scrolled: Option<(usize, usize)>,
+    pub(crate) strip: crate::tabs::Strip,
     /// The answers in the tabs that aren't shown.
     pub(crate) behind: crate::unseen::Behind,
     /// Back and forward.
@@ -320,8 +316,7 @@ impl Workspace {
             state_path: persist::dir().join("workspace.json"),
             repo_reads: 0,
             focus: cx.focus_handle(),
-            tab_scroll: ScrollHandle::new(),
-            tabs_scrolled: None,
+            strip: Default::default(),
             behind: Default::default(),
             history: Default::default(),
             live: Default::default(),
@@ -1233,95 +1228,6 @@ impl Workspace {
     // ---- rendering ---------------------------------------------------------------------
 
     fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // On Solstice the dark plum sky and the inactive tabs are almost the same colour.
-        let solstice = cx.try_global::<persist::Settings>().is_some_and(|s| {
-            matches!(s.background(is_light()), crate::backdrop::Background::Pattern(crate::patterns::Pattern::Solstice))
-        });
-        let tabs: Vec<gpui::AnyElement> = self.tabs.iter().enumerate().map(|(i, t)| {
-            let r = t.read(cx);
-            let on = i == self.active;
-            let color = match (&r.info, &r.title_repo) {
-                (Some(info), _) => self.repos.iter().find(|r| r.is(info)).map_or_else(|| self.repo_color(&info.main_root), |r| r.color),
-                (None, Some(repo)) => self.repo_color(repo),
-                _ => FG_LINE_NO.get(),
-            };
-            let project = if r.project.is_empty() { SharedString::from(r.spec_name()) } else { r.project.clone() };
-            let group: SharedString = format!("tab-{i}").into();
-            // One that goes through a list is called that, whichever file it is at.
-            let list = r.lists.as_ref().map_or(r, |l| l.read(cx));
-            let name: SharedString = match (&r.file, list.scope()) {
-                (Some(_), crate::found::Scope::Definitions) => format!("Definitions · {}", list.query).into(),
-                (Some(_), crate::found::Scope::References) => format!("References · {}", list.query).into(),
-                (Some(f), _) if !f.is_chosen() => f.version.label.clone().into(),
-                (Some(f), _) => f.name().to_owned().into(),
-                _ => r.branch.clone(),
-            };
-            let repo_text = if on { TAB_REPO_ON } else { FG_MUTED };
-            let temporary = r.temporary;
-            let just_kept = self.kept == Some(t.entity_id());
-            let file = r.file.as_ref().map(|f| f.path.clone());
-            let (waiting, answers) = if on { (0, 0) } else { self.waiting_in(t.entity_id(), r, cx) };
-            let dragged = DraggedTab { ix: i, color, file: file.clone(), project: project.clone(), name: name.clone(), temporary };
-            glass::tab(div()
-                .id(crate::diff_pane::eid("tab", i))
-                .debug_selector(move || format!("tab-{i}"))
-                .group(group.clone())
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .h(px(TAB_H))
-                .min_w(tab_min_width(file.is_some(), &project, &name, window))
-                .max_w(px(270.))
-                .pl(px(14.))
-                .pr(px(9.))
-                .glass_tab(on)
-                .when(solstice && !on, |d| d.bg(ca(TAB_WASH)).border_color(ca(GLASS_EDGE)))
-                .when(temporary, |d| d.border_dashed().border_color(ca(TEMPORARY_EDGE)).tip("Double-click to keep"))
-                .when(waiting > 0, |d| d.tip(crate::unseen::says_new(answers)))
-                .relative()
-                .overflow_hidden()
-                .cursor_pointer()
-                .when(!on, |d| d.hover(move |s| {
-                    let s = crate::ui::pointed(s);
-                    if temporary { s.border_color(ca(TEMPORARY_EDGE_HOVER)) } else { s }
-                }))
-                .when(just_kept && !cx.reduce_motion(), |d| d.child(kept_ring()))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_tab(i, window, cx);
-                    }),
-                )
-                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                    this.activate(i, window, cx);
-                    if ev.click_count() == 2 {
-                        this.keep_tab(i, cx);
-                    }
-                }))
-                .on_drag(dragged, |t: &DraggedTab, _, _, cx| cx.new(|_| t.clone()))
-                .drag_over::<DraggedTab>(|s, _, _, _| s.border_color(c(ACCENT)))
-                .on_drop(cx.listener(move |this, t: &DraggedTab, _, cx| this.move_tab(t.ix, i, cx)))
-                .children(tab_label(file.as_deref(), color, project, name, on, temporary, repo_text))
-                // Always there (so the tab doesn't change width), visible on the active or
-                // hovered tab; else the count of its new answers is in its place.
-                .child(div().relative().flex_none().when(waiting > 0, |d| {
-                    let says = if waiting < 100 { waiting.to_string() } else { "99+".to_owned() };
-                    let count = crate::ui::count_box(format!("tab-answers-{i}"), false, says, true, 1);
-                    d.child(div().absolute().inset_0().flex().items_center().justify_center().group_hover(group.clone(), |s| s.invisible()).child(count))
-                }).child(
-                    inner_button(crate::diff_pane::eid("tab-close", i), Icon::new(IconName::Close))
-                        .text_color(if on { c(FG_MUTED) } else { ca(CLEAR) })
-                        .group_hover(group, |s| s.text_color(c(FG_MUTED)))
-                        .tip_keys("Close tab", Some("⌘W"))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.close_tab(i, window, cx);
-                        })),
-                ))).into_any_element()
-        }).collect();
         let fetch = self.active_review().map(|r| r.read(cx)).map(|r| (r.fetch.clone(), r.fetched(), r.has_remote() != Some(false)));
         let fetch = fetch.map(|(state, at, enabled)| self.render_fetch_button(&state, at, enabled, window, cx));
         let [left, right] = crate::system::frame().buttons(window, cx).map(|side| window_buttons(side, window));
@@ -1360,46 +1266,7 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(can, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.step_history(forward, window, cx))))
             }))))
-            .child(
-                div()
-                    .relative()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .pr(px(8.))
-                    .child(glass::strip_shadows(&self.tab_scroll, self.tabs.len()))
-                    .child(
-                        div()
-                            .id("tabs")
-                            .debug_selector(|| "tabs".into())
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .pl(px(8.))
-                            .pr(px(2.))
-                            .min_w_0()
-                            .overflow_x_scroll()
-                            .track_scroll(&self.tab_scroll)
-                            .on_scroll(cx.listener(|this, _, _, _| {
-                                if this.tab_scroll.max_offset().x > px(0.) {
-                                    this.tabs_scrolled = Some((this.active, this.tabs.len()));
-                                }
-                            }))
-                            .children(tabs),
-                    )
-                    // Beside them, so it stays when they don't all fit.
-                    .child(
-                        glass::capsule(icon_button("new-tab", Icon::new(IconName::Plus)).tip_keys("New tab", Some("⌘T"))
-                            .debug_selector(|| "new-tab".into())
-                            .flex_none()
-                            .ml(px(4.))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_switcher(true, window, cx)))),
-                    ),
-            )
-            .child(div().flex_1())
+            .child(self.tab_strip(cx))
             .children(fetch)
             .when(!self.tabs.is_empty(), |d| {
                 // There in a file's tab too, dimmed, for the bar not to move.
@@ -1459,7 +1326,7 @@ impl Workspace {
     }
 
     /// Always there, at the end of a room that is as wide whatever it says: the tabs have what is beside
-    /// that, and stay put.
+    /// that, and stay put. In a narrow window it is an icon, and its tooltip says the rest.
     fn render_fetch_button(&self, fetch: &FetchState, at: Option<std::time::SystemTime>, enabled: bool, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (label, note): (&str, String) = match (fetch, at) {
             (FetchState::Running(_), _) => ("Fetching", String::new()),
@@ -1468,6 +1335,23 @@ impl Workspace {
             (FetchState::Idle, None) => ("Fetch", String::new()),
         };
         let failed = matches!(fetch, FetchState::Failed(..));
+        if crate::ui::inside(window).size.width < px(FETCH_WIDE_FROM) {
+            let icon = app_icon("download");
+            let button = match fetch {
+                FetchState::Running(_) => icon_button_busy("fetch", icon, "fetching"),
+                _ => icon_button_if("fetch", icon, enabled).when(failed, |d| d.text_color(c(DEL_ON_CLEAR))),
+            };
+            let says = if note.is_empty() { label.to_owned() } else { format!("{label} · {note}") };
+            return glass::capsule(
+                button
+                    .debug_selector(|| "fetch".into())
+                    .flex_none()
+                    .map(|d| if enabled { d.tip_keys(says, Some("⌘R")) } else { d.tip("No remote") })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .when(enabled, |d| d.on_click(cx.listener(Self::fetch))),
+            )
+            .into_any_element();
+        }
         let button = button_if("fetch", enabled)
             .on_clear(false)
             .debug_selector(|| "fetch".into())
@@ -1477,13 +1361,15 @@ impl Workspace {
             .child(app_icon("download").size(px(14.)).text_color(c(if enabled { FG_MUTED } else { FG_DISABLED })))
             .child(div().debug_selector(|| "fetch-label".into()).child(label))
             .when(!note.is_empty(), |d| d.child(div().debug_selector(|| "fetch-note".into()).text_color(c(if failed { DEL_ON_CLEAR } else { FG_MUTED })).child(note)))
-            .when(enabled, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if let Some(r) = this.active_review().cloned() {
-                    r.update(cx, |r, cx| r.fetch(cx));
-                }
-                cx.notify();
-            })));
+            .when(enabled, |d| d.on_click(cx.listener(Self::fetch)));
         div().debug_selector(|| "fetch-room".into()).flex_none().w(fetch_width(window)).flex().justify_end().child(glass::capsule(button)).into_any_element()
+    }
+
+    fn fetch(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = self.active_review().cloned() {
+            r.update(cx, |r, cx| r.fetch(cx));
+        }
+        cx.notify();
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1565,11 +1451,6 @@ impl Render for Workspace {
                     cx.notify();
                 }
             });
-        }
-        // Whatever changes around it: the window, or what else the title bar shows.
-        if self.tabs_scrolled != Some((self.active, self.tabs.len())) {
-            self.tabs_scrolled = None;
-            self.tab_scroll.scroll_to_item(self.active);
         }
         self.shown = self.active_review().cloned();
         let body = match self.active_review() {
@@ -1671,22 +1552,8 @@ impl Render for Workspace {
 }
 
 
-/// Two rows of text at the largest interface font, and room around them in the title bar.
-const TAB_H: f32 = 38.;
-/// How narrow tabs get before they scroll: `feature/` and the start of what follows.
-const TAB_MIN_W: f32 = 168.;
-
-/// [`TAB_MIN_W`], or the whole width of a tab with shorter names.
-fn tab_min_width(file: bool, project: &SharedString, name: &SharedString, window: &Window) -> Pixels {
-    let width = |text: &SharedString, size, weight| crate::ui::text_width(text.clone(), gpui::Font { weight, ..gpui::font(ui_font()) }, size, window);
-    let slanted = gpui::Font { weight: FontWeight::MEDIUM, style: gpui::FontStyle::Italic, ..gpui::font(ui_font()) };
-    // Slanted or not: keeping a tab doesn't move the others.
-    let text = width(project, tx(SMALL), FontWeight::NORMAL)
-        .max(width(name, tx(TEXT), FontWeight::MEDIUM))
-        .max(crate::ui::text_width(name.clone(), slanted, tx(TEXT), window));
-    // The mark, the close button, the gaps and the edges.
-    (text.ceil() + px(if file { 77. } else { 71. })).min(px(TAB_MIN_W))
-}
+/// How wide the window is for the fetch button to have room for what it says.
+const FETCH_WIDE_FROM: f32 = 900.;
 
 /// The fetch button's with the longest that it says, which is the room it has.
 fn fetch_width(window: &Window) -> Pixels {
@@ -1694,74 +1561,6 @@ fn fetch_width(window: &Window) -> Pixels {
     let note = ["88 min", "888 d", "failed"].map(width).into_iter().fold(px(0.), Pixels::max);
     // The icon, the gaps, the room at its ends and the edges.
     (width("Fetch") + px(6.) + note).max(width("Fetching")).ceil() + px(14. + 6. + 2. * 12. + 2.)
-}
-
-/// How long the ring around a tab just kept takes to fade.
-pub const KEPT_RING: std::time::Duration = std::time::Duration::from_millis(700);
-
-/// Around a tab that was just kept, for a moment.
-fn kept_ring() -> impl IntoElement {
-    let fade = gpui::Animation::new(KEPT_RING).with_easing(gpui::ease_in_out);
-    gpui::AnimationExt::with_animation(div().debug_selector(|| "kept-ring".into()).absolute().inset_0().rounded_full().border_2().border_color(c(ACCENT)), "kept", fade, |d, t| d.opacity(1. - t))
-}
-
-/// What a tab says: the branch (or the file), and over it the repository, small. Beside them
-/// the repository's colour, or the file's kind. A temporary one is slanted.
-fn tab_label(file: Option<&str>, color: u32, project: SharedString, name: SharedString, on: bool, temporary: bool, repo_text: Tone) -> [AnyElement; 2] {
-    let row = |text: SharedString| div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(text);
-    [
-        match file {
-            Some(path) => crate::file_tab::tab_glyph(path),
-            None => crate::ui::repo_dot(color).into_any_element(),
-        },
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(row(project).debug_selector(|| "tab-project".into()).text_size(tx(SMALL)).line_height(tx(12.)).text_color(c(repo_text)))
-            .child(
-                row(name)
-                    .debug_selector(|| "tab-name".into())
-                    .text_size(tx(TEXT))
-                    .line_height(tx(16.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(temporary, |d| d.italic())
-                    .text_color(c(match (on, temporary) {
-                        (true, _) => FG_ON,
-                        (_, true) => FG_MUTED,
-                        _ => FG,
-                    })),
-            )
-            .into_any_element(),
-    ]
-}
-
-/// A tab being dragged to another place in the title bar (also what the drag shows).
-#[derive(Clone)]
-pub struct DraggedTab {
-    ix: usize,
-    color: u32,
-    /// A file's path: its name is shown with its kind.
-    file: Option<String>,
-    project: SharedString,
-    name: SharedString,
-    temporary: bool,
-}
-
-impl Render for DraggedTab {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        glass::bar(div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(TAB_H))
-            .max_w(px(270.))
-            .px(px(14.))
-            .opacity(0.9)
-            .font_family(ui_font())
-            .children(tab_label(self.file.as_deref(), self.color, self.project.clone(), self.name.clone(), true, self.temporary, FG_MUTED)))
-    }
 }
 
 /// What reopening `rc` shows: its refs, or its comparison with the options it had.

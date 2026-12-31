@@ -71,8 +71,10 @@ mod side_panel;
 mod sideways;
 mod sidebar;
 mod smooth;
+mod soft_ends;
 mod switcher;
 mod system;
+mod tabs;
 #[cfg(test)]
 mod test_render;
 mod theme;

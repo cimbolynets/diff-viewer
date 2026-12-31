@@ -5025,7 +5025,33 @@ impl Window {
         result
     }
 
-    pub(crate) fn with_element_opacity<R>(
+    /// Paints what `f` does fading out towards the left and the right end of `bounds`, each over so
+    /// much of it. Each thing by itself: where several opaque ones are over each other, more is seen of
+    /// them together. This method should only be called during the paint phase of element drawing.
+    pub fn with_fading_ends<R>(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        left: Pixels,
+        right: Pixels,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        let scale = self.scale_factor();
+        let ends = crate::scene::FadingEnds {
+            bounds: bounds.scale(scale),
+            left: left.scale(scale),
+            right: right.scale(scale),
+            step: scale.round().max(1.),
+        };
+        let before = self.next_frame.scene.fading_ends.replace(ends);
+        let result = f(self);
+        self.next_frame.scene.fading_ends = before;
+        result
+    }
+
+    /// Paints what `f` does with that `opacity`, of what it would have. This method should only be
+    /// called during element drawing.
+    pub fn with_element_opacity<R>(
         &mut self,
         opacity: Option<f32>,
         f: impl FnOnce(&mut Self) -> R,

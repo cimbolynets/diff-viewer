@@ -78,6 +78,30 @@ pub fn ground(window: &Window, cx: &App) -> impl IntoElement {
     )
 }
 
+/// Paints the background over so much of the left and the right end of `bounds`, the less the further in:
+/// what is there fades out.
+pub fn cover_ends(bounds: Bounds<Pixels>, left: Pixels, right: Pixels, window: &mut Window, cx: &App) {
+    let Some(Images { sharp, .. }) = backdrop::shown(cx) else { return };
+    let (image, at) = (sharp.clone(), backdrop::cover(sharp, window, cx));
+    // Whole pixels of the screen, for none to be in two parts.
+    let scale = window.scale_factor();
+    let step = scale.round().max(1.) / scale;
+    let snapped = |p: Pixels| (f32::from(p) * scale).round() / scale;
+    let steps = |width: Pixels| (f32::from(width) / step).round() as usize;
+    let hidden = |i: usize, of: usize| 1. - (i as f32 + 0.5) / of as f32;
+    let (left, right) = (steps(left), steps(right));
+    let from_left = (0..left).map(|i| (snapped(bounds.left()) + i as f32 * step, hidden(i, left)));
+    let from_right = (0..right).map(|i| (snapped(bounds.right()) - (i + 1) as f32 * step, hidden(i, right)));
+    for (from, hidden) in from_left.chain(from_right) {
+        let part = Bounds::new(point(px(from), bounds.top()), size(px(step), bounds.size.height));
+        window.with_content_mask(Some(ContentMask { bounds: part }), |window| {
+            window.with_element_opacity(Some(hidden), |window| {
+                let _ = window.paint_image(bounds, at, Corners::default(), image.clone(), 0, false);
+            });
+        });
+    }
+}
+
 fn over_desktop(cx: &App) -> bool {
     *crate::settings::settings(cx).background(is_light()) == backdrop::Background::Desktop
 }

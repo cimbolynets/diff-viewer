@@ -72,13 +72,13 @@ impl Review {
         let presets_least = ux(110.);
         // How many files are uncommitted, of the branch itself: not of what is checked out instead.
         let uncommitted_files = if subject.is_available(Preset::Uncommitted) { self.dirty } else { 0 };
-        // And for all of them.
-        let presets_full = crate::ui::segments_width(Preset::ALL.iter().chain([&Preset::Custom]).map(|p| p.label()), window) + 1.
+        // And for all of them, each with its padding rounded to whole pixels.
+        let presets_full = crate::ui::segments_width(Preset::ALL.iter().chain([&Preset::Custom]).map(|p| p.label()), window) + 5.
             + if uncommitted_files > 0 { 16. + uncommitted_files.to_string().len() as f32 * MONO_CH * metrics().ui } else { 0. };
         // Short of a little room in a line of their own, they move closer together.
         let own_line = room - edges - CONTROL_H - 2. - 2. * 10.;
         let pad = crate::ui::SEGMENT_PAD - ((presets_full - own_line) / (2. * (Preset::ALL.len() + 1) as f32)).clamp(0., 4.);
-        let presets = segments().id("presets").debug_selector(|| "presets".into()).min_w(px(presets_least)).overflow_x_scroll().track_scroll(&self.preset_scroll);
+        let presets = div().id("presets").flex().gap(px(crate::ui::SEGMENTS_GAP)).min_w_0().overflow_x_scroll().track_scroll(&self.preset_scroll);
         let presets = presets.on_scroll(cx.listener(move |this, _, _, _| this.presets_scrolled.set(Some(used)))).children(Preset::ALL.iter().map(|&p| {
             let on = !explicit && cmp.preset == p;
             let enabled = subject.is_available(p);
@@ -219,7 +219,8 @@ impl Review {
             cmp.merge_base && cmp.has_mode()
         };
         let can_swap = self.can_swap();
-        let presets = glass::capsule(presets);
+        let presets = crate::soft_ends::soft_ends(&self.preset_scroll, false, presets).clear_of(used);
+        let presets = glass::capsule(segments().debug_selector(|| "presets".into()).min_w(px(presets_least)).child(presets));
         let wip = wip.then(|| uncommitted(self.dirty).text_color(c(WIP_ON_CLEAR)).into_any_element());
         let behind = behind.map(|b| {
             let shown = plural(b.commits, "commit", "commits") + &if b.files > 0 { format!(" and {}", plural(b.files, "file", "files")) } else { String::new() };

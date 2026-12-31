@@ -65,9 +65,11 @@ pub struct Tip {
 
 impl Render for Tip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let label = self.label.clone();
         // The outer padding keeps the card off the pointer.
         div().pl(px(10.)).pt(px(14.)).child(
             glass::bar(div()
+                .debug_selector(move || format!("tip: {label}"))
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -356,7 +358,7 @@ pub fn segments() -> Div {
     div().flex().gap(px(SEGMENTS_GAP)).p(px(SEGMENTS_PAD)).glass_track()
 }
 
-const SEGMENTS_GAP: f32 = 2.;
+pub const SEGMENTS_GAP: f32 = 2.;
 const SEGMENTS_PAD: f32 = 2.;
 pub const SEGMENT_PAD: f32 = 9.;
 

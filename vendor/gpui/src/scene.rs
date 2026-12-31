@@ -68,6 +68,51 @@ pub struct Scene {
     pub native_views: Vec<PaintNativeView>,
     pub backdrop_blurs: Vec<BackdropBlur>,
     animations: Vec<SpriteAnimation>,
+    pub(crate) fading_ends: Option<FadingEnds>,
+}
+
+/// Where what is painted fades out: the left and the right end of `bounds`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FadingEnds {
+    pub bounds: Bounds<ScaledPixels>,
+    pub left: ScaledPixels,
+    pub right: ScaledPixels,
+    /// The width of the parts of an end that are each as faint throughout.
+    pub step: f32,
+}
+
+impl FadingEnds {
+    /// The parts of `within`, each with how much of what is in it is seen, from 0 to 1.
+    fn parts(&self, within: Bounds<ScaledPixels>) -> Vec<(Bounds<ScaledPixels>, f32)> {
+        let part = |from: f32, to: f32| {
+            let (from, to) = (from.max(within.left().0), to.min(within.right().0));
+            Bounds::from_corners(
+                crate::point(ScaledPixels(from), within.top()),
+                crate::point(ScaledPixels(to), within.bottom()),
+            )
+        };
+        let (start, end) = (self.bounds.left().0, self.bounds.right().0);
+        let steps = |width: ScaledPixels| (width.0 / self.step).round() as usize;
+        let (left, right) = (steps(self.left), steps(self.right));
+        let seen = |i: usize, of: usize| (i as f32 + 0.5) / of as f32;
+        let from_left = (0..left).map(|i| {
+            let from = start + i as f32 * self.step;
+            (part(from, from + self.step), seen(i, left))
+        });
+        let from_right = (0..right).map(|i| {
+            let to = end - i as f32 * self.step;
+            (part(to - self.step, to), seen(i, right))
+        });
+        let middle = part(
+            start + left as f32 * self.step,
+            end - right as f32 * self.step,
+        );
+        std::iter::once((middle, 1.))
+            .chain(from_left)
+            .chain(from_right)
+            .filter(|(part, _)| part.size.width.0 > 0.)
+            .collect()
+    }
 }
 
 #[expect(missing_docs)]
@@ -88,6 +133,7 @@ impl Scene {
         self.native_views.clear();
         self.backdrop_blurs.clear();
         self.animations.clear();
+        self.fading_ends = None;
     }
 
     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
@@ -222,7 +268,16 @@ impl Scene {
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
-        self.try_insert_primitive(primitive.into());
+        let primitive = primitive.into();
+        let Some(ends) = self.fading_ends.filter(|_| primitive.can_fade()) else {
+            self.try_insert_primitive(primitive);
+            return;
+        };
+        for (part, seen) in ends.parts(primitive.clipped_bounds()) {
+            let mut primitive = primitive.clone();
+            primitive.fade(part, seen);
+            self.try_insert_primitive(primitive);
+        }
     }
 
     /// Returns whether the primitive was kept, rather than clipped away.
@@ -301,7 +356,8 @@ impl Scene {
                     {
                         self.insert_animated_sprite(*sprite, *animation);
                     } else {
-                        self.insert_primitive(primitive.clone());
+                        // It has faded already.
+                        self.try_insert_primitive(primitive.clone());
                     }
                 }
                 PaintOperation::StartLayer => self.push_layer(),
@@ -613,6 +669,50 @@ impl Primitive {
             Primitive::NativeView(native_view) => &native_view.bounds,
             Primitive::BackdropBlur(blur) => &blur.bounds,
         }
+    }
+
+    fn can_fade(&self) -> bool {
+        !matches!(
+            self,
+            Primitive::Surface(_) | Primitive::NativeView(_) | Primitive::BackdropBlur(_)
+        )
+    }
+
+    /// Leaves of it what is in `part`, so much of which is `seen`.
+    fn fade(&mut self, part: Bounds<ScaledPixels>, seen: f32) {
+        let mask = match self {
+            Primitive::Shadow(shadow) => {
+                shadow.color = shadow.color.opacity(seen);
+                &mut shadow.content_mask
+            }
+            Primitive::Quad(quad) => {
+                quad.background = quad.background.opacity(seen);
+                quad.border_color = quad.border_color.opacity(seen);
+                &mut quad.content_mask
+            }
+            Primitive::Path(path) => {
+                path.paint.color = path.paint.color.opacity(seen);
+                &mut path.paint.content_mask
+            }
+            Primitive::Underline(underline) => {
+                underline.color = underline.color.opacity(seen);
+                &mut underline.content_mask
+            }
+            Primitive::MonochromeSprite(sprite) => {
+                sprite.color = sprite.color.opacity(seen);
+                &mut sprite.content_mask
+            }
+            Primitive::SubpixelSprite(sprite) => {
+                sprite.color = sprite.color.opacity(seen);
+                &mut sprite.content_mask
+            }
+            Primitive::PolychromeSprite(sprite) => {
+                sprite.opacity *= seen;
+                &mut sprite.content_mask
+            }
+            Primitive::Surface(_) | Primitive::NativeView(_) | Primitive::BackdropBlur(_) => return,
+        };
+        mask.bounds = mask.bounds.intersect(&part);
     }
 
     fn transformation(&self) -> TransformationMatrix {
