@@ -41,6 +41,8 @@ impl Differs for System {
 
     const GO_THROUGH: libc::c_int = libc::O_PATH;
 
+    const WINDOW_MAY_FAIL: bool = true;
+
     const WATCHES_ALL_BELOW: bool = false;
 
     /// Its path is no more than what the program was called when it was replaced. The link to it

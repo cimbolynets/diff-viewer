@@ -19,8 +19,10 @@ pub mod ipc;
 pub mod json;
 pub mod picture;
 pub mod request;
+mod start;
 
 pub use request::{Compare, OpenRequest};
+pub use start::{start, tell_command};
 
 use args::Command;
 use commands::Failure;
@@ -110,6 +112,7 @@ pub fn dispatch(args: Vec<OsString>) -> Invocation {
         // SAFETY: `dispatch` runs first in `main`, before any other thread exists (see above),
         // so nothing reads the environment concurrently.
         unsafe { std::env::remove_var(GUI_REQUEST_ENV) };
+        start::BY_COMMAND.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let mut err = io::stderr().lock();
     let outcome = {
@@ -220,21 +223,20 @@ fn fail(err: &mut dyn Write, env: &Env, f: Failure) -> Outcome {
 }
 
 /// The command that starts the app detached from this process: `exe` with no arguments,
-/// the request in `DV_GUI_REQUEST`, no input or output, on its own, in `/`.
+/// the request in `DV_GUI_REQUEST`, no input or output but for [`start`], on its own, in `/`.
 pub fn gui_command(exe: &Path, req: &OpenRequest) -> io::Result<std::process::Command> {
     let mut cmd = std::process::Command::new(exe);
     cmd.env(GUI_REQUEST_ENV, serde_json::to_string(req)?)
         .current_dir("/")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(if dv_platform::this_process().window_may_fail() { Stdio::piped() } else { Stdio::null() })
         .stderr(Stdio::null());
     dv_platform::processes().detach(&mut cmd);
     Ok(cmd)
 }
 
-/// Starts the app detached, without waiting for it.
+/// Starts the app detached, without waiting for its end.
 fn spawn_gui(req: &OpenRequest) -> io::Result<()> {
     let exe = std::env::current_exe()?;
-    gui_command(&exe, req)?.spawn()?;
-    Ok(())
+    start(&mut gui_command(&exe, req)?).map(drop)
 }

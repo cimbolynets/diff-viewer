@@ -31,6 +31,13 @@ impl Desktop for System {
         dock_icon_from_bundle();
     }
 
+    fn why_no_window(&self, e: &str) -> String {
+        e.to_owned()
+    }
+
+    /// Not needed: what draws windows comes with the system.
+    fn say_without_window(&self, _why: &str) {}
+
     fn shower(&self, window: &Window) -> Box<dyn FnOnce(Duration)> {
         Box::new(shower(window))
     }

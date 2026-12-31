@@ -6,7 +6,10 @@ mod entries;
 use super::{Desktop, Fonts, Frame};
 use crate::fonts::CodeFont;
 use ashpd::desktop::settings::{ReducedMotion, Settings};
+use ashpd::zbus;
+use ashpd::zvariant::Value;
 use gpui::{App, Decorations, Pixels, Point, TextRenderingMode, TitlebarOptions, Window, WindowButton, WindowButtonLayout};
+use std::collections::HashMap;
 use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
@@ -42,6 +45,19 @@ impl Desktop for System {
 
     fn app_starts(&self) {}
 
+    /// The display answers by then, so it is most likely the driver.
+    fn why_no_window(&self, e: &str) -> String {
+        format!("there seems to be no graphics driver for Vulkan or OpenGL, such as Mesa's ({})", e.trim_end_matches(": {}"))
+    }
+
+    /// As a notification.
+    fn say_without_window(&self, why: &str) {
+        let why = why.to_owned();
+        let (tell, told) = mpsc::channel();
+        std::thread::spawn(move || tell.send(futures::executor::block_on(notify(&why)).inspect_err(|e| eprintln!("dv: can't notify: {e}")).is_ok()));
+        told.recv_timeout(Duration::from_secs(3)).ok();
+    }
+
     /// GPUI's windows are seen as soon as they are open.
     fn shower(&self, _window: &Window) -> Box<dyn FnOnce(Duration)> {
         Box::new(|_| {})
@@ -65,6 +81,21 @@ impl Desktop for System {
         let status = std::fs::read_to_string("/proc/self/status").ok()?;
         status.lines().find_map(|l| l.strip_prefix("RssAnon:")).map(|used| used.trim().to_owned())
     }
+}
+
+/// Has the desktop show `text`. It isn't told of which app: GNOME removes what an app has said when that ends.
+async fn notify(text: &str) -> zbus::Result<()> {
+    const NAME: &str = "org.freedesktop.Notifications";
+    let app = dv_platform::app();
+    let title = format!("{} can't open a window", app.title);
+    let text = text.get(..1).map_or_else(String::new, str::to_uppercase) + text.get(1..).unwrap_or(text);
+    // Beside the program where the script has installed it; the package has it where icons are.
+    let beside = std::env::current_exe().map(|exe| exe.with_file_name(format!("{}.png", app.name))).ok().filter(|p| p.exists());
+    let icon = beside.map_or_else(|| app.name.to_owned(), |p| p.display().to_string());
+    let (replaces, actions, hints, stays) = (0u32, Vec::<&str>::new(), HashMap::<&str, Value>::new(), 0i32);
+    let shown = (app.title, replaces, icon, title, text, actions, hints, stays);
+    zbus::Connection::session().await?.call_method(Some(NAME), "/org/freedesktop/Notifications", Some(NAME), "Notify", &shown).await?;
+    Ok(())
 }
 
 /// What the user has set for all apps.

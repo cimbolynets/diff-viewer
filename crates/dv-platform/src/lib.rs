@@ -160,6 +160,9 @@ pub trait ThisProcess: Sync {
     /// Why it couldn't open a window, if so.
     fn check_display(&self) -> Result<(), String>;
 
+    /// Whether it may still get none, as graphics drivers are the user's to install.
+    fn window_may_fail(&self) -> bool;
+
     /// Its program, to start another process of it. Where the system can tell, that is the one that
     /// runs, also if there is another in its place by now: an update puts one there.
     fn program(&self) -> io::Result<PathBuf>;
@@ -173,6 +176,9 @@ pub trait ThisProcess: Sync {
 
     /// Sends its error output to `file` from now on.
     fn send_errors_to(&self, file: &File);
+
+    /// Ends its standard output: nothing written there from now on is seen.
+    fn close_output(&self);
 
     /// Now, as the clock here shows it: year, month, day, hour, minute, second.
     fn local_time(&self) -> [i32; 6];

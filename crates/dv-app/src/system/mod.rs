@@ -82,6 +82,12 @@ pub trait Desktop: Sync {
     /// The app is about to show itself: what the desktop has to know of it by then.
     fn app_starts(&self);
 
+    /// Why no window can be opened, for the user, where GPUI's reason is `e`.
+    fn why_no_window(&self, e: &str) -> String;
+
+    /// Tells the user `why` there is no window, in the desktop's own way, once the app's loop has ended. Waits until it is told.
+    fn say_without_window(&self, why: &str);
+
     /// Shows `window`, opened without being shown, fading in over the time given if the system can:
     /// to be called once the app isn't borrowed any more, as the system may call back into it.
     fn shower(&self, window: &Window) -> Box<dyn FnOnce(Duration)>;

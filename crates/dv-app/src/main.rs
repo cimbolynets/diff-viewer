@@ -100,6 +100,7 @@ use e2e::drawn;
 use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::Root;
 use persist::TabSpec;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use workspace::Workspace;
 
@@ -159,10 +160,14 @@ fn main() {
                 // Another app started first: it shows this request instead.
                 if let Some(req) = &request {
                     match dv_cli::ipc::send(&socket, req) {
-                        Ok(true) => std::process::exit(0),
+                        Ok(true) => {
+                            dv_cli::tell_command(Ok(()));
+                            std::process::exit(0)
+                        }
                         Ok(false) => {}
                         Err(e) => {
                             eprintln!("dv: {e}");
+                            dv_cli::tell_command(Err(&e.to_string()));
                             std::process::exit(1);
                         }
                     }
@@ -335,9 +340,13 @@ fn main() {
         cx.spawn(async move |cx| {
             if let Err(e) = opened.await {
                 // It would go on, and take the requests of `dv`, without a window to show them in.
-                eprintln!("dv: can't open a window: {e:#}");
-                NO_WINDOW.store(true, Relaxed);
+                let why = system::desktop().why_no_window(&format!("{e:#}"));
+                eprintln!("dv: can't open a window: {why}");
+                let seen = dv_cli::tell_command(Err(&why)) || foreground;
+                NO_WINDOW.set((!seen).then_some(why)).ok();
                 cx.update(|cx| cx.quit());
+            } else {
+                dv_cli::tell_command(Ok(()));
             }
         })
         .detach();
@@ -349,12 +358,18 @@ fn main() {
             cx.activate(true);
         }
     });
-    if NO_WINDOW.load(Relaxed) {
+    if let Some(unseen) = NO_WINDOW.get() {
+        // An icon was clicked. What there was of the window is gone by now: while it is there, GNOME takes
+        // the notification for one of a running app's, and removes it when the app ends.
+        if let Some(why) = unseen {
+            system::desktop().say_without_window(why);
+        }
         std::process::exit(1);
     }
 }
 
-static NO_WINDOW: AtomicBool = AtomicBool::new(false);
+/// Set if no window could be opened: why, unless the user sees that already.
+static NO_WINDOW: OnceLock<Option<String>> = OnceLock::new();
 
 /// Set for scripted and benchmark runs (see `main`): nothing may activate the app.
 pub static BACKGROUND: AtomicBool = AtomicBool::new(false);

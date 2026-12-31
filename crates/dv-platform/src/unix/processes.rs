@@ -72,6 +72,10 @@ impl<S: Differs> ThisProcess for S {
         Differs::check_display(self)
     }
 
+    fn window_may_fail(&self) -> bool {
+        S::WINDOW_MAY_FAIL
+    }
+
     fn program(&self) -> io::Result<std::path::PathBuf> {
         Differs::program(self)
     }
@@ -115,6 +119,12 @@ impl<S: Differs> ThisProcess for S {
     fn send_errors_to(&self, file: &File) {
         // SAFETY: both descriptors are open; the error output becomes another of the file's.
         unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) };
+    }
+
+    fn close_output(&self) {
+        let Ok(null) = File::options().write(true).open("/dev/null") else { return };
+        // SAFETY: both descriptors are open; the output becomes another of the file's.
+        unsafe { libc::dup2(null.as_raw_fd(), libc::STDOUT_FILENO) };
     }
 
     fn local_time(&self) -> [i32; 6] {

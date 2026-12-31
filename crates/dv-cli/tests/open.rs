@@ -5,6 +5,7 @@ use dv_cli::{Env, OpenRequest, Outcome, ipc};
 use dv_core::compare::Preset;
 use std::ffi::OsStr;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 fn spawned(env: &Env, args: &[&str]) -> OpenRequest {
@@ -167,4 +168,24 @@ fn the_detached_app_command() {
     let child =
         Env { gui_request: Some(envs[0].1.unwrap().to_owned()), stdin_is_terminal: false, ..env(Path::new("/")) };
     assert_eq!(run(&child, &[]).outcome, Outcome::Gui(req));
+}
+
+/// It says so if the app gets no window, and doesn't wait for the app's end if it does.
+#[test]
+fn the_command_waits_for_the_window() {
+    let app = |does: &str| {
+        let mut child = dv_cli::start(Command::new("/bin/sh").args(["-c", does]).stdout(Stdio::piped()))?;
+        let running = child.try_wait()?.is_none();
+        child.kill()?;
+        child.wait()?;
+        Ok::<_, std::io::Error>(running)
+    };
+    assert!(app("echo a driver is loaded; echo dv window: open; exec sleep 60").unwrap());
+    let why = |does: &str| app(does).unwrap_err().to_string();
+    assert_eq!(why("echo dv window: failed there is no driver; exec sleep 60"), "there is no driver");
+    assert_eq!(why("echo a driver is loaded; exit 1"), "it ended before it had a window");
+    let mut unheard = dv_cli::start(Command::new("/bin/sh").args(["-c", "exec sleep 60"]).stdout(Stdio::null())).unwrap();
+    assert!(unheard.try_wait().unwrap().is_none(), "nobody listens to that one");
+    unheard.kill().unwrap();
+    unheard.wait().unwrap();
 }

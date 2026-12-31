@@ -35,6 +35,9 @@ pub(crate) trait Differs: Sync + 'static {
     /// [`ThisProcess::check_display`](crate::ThisProcess::check_display).
     fn check_display(&self) -> Result<(), String>;
 
+    /// [`ThisProcess::window_may_fail`](crate::ThisProcess::window_may_fail).
+    const WINDOW_MAY_FAIL: bool;
+
     /// [`ThisProcess::program`](crate::ThisProcess::program).
     fn program(&self) -> io::Result<PathBuf> {
         std::env::current_exe()
