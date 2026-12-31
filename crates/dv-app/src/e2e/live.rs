@@ -5,7 +5,8 @@ use crate::commits_view::Selection;
 use crate::watch::{News, Places, Watch};
 use dv_core::Repo;
 use gpui::WindowVisibility;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 /// `main` with uncommitted changes in two files.
@@ -346,6 +347,79 @@ fn a_rebase_is_no_state_of_the_branch(cx: &mut TestAppContext) {
         cx.notify();
     });
     review.read_with(cx, |r, _| assert!(known(r) == (false, false) && !on_disk(r)));
+}
+
+/// A system allows only so many watchers, for all programs together. Without one the app is told again and
+/// again that something may have changed, until there is one.
+#[test]
+fn what_the_system_does_not_watch_is_looked_at_regularly() {
+    let repo = at_work();
+    let refused = Arc::new(AtomicBool::new(true));
+    let (tell, told) = mpsc::channel();
+    let tell = std::sync::Mutex::new(tell);
+    let watch = Watch::refused_while(refused.clone(), move |n| tell.lock().unwrap().send(n).unwrap());
+    let next = || told.recv_timeout(Duration::from_secs(10)).expect("no news");
+    let rests = |ms: u64| told.recv_timeout(Duration::from_millis(ms)) == Err(mpsc::RecvTimeoutError::Timeout);
+    assert!(rests(700), "nothing is to be watched yet");
+    let places = Places { asked: true, ..Places::at(&repo.path).unwrap() };
+    watch.follow(places.clone(), true);
+    assert_eq!([next(), next(), next()], [News::Unwatched; 3]);
+    // As the app does after each read.
+    refused.store(false, Relaxed);
+    watch.follow(places, true);
+    while told.recv_timeout(Duration::from_millis(1_500)).is_ok() {}
+    assert!(rests(1_000), "it is watched now");
+    write(&repo, "a.ts", 1);
+    assert_eq!(next(), News::Changed);
+}
+
+/// What may have changed is read, but not while nobody can see it.
+#[gpui::test]
+fn what_is_not_watched_is_read_all_the_same(cx: &mut TestAppContext) {
+    let repo = at_work();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    let look = |cx: &mut VisualTestContext| {
+        ws.update_in(cx, |w, window, cx| w.on_disk(News::Unwatched, window, cx));
+        cx.run_until_parked();
+    };
+    write(&repo, "a.ts", 1);
+    look(cx);
+    assert!(shows(&review, cx, 1));
+    after(cx, 5_000);
+    cx.simulate_visibility_change(WindowVisibility::Hidden);
+    let before = reads(&review, cx);
+    write(&repo, "a.ts", 2);
+    for _ in 0..3 {
+        look(cx);
+        after(cx, 5_000);
+    }
+    assert_eq!(reads(&review, cx), before);
+    cx.simulate_visibility_change(WindowVisibility::Visible);
+    cx.run_until_parked();
+    assert!(shows(&review, cx, 2));
+}
+
+/// What is shown gets old then.
+#[gpui::test]
+fn reads_that_go_on_failing_are_told(cx: &mut TestAppContext) {
+    let repo = at_work();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    let (git_dir, aside) = (repo.path.join(".git"), repo.path.join("aside"));
+    let look = |cx: &mut VisualTestContext| {
+        ws.update_in(cx, |w, window, cx| w.on_disk(News::Unwatched, window, cx));
+        after(cx, 2_500);
+        review.read_with(cx, |r, _| r.notice.clone().is_some_and(|n| n.starts_with("Not refreshed: ")))
+    };
+    std::fs::rename(&git_dir, &aside).unwrap();
+    assert_eq!([look(cx), look(cx)], [false; 2]);
+    std::fs::rename(&aside, &git_dir).unwrap();
+    assert!(!look(cx), "it works again");
+    std::fs::rename(&git_dir, &aside).unwrap();
+    assert_eq!([look(cx), look(cx), look(cx)], [false, false, true]);
+    after(cx, 6_000);
+    assert_eq!([look(cx), look(cx)], [false; 2], "once");
 }
 
 /// The system tells of what changes in a worktree, but not of what is ignored in it, nor of what

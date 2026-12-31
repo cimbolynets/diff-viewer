@@ -8,17 +8,24 @@ use dv_core::repo;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Changes are told together with those that follow within this.
 const LATENCY: Duration = Duration::from_millis(300);
+/// How often what isn't watched is to be looked at.
+const LOOK: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5_000 });
+/// But no more often than this many times what it takes to begin watching, which is tried again each time.
+const LOOK_AFTER: u32 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum News {
     /// Other places are watched from now on: what changed in them before isn't known.
     Began,
     Changed,
+    /// Not all is watched, as the system allows no more: something may have changed.
+    Unwatched,
 }
 
 /// What is watched.
@@ -236,6 +243,9 @@ enum Ask {
     Folder(PathBuf),
 }
 
+/// Whether the system is to refuse, in tests.
+type Refused = Arc<AtomicBool>;
+
 /// Watches until it is dropped, on its own thread: beginning can take a while.
 pub struct Watch {
     /// The thread ends with it, so what the thread has must not keep it.
@@ -250,9 +260,19 @@ impl Watch {
 
     /// `all_below`: whether the system watches a folder with all that is in it, or each by itself.
     pub(crate) fn with(all_below: bool, news: impl Fn(News) + Send + Sync + 'static) -> Watch {
+        Watch::begin(all_below, Refused::default(), news)
+    }
+
+    /// One that the system refuses to watch anything while `refused`.
+    #[cfg(test)]
+    pub(crate) fn refused_while(refused: Refused, news: impl Fn(News) + Send + Sync + 'static) -> Watch {
+        Watch::begin(dv_platform::files().watches_all_below(), refused, news)
+    }
+
+    fn begin(all_below: bool, refused: Refused, news: impl Fn(News) + Send + Sync + 'static) -> Watch {
         let (to, asked) = mpsc::channel();
         let (to, watched) = (Arc::new(to), Shared::default());
-        let thread = Thread { watched: watched.clone(), news: Arc::new(news), folders: (!all_below).then(|| Arc::downgrade(&to)), watching: None };
+        let thread = Thread { watched: watched.clone(), news: Arc::new(news), folders: (!all_below).then(|| Arc::downgrade(&to)), watching: None, refused, unwatched: None, took: Duration::ZERO };
         if let Err(e) = std::thread::Builder::new().name("watch".into()).spawn(move || thread.run(&asked)) {
             log::warn!("can't watch files: {e}");
         }
@@ -285,6 +305,11 @@ struct Thread<F> {
     /// Where folders that come are told, if each is watched by itself.
     folders: Option<Weak<mpsc::Sender<Ask>>>,
     watching: Option<Watching>,
+    refused: Refused,
+    /// Why not all is watched that is to be.
+    unwatched: Option<String>,
+    /// How long it took to begin the last time.
+    took: Duration,
 }
 
 /// The system's part, and the folders it watches.
@@ -330,7 +355,20 @@ impl Watching {
 impl<F: Fn(News) + Send + Sync + 'static> Thread<F> {
     fn run(mut self, asked: &mpsc::Receiver<Ask>) {
         let mut next = None;
-        while let Some(ask) = next.take().or_else(|| asked.recv().ok()) {
+        loop {
+            let ask = match next.take() {
+                Some(ask) => Ok(ask),
+                None if self.unwatched.is_some() => asked.recv_timeout(LOOK.max(self.took * LOOK_AFTER)),
+                None => asked.recv().map_err(Into::into),
+            };
+            let ask = match ask {
+                Ok(ask) => ask,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    (self.news)(News::Unwatched);
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            };
             match ask {
                 Ask::Follow(places, read) => self.follow(&places, read),
                 Ask::Folder(path) => {
@@ -357,20 +395,34 @@ impl<F: Fn(News) + Send + Sync + 'static> Thread<F> {
             (w.places, w.also_out) = (to.clone(), HashSet::new());
             whole
         };
-        match self.watch(to, whole) {
-            Ok(true) if !read => (self.news)(News::Began),
-            Ok(_) => {}
-            // Tried again the next time. Until then coming back to the app reads what changed.
-            Err(e) => {
-                log::warn!("can't watch {:?}: {e}", to.root);
-                self.watching = None;
+        let began = Instant::now();
+        let watched = self.watch(to, whole);
+        self.took = began.elapsed();
+        let why = match watched {
+            Ok(others) => {
+                if others && !read {
+                    (self.news)(News::Began);
+                }
+                lock(&self.watched).partly.then(|| "not all folders can be watched: the system allows no more".to_owned())
             }
+            Err(e) => {
+                self.watching = None;
+                Some(format!("can't watch {:?}: {e}", to.root))
+            }
+        };
+        // Once, not each time it is tried.
+        if let Some(why) = why.as_ref().filter(|_| self.unwatched != why) {
+            log::error!("{why}; looking every few seconds instead");
         }
+        self.unwatched = why;
     }
 
     /// Watches `places` and nothing else. `whole`: that is what is watched, with the folders that have
     /// come since. Whether anything else was watched.
     fn watch(&mut self, places: &Places, whole: bool) -> notify::Result<bool> {
+        if self.refused.load(Relaxed) {
+            return Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch));
+        }
         let whole = whole && self.watching.is_some();
         let w = match &mut self.watching {
             Some(w) => w,
@@ -400,9 +452,6 @@ impl<F: Fn(News) + Send + Sync + 'static> Thread<F> {
         }
         other |= w.folders.len() > before;
         other |= w.keep(|p| all.contains(p));
-        if full {
-            log::warn!("{} of {} folders are watched, and the system allows no more", w.folders.len(), all.len());
-        }
         lock(&self.watched).partly = full;
         Ok(other)
     }

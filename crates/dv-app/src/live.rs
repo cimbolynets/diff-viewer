@@ -80,7 +80,7 @@ impl Workspace {
         let live = &mut self.live;
         let since = *live.since.get_or_insert(now);
         let due = (now + PAUSE).min(since + EVERY);
-        live.sure |= news == News::Began;
+        live.sure |= news != News::Changed;
         live.due = Some(if live.sure { now } else { live.read.map_or(due, |read| due.max(read + EVERY)) });
         self.read_when_due(window, cx);
     }

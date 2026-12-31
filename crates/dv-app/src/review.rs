@@ -49,6 +49,9 @@ pub const MAX_MATCHES: usize = 100_000;
 pub const FIRST_SCREEN_LINES: u32 = 150;
 /// And of the files that changed, before a later read is shown.
 const CHANGED_LINES: u32 = 4_000;
+/// What is read again as files change can fail once or twice, in the middle of what git does. The user is
+/// told of the failure that makes it this many in a row: what they see may be old.
+const FAILS: usize = 3;
 
 /// What a context menu was opened on (paths are relative to the repository).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,8 +167,10 @@ pub struct Review {
     pub dirty: usize,
     /// What of the worktree isn't its: ignored, or another repository.
     pub(crate) left_out: std::sync::Arc<HashSet<PathBuf>>,
-    /// It was read again as files changed: when that fails, nothing is said.
+    /// It was read again as files changed: when that fails, nothing is said, unless it goes on.
     pub(crate) quietly: bool,
+    /// How often it failed since it last didn't.
+    failed: usize,
     /// What the diff shown was read from, if that is known: while it is the same, there is nothing to
     /// read again.
     state_read: Option<repo::State>,
@@ -674,6 +679,7 @@ impl Review {
             dirty: 0,
             left_out: Default::default(),
             quietly: false,
+            failed: 0,
             state_read: None,
             state_next: None,
             merge_base: None,
@@ -1249,6 +1255,7 @@ impl Review {
                                 this.reload(cx);
                             } else if state.is_some() && state == this.state_read && this.is_whole() {
                                 // Neither moved on.
+                                this.failed = 0;
                                 this.forget_failed_texts();
                                 this.look_for_comments(cx);
                             } else {
@@ -1318,7 +1325,8 @@ impl Review {
 
     fn not_refreshed(&mut self, why: &str, cx: &mut Context<Self>) {
         let why = why.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
-        if self.quietly {
+        self.failed += 1;
+        if self.quietly && self.failed != FAILS {
             return log::info!("not refreshed: {why}");
         }
         self.say(format!("Not refreshed: {}", why.trim_start_matches("fatal: ")).into(), cx);
@@ -1420,7 +1428,10 @@ impl Review {
                     this.comments.stale = true;
                     cx.notify();
                     let (mut read, around) = match loaded {
-                        Ok(r) => r,
+                        Ok(r) => {
+                            this.failed = 0;
+                            r
+                        }
                         Err(e) => {
                             this.not_refreshed(&load_reason(e), cx);
                             this.since_viewed_unread();
