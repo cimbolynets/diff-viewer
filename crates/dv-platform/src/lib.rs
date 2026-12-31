@@ -21,6 +21,8 @@ mod system;
 pub use unix::testing;
 
 pub use names::{App, app};
+/// The allocator for a program with many threads that allocate much, which gives back what they free.
+pub use system::Allocator;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};

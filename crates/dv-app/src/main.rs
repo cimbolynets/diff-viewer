@@ -104,6 +104,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use workspace::Workspace;
 
+#[global_allocator]
+static ALLOCATOR: dv_platform::Allocator = dv_platform::Allocator;
+
 fn main() {
     let keep_objects = || dv_core::git::keep_objects_in(persist::dir().join("objects"));
     if std::env::args_os().nth(1).is_some_and(|s| s == dv_navigation::WORKER_ARG) {

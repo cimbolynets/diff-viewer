@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+pub use std::alloc::System as Allocator;
+
 pub(crate) struct System;
 
 pub(crate) static FOLDERS: Library = Library(app());
