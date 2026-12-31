@@ -64,7 +64,8 @@ jobs:
           sudo apt-get install -qy ./target/bundle/diff-viewer_*.deb
           dv files --base HEAD --json
           sudo apt-get remove -qy diff-viewer
-          ! command -v dv
+          # The shell itself remembers where dv was.
+          test ! -e /usr/bin/dv
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
