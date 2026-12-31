@@ -43,7 +43,7 @@ fn list(agents: &Agents, as_json: bool, env: &Env, out: Out) -> Result<(), Failu
         return write_json(out, env, &json::Agents { agents });
     }
     if all.is_empty() {
-        writeln!(out, "No agents: add one with dv agents add NAME [--avatar FILE]")?;
+        writeln!(out, "No agents: add one with {} agents add NAME [--avatar FILE]", env.command)?;
     }
     let wide = all.iter().map(|a| a.name.chars().count()).max().unwrap_or(0);
     for a in &all {

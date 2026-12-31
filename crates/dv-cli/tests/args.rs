@@ -234,6 +234,26 @@ fn the_examples_are_right() {
     }
 }
 
+/// So that what is copied from it is about the app it is of.
+#[test]
+fn a_program_with_another_name_says_that_everywhere() {
+    let env = Env { command: "dv-alpha", ..term() };
+    let named = |text: &str| {
+        let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').filter(|w| w.starts_with("dv"));
+        let words: Vec<&str> = words.collect();
+        assert!(!words.is_empty() && words.iter().all(|w| *w == "dv-alpha"), "{words:?} in {text}");
+    };
+    named(&ok(&env, &["help"]));
+    named(&ok(&env, &["--version"]));
+    for c in COMMANDS {
+        named(&ok(&env, &[c, "--help"]));
+    }
+    named(&fails(&env, &["help", "me"], 1));
+    named(&fails(&env, &["files", "--bogus"], 2));
+    let page = ok(&env, &["comments", "--help"]);
+    assert!(page.contains("\n  dv-alpha comments 7      One in full, open or resolved\n"), "{page}");
+}
+
 #[test]
 fn usage_errors() {
     usage(&["files", "--bogus"], "--bogus");

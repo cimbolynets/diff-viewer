@@ -63,6 +63,8 @@ pub struct Env {
     pub agent: Option<String>,
     /// The program itself, without links to it.
     pub exe: PathBuf,
+    /// What it is called in a shell ([`dv_platform::App`]).
+    pub command: &'static str,
 }
 
 impl Env {
@@ -79,6 +81,7 @@ impl Env {
             state_dir: ipc::state_dir(),
             agent: std::env::var_os("CLAUDECODE").filter(|v| !v.is_empty()).map(|_| "Claude".to_owned()),
             exe: std::env::current_exe().and_then(|p| p.canonicalize()).unwrap_or_default(),
+            command: dv_platform::app().command,
         }
     }
 }
@@ -116,7 +119,7 @@ pub fn dispatch(args: Vec<OsString>) -> Invocation {
     if matches!(outcome, Outcome::Gui(_) | Outcome::Spawn(_))
         && let Err(why) = dv_platform::this_process().check_display()
     {
-        let _ = writeln!(err, "dv: cannot start the app: {why}");
+        let _ = writeln!(err, "{}: cannot start the app: {why}", env.command);
         return Invocation::Exit(1);
     }
     match outcome {
@@ -125,12 +128,12 @@ pub fn dispatch(args: Vec<OsString>) -> Invocation {
         Outcome::Spawn(req) => match spawn_gui(&req) {
             Ok(()) => Invocation::Exit(0),
             Err(e) => {
-                let _ = writeln!(err, "dv: cannot start the app: {e}");
+                let _ = writeln!(err, "{}: cannot start the app: {e}", env.command);
                 Invocation::Exit(1)
             }
         },
         Outcome::Update => {
-            let _ = writeln!(err, "dv: not updated: {}", dv_platform::updates().run());
+            let _ = writeln!(err, "{}: not updated: {}", env.command, dv_platform::updates().run());
             Invocation::Exit(1)
         }
     }
@@ -153,8 +156,8 @@ pub fn run(args: Vec<OsString>, env: &Env, out: &mut dyn Write, err: &mut dyn Wr
     let done = match cmd {
         Command::Gui(req) => return Outcome::Gui(req),
         Command::Open(a) => return open(&a, env, err),
-        Command::Help(of) => out.write_all(help::text(of, env.ink).as_bytes()).map_err(Failure::Io),
-        Command::Version => writeln!(out, "dv {}", env!("CARGO_PKG_VERSION")).map_err(Failure::Io),
+        Command::Help(of) => out.write_all(help::text(of, env.command, env.ink).as_bytes()).map_err(Failure::Io),
+        Command::Version => writeln!(out, "{} {}", env.command, env!("CARGO_PKG_VERSION")).map_err(Failure::Io),
         Command::Info(a) => commands::info(&a, env, out),
         Command::Files(a) => commands::files(&a, env, out),
         Command::Diff(a) => commands::diff(&a, env, out),
@@ -194,7 +197,7 @@ fn open(a: &args::OpenArgs, env: &Env, err: &mut dyn Write) -> Outcome {
 
 /// Reports `f` on `err`; the exit code for it.
 fn fail(err: &mut dyn Write, env: &Env, f: Failure) -> Outcome {
-    let dv = env.err_ink.red("dv:");
+    let dv = env.err_ink.red(format!("{}:", env.command));
     // Write errors on stderr have nowhere to go.
     let code = match f {
         // The reader went away (`dv diff | head`): nothing more to do.
@@ -208,8 +211,8 @@ fn fail(err: &mut dyn Write, env: &Env, f: Failure) -> Outcome {
             1
         }
         Failure::Usage(msg, command) => {
-            let help = env.err_ink.dim(format!("dv {} --help says more", command.name()));
-            let _ = writeln!(err, "{dv} {msg}\nusage: {}\n{help}", command.usage());
+            let help = env.err_ink.dim(format!("{} {} --help says more", env.command, command.name()));
+            let _ = writeln!(err, "{dv} {msg}\nusage: {}\n{help}", command.usage(env.command));
             2
         }
     };

@@ -1,16 +1,15 @@
 #!/bin/sh
 # Builds the app (release) into target/bundle/: `Diff Viewer.app` on macOS, the folder `diff-viewer` on
-# Linux.
+# Linux. A pre-release has names of its own (scripts/names.sh).
 #   scripts/bundle.sh            build it
 #   scripts/bundle.sh --install  put it where scripts/install.sh has it instead, and link `dv`
 set -eu
 cd "$(dirname "$0")/.."
+. scripts/names.sh
 
 # Builds $out from the program $bin.
 on_macos() {
-  out="target/bundle/Diff Viewer.app"
-  name="Diff Viewer"
-  version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+  out="target/bundle/$title.app"
   # A new build number every build: macOS caches app icons by bundle id and version, so a
   # changed icon only shows up under a version it hasn't seen.
   build=$(date +%s)
@@ -24,9 +23,9 @@ on_macos() {
   iconset=$(mktemp -d)/AppIcon.iconset
   mkdir -p "$iconset"
   for s in 16 32 128 256 512; do
-    sips -z $s $s crates/dv-app/assets/AppIcon.png --out "$iconset/icon_${s}x${s}.png" >/dev/null
+    sips -z $s $s "$icon" --out "$iconset/icon_${s}x${s}.png" >/dev/null
     d=$((s * 2))
-    sips -z $d $d crates/dv-app/assets/AppIcon.png --out "$iconset/icon_${s}x${s}@2x.png" >/dev/null
+    sips -z $d $d "$icon" --out "$iconset/icon_${s}x${s}@2x.png" >/dev/null
   done
   iconutil -c icns "$iconset" -o "$out/Contents/Resources/AppIcon.icns"
   rm -rf "$(dirname "$iconset")"
@@ -36,9 +35,9 @@ on_macos() {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>$name</string>
-  <key>CFBundleDisplayName</key><string>$name</string>
-  <key>CFBundleIdentifier</key><string>app.diff-viewer</string>
+  <key>CFBundleName</key><string>$title</string>
+  <key>CFBundleDisplayName</key><string>$title</string>
+  <key>CFBundleIdentifier</key><string>$bundle_id</string>
   <key>CFBundleExecutable</key><string>dv</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -58,17 +57,18 @@ PLIST
 
   # Tells Launch Services, so the Dock and Finder pick up the new icon.
   installed() {
-    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/$name.app" || true
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/$title.app" || true
   }
 }
 
 on_linux() {
-  out=target/bundle/diff-viewer
+  out="target/bundle/$name"
   rm -rf "$out"
   mkdir -p "$out"
   # The debug information is four times as large as all the rest.
-  strip -o "$out/diff-viewer" "$bin"
-  cp scripts/linux/diff-viewer.desktop scripts/linux/diff-viewer.png "$out/"
+  strip -o "$out/$name" "$bin"
+  cp "scripts/linux/$name.png" "$out/"
+  sed -e "s|TITLE|$title|" -e "s|NAME|$name|g" scripts/linux/app.desktop > "$out/$name.desktop"
   add_licenses "$out"
 
   installed() {
@@ -93,7 +93,7 @@ echo "built $out"
 
 if [ "${1:-}" = "--install" ]; then
   scripts/install.sh "$out"
-  # On macOS, Spotlight would find it as a second Diff Viewer.
+  # On macOS, Spotlight would find it as a second one.
   rm -rf "$out"
   installed
 fi

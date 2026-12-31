@@ -232,7 +232,7 @@ pub fn parse(args: Vec<OsString>, env: &Env) -> Result<Command, ParseError> {
         let of = rest.get(1).map(|a| a.to_string_lossy());
         return match of.as_deref().map(|of| Name::of(of).ok_or(of)).transpose() {
             Ok(of) => Ok(Command::Help(of)),
-            Err(of) => Err(ParseError { message: format!("no command {of} (see dv help)"), usage: None }),
+            Err(of) => Err(ParseError { message: format!("no command {of} (see {} help)", env.command), usage: None }),
         };
     }
     // `dv [PATH] [options]` without one.

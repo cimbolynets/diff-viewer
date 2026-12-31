@@ -2,7 +2,7 @@
 
 use crate::folders::Library;
 use crate::unix::{Differs, become_installer, in_shell};
-use crate::{Tools, Updates};
+use crate::{Tools, Updates, app};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 
 pub(crate) struct System;
 
-pub(crate) static FOLDERS: Library = Library;
+pub(crate) static FOLDERS: Library = Library(app());
 
 impl Differs for System {
     fn open(&self, path: &Path) -> io::Result<File> {
@@ -124,13 +124,10 @@ impl Tools for System {
     }
 }
 
-/// Where the script puts the app.
-const APP: &str = "/Applications/Diff Viewer.app";
-
 impl Updates for System {
     /// Beside one elsewhere, the script would put another.
     fn check(&self, exe: &Path) -> Result<(), String> {
-        if exe.starts_with(APP) {
+        if exe.starts_with(format!("/Applications/{}.app", app().title)) {
             return Ok(());
         }
         Err(format!("only the app in /Applications can be updated, not {}", exe.display()))

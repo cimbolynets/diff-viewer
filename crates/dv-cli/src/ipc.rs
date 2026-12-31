@@ -264,7 +264,8 @@ fn answer(line: &[u8], handler: &Handler) -> Reply {
         Some(Some(v)) if v == u64::from(PROTOCOL_VERSION) => {}
         Some(Some(v)) => {
             return fail(format!(
-                "dv speaks protocol version {v}, the running app {PROTOCOL_VERSION}: restart the app or use its dv"
+                "{0} speaks protocol version {v}, the running app {PROTOCOL_VERSION}: restart the app or use its {0}",
+                dv_platform::app().command
             ));
         }
         _ => return fail("malformed request: no protocol version".into()),

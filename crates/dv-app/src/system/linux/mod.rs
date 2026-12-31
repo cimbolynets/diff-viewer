@@ -128,7 +128,7 @@ fn ask_for_blur() -> Option<bool> {
 impl Frame for System {
     fn title_bar(&self) -> TitlebarOptions {
         // Shown where windows are listed.
-        TitlebarOptions { title: Some("Diff Viewer".into()), appears_transparent: true, traffic_light_position: None }
+        TitlebarOptions { title: Some(dv_platform::app().title.into()), appears_transparent: true, traffic_light_position: None }
     }
 
     fn left(&self) -> f32 {

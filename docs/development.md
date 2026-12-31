@@ -99,13 +99,21 @@ Apple, so macOS blocks a copy downloaded with a browser. It doesn't block what t
 
 ### Pre-releases
 
-A version with a hyphen, such as `1.2.0-alpha.1`, is a pre-release, and its GitHub release has to be
-marked as one. Only copies that are pre-releases themselves update to it with `dv update`, and later to the
-release that follows. This installs the newest one, with the script of its own tag:
+A version with a hyphen, such as `1.2.0-alpha.1`, is a pre-release. It builds an app of its own, **Diff
+Viewer Alpha**, with a green icon, the command `dv-alpha`, and its own settings, tabs, comments and
+language servers. It can be installed and open beside the normal one. Its names are in
+`crates/dv-platform/src/names.rs`, `scripts/names.sh` and `scripts/install.sh`.
+
+Its files on GitHub go into a release that is marked as a pre-release, with a tag such as
+`v1.2.0-alpha.1`. This installs the newest pre-release, with the script of that tag, and
+`dv-alpha update` updates to a newer one:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/cimbolynets/diff-viewer/v1.2.0-alpha.1/scripts/install.sh | sh -s -- --pre-release
 ```
+
+It is removed [as the normal one is](guide.md#files-on-disk): its files are in the same folders, and have
+`Diff Viewer Alpha`, `diff-viewer-alpha` or `dv-alpha` in place of the names there.
 
 ## Performance
 

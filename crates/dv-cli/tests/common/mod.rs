@@ -159,6 +159,7 @@ pub fn env(cwd: &Path) -> Env {
         state_dir: cwd.join(".git/dv-state"),
         agent: None,
         exe: "/Applications/Diff Viewer.app/Contents/MacOS/dv".into(),
+        command: "dv",
     }
 }
 

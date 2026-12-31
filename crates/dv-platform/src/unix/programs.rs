@@ -1,5 +1,6 @@
 //! Running other programs, and the script that updates the app.
 
+use crate::app;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::CommandExt;
@@ -37,8 +38,9 @@ pub(crate) fn become_installer(mut curl: Command) -> String {
         .arg(script(env!("CARGO_PKG_VERSION")))
         .stdin(Stdio::null())
         .output();
+    let which = app().is_alpha().then_some("--pre-release");
     match fetched {
-        Ok(out) if out.status.success() => Command::new("/bin/sh").arg("-c").arg(OsString::from_vec(out.stdout)).exec().to_string(),
+        Ok(out) if out.status.success() => Command::new("/bin/sh").arg("-c").arg(OsString::from_vec(out.stdout)).arg("sh").args(which).exec().to_string(),
         Ok(out) => String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("curl: ").to_owned(),
         Err(e) => format!("can't run curl: {e}"),
     }

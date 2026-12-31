@@ -6,6 +6,7 @@
 //! What every implementation has to do is tested in `tests/`, on the system the tests run on.
 
 mod folders;
+mod names;
 #[cfg(any(not(target_os = "macos"), test))]
 mod svg;
 #[cfg(unix)]
@@ -18,6 +19,8 @@ mod system;
 
 #[cfg(unix)]
 pub use unix::testing;
+
+pub use names::{App, app};
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};

@@ -2,7 +2,7 @@
 
 use crate::folders::Xdg;
 use crate::unix::{Differs, become_installer, in_shell, link_id, open_step_by_step};
-use crate::{FileId, Tools, Updates};
+use crate::{FileId, Tools, Updates, app};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -15,12 +15,10 @@ use std::process::Command;
 
 pub(crate) struct System;
 
-pub(crate) static FOLDERS: Xdg = Xdg;
+pub(crate) static FOLDERS: Xdg = Xdg(app());
 
 /// How many files are looked at for a folder that was moved.
 const LOOKED_AT: usize = 50_000;
-/// The program's name as the desktop's entry for the app has it. In a shell it is `dv`.
-const DESKTOP_NAME: &str = "diff-viewer";
 
 impl Differs for System {
     fn open(&self, path: &Path) -> io::Result<File> {
@@ -32,8 +30,9 @@ impl Differs for System {
         look_around(was, FileId { disk, number }, LOOKED_AT)
     }
 
+    /// The desktop's entry for the app has the program's own name. In a shell it is that of the command.
     fn started_by_desktop(&self) -> bool {
-        std::env::args_os().next().is_some_and(|name| Path::new(&name).file_name() == Some(OsStr::new(DESKTOP_NAME)))
+        std::env::args_os().next().is_some_and(|name| Path::new(&name).file_name() == Some(OsStr::new(app().name)))
     }
 
     fn check_display(&self) -> Result<(), String> {
@@ -180,21 +179,21 @@ fn display([wayland, x11, folder]: [Option<OsString>; 3]) -> Result<(), String> 
     x11rb::connect(name.to_str()).map(drop).map_err(|e| gone("X11", &name, &e))
 }
 
-/// Where the script puts the app, in the home folder.
-const APP: &str = ".local/lib/diff-viewer";
-/// Where the package puts it.
-const PACKAGED: &str = "/usr/lib/diff-viewer";
+/// Where the script puts the app, in the home folder, and where the package does.
+const BY_SCRIPT: &str = ".local/lib";
+const BY_PACKAGE: &str = "/usr/lib";
 const RELEASES: &str = "https://github.com/cimbolynets/diff-viewer/releases";
 
 impl Updates for System {
     fn check(&self, exe: &Path) -> Result<(), String> {
-        if std::env::home_dir().is_some_and(|home| exe.starts_with(home.join(APP))) {
+        let name = app().name;
+        if std::env::home_dir().is_some_and(|home| exe.starts_with(home.join(BY_SCRIPT).join(name))) {
             return Ok(());
         }
-        if exe.starts_with(PACKAGED) {
+        if exe.starts_with(Path::new(BY_PACKAGE).join(name)) {
             return Err(format!("this one was installed from a .deb file; a newer one is at {RELEASES}"));
         }
-        Err(format!("only the app in ~/{APP} can be updated, not {}", exe.display()))
+        Err(format!("only the app in ~/{BY_SCRIPT}/{name} can be updated, not {}", exe.display()))
     }
 
     fn run(&self) -> String {

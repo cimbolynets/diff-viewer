@@ -10,7 +10,7 @@ set -eu
 umask 022
 cd "$(dirname "$0")/.."
 root=$PWD
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+. scripts/names.sh
 
 # on_macos and on_linux each define what differs:
 #   CARGO_TARGET_DIR  where it is built
@@ -20,7 +20,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
 on_macos() {
   export CARGO_TARGET_DIR=/private/tmp/diff-viewer-package
-  app="Diff Viewer.app"
+  app="$title.app"
 
   prepare() {
     :
@@ -36,7 +36,7 @@ on_macos() {
 
 on_linux() {
   export CARGO_TARGET_DIR=/var/tmp/diff-viewer-package
-  app=diff-viewer
+  app=$name
   case $(uname -m) in
     x86_64) machine=x64 ;;
     aarch64) machine=arm64 ;;
@@ -52,7 +52,7 @@ on_linux() {
 
   pack() {
     archive="Diff-Viewer-$version-linux-$machine.tar.gz"
-    package="diff-viewer_${version}_$(dpkg --print-architecture).deb"
+    package="${name}_${version}_$(dpkg --print-architecture).deb"
     files="$archive $archive.sha256 $package"
     tar --owner=0 --group=0 --numeric-owner --sort=name -czf "$archive" "$app"
     sha256sum "$archive" > "$archive.sha256"
@@ -63,22 +63,22 @@ on_linux() {
     tree="$CARGO_TARGET_DIR/deb"
     rm -rf "$tree"
     mkdir -p "$tree/DEBIAN" "$tree/debian"
-    install -D -m 755 "$app/diff-viewer" "$tree/usr/lib/diff-viewer/diff-viewer"
-    install -D -m 644 "$app/diff-viewer.desktop" "$tree/usr/share/applications/diff-viewer.desktop"
-    install -D -m 644 "$app/diff-viewer.png" "$tree/usr/share/icons/hicolor/512x512/apps/diff-viewer.png"
-    mkdir -p "$tree/usr/bin" "$tree/usr/share/doc/diff-viewer"
-    ln -s ../lib/diff-viewer/diff-viewer "$tree/usr/bin/dv"
-    cat "$root/LICENSE" "$LICENSES" > "$tree/usr/share/doc/diff-viewer/copyright"
-    chmod 644 "$tree/usr/share/doc/diff-viewer/copyright"
+    install -D -m 755 "$app/$name" "$tree/usr/lib/$name/$name"
+    install -D -m 644 "$app/$name.desktop" "$tree/usr/share/applications/$name.desktop"
+    install -D -m 644 "$app/$name.png" "$tree/usr/share/icons/hicolor/512x512/apps/$name.png"
+    mkdir -p "$tree/usr/bin" "$tree/usr/share/doc/$name"
+    ln -s "../lib/$name/$name" "$tree/usr/bin/$command"
+    cat "$root/LICENSE" "$LICENSES" > "$tree/usr/share/doc/$name/copyright"
+    chmod 644 "$tree/usr/share/doc/$name/copyright"
 
     # The packages of the libraries it is linked with. This reads debian/control, which isn't packed.
-    printf 'Source: diff-viewer\n\nPackage: diff-viewer\nArchitecture: any\n' > "$tree/debian/control"
-    libraries=$(cd "$tree" && dpkg-shlibdeps -O usr/lib/diff-viewer/diff-viewer | sed -n 's/^shlibs:Depends=//p')
+    printf 'Source: %s\n\nPackage: %s\nArchitecture: any\n' "$name" "$name" > "$tree/debian/control"
+    libraries=$(cd "$tree" && dpkg-shlibdeps -O "usr/lib/$name/$name" | sed -n 's/^shlibs:Depends=//p')
     rm -r "$tree/debian"
     # libegl1 and libvulkan1 are loaded once it runs. A pre-release, 1.2.0-alpha.1, is 1.2.0~alpha.1 here:
     # that comes before 1.2.0.
     cat > "$tree/DEBIAN/control" <<CONTROL
-Package: diff-viewer
+Package: $name
 Version: $(echo "$version" | tr - '~')
 Architecture: $(dpkg --print-architecture)
 Maintainer: cimbolynets <cimbolynets@users.noreply.github.com>
@@ -90,7 +90,7 @@ Priority: optional
 Homepage: https://github.com/cimbolynets/diff-viewer
 Description: Git diff viewer
  Shows the changes in several repositories and their worktrees, with comments,
- search, Markdown previews, definitions and references. The dv command opens it
+ search, Markdown previews, definitions and references. The $command command opens it
  and gives coding agents what they need to answer comments.
 CONTROL
     dpkg-deb --root-owner-group -Zxz --build "$tree" "$package" >/dev/null
@@ -124,7 +124,7 @@ fi
 
 cd target/bundle
 pack
-# On macOS, Spotlight would find it as a second Diff Viewer.
+# On macOS, Spotlight would find it as a second one.
 rm -rf "$app"
 for file in $files; do
   echo "built target/bundle/$file"

@@ -57,18 +57,20 @@ jobs:
 
       - name: Install the .tar.gz
         run: |
+          . scripts/names.sh
           mkdir "$RUNNER_TEMP/app"
           tar -xzf target/bundle/Diff-Viewer-*.tar.gz -C "$RUNNER_TEMP/app"
-          HOME="$RUNNER_TEMP" scripts/install.sh "$RUNNER_TEMP/app/diff-viewer"
-          "$RUNNER_TEMP/.local/bin/dv" files --base HEAD --json
+          HOME="$RUNNER_TEMP" scripts/install.sh "$RUNNER_TEMP/app/$name"
+          "$RUNNER_TEMP/.local/bin/$command" files --base HEAD --json
 
       - name: Install the .deb
         run: |
-          sudo apt-get install -qy ./target/bundle/diff-viewer_*.deb
-          dv files --base HEAD --json
-          sudo apt-get remove -qy diff-viewer
-          # The shell itself remembers where dv was.
-          test ! -e /usr/bin/dv
+          . scripts/names.sh
+          sudo apt-get install -qy ./target/bundle/"$name"_*.deb
+          "$command" files --base HEAD --json
+          sudo apt-get remove -qy "$name"
+          # The shell itself remembers where the command was.
+          test ! -e "/usr/bin/$command"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

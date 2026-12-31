@@ -5,12 +5,13 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/cimbolynets/diff-viewer/main/scripts/install.sh | sh
 #
-# With --pre-release it installs the newest release even if that is a pre-release (`1.2.0-alpha.1`), and
-# so it updates a copy that is one. Given the path of an app, it installs that one, whatever its version
-# (scripts/bundle.sh does it).
+# With --pre-release it installs or updates to the newest pre-release (`1.2.0-alpha.1`). That is an app of
+# its own beside the normal one, Diff Viewer Alpha, with the command `dv-alpha`. Given the path of an app,
+# it installs that one, whatever its version (scripts/bundle.sh does it).
 set -eu
 
-releases=https://github.com/cimbolynets/diff-viewer/releases
+repository=https://github.com/cimbolynets/diff-viewer
+releases=$repository/releases
 all_releases=https://api.github.com/repos/cimbolynets/diff-viewer/releases?per_page=100
 # What may delete or move what isn't the user's: sudo, where the app is outside the home folder.
 admin=
@@ -23,24 +24,29 @@ fail() {
   exit 1
 }
 
+# The app's names, as in crates/dv-platform/src/names.rs.
+call_it() {
+  title="Diff Viewer${alpha:+ Alpha}"
+  command=dv${alpha:+-alpha}
+}
+
 # on_macos and on_linux each define what differs:
 #   place, name     the folder the app goes into, and what it is called there
 #   program         the program in it
-#   process, quit   the name of its process, and the keys that quit it
+#   quit            the keys that quit it
 #   check_system    fails if the app can't run here, or can't be installed
 #   is_ours         whether what is in the app's place is the app
 #   own             finds out how the app there can be replaced
 #   version_of APP  its version; nothing if there is no such app
 #   download V      gets version V, and leaves the path of the app in $unpacked
 #   check_app APP   fails if it is damaged or can't run here
-#   link_dv         adds the `dv` command; false if it can't be used right away
+#   link_command    adds the command; false if it can't be used right away
 #   finish          the rest
 
 on_macos() {
   place=/Applications
-  name="Diff Viewer.app"
+  name="$title.app"
   program="$place/$name/Contents/MacOS/dv"
-  process=dv
   quit=⌘Q
   admin=sudo
 
@@ -64,7 +70,7 @@ on_macos() {
   }
 
   is_ours() {
-    [ "$(info "$app" CFBundleIdentifier)" = app.diff-viewer ]
+    [ "$(info "$app" CFBundleIdentifier)" = "app.diff-viewer${alpha:+.alpha}" ]
   }
 
   # It can belong to root, or to another user.
@@ -90,9 +96,9 @@ on_macos() {
     codesign --verify --deep --strict "$1" || fail "the app is damaged"
   }
 
-  link_dv() {
+  link_command() {
     for dir in /opt/homebrew/bin /usr/local/bin; do
-      if [ "$(readlink "$dir/dv" || true)" = "$program" ]; then
+      if [ "$(readlink "$dir/$command" || true)" = "$program" ]; then
         return 0
       fi
     done
@@ -104,7 +110,7 @@ on_macos() {
       fi
     done
     if [ -n "$as_owner" ]; then
-      echo "Adding the dv command to $dir needs an administrator's password."
+      echo "Adding the $command command to $dir needs an administrator's password."
     fi
     link_in "$dir"
   }
@@ -116,9 +122,8 @@ on_macos() {
 
 on_linux() {
   place="$HOME/.local/lib"
-  name=diff-viewer
-  program="$place/$name/diff-viewer"
-  process=diff-viewer
+  name=diff-viewer${alpha:+-alpha}
+  program="$place/$name/$name"
   quit=Ctrl+Q
 
   check_system() {
@@ -130,7 +135,7 @@ on_linux() {
     if [ -n "${SUDO_USER:-}" ]; then
       fail "it goes into your home folder, so run this without sudo"
     fi
-    if [ ! -e "$app" ] && [ -e /usr/lib/diff-viewer ]; then
+    if [ ! -e "$app" ] && [ -e "/usr/lib/$name" ]; then
       fail "the app is there from a .deb file; a newer one is at $releases"
     fi
     mkdir -p "$place"
@@ -145,8 +150,8 @@ on_linux() {
   }
 
   version_of() {
-    if [ -x "$1/diff-viewer" ]; then
-      "$1/diff-viewer" --version 2>/dev/null | sed -n 's/^dv //p'
+    if [ -x "$1/$name" ]; then
+      "$1/$name" --version 2>/dev/null | sed -n "s/^$command //p"
     fi
   }
 
@@ -160,18 +165,18 @@ on_linux() {
 
   # Its libraries are the system's, and may be missing or too old.
   check_app() {
-    if ! said=$("$1/diff-viewer" --version 2>&1); then
-      fail "the app doesn't run on this system: ${said#"$1/diff-viewer: "}"
+    if ! said=$("$1/$name" --version 2>&1); then
+      fail "the app doesn't run on this system: ${said#"$1/$name: "}"
     fi
   }
 
-  link_dv() {
+  link_command() {
     dir="$HOME/.local/bin"
     link_in "$dir" || return 1
     case ":$PATH:" in
       *":$dir:"*) ;;
       *)
-        echo "The dv command is in $dir, which isn't in your PATH. Log out and in again, or add it there if that doesn't help."
+        echo "The $command command is in $dir, which isn't in your PATH. Log out and in again, or add it there if that doesn't help."
         return 1
         ;;
     esac
@@ -181,7 +186,7 @@ on_linux() {
   finish() {
     entries="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
     mkdir -p "$entries"
-    sed -e "s|^Exec=.*|Exec=\"$program\"|" -e "s|^Icon=.*|Icon=$app/diff-viewer.png|" "$app/diff-viewer.desktop" > "$entries/diff-viewer.desktop"
+    sed -e "s|^Exec=.*|Exec=\"$program\"|" -e "s|^Icon=.*|Icon=$app/$name.png|" "$app/$name.desktop" > "$entries/$name.desktop"
   }
 }
 
@@ -245,18 +250,19 @@ latest_of() {
   tr - '~' | sort -V | tail -n 1 | tr '~' -
 }
 
-# The version to install. Pre-releases count only for a copy that is one, or if asked for.
+# The version to install: of an alpha the newest pre-release, else the latest release.
 find_version() {
-  if [ -n "$pre_release" ]; then
+  if [ -n "$alpha" ]; then
     list=$(curl -fsSL "$all_releases") || fail "GitHub can't be reached"
-    version=$(printf '%s\n' "$list" | grep -o '"tag_name": *"v[^"]*"' | sed 's/.*"v\(.*\)"/\1/' | latest_of)
+    versions=$(printf '%s\n' "$list" | grep -o '"tag_name": *"v[^"]*"' | sed 's/.*"v\(.*\)"/\1/')
+    version=$(printf '%s\n' "$versions" | sed -n '/-/p' | latest_of)
   else
     # The latest release's page leads to that of its tag.
     page=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$releases/latest") || fail "GitHub can't be reached"
     version=${page##*/tag/v}
   fi
   case $version in
-    "" | *[!0-9a-z.-]*) fail "$releases has no release" ;;
+    "" | *[!0-9a-z.-]*) fail "$releases has no ${alpha:+pre-}release" ;;
   esac
 }
 
@@ -277,37 +283,58 @@ replace_by() {
 
 install_release() {
   work=$(mktemp -d)
-  echo "Downloading Diff Viewer $1"
+  echo "Downloading $title $1"
   download "$1"
   replace_by "$unpacked"
 }
 
-# Links `dv` in folder $1. Another program called dv is left alone.
+# Links the command in folder $1. Another program called that is left alone.
 link_in() {
-  if [ -e "$1/dv" ] || [ -L "$1/dv" ]; then
-    case "$(readlink "$1/dv" || true)" in
+  if [ -e "$1/$command" ] || [ -L "$1/$command" ]; then
+    case "$(readlink "$1/$command" || true)" in
       *"${program#"$place"}") ;;
       *)
-        echo "The dv command wasn't added, as $1/dv is another program. It can be run as '$program'."
+        echo "The $command command wasn't added, as $1/$command is another program. It can be run as '$program'."
         return 1
         ;;
     esac
   fi
-  if ! $as_owner mkdir -p "$1" || ! $as_owner ln -sf "$program" "$1/dv"; then
-    echo "The dv command wasn't added. It can be run as '$program'."
+  if ! $as_owner mkdir -p "$1" || ! $as_owner ln -sf "$program" "$1/$command"; then
+    echo "The $command command wasn't added. It can be run as '$program'."
     return 1
   fi
 }
 
-# A running app goes on with the program it was started from, and `dv` opens tabs in it.
+# A running app goes on with the program it was started from, and the command opens tabs in it. Started
+# by that, it is called what the link to it is.
 tell_running() {
-  if pgrep -u "$(id -u)" -x "$process" >/dev/null; then
+  if pgrep -u "$(id -u)" -f "^($program|[^ ]*/bin/$command)( |\$)" >/dev/null; then
     echo "The app is still running the previous version: quit it ($quit) and open it again."
+  fi
+}
+
+# An alpha stays one: the release that came after it is the other app.
+tell_released() {
+  if [ -n "$alpha" ]; then
+    newest=$(printf '%s\n' "$versions" | latest_of)
+    case $newest in
+      *-*) ;;
+      *) echo "Diff Viewer $newest is released, an app of its own beside this one: $repository#install" ;;
+    esac
   fi
 }
 
 # All is in functions, so that nothing runs before the whole script has arrived.
 main() {
+  alpha=
+  if [ "${1:-}" = --pre-release ]; then
+    alpha=yes
+    shift
+  fi
+  case ${1:-} in
+    *" Alpha.app" | *-alpha) alpha=yes ;;
+  esac
+  call_it
   case $(uname -s) in
     Darwin) on_macos ;;
     Linux) on_linux ;;
@@ -318,49 +345,44 @@ main() {
   new="$place/.$name.new"
   old="$place/.$name.old"
   lock="$place/.$name.lock"
-  pre_release=
-  if [ "${1:-}" = --pre-release ]; then
-    pre_release=yes
-    shift
-  fi
   check_system
   begin
 
   if [ $# -gt 0 ]; then
     replace_by "$1"
-    echo "Diff Viewer $(version_of "$app") is installed in $place."
-    link_dv || true
+    echo "$title $(version_of "$app") is installed in $place."
+    link_command || true
     tell_running
     return
   fi
 
-  before=$(version_of "$app")
-  case $before in
-    *-*) pre_release=yes ;;
-  esac
   find_version
+  before=$(version_of "$app")
   if [ -z "$before" ]; then
     install_release "$version"
-    echo "Diff Viewer $version is installed."
-    if link_dv; then
-      echo "Run dv in a repository to open it."
+    echo "$title $version is installed."
+    if link_command; then
+      echo "Run $command in a repository to open it."
     fi
+    tell_released
     return
   fi
   # A build of what isn't released yet stays.
   if [ "$(printf '%s\n' "$before" "$version" | latest_of)" = "$before" ]; then
     if [ "$before" = "$version" ]; then
-      echo "Diff Viewer $before is installed, which is the latest version."
+      echo "$title $before is installed, which is the latest version."
     else
-      echo "Diff Viewer $before is installed, which is newer than the latest release, $version."
+      echo "$title $before is installed, which is newer than the latest release, $version."
     fi
-    link_dv || true
+    link_command || true
+    tell_released
     return
   fi
   install_release "$version"
-  echo "Diff Viewer is updated from $before to $version."
-  link_dv || true
+  echo "$title is updated from $before to $version."
+  link_command || true
   tell_running
+  tell_released
 }
 
 main "$@"

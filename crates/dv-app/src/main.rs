@@ -250,7 +250,7 @@ fn main() {
             app_owns_titlebar_drag: true,
             window_decorations: Some(gpui::WindowDecorations::Client),
             // The name of the app's entry on desktops that have those.
-            app_id: Some("diff-viewer".into()),
+            app_id: Some(dv_platform::app().name.into()),
             focus: !background,
             // Once it has something to show (see `entrance`).
             show: false,

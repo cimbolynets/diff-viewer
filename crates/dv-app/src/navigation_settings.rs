@@ -447,7 +447,7 @@ impl Pane {
     fn program_picker(&self, known: Known, cx: &Context<Self>) -> AnyElement {
         let state = servers::state(known, cx);
         let now = if let State::Ready(f) = &state { Some(f.clone()) } else { None };
-        let path = |f: &servers::Found| if f.ours.is_some() { "Installed by Diff Viewer".to_owned() } else { display_path(&f.program) };
+        let path = |f: &servers::Found| if f.ours.is_some() { format!("Installed by {}", dv_platform::app().title) } else { display_path(&f.program) };
         let label = match &now {
             _ if servers::asking(known, cx) => div().child(busy(format!("asking-{}", known.language()), "Checking…")),
             None if state == servers::State::Unknown => div(),

@@ -23,7 +23,7 @@ pub fn to_file(dir: &Path) {
     }
     let _ = dv_platform::files().create_private_folders(dir);
     let Ok(mut log) = OpenOptions::new().create(true).append(true).open(&path) else { return };
-    let _ = writeln!(log, "--- {} Diff Viewer {} (pid {})", local_time(), env!("CARGO_PKG_VERSION"), std::process::id());
+    let _ = writeln!(log, "--- {} {} {} (pid {})", local_time(), dv_platform::app().title, env!("CARGO_PKG_VERSION"), std::process::id());
     this_process().send_errors_to(&log);
 }
 
