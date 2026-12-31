@@ -176,7 +176,10 @@ on_linux() {
     case ":$PATH:" in
       *":$dir:"*) ;;
       *)
-        echo "The $command command is in $dir, which isn't in your PATH. Log out and in again, or add it there if that doesn't help."
+        # Many systems have the folder in the PATH only from the next login after it was made.
+        echo "To use the $command command in this terminal, run:"
+        echo "  export PATH=\"\$HOME/.local/bin:\$PATH\""
+        echo "Others find it once you log out and in again. If they don't, add that line to your shell's profile."
         return 1
         ;;
     esac
