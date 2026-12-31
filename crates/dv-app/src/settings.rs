@@ -132,13 +132,29 @@ pub fn appearance_changed(cx: &mut App) {
     }
 }
 
-/// Sizes follow the font settings: measure the code's font and set the metrics, and give Kit
-/// controls (inputs) the interface size.
+/// Applies `s` to all that is drawn: colors, sizes, and how the wheel moves it.
 fn apply(s: &Settings, cx: &mut App) {
     apply_appearance(s, cx);
-    let char_w = crate::fonts::char_width(cx.text_system(), s.code_font, s.code_font_size);
-    set_metrics(Metrics { font: s.code_font, ligatures: s.ligatures, ..Metrics::new(s.code_font_size, s.ui_font_size, char_w) });
+    measure(s, metrics().scale, cx);
     crate::smooth::set_tuning(crate::smooth::Tuning { wheel_speed: s.scroll_speed, glide: s.smooth_scroll });
+}
+
+/// Sizes follow the font settings, on a screen with `scale`: measures the code's font and sets the
+/// metrics.
+fn measure(s: &Settings, scale: f32, cx: &App) {
+    let char_w = crate::fonts::char_width(cx.text_system(), s.code_font, s.code_font_size);
+    let m = Metrics { font: s.code_font, ligatures: s.ligatures, ..Metrics::new(s.code_font_size, s.ui_font_size, char_w) };
+    set_metrics(m.on_screen(scale));
+}
+
+/// The window is on a screen with `scale`: all is laid out for it, as for other sizes of the text.
+pub fn on_screen(scale: f32, cx: &mut App) {
+    if metrics().scale != scale {
+        let s = settings(cx);
+        measure(&s, scale, cx);
+        cx.set_global(s);
+        cx.refresh_windows();
+    }
 }
 
 /// The next value of `steps` above (`up`) or below `v`, within `range`.

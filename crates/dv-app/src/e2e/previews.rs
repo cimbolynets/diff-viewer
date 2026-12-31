@@ -893,16 +893,20 @@ fn what_is_read_near_the_end_stays_in_the_other_layout(cx: &mut TestAppContext) 
     });
 }
 
+/// Also on a screen where what is added up is no whole number.
 #[gpui::test]
 fn the_other_layout_and_back_is_where_it_was_read(cx: &mut TestAppContext) {
-    for path in ["a.md", "b.ts"] {
-        at_the_end_of(path, &NEAR_THE_END, cx, |ws, review, split, cx| {
-            let was = review.read_with(cx, |r, _| (read_at(r), r.scroll_y()));
+    for (path, scale, from_end) in [("a.md", 2., &NEAR_THE_END[..]), ("b.ts", 2., &NEAR_THE_END), ("a.md", 1.25, &[0., 40., 300.]), ("b.ts", 1.5, &[0., 40., 300.])] {
+        at_the_end_of(path, from_end, cx, |ws, review, split, cx| {
+            let window = cx.update(|window, _| window.window_handle());
+            cx.simulate_window_scale_factor_change(window, scale);
+            cx.run_until_parked();
+            let was = review.read_with(cx, |r, _| (read_at(r), r.scroll_y().round()));
             for to in [!split, split, !split, split] {
                 ws.update(cx, |w, cx| w.set_split(to, cx));
                 cx.run_until_parked();
             }
-            let now = review.read_with(cx, |r, _| (read_at(r), r.scroll_y()));
+            let now = review.read_with(cx, |r, _| (read_at(r), r.scroll_y().round()));
             (now != was).then(|| format!("{:?} -> {:?}", (was.0.0.chars().take(20).collect::<String>(), was.0.1, was.1), (now.0.0.chars().take(20).collect::<String>(), now.0.1, now.1)))
         });
     }

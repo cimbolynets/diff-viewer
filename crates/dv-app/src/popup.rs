@@ -135,7 +135,7 @@ pub fn rows<V: 'static>(
     div()
         .relative()
         .flex_none()
-        .h(px(height + 2. * PAD))
+        .h(px(height + 2. * snap(PAD)))
         .child(
             div()
                 .id(id)
@@ -150,7 +150,7 @@ pub fn rows<V: 'static>(
 
 /// Scrolls as far as it takes to see rows `from` to `to` whole.
 pub fn reveal(scroll: &ScrollHandle, layout: &Layout, from: usize, to: usize) {
-    let (top, bottom) = (layout.top(from), layout.top(to) + layout.height(to) + 2. * PAD);
+    let (top, bottom) = (layout.top(from), layout.top(to) + layout.height(to) + 2. * snap(PAD));
     let (y, h) = (f32::from(-scroll.offset().y), f32::from(scroll.bounds().size.height));
     if top < y {
         scroll.set_offset(point(px(0.), px(-top)));

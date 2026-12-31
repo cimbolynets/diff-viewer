@@ -2260,6 +2260,38 @@ fn a_message_cancels_an_earlier_commit_switch(cx: &mut TestAppContext) {
     assert_in_view(&review, cx, 1, 12);
 }
 
+/// A message is as high as measured, at every scale of the screen: so the last one ends where the card
+/// does, and each can be gone to.
+#[gpui::test]
+fn messages_are_where_they_are_measured_to_be(cx: &mut TestAppContext) {
+    let repo = repo();
+    long_talk(&repo);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let handle = cx.update(|window, _| window.window_handle());
+    click(cx, "panel-comments");
+    click(cx, "comment-row-more-1");
+    for scale in [2., 1., 1.25, 1.5, 1.75] {
+        cx.simulate_window_scale_factor_change(handle, scale);
+        for size in [13., 14.] {
+            cx.update(|_, cx| crate::settings::update(cx, |s| s.ui_font_size = size));
+            cx.run_until_parked();
+            for m in [2, 7, 12] {
+                click(cx, format!("comment-row-message-1-{m}").leak());
+                let drawn = cx.debug_bounds(format!("message-1-{m}").leak()).unwrap();
+                let (top, end) = review.update_in(cx, |r, window, cx| {
+                    let from = f32::from(r.diff_scroll.bounds().top()) - r.scroll_y();
+                    let spans = r.message_spans(1, window, cx).unwrap();
+                    let &(_, top, end) = spans.iter().find(|s| s.0 == m).unwrap();
+                    (from + top, from + end)
+                });
+                let off = (f32::from(drawn.top()) - top).abs().max((f32::from(drawn.bottom()) - end).abs());
+                assert!(off < 0.1, "message {m}, {size} px at {scale}: {drawn:?}, measured {top}–{end}");
+            }
+        }
+    }
+}
+
 /// The messages of comment `thread` that are listed in the panel.
 fn messages_listed(cx: &mut VisualTestContext, thread: u32, n: u32) -> Vec<u32> {
     (1..=n).filter(|m| cx.debug_bounds(Box::leak(format!("comment-row-message-{thread}-{m}").into_boxed_str())).is_some()).collect()

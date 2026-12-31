@@ -327,18 +327,22 @@ impl Pane {
             show((bounds, corners), at, window);
             return window.paint_quad(fill(bounds, tint).corner_radii(corners));
         }
-        let mut shadows = kind.shadows();
-        if kind != Kind::Head {
-            shadows.push(shadow(0., 0., 0.5, GLASS_LINE));
-        }
+        let under = |window: &mut Window| {
+            window.paint_drop_shadows(bounds, corners, &kind.shadows());
+            if kind != Kind::Head {
+                // As thick in the corners as between them: around the same points.
+                let line = snap_up(0.5);
+                window.paint_drop_shadows(bounds, corners.map(|r| *r + px(line)), &[shadow(0., 0., line, GLASS_LINE)]);
+            }
+        };
         // A panel's background image is opaque. Leave the entire rim, corners
         // and shadow tails intact, and keep the full shadow during a fade.
         if kind == Kind::Panel && window.element_opacity() == 1. && bounds.size.width.min(bounds.size.height) > px(4. * EDGE) {
             for strip in outside(bounds.inset(px(EDGE)), px(0.), window.scale_factor()) {
-                window.with_content_mask(Some(ContentMask { bounds: strip }), |window| window.paint_drop_shadows(bounds, corners, &shadows));
+                window.with_content_mask(Some(ContentMask { bounds: strip }), under);
             }
         } else {
-            window.paint_drop_shadows(bounds, corners, &shadows);
+            under(window);
         }
 
         let Layers { rings, middle, inner } = layers(kind, bounds);
@@ -497,7 +501,8 @@ struct Layers {
 }
 
 fn layers(kind: Kind, bounds: Bounds<Pixels>) -> Layers {
-    let inside = |by: f32| inset(bounds, kind.corners(&bounds), by);
+    // Whole pixels of the screen, as boxes are drawn: its corners wouldn't fit it otherwise.
+    let inside = |by: f32| inset(bounds, kind.corners(&bounds), snap(by));
     // A low pane keeps some of its middle.
     let rim = kind.rim().min(f32::from(bounds.size.width.min(bounds.size.height)) / 2. - 3.);
     let steps = if rim > 1. { STEPS } else { 0 };

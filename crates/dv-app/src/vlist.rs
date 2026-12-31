@@ -2,8 +2,9 @@
 
 use std::ops::Range;
 
-/// Row positions: `tops[i]` is the top of row `i`, `tops[len]` the total height. Summed in
-/// f64: in f32, millions of rows lose their heights.
+/// Row positions: `tops[i]` is the top of row `i`, `tops[len]` the total height. Each row is whole
+/// pixels of the screen high, so that the next one touches it. Summed in f64: in f32, millions of rows
+/// lose their heights.
 #[derive(Clone, Debug, Default)]
 pub struct Layout {
     tops: Vec<f64>,
@@ -15,8 +16,9 @@ impl Layout {
         let mut tops = Vec::with_capacity(heights.size_hint().0 + 1);
         let mut y = 0.0;
         tops.push(y);
+        let scale = crate::theme::metrics().scale;
         for h in heights {
-            y += f64::from(h);
+            y += f64::from(crate::theme::snap_at(h, scale));
             tops.push(y);
         }
         Layout { tops }
@@ -130,16 +132,31 @@ mod tests {
         assert_eq!(scroll_top(-50., 200., 300.), 0., "shorter than the viewport");
     }
 
+    /// On a screen where a pixel of the app's is 1.25 of its own.
+    fn on_a_finer_screen() {
+        crate::theme::set_metrics(crate::theme::metrics().on_screen(1.25));
+    }
+
+    #[test]
+    fn rows_are_whole_pixels_of_the_screen_high() {
+        on_a_finer_screen();
+        let l = Layout::new([25., 20., 23.]);
+        // 31.25, 25 and 28.75 of them.
+        assert_eq!([l.height(0), l.height(1), l.height(2)].map(|h| h * 1.25), [31., 25., 29.]);
+    }
+
     #[test]
     fn a_million_rows_keep_their_heights() {
-        let l = Layout::new(std::iter::repeat_n(19.6, 1_000_000));
-        assert!((l.total() - 19_600_000.).abs() <= 2., "{}", l.total());
-        assert!((l.height(999_999) - 19.6).abs() < 0.01, "{}", l.height(999_999));
+        on_a_finer_screen();
+        let l = Layout::new(std::iter::repeat_n(19.2, 1_000_000));
+        assert!((l.total() - 19_200_000.).abs() <= 2., "{}", l.total());
+        assert!((l.height(999_999) - 19.2).abs() < 0.01, "{}", l.height(999_999));
     }
 
     #[test]
     fn far_down_a_row_starts_where_its_top_is() {
-        for h in [19.6, 23., 26.25] {
+        on_a_finer_screen();
+        for h in [19.2, 24., 26.4] {
             let l = Layout::new(std::iter::repeat_n(h, 1_200_000));
             for i in (0..1_200_000).step_by(997).chain(729_440..729_460) {
                 assert_eq!(l.row_at(l.top(i)), i, "row {i} of {h} px");

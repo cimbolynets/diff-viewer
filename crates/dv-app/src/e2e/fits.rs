@@ -763,3 +763,98 @@ fn in_a_frame_of_its_own_the_app_keeps_to_what_is_inside(cx: &mut TestAppContext
         assert!((moved - 40.).abs() <= 4., "{panel} by {moved}");
     }
 }
+
+/// The rectangles of `color`, from which row of the screen's pixels to which, from the top down.
+fn spans(color: impl Into<gpui::Background>, cx: &mut VisualTestContext) -> Vec<(f32, f32)> {
+    let color = color.into();
+    let quads = cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.painted_quads()
+    });
+    let mut spans: Vec<(f32, f32)> = quads.iter().filter(|q| q.background == color).map(|q| (q.bounds.top().0, q.bounds.bottom().0)).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    spans
+}
+
+/// The diff is there, no longer fading in.
+fn faded_in(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+/// A row is as high as its font makes it, which at some scales of the screen is no whole number of its
+/// pixels.
+#[gpui::test]
+fn rows_touch_at_every_scale_of_the_screen(cx: &mut TestAppContext) {
+    let text = |what: &str| lines(80, |i| format!("{what} {i}"));
+    let read = lines(40, |i| format!("- point {i}"));
+    let names: Vec<String> = (0..12).map(|i| format!("src/n{i:02}.ts")).collect();
+    let mut files = vec![("a.ts", "old\n".to_owned(), text("new")), ("b.md", "Old\n".to_owned(), read)];
+    files.extend(names.iter().map(|n| (n.as_str(), "a\n".to_owned(), "b\n".to_owned())));
+    let repo = Fixture::new(&files);
+    for i in 0..12 {
+        std::fs::write(repo.path.join("src/n00.ts"), format!("c{i}\n")).unwrap();
+        git(&repo.path, &["commit", "-q", "-am", &format!("change {i}")]);
+    }
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let handle = cx.update(|window, _| window.window_handle());
+    faded_in(cx);
+    let mut apart = Vec::new();
+    for scale in [2., 1., 1.25, 1.5, 1.75] {
+        cx.simulate_window_scale_factor_change(handle, scale);
+        for size in [12., 13., 14., 15., 16.] {
+            cx.update(|_, cx| crate::settings::update(cx, |s| (s.code_font_size, s.ui_font_size, s.markdown_preview) = (size, size, true)));
+            cx.run_until_parked();
+            for (panel, row) in [(crate::commits_view::Panel::Files, "tree-row"), (crate::commits_view::Panel::Commits, "commit-row")] {
+                review.update(cx, |r, cx| r.set_panel(panel, cx));
+                cx.run_until_parked();
+                let rows: Vec<_> = (1..9).map(|i| cx.debug_bounds(format!("{row}-{i}").leak()).unwrap_or_else(|| panic!("{row}-{i}"))).collect();
+                let open = rows.windows(2).filter(|w| w[1].top() - w[0].bottom() > px(0.1)).count();
+                if open > 0 {
+                    apart.push(format!("{row}, {size} px at {scale}: {open} of {}", rows.len()));
+                }
+            }
+            for split in [false, true] {
+                if review.read_with(cx, |r, _| r.shown.doc.as_ref().unwrap().split_file(0)) != split {
+                    cx.dispatch_action(crate::actions::ToggleSplit);
+                    cx.run_until_parked();
+                }
+                for (path, y) in [("a.ts", 0.), ("a.ts", 107.3), ("b.md", 0.), ("b.md", 61.7)] {
+                    scroll_to(&review, cx, |r| r.shown.layout.top(r.shown.doc.as_ref().unwrap().file_rows[file_index(r, path)] as usize) + y);
+                    let color = crate::theme::line_colors(dv_core::model::LineKind::Added).bg.unwrap();
+                    let rows = spans(crate::theme::ca(color), cx);
+                    let (open, of) = (rows.windows(2).filter(|w| w[1].0 > w[0].1).count(), rows.len());
+                    if of < 10 || open > 0 {
+                        apart.push(format!("{path} from {y}, split {split}, {size} px at {scale}: {open} of {of}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(apart.is_empty(), "{} are apart:\n{}", apart.len(), apart.join("\n"));
+}
+
+/// They are translucent: where two overlapped there would be a darker line.
+#[gpui::test]
+fn marks_of_the_overview_dont_overlap(cx: &mut TestAppContext) {
+    let new = lines(300, |i| if i % 40 < 25 { format!("new {i}") } else { format!("old {i}") });
+    let repo = Fixture::new(&[("a.ts", lines(300, |i| format!("old {i}")), new.clone()), ("b.ts", "old\n".into(), new)]);
+    let (_ws, cx) = open(cx, &repo.path);
+    let handle = cx.update(|window, _| window.window_handle());
+    faded_in(cx);
+    for scale in [2., 1., 1.25, 1.5, 1.75] {
+        cx.simulate_window_scale_factor_change(handle, scale);
+        for height in [871., 900., 933.] {
+            cx.simulate_resize(size(px(1440.), px(height)));
+            cx.run_until_parked();
+            for color in [crate::theme::RULER_ADD, crate::theme::RULER_DEL] {
+                let marks = spans(crate::theme::ca(color), cx);
+                let over = marks.windows(2).filter(|w| w[1].0 < w[0].1).count();
+                assert!(marks.len() > 3 && over == 0, "{over} of {} overlap, {height} px high at {scale}", marks.len());
+            }
+        }
+    }
+}

@@ -97,8 +97,8 @@ impl Sidebar {
 /// Height of a branch's row: its name, and under it its worktree's path.
 fn feature_h(path: bool) -> f32 {
     // As high as GPUI makes a line of text.
-    let line = |size: f32| f32::from(tx(size)) * std::f32::consts::GOLDEN_RATIO;
-    2. * FEATURE_PAD + line(TEXT) + if path { FEATURE_GAP + line(SMALL) } else { 0. }
+    let line = |size: f32| snap(f32::from(tx(size)) * std::f32::consts::GOLDEN_RATIO);
+    2. * snap(FEATURE_PAD) + line(TEXT) + if path { snap(FEATURE_GAP) + line(SMALL) } else { 0. }
 }
 
 impl Render for Sidebar {

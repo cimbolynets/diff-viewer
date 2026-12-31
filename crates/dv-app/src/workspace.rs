@@ -241,6 +241,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(state: State, open: Option<TabSpec>, window: &mut Window, cx: &mut Context<Self>) -> Workspace {
+        crate::settings::on_screen(window.scale_factor(), cx);
         let weak = cx.weak_entity();
         let sidebar = cx.new(|_| Sidebar::new(weak));
         cx.defer_in(window, |this, _, cx| {
@@ -255,7 +256,10 @@ impl Workspace {
                 this.prepare_lookups(cx);
             }
         });
-        let bounds = cx.observe_window_bounds(window, |this, window, _| this.window = Some(window_state(window)));
+        let bounds = cx.observe_window_bounds(window, |this, window, cx| {
+            this.window = Some(window_state(window));
+            crate::settings::on_screen(window.scale_factor(), cx);
+        });
         // Comments written in one tab (closed since, maybe) are read again in the others.
         let written = cx.observe_global::<crate::comments::Written>(|this, cx| {
             let by = cx.global::<crate::comments::Written>().0;

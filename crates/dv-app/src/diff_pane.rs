@@ -56,7 +56,7 @@ const NEW_COUNTED_FROM: f32 = 400.;
 
 /// Height of a file header's row: the gap above the card, and the header.
 pub fn head_h() -> f32 {
-    metrics().file_h + CARD_GAP
+    metrics().file_h + snap(CARD_GAP)
 }
 
 /// Whether `row` is the last of its file's card (not the header of a folded file).
@@ -88,7 +88,7 @@ pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], notes: 
     Layout::new(doc.rows.iter().enumerate().map(move |(ix, r)| {
         let mut extra = if next.peek().is_some_and(|&&t| t as usize == ix) {
             next.next();
-            H_EXPAND
+            snap(H_EXPAND)
         } else {
             0.
         };
@@ -102,7 +102,7 @@ pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], notes: 
                 _ => {}
             }
         } else if ends_card(doc, ix) {
-            extra += CARD_FOOT;
+            extra += snap(CARD_FOOT);
         }
         match only {
             Some(f) if r.file as usize != f => 0.,
@@ -906,7 +906,7 @@ impl Review {
         let clip = if whole { y } else { y + self.head_h() + push };
         // From where to where a file's card is, near the view.
         let card_part = |f: usize| {
-            let top = (self.shown.layout.top(doc.file_rows[f] as usize) + CARD_GAP).max(y - 100.);
+            let top = (self.shown.layout.top(doc.file_rows[f] as usize) + snap(CARD_GAP)).max(y - 100.);
             (top, self.shown.layout.top(file_span(doc, f).end).min(y + h + 100.))
         };
         // A card is drawn in slices; its shadow is one, around the part of it near the view.
@@ -985,7 +985,7 @@ impl Review {
                 if doc.rows[ix].kind == RowKind::Line && slot.is_none() && !trailing && !foot {
                     return self.code_line(doc, ix, Place::By { top, inset: CARD_INSET, h, card: true }, &mono, current, view, cx);
                 }
-                let content_h = h - notes_h - if trailing { H_EXPAND } else { 0. } - if foot { CARD_FOOT } else { 0. };
+                let content_h = h - notes_h - if trailing { snap(H_EXPAND) } else { 0. } - if foot { snap(CARD_FOOT) } else { 0. };
                 let gap = doc.diff.files[file].hunks.len();
                 row.child(card_side(div()).h(px(content_h)).child(self.render_row(doc, ix, &mono, current, view, cx)))
                     .when_some(slot, |d, s| {
