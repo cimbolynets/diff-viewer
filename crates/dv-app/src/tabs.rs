@@ -46,6 +46,8 @@ pub(crate) struct Strip {
     scrolled: Option<(usize, usize)>,
     /// The one the pointer is on, of those with room for their button only then.
     pointed: Option<usize>,
+    /// Whether the clicks that follow each other began on a tab, which that shows.
+    clicked: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -152,6 +154,17 @@ impl Workspace {
         .h_full()
     }
 
+    /// Whether a click goes on from one on a tab, as the second of a double click does, which keeps the
+    /// tab. The first shows the tab, which moves the others and the buttons: any can be under the pointer
+    /// by then, so each asks this first.
+    pub(crate) fn belongs_to_tab(&mut self, ev: &ClickEvent, cx: &mut Context<Self>) -> bool {
+        self.strip.clicked &= ev.click_count() > 1;
+        if self.strip.clicked && ev.click_count() == 2 {
+            self.keep_tab(self.active, cx);
+        }
+        self.strip.clicked
+    }
+
     fn says(&self, i: usize, window: &Window, cx: &gpui::App) -> Says {
         let tab = &self.tabs[i];
         let r = tab.read(cx);
@@ -248,7 +261,11 @@ impl Workspace {
                     .flex_none()
                     .ml(px(4.))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_switcher(true, window, cx))),
+                    .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                        if !this.belongs_to_tab(ev, cx) {
+                            this.open_switcher(true, window, cx);
+                        }
+                    })),
             ))
             .into_any_element()
     }
@@ -307,11 +324,11 @@ impl Workspace {
                     this.close_tab(i, window, cx);
                 }),
             )
-            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| match ev.click_count() {
-                1 => this.activate(i, window, cx),
-                // Of the one that the first click showed: another can be under the pointer by now.
-                2 => this.keep_tab(this.active, cx),
-                _ => {}
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                if !this.belongs_to_tab(ev, cx) {
+                    this.strip.clicked = true;
+                    this.activate(i, window, cx);
+                }
             }))
             .when(bare, |d| d.on_hover(cx.listener(move |this, &over: &bool, _, cx| {
                 if over || this.strip.pointed == Some(i) {
@@ -340,9 +357,11 @@ impl Workspace {
                             .group_hover(group, |s| s.text_color(c(FG_MUTED)))
                             .tip_keys("Close tab", Some("⌘W"))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
-                                this.close_tab(i, window, cx);
+                                if !this.belongs_to_tab(ev, cx) {
+                                    this.close_tab(i, window, cx);
+                                }
                             })),
                     )))
             })).into_any_element()

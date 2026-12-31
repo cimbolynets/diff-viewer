@@ -1245,7 +1245,11 @@ impl Workspace {
                     window.start_window_move();
                 }
             })
-            .on_double_click(|_, window, _| crate::system::frame().double_clicked(window))
+            .on_double_click(cx.listener(|this, ev, window, cx| {
+                if !this.belongs_to_tab(ev, cx) {
+                    crate::system::frame().double_clicked(window);
+                }
+            }))
             .on_mouse_down(MouseButton::Right, |ev, window, _| crate::system::frame().right_clicked(ev.position, window))
             .children(left)
             .child(

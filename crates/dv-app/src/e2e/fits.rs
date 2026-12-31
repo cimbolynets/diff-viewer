@@ -333,10 +333,13 @@ fn with_many_tabs_the_active_one_and_the_button_stay_in_view(cx: &mut TestAppCon
     // Each opened beside the diff, so the last one is the first. Short names stay whole; a long
     // one gives way, but not all of it.
     let widths = |cx: &mut VisualTestContext| ["tab-9", "tab-1"].map(|n| f32::from(cx.debug_bounds(n).unwrap().size.width));
-    sized(cx, 14., 3100., 300.);
-    let [short, long] = widths(cx);
     sized(cx, 14., 4000., 300.);
     let [whole, longest] = widths(cx);
+    // How wide the window is then depends on the font.
+    let [short, long] = (2000..4000).rev().step_by(20).map(|w| {
+        sized(cx, 14., w as f32, 300.);
+        widths(cx)
+    }).find(|w| w[1] < longest).unwrap();
     assert!((short - whole).abs() <= 1., "{short} of {whole}");
     assert!(long >= 168. && long < longest, "{long} of {longest}");
 }

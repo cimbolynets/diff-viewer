@@ -102,25 +102,55 @@ fn a_narrow_tab_gets_its_button_under_the_pointer(cx: &mut TestAppContext) {
     assert_eq!(ws.read_with(cx, |w, _| (w.tabs.len(), w.active)), (5, 1));
 }
 
-/// The first click shows the tab, which moves what is under the pointer.
+/// The first click shows the tab, which moves what is under the pointer: another tab, a button or nothing
+/// can be there by the second.
 #[gpui::test]
 fn a_double_click_keeps_the_tab_it_began_on(cx: &mut TestAppContext) {
     let (_repo, ws, cx) = six(cx, 800.);
-    for (shown, i) in [(1, 2), (4, 3), (3, 4), (2, 1)] {
-        show(&ws, cx, shown);
-        ws.update(cx, |w, cx| w.tabs.iter().for_each(|t| t.update(cx, |r, _| r.temporary = true)));
-        let name = format!("tab-{i}");
-        let (tab, strip) = (at(cx, &name).unwrap(), at(cx, "tabs").unwrap());
-        // As much of it as is seen.
-        let place = tab.intersect(&strip).center();
-        for click_count in 1..=2 {
-            cx.simulate_event(gpui::MouseDownEvent { position: place, button: MouseButton::Left, click_count, ..Default::default() });
-            cx.simulate_event(gpui::MouseUpEvent { position: place, button: MouseButton::Left, click_count, ..Default::default() });
-            cx.run_until_parked();
+    let mut wrong = Vec::new();
+    for width in [800., 1000.] {
+        sized(cx, 13., width, 300.);
+        for (shown, i) in (0..6).flat_map(|shown| (0..6).map(move |i| (shown, i))).filter(|(shown, i)| shown != i) {
+            for part in [0.1, 0.5, 0.9] {
+                show(&ws, cx, shown);
+                ws.update(cx, |w, cx| w.tabs.iter().for_each(|t| t.update(cx, |r, _| r.temporary = true)));
+                // As much of it as is seen.
+                let seen = at(cx, &format!("tab-{i}")).unwrap().intersect(&at(cx, "tabs").unwrap());
+                if seen.size.width < px(4.) {
+                    continue;
+                }
+                let place = gpui::point(seen.left() + seen.size.width * part, seen.center().y);
+                for click_count in 1..=2 {
+                    cx.simulate_event(gpui::MouseDownEvent { position: place, button: MouseButton::Left, click_count, ..Default::default() });
+                    cx.simulate_event(gpui::MouseUpEvent { position: place, button: MouseButton::Left, click_count, ..Default::default() });
+                    cx.run_until_parked();
+                }
+                let (tabs, active, kept, switcher) = ws.read_with(cx, |w, cx| {
+                    let kept = w.tabs.iter().enumerate().filter(|(_, t)| !t.read(cx).temporary).map(|(i, _)| i).collect::<Vec<_>>();
+                    (w.tabs.len(), w.active, kept, w.switcher().is_some())
+                });
+                if (tabs, active, &kept, switcher) != (6, i, &vec![i], false) {
+                    wrong.push((width, shown, i, part, tabs, active, kept, switcher));
+                }
+                assert_eq!(tabs, 6, "a tab was closed: {wrong:?}");
+            }
         }
-        let kept = ws.read_with(cx, |w, cx| (w.active, (0..6).filter(|&i| !w.tabs[i].read(cx).temporary).collect::<Vec<_>>()));
-        assert_eq!(kept, (i, vec![i]), "from {shown}");
     }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Clicks that follow each other quickly on the button of one tab after the other close them all.
+#[gpui::test]
+fn quick_clicks_close_one_tab_after_the_other(cx: &mut TestAppContext) {
+    let (_repo, ws, cx) = six(cx, 1920.);
+    show(&ws, cx, 0);
+    for click_count in 1..=3 {
+        let position = at(cx, "tab-close-0").unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent { position, button: MouseButton::Left, click_count, ..Default::default() });
+        cx.simulate_event(gpui::MouseUpEvent { position, button: MouseButton::Left, click_count, ..Default::default() });
+        cx.run_until_parked();
+    }
+    assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 3);
 }
 
 /// What a tab leaves out is in its tooltip.
