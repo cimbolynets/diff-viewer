@@ -21,14 +21,20 @@ pub(crate) fn in_shell(shell: Option<OsString>, usual: &str, args: &[String]) ->
     command
 }
 
-/// The script that the README installs with. The one on `main` knows how the latest release is packed.
-const SCRIPT: &str = "https://raw.githubusercontent.com/cimbolynets/diff-viewer/main/scripts/install.sh";
+/// Where the script is that installs the app, for a copy of `version`. The one on `main`, which the
+/// README installs with, knows how the latest release is packed. A pre-release can be ahead of that, and
+/// has its own.
+fn script(version: &str) -> String {
+    let at = if version.contains('-') { format!("v{version}") } else { "main".to_owned() };
+    format!("https://raw.githubusercontent.com/cimbolynets/diff-viewer/{at}/scripts/install.sh")
+}
 
 /// [`Updates::run`](crate::Updates::run). Becomes the script, which says the rest. Nothing named `dv`
 /// is left running by this, so the script can tell whether the app is.
 pub(crate) fn become_installer(mut curl: Command) -> String {
     let fetched = curl
-        .args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--connect-timeout", "20", SCRIPT])
+        .args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--connect-timeout", "20"])
+        .arg(script(env!("CARGO_PKG_VERSION")))
         .stdin(Stdio::null())
         .output();
     match fetched {
@@ -41,6 +47,12 @@ pub(crate) fn become_installer(mut curl: Command) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pre_release_is_updated_by_its_own_script() {
+        assert!(script("1.2.0").ends_with("/diff-viewer/main/scripts/install.sh"));
+        assert!(script("1.2.0-alpha.1").ends_with("/diff-viewer/v1.2.0-alpha.1/scripts/install.sh"));
+    }
 
     #[test]
     fn each_shell_is_told_in_its_own_language() {

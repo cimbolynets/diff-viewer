@@ -75,10 +75,11 @@ on_linux() {
     printf 'Source: diff-viewer\n\nPackage: diff-viewer\nArchitecture: any\n' > "$tree/debian/control"
     libraries=$(cd "$tree" && dpkg-shlibdeps -O usr/lib/diff-viewer/diff-viewer | sed -n 's/^shlibs:Depends=//p')
     rm -r "$tree/debian"
-    # libegl1 and libvulkan1 are loaded once it runs.
+    # libegl1 and libvulkan1 are loaded once it runs. A pre-release, 1.2.0-alpha.1, is 1.2.0~alpha.1 here:
+    # that comes before 1.2.0.
     cat > "$tree/DEBIAN/control" <<CONTROL
 Package: diff-viewer
-Version: $version
+Version: $(echo "$version" | tr - '~')
 Architecture: $(dpkg --print-architecture)
 Maintainer: cimbolynets <cimbolynets@users.noreply.github.com>
 Installed-Size: $(du -sk "$tree/usr" | cut -f 1)

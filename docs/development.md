@@ -97,6 +97,16 @@ installs the app from the latest release's files. It relies on the names of the 
 (`v<version>`) and files, so every release needs those for all systems. The app is not notarized by
 Apple, so macOS blocks a copy downloaded with a browser. It doesn't block what the script downloads.
 
+### Pre-releases
+
+A version with a hyphen, such as `1.2.0-alpha.1`, is a pre-release, and its GitHub release has to be
+marked as one. Only copies that are pre-releases themselves update to it with `dv update`, and later to the
+release that follows. This installs the newest one, with the script of its own tag:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/cimbolynets/diff-viewer/v1.2.0-alpha.1/scripts/install.sh | sh -s -- --pre-release
+```
+
 ## Performance
 
 To measure how long frames take with hundreds of branches and a thousand comments:

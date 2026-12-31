@@ -5,10 +5,13 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/cimbolynets/diff-viewer/main/scripts/install.sh | sh
 #
-# Given the path of an app, it installs that one, whatever its version (scripts/bundle.sh does it).
+# With --pre-release it installs the newest release even if that is a pre-release (`1.2.0-alpha.1`), and
+# so it updates a copy that is one. Given the path of an app, it installs that one, whatever its version
+# (scripts/bundle.sh does it).
 set -eu
 
 releases=https://github.com/cimbolynets/diff-viewer/releases
+all_releases=https://api.github.com/repos/cimbolynets/diff-viewer/releases?per_page=100
 # What may delete or move what isn't the user's: sudo, where the app is outside the home folder.
 admin=
 # The same for the app that is replaced: empty if it is the user's.
@@ -128,7 +131,7 @@ on_linux() {
       fail "it goes into your home folder, so run this without sudo"
     fi
     if [ ! -e "$app" ] && [ -e /usr/lib/diff-viewer ]; then
-      fail "the app is there from a .deb file; a newer one is at $releases/latest"
+      fail "the app is there from a .deb file; a newer one is at $releases"
     fi
     mkdir -p "$place"
   }
@@ -236,6 +239,27 @@ unpack() {
   unpacked="$work/$name"
 }
 
+# The latest of the versions it is given, one in a row. A pre-release comes before its release, which
+# `sort` knows of `1.2.0~alpha.1`.
+latest_of() {
+  tr - '~' | sort -V | tail -n 1 | tr '~' -
+}
+
+# The version to install. Pre-releases count only for a copy that is one, or if asked for.
+find_version() {
+  if [ -n "$pre_release" ]; then
+    list=$(curl -fsSL "$all_releases") || fail "GitHub can't be reached"
+    version=$(printf '%s\n' "$list" | grep -o '"tag_name": *"v[^"]*"' | sed 's/.*"v\(.*\)"/\1/' | latest_of)
+  else
+    # The latest release's page leads to that of its tag.
+    page=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$releases/latest") || fail "GitHub can't be reached"
+    version=${page##*/tag/v}
+  fi
+  case $version in
+    "" | *[!0-9a-z.-]*) fail "$releases has no release" ;;
+  esac
+}
+
 # Puts a copy of app $1 in its place. The one there stays until the copy is complete.
 replace_by() {
   own
@@ -294,6 +318,11 @@ main() {
   new="$place/.$name.new"
   old="$place/.$name.old"
   lock="$place/.$name.lock"
+  pre_release=
+  if [ "${1:-}" = --pre-release ]; then
+    pre_release=yes
+    shift
+  fi
   check_system
   begin
 
@@ -305,14 +334,11 @@ main() {
     return
   fi
 
-  # The latest release's page leads to that of its tag.
-  page=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$releases/latest") || fail "GitHub can't be reached"
-  version=${page##*/tag/v}
-  case $version in
-    "" | *[!0-9.]*) fail "$releases has no release" ;;
-  esac
-
   before=$(version_of "$app")
+  case $before in
+    *-*) pre_release=yes ;;
+  esac
+  find_version
   if [ -z "$before" ]; then
     install_release "$version"
     echo "Diff Viewer $version is installed."
@@ -322,7 +348,7 @@ main() {
     return
   fi
   # A build of what isn't released yet stays.
-  if [ "$(printf '%s\n' "$before" "$version" | sort -V | tail -n 1)" = "$before" ]; then
+  if [ "$(printf '%s\n' "$before" "$version" | latest_of)" = "$before" ]; then
     if [ "$before" = "$version" ]; then
       echo "Diff Viewer $before is installed, which is the latest version."
     else

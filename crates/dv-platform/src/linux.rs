@@ -184,7 +184,7 @@ fn display([wayland, x11, folder]: [Option<OsString>; 3]) -> Result<(), String> 
 const APP: &str = ".local/lib/diff-viewer";
 /// Where the package puts it.
 const PACKAGED: &str = "/usr/lib/diff-viewer";
-const LATEST: &str = "https://github.com/cimbolynets/diff-viewer/releases/latest";
+const RELEASES: &str = "https://github.com/cimbolynets/diff-viewer/releases";
 
 impl Updates for System {
     fn check(&self, exe: &Path) -> Result<(), String> {
@@ -192,7 +192,7 @@ impl Updates for System {
             return Ok(());
         }
         if exe.starts_with(PACKAGED) {
-            return Err(format!("this one was installed from a .deb file; a newer one is at {LATEST}"));
+            return Err(format!("this one was installed from a .deb file; a newer one is at {RELEASES}"));
         }
         Err(format!("only the app in ~/{APP} can be updated, not {}", exe.display()))
     }
