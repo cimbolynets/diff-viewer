@@ -741,7 +741,7 @@ fn in_a_frame_of_its_own_the_app_keeps_to_what_is_inside(cx: &mut TestAppContext
     let repo = search_repo();
     open(cx, &repo.path);
     let spec = TabSpec { path: repo.path.clone(), ..TabSpec::default() };
-    let (_, cx) = cx.add_window_view(|window, cx| Framed(cx.new(|cx| Workspace::new(unified(), Some(spec), window, cx))));
+    let (_, cx) = cx.add_window_view(|window, cx| Framed(cx.new(|cx| Workspace::new(State::default(), Some(spec), window, cx))));
     let window = cx.update(|window, _| window.window_handle());
     cx.simulate_window_decorations_change(window, Decorations::Client { tiling: Default::default() });
     sized(cx, 13., 1440., 320.);

@@ -1438,7 +1438,7 @@ fn the_working_tree_is_left_out_once_another_branch_is_checked_out(cx: &mut Test
     });
     let comparison = Comparison { include_wip: true, ..Comparison::new(Preset::LocalBase) };
     let spec = TabSpec { path: repo.path.clone(), branch: Some("feature".into()), comparison: Some(comparison), ..TabSpec::default() };
-    let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(unified(), Some(spec), window, cx));
+    let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(State::default(), Some(spec), window, cx));
     cx.run_until_parked();
     let review = active(&ws, cx);
     review.read_with(cx, |r, _| assert!(r.cmp.include_wip && r.cmp.can_include_wip(&r.subject.as_ref().unwrap().ref_context())));
@@ -1477,7 +1477,7 @@ fn fetch_takes_the_remote_of_the_branch_reviewed(cx: &mut TestAppContext) {
         crate::actions::bind(cx);
     });
     let spec = TabSpec { path: repo.path.clone(), branch: Some("feature".into()), ..TabSpec::default() };
-    let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(unified(), Some(spec), window, cx));
+    let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(State::default(), Some(spec), window, cx));
     cx.run_until_parked();
     let review = active(&ws, cx);
     assert_eq!(review.read_with(cx, |r, _| r.subject.as_ref().map(|s| s.remote.clone())).as_deref(), Some("fork"));

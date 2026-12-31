@@ -88,7 +88,7 @@ impl Default for State {
             active: 0,
             sidebar: true,
             one_file: false,
-            split: true,
+            split: false,
             recents: Vec::new(),
             window: None,
             sidebar_w: crate::ui::SIDEBAR_W,
@@ -782,15 +782,6 @@ mod tests {
     }
 
     #[test]
-    fn versions_are_side_by_side_unless_the_user_chose_one_column() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("workspace.json");
-        assert!(State::load(&path).split);
-        State { split: false, ..State::default() }.save(&path).unwrap();
-        assert!(!State::load(&path).split);
-    }
-
-    #[test]
     fn a_file_there_that_cant_be_read_isnt_written_over() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -804,7 +795,7 @@ mod tests {
                 (|p| Settings::load(p) == Settings::default(), |p| Settings::default().save(p))
             };
             let mine = match name {
-                "workspace.json" => serde_json::to_string(&State { split: false, ..State::default() }).unwrap(),
+                "workspace.json" => serde_json::to_string(&State { split: true, ..State::default() }).unwrap(),
                 _ => r#"{"word_wrap":true}"#.to_owned(),
             };
             std::fs::write(&path, &mine).unwrap();

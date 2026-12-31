@@ -286,6 +286,6 @@ fn a_tab_opened_again_has_what_one_opened_has(cx: &mut TestAppContext) {
     let was = active(&ws, cx).read_with(cx, |r, _| reading(r));
     let spec = active(&ws, cx).read_with(cx, |r, cx| r.tab_spec(cx));
     cx.update(|window, _| window.remove_window());
-    let (ws, cx) = start_again(State { tabs: vec![spec], ..unified() }, cx);
+    let (ws, cx) = start_again(State { tabs: vec![spec], ..State::default() }, cx);
     assert_eq!(active(&ws, cx).read_with(cx, |r, _| reading(r)), was);
 }
