@@ -96,6 +96,8 @@ pub struct RefPicker {
     pub error: Option<String>,
     /// Edits and confirmations so far: an answer is for the one it was asked at.
     edits: u64,
+    /// The one whose answer is still to come.
+    asked: Option<u64>,
     _sub: Subscription,
 }
 
@@ -128,11 +130,13 @@ impl Review {
             wheel_input: Default::default(),
             error: None,
             edits: 0,
+            asked: None,
             _sub: sub,
         });
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
             let refs = cx.background_executor().spawn(async move { repo::list_refs(&repo) }).await;
+            crate::pause("refs").await;
             this.update(cx, |this, cx| {
                 let Some(p) = this.ref_picker.as_mut() else { return };
                 match refs {
@@ -209,6 +213,7 @@ impl Review {
                 // Only a revision git knows: check before loading anything.
                 let Some(p) = self.ref_picker.as_mut() else { return };
                 p.edits += 1;
+                p.asked = Some(p.edits);
                 let (repo, input, edits) = (self.repo.clone(), p.input.clone(), p.edits);
                 cx.spawn_in(window, async move |this, cx| {
                     let check = rev.clone();
@@ -220,6 +225,7 @@ impl Review {
                         Ok(Some(_)) => this.pick_side(side, Some(rev), window, cx),
                         _ => {
                             if let Some(p) = this.ref_picker.as_mut() {
+                                p.asked = None;
                                 p.error = Some(format!("No commit named {rev}"));
                             }
                             cx.notify();
@@ -228,6 +234,7 @@ impl Review {
                     .ok();
                 })
                 .detach();
+                cx.notify();
             }
         }
     }
@@ -292,7 +299,7 @@ impl Review {
         let status: Option<SharedString> = if let Some(e) = &p.error {
             Some(e.clone().into())
         } else if p.refs.is_none() {
-            Some("Reading refs…".into())
+            None
         } else if p.items.is_empty() {
             Some("No ref matches".into())
         } else {
@@ -307,7 +314,7 @@ impl Review {
             };
             popup::row(crate::diff_pane::eid("ref-item", ix), ix == p.selected)
                 .child(popup::mark().children(icon))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(MONO_FONT).text_size(tx(SECONDARY)).child(label))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(mono_font()).text_size(tx(SECONDARY)).child(label))
                 .children(time.map(popup::aside))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.confirm_picker(Some(ix), window, cx)))
                 .into_any_element()
@@ -322,7 +329,8 @@ impl Review {
                 .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_picker(1, cx)))
                 .on_action(cx.listener(|this, _: &PaletteConfirm, window, cx| this.confirm_picker(None, window, cx)))
                 .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.close_ref_picker(window, cx)))
-                .child(popup::search(&p.input, false, None))
+                .child(popup::search(&p.input, false, (p.asked == Some(p.edits)).then(|| popup::busy("revision-asked", "Looking up…"))))
+                .when(p.refs.is_none() && p.error.is_none(), |d| d.child(popup::busy_note("refs-loading", "Loading refs…")))
                 .when_some(status, |d, s| d.child(popup::note(s).when(p.error.is_some(), |d| d.text_color(c(FG_DEL)))))
                 .children(rows));
         let side = p.side;

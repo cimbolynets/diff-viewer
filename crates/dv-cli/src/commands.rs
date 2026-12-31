@@ -90,7 +90,7 @@ pub(crate) fn open_request(a: &OpenArgs, env: &Env) -> Result<crate::OpenRequest
     let loc = locate(a.path.as_deref(), env, true).map_err(|f| match (f, a.path.as_deref().and_then(Path::to_str)) {
         // `dv coments`: a command it doesn't have, more likely than a path.
         (Failure::Error(e), Some(p)) if e.starts_with("no such file") && p.bytes().all(|b| b.is_ascii_lowercase()) => {
-            Failure::Error(format!("no command, file or directory {p} (see dv help)"))
+            Failure::Error(format!("no command, file or directory {p} (see {} help)", env.command))
         }
         (f, _) => f,
     })?;

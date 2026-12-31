@@ -1,6 +1,6 @@
 //! What a frame draws: only what is in view, and of the panels only those that changed.
 //!
-//! [`frames`] says what a frame costs with a lot to show. It fails on nothing: run it before and
+//! [`frames`] says what a frame costs with a lot to show. No time is too long for it: run it before and
 //! after changing what is drawn, with nothing else running, and compare:
 //!
 //! `cargo test --release -p dv-app --features dev-tools e2e::frames::frames -- --ignored --nocapture`
@@ -17,13 +17,13 @@ use gpui::point;
 
 const FRAMES: usize = 200;
 
-/// Milliseconds per frame, the median and the 95th percentile, and millions of instructions, with
-/// `step` before each.
+/// Milliseconds per frame, the median and the 95th percentile, and millions of instructions where the
+/// system counts them, with `step` before each.
 fn time(what: &str, cx: &mut VisualTestContext, mut step: impl FnMut(usize, &mut VisualTestContext)) {
     for i in 0..20 {
         step(i, cx);
     }
-    let before = counted().ri_instructions;
+    let before = crate::system::instructions();
     let mut took: Vec<Duration> = (20..20 + FRAMES)
         .map(|i| {
             let start = Instant::now();
@@ -31,15 +31,21 @@ fn time(what: &str, cx: &mut VisualTestContext, mut step: impl FnMut(usize, &mut
             start.elapsed()
         })
         .collect();
-    let done = (counted().ri_instructions - before) as f64 / FRAMES as f64 / 1e6;
+    let done = done_since(before).map_or("-".into(), |n| format!("{:.2}", n as f64 / FRAMES as f64 / 1e6));
     took.sort();
     let ms = |d: Duration| d.as_secs_f64() * 1000.;
-    println!("{what:<52} {:>7.2} {:>7.2} {done:>7.2}", ms(took[FRAMES / 2]), ms(took[FRAMES * 95 / 100]));
+    println!("{what:<52} {:>7.2} {:>7.2} {done:>7}", ms(took[FRAMES / 2]), ms(took[FRAMES * 95 / 100]));
+}
+
+/// The instructions run since there were `before`.
+fn done_since(before: Option<u64>) -> Option<u64> {
+    Some(crate::system::instructions()? - before?)
 }
 
 /// A click of the wheel over the diff before each frame.
 fn scroll_diff(i: usize, cx: &mut VisualTestContext) {
-    let lines = if (i / 110).is_multiple_of(2) { -1. } else { 1. };
+    let click = crate::system::desktop().wheel_clicks(point(0., 1.)).map_or(1., |clicks| 1. / clicks.y);
+    let lines = if (i / 110).is_multiple_of(2) { -click } else { click };
     cx.simulate_event(gpui::ScrollEvent { position: point(px(900.), px(500.)), delta: gpui::ScrollDelta::Lines(point(0., lines)), ..Default::default() });
     cx.run_until_parked();
 }
@@ -87,8 +93,13 @@ fn frames(cx: &mut TestAppContext) {
         review.update(cx, |r, cx| r.set_panel(p, cx));
         cx.run_until_parked();
     };
-    println!("\n{:<52} {:>7} {:>7} {:>7}", "ms per frame, and millions of instructions", "median", "95%", "instr.");
     panels(cx, false, false);
+    let top = |cx: &mut VisualTestContext| f32::from(-review.read_with(cx, |r, _| r.diff_scroll.offset().y));
+    let from = top(cx);
+    scroll_diff(0, cx);
+    let click = crate::smooth::WHEEL_LINE * cx.update(|_, cx| crate::settings::settings(cx).scroll_speed);
+    assert_eq!(top(cx) - from, click, "what is measured is a whole click");
+    println!("\n{:<52} {:>7} {:>7} {:>7}", "ms per frame, and millions of instructions", "median", "95%", "instr.");
     time("scrolling the diff alone", cx, scroll_diff);
     panels(cx, false, true);
     time("… with the file tree", cx, scroll_diff);
@@ -131,7 +142,7 @@ fn frames(cx: &mut TestAppContext) {
         cx.simulate_mouse_move(point(px(500. + (i * 13 % 300) as f32), px(200. + (i * 7 % 400) as f32)), None, gpui::Modifiers::default());
         cx.run_until_parked();
     });
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     time("scrolling the settings", cx, |i, cx| {
         let dy = if (i / 40).is_multiple_of(2) { -40. } else { 40. };
@@ -149,31 +160,22 @@ fn frames(cx: &mut TestAppContext) {
     });
 }
 
-/// What macOS counts of this process.
-fn counted() -> libc::rusage_info_v4 {
-    // SAFETY: it only fills the struct it is given, which is that of this version.
-    unsafe {
-        let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
-        let to = (&raw mut usage).cast();
-        assert_eq!(libc::proc_pid_rusage(std::process::id().cast_signed(), libc::RUSAGE_INFO_V4, to), 0);
-        usage
-    }
-}
-
 /// How long `what` takes, the median and the longest of ten times, and the instructions of the app
-/// itself, which are the same however busy the computer is; `ready` comes before each.
+/// itself, which are the same however busy the computer is, where the system counts them; `ready` comes
+/// before each.
 fn time_each<T>(what: &str, cx: &mut VisualTestContext, mut ready: impl FnMut(usize, &mut VisualTestContext) -> T, mut then: impl FnMut(T, &mut VisualTestContext)) {
-    let (mut took, mut done): (Vec<f64>, Vec<u64>) = (0..10)
+    let (mut took, mut done): (Vec<f64>, Vec<Option<u64>>) = (0..10)
         .map(|i| {
             let ready = ready(i, cx);
-            let (start, before) = (Instant::now(), counted().ri_instructions);
+            let (start, before) = (Instant::now(), crate::system::instructions());
             then(ready, cx);
-            (start.elapsed().as_secs_f64() * 1000., counted().ri_instructions - before)
+            (start.elapsed().as_secs_f64() * 1000., done_since(before))
         })
         .unzip();
     took.sort_by(f64::total_cmp);
     done.sort_unstable();
-    println!("{what:<62} {:>8.1} {:>8.1} {:>8.1}", took[5], took[9], done[5] as f64 / 1e6);
+    let done = done[5].map_or("-".into(), |n| format!("{:.1}", n as f64 / 1e6));
+    println!("{what:<62} {:>8.1} {:>8.1} {done:>8}", took[5], took[9]);
 }
 
 #[gpui::test]
@@ -250,7 +252,7 @@ fn transitions(cx: &mut TestAppContext) {
         held
     };
     time_each("read again, with a file changed, from when it is read", cx, changed, release);
-    println!("{:<62} {:>8}", "MB of memory, at most", counted().ri_lifetime_max_phys_footprint / 1024 / 1024);
+    println!("{:<62} {:>8}", "MB of memory, at most", dv_platform::this_process().usage().peak_memory / 1024 / 1024);
 }
 
 /// All of the changes are put aside while a commit is shown, and taken back, as they are.
@@ -373,7 +375,7 @@ fn what_is_kept_is_as_drawn_anew(cx: &mut TestAppContext) {
     for round in 0..3 {
         for keys in ["cmd-b", "cmd-b", "alt-cmd-b", "alt-cmd-b", "alt-cmd-b", "cmd-b", "cmd-b", "alt-cmd-b", "ctrl-3", "ctrl-1", "cmd-,", "escape"] {
             let before = cx.update(|_, cx| crate::ui::panels(cx));
-            cx.simulate_keystrokes(keys);
+            cx.press(keys);
             let now = cx.update(|_, cx| crate::ui::panels(cx));
             assert_eq!((now.side_open != before.side_open, now.sidebar_open != before.sidebar_open), (keys == "cmd-b", keys == "alt-cmd-b"), "{keys}");
             check(keys, cx);
@@ -442,7 +444,7 @@ fn the_comments_are_listed_once_and_only_those_in_view_are_made(cx: &mut TestApp
     add_comments(&repo.path, &names, 300);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("ctrl-3");
+    cx.press("ctrl-3");
     assert_eq!(review.read_with(cx, |r, _| r.comments.shown.len()), 300);
     assert!(cx.debug_bounds("comment-row-300").is_some(), "the newest, at the top");
     assert!(cx.debug_bounds("comment-row-1").is_none(), "far down the list, not made");
@@ -454,7 +456,7 @@ fn the_comments_are_listed_once_and_only_those_in_view_are_made(cx: &mut TestApp
     assert_eq!(made(cx), before, "the diff moved, the list didn't change");
     // Searched for, it is listed again: once for each change of the query.
     let query = "Comment 299:";
-    cx.simulate_keystrokes("ctrl-3");
+    cx.press("ctrl-3");
     cx.simulate_input(query);
     cx.run_until_parked();
     assert_eq!(made(cx), before + query.len());

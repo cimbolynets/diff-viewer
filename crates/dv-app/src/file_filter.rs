@@ -341,7 +341,7 @@ impl Review {
         let room = crate::ui::panels(cx).side_w - crate::glass::GAP - 2. - PANEL_TEXT - PANEL_INSET - ROW_END;
         let totals = Totals { shown, all, adds, dels, viewed: self.viewed_shown() };
         let said = totals.in_room(room, |text, mono, size| {
-            let font = if mono { gpui::font(MONO_FONT) } else { gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(UI_FONT) } };
+            let font = if mono { gpui::font(mono_font()) } else { gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(ui_font()) } };
             // What a text is in is whole pixels wide.
             f32::from(crate::ui::text_width(text.to_owned(), font, tx(size), window)).ceil()
         });

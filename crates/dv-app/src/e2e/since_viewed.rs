@@ -145,10 +145,10 @@ fn the_button_shows_only_what_is_new_and_all_of_it_again(cx: &mut TestAppContext
     // By key; and viewed from there, all of its change is.
     focus_diff(&review, cx);
     review.update(cx, |r, cx| r.go_to_file(a, cx));
-    cx.simulate_keystrokes("alt-v");
+    cx.press("alt-v");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(state(r, "a.ts"), ALONE));
-    cx.simulate_keystrokes("v");
+    cx.press("v");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         assert_eq!((shown(r, "a.ts"), state(r, "a.ts")), (WHOLE.map(str::to_owned).to_vec(), (View::Yes, true, false)));
@@ -168,7 +168,7 @@ fn the_key_says_why_there_is_nothing_to_show(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     focus_diff(&review, cx);
     let says = |cx: &mut VisualTestContext| {
-        cx.simulate_keystrokes("alt-v");
+        cx.press("alt-v");
         cx.run_until_parked();
         review.read_with(cx, |r, _| r.notice.clone().unwrap().to_string())
     };
@@ -463,7 +463,7 @@ fn comments_are_on_the_lines_of_the_comparison(cx: &mut TestAppContext) {
     assert!(bounds(cx, &format!("plus-{}", gone + 1)).is_some());
     comment_on(&review, cx, "a.ts", Side::Old, (70, 70));
     cx.simulate_input("why");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let t = threads(&repo).pop().unwrap();
     assert_eq!((t.side, t.start, store(&repo).saved(&t).unwrap()), (Side::Old, 70, text(&[])), "on the base's file");
@@ -484,7 +484,7 @@ fn a_comment_there_is_on_the_file_as_it_was_shown(cx: &mut TestAppContext) {
     write(&repo, "a.ts", "gone\n");
     comment_on(&review, cx, "a.ts", Side::New, (70, 70));
     cx.simulate_input("hm");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let t = threads(&repo).pop().unwrap();
     assert_eq!((t.side, t.start, store(&repo).saved(&t).unwrap()), (Side::New, 70, text(NEW)));
@@ -590,11 +590,11 @@ fn the_header_stays_where_it_is(cx: &mut TestAppContext) {
     // The keys are about it, though what is in the middle of the view is another by now.
     focus_diff(&review, cx);
     for shown in [false, true] {
-        cx.simulate_keystrokes("alt-v");
+        cx.press("alt-v");
         cx.run_until_parked();
         review.read_with(cx, |r, _| assert_eq!((state(r, "b.ts").2, r.current_file()), (shown, Some(b))));
     }
-    cx.simulate_keystrokes("v");
+    cx.press("v");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(state(r, "b.ts"), (View::Yes, true, false)));
 }
@@ -728,7 +728,7 @@ fn a_press_in_the_uncommitted_changes_loses_nothing(cx: &mut TestAppContext) {
 fn press_key(review: &Entity<Review>, cx: &mut VisualTestContext, f: usize) {
     focus_diff(review, cx);
     review.update(cx, |r, cx| r.go_to_file(f, cx));
-    cx.simulate_keystrokes("alt-v");
+    cx.press("alt-v");
     cx.run_until_parked();
 }
 
@@ -765,7 +765,7 @@ fn a_file_viewed_before_it_is_read_stays_folded(cx: &mut TestAppContext) {
         }
         let refreshing = hold("refresh");
         press_key(&review, cx, a);
-        cx.simulate_keystrokes("v");
+        cx.press("v");
         cx.run_until_parked();
         release(refreshing, cx);
         review.read_with(cx, |r, _| assert_eq!(state(r, "a.ts"), (View::Yes, true, false), "asked for: {on}"));

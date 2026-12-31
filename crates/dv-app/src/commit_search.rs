@@ -389,7 +389,7 @@ impl Review {
     /// Results of the all-commits search.
     pub fn render_all_hits(&self, window: &gpui::Window, cx: &mut Context<Self>) -> AnyElement {
         let message = |text: &'static str| note(text).into_any_element();
-        let (Some(all), CommitsState::Ready(cs)) = (&self.all_hits, &self.commits) else { return message("Searching…") };
+        let (Some(all), CommitsState::Ready(cs)) = (&self.all_hits, &self.commits) else { return crate::ui::busy_note("all-hits-loading", "Searching…").into_any_element() };
         if all.failed {
             return message("Search failed.");
         }
@@ -460,7 +460,7 @@ impl Review {
                                         .gap(px(7.))
                                         .text_size(tx(SMALL))
                                         .text_color(c(FG_DIM))
-                                        .child(div().font_family(MONO_FONT).child(short(&cm.sha).to_owned()))
+                                        .child(div().font_family(mono_font()).child(short(&cm.sha).to_owned()))
                                         .child(age(cm.time)),
                                 ),
                         )
@@ -513,7 +513,7 @@ impl Review {
                         .pl(px(8.))
                         .pr(px(8.))
                         .list_row(selected)
-                        .font_family(MONO_FONT)
+                        .font_family(mono_font())
                         .text_size(tx(SECONDARY))
                         .whitespace_nowrap()
                         .overflow_hidden()

@@ -41,6 +41,19 @@ Press `?` in the app for the full list. The most common ones:
 
 The shortcuts also work with Slovak and Ukrainian keyboard layouts.
 
+On Linux, press Ctrl for ⌘, Alt for ⌥ and Shift for ⇧. These shortcuts are different there:
+
+| macOS | Linux | Action |
+|---|---|---|
+| ⌘[ / ⌘] | Alt+← / Alt+→ | Go back / forward |
+| ⇧⌘[ / ⇧⌘] | Ctrl+PgUp / Ctrl+PgDn | Switch to the previous / next tab |
+| ⌘G / ⇧⌘G | F3 / Shift+F3 | Go to the next / previous match |
+| ⌃1–⌃3 | Ctrl+Shift+1–3 | Open the files, commits or comments |
+| ⌥⌘B | Ctrl+Shift+B | Show or hide the workspace sidebar |
+| ⌥⌘[ / ⌥⌘] | Ctrl+Shift+[ / Ctrl+Shift+] | Collapse / expand all files |
+| ⌥⌘C / ⌥⇧⌘C | Shift+Alt+C / Ctrl+Shift+C | Copy the file's full path / its path in the repository |
+| ⌘↑ / ⌘↓ | Ctrl+Home / Ctrl+End | Scroll to the top / bottom |
+
 ## Command line
 
 ```sh
@@ -69,8 +82,8 @@ A number next to a local base branch, such as ↓4, means that it is behind its 
 the missing commits are already in the compared branch. Their changes show up in the diff as if they
 belonged to that branch. Click **LOCAL** to compare with the remote base branch instead.
 
-The diff refreshes automatically when files change. The scroll position, folded files and selected
-text are kept.
+The diff refreshes automatically when files change. On a network drive, changes made on other computers
+can take a few seconds longer. The scroll position, folded files and selected text are kept.
 
 ## Reading a diff
 
@@ -210,7 +223,7 @@ is held, or not at all.
 TypeScript and JavaScript are supported out of the box, in any commit. Other languages use a language
 server and work in the working tree, and in a commit that is checked out without local changes.
 rust-analyzer (Rust), ty (Python) and gopls (Go) are used if they are installed, and downloaded on
-first use if not.
+first use if not. rust-analyzer also needs Rust itself (`cargo`) to read a project.
 
 > [!NOTE]
 > Language servers can run a project's build scripts and macros, so the app asks for permission once
@@ -224,12 +237,13 @@ first use if not.
 - **Program** chooses between the version installed by the app and your own. The app's version can be
   updated or uninstalled here.
 - **Arguments** are added to the ones the app uses.
-- **Settings** is a JSON object in the server's own format, for example `{"cargo": {"features": "all"}}`
-  for rust-analyzer. It is merged into the settings the app uses.
+- **Settings** is a JSON object in the server's own format. It is merged into the settings the app
+  uses. For example, rust-analyzer reads a project with all its features, and with
+  `{"cargo": {"features": ["server"]}}` only with that one.
 - **Status** shows which project the server is running in and how much memory it uses. A stopped server
   starts again when you next look something up.
-- **Build output** is what the server has built in `~/Library/Caches/Diff Viewer`. Clearing it is safe,
-  but the next start takes longer.
+- **Build output** is what the server has built in the app's [cache folder](#files-on-disk). Clearing it
+  is safe, but the next start takes longer.
 
 **Add language…** adds other language servers. Swift and Lua come with everything filled in and only
 need their server to be installed (`sourcekit-lsp`, which is part of Xcode, and `lua-language-server`).
@@ -248,6 +262,9 @@ to jump to it: `queue.ts:104`, or `:104` for the current file.
 Files open in a temporary tab with a slanted title, which the next file replaces. Double-click the tab
 to keep it.
 
+In a narrow window, all tabs but the current one shrink to two letters. Point at one to see its full
+name.
+
 Tabs are kept when you quit the app. The next time, each one opens at the same place in the code and in
 the file tree.
 
@@ -260,7 +277,7 @@ Press ⌘, to open the settings. They cover the theme, light and dark appearance
 wrap, Markdown preview, scrolling, the external editor (⌘E) and code navigation. **Reset** next to a
 section's title restores its defaults.
 
-They are stored in `~/Library/Application Support/Diff Viewer/settings.json`:
+They are stored in `settings.json` in the app's [data folder](#files-on-disk):
 
 ```json
 {
@@ -282,8 +299,16 @@ that updates one is `git fetch`, when you press **Fetch**. Git itself may also w
 folder while the app reads from it: in a partial clone it downloads missing files, and it can update
 the timestamps of a shared index or of existing objects.
 
-| Location | Contents |
-|---|---|
-| `~/Library/Application Support/Diff Viewer` | Settings, open tabs, comments, viewed marks and downloaded language servers |
-| `~/Library/Application Support/Diff Viewer/dv.log` | Error log |
-| `~/Library/Caches/Diff Viewer` | Build output of language servers |
+| Folder | macOS | Linux | Contents |
+|---|---|---|---|
+| Data | `~/Library/Application Support/Diff Viewer` | `~/.local/share/diff-viewer` | Settings, open tabs, comments, viewed marks, downloaded language servers and the error log, `dv.log` |
+| Cache | `~/Library/Caches/Diff Viewer` | `~/.cache/diff-viewer` | Build output of language servers |
+
+On Linux, `XDG_DATA_HOME` and `XDG_CACHE_HOME` are respected.
+
+To uninstall the app, delete these folders and the app itself:
+
+- **macOS:** `/Applications/Diff Viewer.app`, and `dv` in `/opt/homebrew/bin` or `/usr/local/bin`
+- **Linux:** `~/.local/lib/diff-viewer`, `~/.local/bin/dv` and
+  `~/.local/share/applications/diff-viewer.desktop`, or `sudo apt remove diff-viewer` if you installed
+  the `.deb` file

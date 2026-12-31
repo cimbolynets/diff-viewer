@@ -1158,7 +1158,7 @@ impl Review {
     pub(crate) fn lay_previews(&mut self, window: &gpui::Window, cx: &mut Context<Self>) {
         // More can come to be in view, the less high what was is.
         for _ in 0..4 {
-            if !self.lay_in_view(f32::from(window.viewport_size().height)) {
+            if !self.lay_in_view(f32::from(crate::ui::inside(window).size.height)) {
                 break;
             }
             self.heights_changed();
@@ -1236,7 +1236,7 @@ impl Review {
         if self.shown.previews.read.is_empty() {
             return;
         }
-        let (y, h) = (self.scroll_y(), f32::from(window.viewport_size().height));
+        let (y, h) = (self.scroll_y(), f32::from(crate::ui::inside(window).size.height));
         let rows = self.visible_preview_rows(y, h).chain(self.visible_preview_rows((y - h).max(0.), 3. * h));
         let mut near: Vec<Picture> = Vec::new();
         for row in rows {
@@ -1452,6 +1452,7 @@ impl Review {
         let near: Vec<String> = near.collect();
         let Some(version) = self.version(base) else { return };
         let (repo, rev, to) = (self.repo.clone(), self.read_rev(&version), to.to_owned());
+        let begun = self.begin(format!("Opening {to}…"), cx);
         cx.spawn(async move |this, cx| {
             let found = cx.background_executor().spawn(async move {
                 let (path, bytes) = near.into_iter().find_map(|p| Some((p.clone(), repo.read_file(rev.as_deref(), &p).ok()??)))?;
@@ -1459,12 +1460,16 @@ impl Review {
                 Some((path, line))
             });
             let found = found.await;
-            this.update(cx, |this, cx| match found {
-                Some((path, line)) => {
-                    let preview = Some(true);
-                    cx.emit(ReviewEvent::OpenFile { file: crate::file_tab::FileRef { path, version }, line, keep, preview });
+            crate::pause("link").await;
+            this.update(cx, |this, cx| {
+                this.end(begun, cx);
+                match found {
+                    Some((path, line)) => {
+                        let preview = Some(true);
+                        cx.emit(ReviewEvent::OpenFile { file: crate::file_tab::FileRef { path, version }, line, keep, preview });
+                    }
+                    None => this.say(format!("No file {to}").into(), cx),
                 }
-                None => this.say(format!("No file {to}").into(), cx),
             })
             .ok();
         })
@@ -1535,7 +1540,7 @@ impl Review {
                     .text_color(c(HUNK_FG))
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .child(expand_button(eid("read-gap", ix), open))
+                    .child(expand_button(eid("read-gap", ix), false, open))
                     .child(div().pl(px(12.)).child(if section.is_empty() { count } else { format!("{count}  ·  {section}") }))
                     .into_any_element()
             }
@@ -1712,7 +1717,7 @@ impl Review {
                     .text_color(sign_color)
                     .child(sign),
             )
-            .child(div().font_family(UI_FONT).text_color(c(FG)).child(block.view(row * 2 + usize::from(side == SelSide::Old), w, &laid, &leads, &lit, text)))
+            .child(div().font_family(ui_font()).text_color(c(FG)).child(block.view(row * 2 + usize::from(side == SelSide::Old), w, &laid, &leads, &lit, text)))
             .children(plus)
             .when(covered, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(c(ACCENT))))
             .when_some(source, |d, source| {
@@ -1733,8 +1738,13 @@ impl Review {
     pub(crate) fn preview_switch(&self, id: &'static str, file: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.preview_path(file)?;
         let on = self.is_previewed(file);
+        let icon = app_icon("book-open-text");
+        let button = match on && self.shown.previews.reading.contains(&file) {
+            true => crate::ui::icon_button_busy(eid(id, file), icon, format!("{id}-loading-{file}")),
+            false => icon_button(eid(id, file), icon),
+        };
         Some(
-            icon_button(eid(id, file), app_icon("book-open-text"))
+            button
                 .debug_selector(move || format!("{id}-{file}"))
                 .when(on, |d| d.bg(ca(ACTIVE_SCOPE)).text_color(c(FG_ACTIVE)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

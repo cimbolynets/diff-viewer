@@ -49,6 +49,9 @@ pub const MAX_MATCHES: usize = 100_000;
 pub const FIRST_SCREEN_LINES: u32 = 150;
 /// And of the files that changed, before a later read is shown.
 const CHANGED_LINES: u32 = 4_000;
+/// What is read again as files change can fail once or twice, in the middle of what git does. The user is
+/// told of the failure that makes it this many in a row: what they see may be old.
+const FAILS: usize = 3;
 
 /// What a context menu was opened on (paths are relative to the repository).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,6 +148,9 @@ pub struct Review {
     pub notice: Option<SharedString>,
     /// The notice says something was done, not that something went wrong.
     pub notice_done: bool,
+    /// What is going on that shows nowhere else, each with its number.
+    under_way: Vec<(u64, SharedString)>,
+    begun: u64,
     /// Notices said so far: each new one rises into view.
     notice_count: u64,
     /// The notice going away, as it was (what it said, whether done, its count): it sinks out
@@ -161,8 +167,10 @@ pub struct Review {
     pub dirty: usize,
     /// What of the worktree isn't its: ignored, or another repository.
     pub(crate) left_out: std::sync::Arc<HashSet<PathBuf>>,
-    /// It was read again as files changed: when that fails, nothing is said.
+    /// It was read again as files changed: when that fails, nothing is said, unless it goes on.
     pub(crate) quietly: bool,
+    /// How often it failed since it last didn't.
+    failed: usize,
     /// What the diff shown was read from, if that is known: while it is the same, there is nothing to
     /// read again.
     state_read: Option<repo::State>,
@@ -658,6 +666,8 @@ impl Review {
             ruler: crate::ruler::Ruler::default(),
             notice: None,
             notice_done: false,
+            under_way: Vec::new(),
+            begun: 0,
             notice_count: 0,
             notice_leaving: None,
             project: title.as_ref().map(|t| SharedString::from(t.project.clone())).unwrap_or_default(),
@@ -669,6 +679,7 @@ impl Review {
             dirty: 0,
             left_out: Default::default(),
             quietly: false,
+            failed: 0,
             state_read: None,
             state_next: None,
             merge_base: None,
@@ -1244,6 +1255,7 @@ impl Review {
                                 this.reload(cx);
                             } else if state.is_some() && state == this.state_read && this.is_whole() {
                                 // Neither moved on.
+                                this.failed = 0;
                                 this.forget_failed_texts();
                                 this.look_for_comments(cx);
                             } else {
@@ -1313,7 +1325,8 @@ impl Review {
 
     fn not_refreshed(&mut self, why: &str, cx: &mut Context<Self>) {
         let why = why.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
-        if self.quietly {
+        self.failed += 1;
+        if self.quietly && self.failed != FAILS {
             return log::info!("not refreshed: {why}");
         }
         self.say(format!("Not refreshed: {}", why.trim_start_matches("fatal: ")).into(), cx);
@@ -1415,7 +1428,10 @@ impl Review {
                     this.comments.stale = true;
                     cx.notify();
                     let (mut read, around) = match loaded {
-                        Ok(r) => r,
+                        Ok(r) => {
+                            this.failed = 0;
+                            r
+                        }
                         Err(e) => {
                             this.not_refreshed(&load_reason(e), cx);
                             this.since_viewed_unread();
@@ -2627,9 +2643,34 @@ impl Review {
         let Some(path) = self.checkout().map(|root| root.join(rel)) else { return };
         // Edits of the file by hand count.
         crate::settings::reread(cx);
-        if let Err(e) = crate::editor::open(&crate::settings::settings(cx), &path, line.unwrap_or(1)) {
-            self.say(format!("Editor: {e}").into(), cx);
-        }
+        let s = crate::settings::settings(cx);
+        let begun = self.begin("Opening in the editor…", cx);
+        let opened = cx.background_executor().spawn(async move { crate::editor::open(&s, &path, line.unwrap_or(1)) });
+        cx.spawn(async move |this, cx| {
+            let opened = opened.await;
+            crate::pause("open").await;
+            this.update(cx, |this, cx| {
+                this.end(begun, cx);
+                if let Err(e) = opened {
+                    this.say(format!("Editor: {e}").into(), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Says that `what` is going on, once it takes long, until [`Review::end`] is told of the number.
+    pub(crate) fn begin(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) -> u64 {
+        self.begun += 1;
+        self.under_way.push((self.begun, what.into()));
+        cx.notify();
+        self.begun
+    }
+
+    pub(crate) fn end(&mut self, begun: u64, cx: &mut Context<Self>) {
+        self.under_way.retain(|(n, _)| *n != begun);
+        cx.notify();
     }
 
     /// Shows `notice`, of something that went wrong or couldn't be done, for a few seconds.
@@ -3334,7 +3375,7 @@ impl Review {
 type Around = (gpui::Size<gpui::Pixels>, crate::ui::Panels, crate::theme::Metrics);
 
 fn around(window: &Window, cx: &gpui::App) -> Around {
-    (window.viewport_size(), crate::ui::panels(cx), crate::theme::metrics())
+    (crate::ui::inside(window).size, crate::ui::panels(cx), crate::theme::metrics())
 }
 
 fn hint(keys: &'static str, says: &'static str) -> impl IntoElement {
@@ -3349,13 +3390,14 @@ fn hint(keys: &'static str, says: &'static str) -> impl IntoElement {
         .child(says)
 }
 
-pub fn kbd(k: &str) -> impl IntoElement {
+/// The keys `k`, as this system writes them.
+pub fn kbd(k: &'static str) -> impl IntoElement {
     div()
         .px(px(4.))
         .glass_key()
         .text_size(tx(SMALL))
         .text_color(c(FG_MUTED))
-        .child(k.to_owned())
+        .child(crate::system::keys().written(k))
 }
 
 /// An icon from the app's bundled set.
@@ -3452,7 +3494,7 @@ impl Render for Review {
             .flex()
             .flex_col()
             .text_color(c(FG))
-            .font_family(UI_FONT)
+            .font_family(ui_font())
             .text_size(tx(TEXT))
             .key_context(REVIEW)
             .on_drag_move(cx.listener(|_, ev: &gpui::DragMoveEvent<crate::ui::Resize>, window, cx| {
@@ -3463,7 +3505,7 @@ impl Render for Review {
                     crate::ui::Edge::SidePanel if p.sidebar_open => p.sidebar_w,
                     crate::ui::Edge::SidePanel => 0.,
                 };
-                let next = crate::ui::resized(p, edge, f32::from(ev.event.position.x), left, f32::from(window.viewport_size().width));
+                let next = crate::ui::dragged(p, edge, ev.event.position.x, left, window);
                 if next != p {
                     cx.set_global(next);
                     cx.notify();
@@ -3472,6 +3514,9 @@ impl Render for Review {
         self.register_actions(root, cx)
             .child(body)
             .child(self.render_status_bar())
+            .when_some(self.under_way.last().cloned().filter(|_| self.notice.is_none()), |el, (key, what)| {
+                el.child(div().absolute().bottom(px(STATUS_BAR_H + 14.)).left_0().right_0().flex().justify_center().child(crate::ui::under_way(what, key)))
+            })
             .when_some(
                 self.notice
                     .clone()

@@ -2,10 +2,11 @@
 
 use super::*;
 use crate::commits_view::Selection;
-use crate::watch::{News, Places, Watch};
+use crate::watch::{News, Places, System, Watch};
 use dv_core::Repo;
 use gpui::WindowVisibility;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 /// `main` with uncommitted changes in two files.
@@ -348,11 +349,209 @@ fn a_rebase_is_no_state_of_the_branch(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert!(known(r) == (false, false) && !on_disk(r)));
 }
 
+/// A system allows only so many watchers, for all programs together. Without one the app is told again and
+/// again that something may have changed, until there is one.
+#[test]
+fn what_the_system_does_not_watch_is_looked_at_regularly() {
+    let repo = at_work();
+    let refused = Arc::new(AtomicBool::new(true));
+    let (tell, told) = mpsc::channel();
+    let tell = std::sync::Mutex::new(tell);
+    let watch = Watch::with(System { refuses: refused.clone(), ..System::default() }, move |n| tell.lock().unwrap().send(n).unwrap());
+    let next = || told.recv_timeout(Duration::from_secs(10)).expect("no news");
+    let rests = |ms: u64| told.recv_timeout(Duration::from_millis(ms)) == Err(mpsc::RecvTimeoutError::Timeout);
+    assert!(rests(700), "nothing is to be watched yet");
+    let places = Places { asked: true, ..Places::at(&repo.path).unwrap() };
+    watch.follow(places.clone(), true);
+    assert_eq!([next(), next(), next()], [News::Unwatched; 3]);
+    // As the app does after each read.
+    refused.store(false, Relaxed);
+    watch.follow(places, true);
+    while told.recv_timeout(Duration::from_millis(1_500)).is_ok() {}
+    assert!(rests(1_000), "it is watched now");
+    write(&repo, "a.ts", 1);
+    assert_eq!(next(), News::Changed);
+}
+
+/// Another computer's changes to a disk that both have aren't told, but this one's are.
+#[test]
+fn a_disk_that_others_write_to_is_looked_at_and_watched() {
+    let repo = at_work();
+    let (tell, told) = mpsc::channel();
+    let tell = std::sync::Mutex::new(tell);
+    let watch = Watch::with(System { tells_all: |_| false, ..System::default() }, move |n| tell.lock().unwrap().send(n).unwrap());
+    watch.follow(Places { asked: true, ..Places::at(&repo.path).unwrap() }, true);
+    let news = |wanted: News| (0..100).map(|_| told.recv_timeout(Duration::from_secs(10)).expect("no news")).any(|n| n == wanted);
+    assert!(news(News::Unwatched) && news(News::Unwatched));
+    write(&repo, "a.ts", 1);
+    assert!(news(News::Changed));
+}
+
+/// In a large repository, or over a slow network, a look takes long.
+#[gpui::test]
+fn looks_are_the_further_apart_the_longer_they_take(cx: &mut TestAppContext) {
+    let repo = at_work();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    let look = |cx: &mut VisualTestContext| {
+        ws.update_in(cx, |w, window, cx| w.on_disk(News::Unwatched, window, cx));
+        cx.run_until_parked();
+    };
+    let before = reads(&review, cx);
+    look(cx);
+    after(cx, 2_100);
+    look(cx);
+    assert_eq!(reads(&review, cx), before + 2, "quick ones each time");
+    after(cx, 2_100);
+    let held = hold("info");
+    look(cx);
+    after(cx, 3_000);
+    release(held, cx);
+    write(&repo, "a.ts", 1);
+    for _ in 0..27 {
+        after(cx, 2_000);
+        look(cx);
+    }
+    assert_eq!(reads(&review, cx), before + 3, "57 s after one of 3 s began");
+    after(cx, 4_000);
+    assert_eq!(reads(&review, cx), before + 4);
+    assert!(shows(&review, cx, 1));
+    // What is told is read as ever.
+    let held = hold("info");
+    after(cx, 2_100);
+    look(cx);
+    after(cx, 3_000);
+    release(held, cx);
+    let from = reads(&review, cx);
+    look(cx);
+    write(&repo, "a.ts", 2);
+    changed(&ws, cx);
+    after(cx, 6_000);
+    assert_eq!(reads(&review, cx), from + 1);
+    assert!(shows(&review, cx, 2));
+    // How long ago it was read is not how long that took.
+    after(cx, 100_000);
+    look(cx);
+    after(cx, 100_000);
+    let spec = TabSpec { path: repo.path.clone(), explicit: Some(DiffSpec::working_tree("main", false)), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.open(spec, None, true, false, window, cx));
+    cx.run_until_parked();
+    let other = active(&ws, cx);
+    let from = reads(&other, cx);
+    assert!(other != review && from > 0);
+    look(cx);
+    after(cx, 2_100);
+    look(cx);
+    assert_eq!(reads(&other, cx), from + 2);
+}
+
+/// Not all that changes is told, as on a disk that others write to.
+#[gpui::test]
+fn once_the_window_is_seen_again_it_is_looked_at(cx: &mut TestAppContext) {
+    let repo = at_work();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    cx.deactivate_window();
+    after(cx, 5_000);
+    let before = reads(&review, cx);
+    let come_and_go = |cx: &mut VisualTestContext| {
+        cx.simulate_visibility_change(WindowVisibility::Hidden);
+        after(cx, 5_000);
+        cx.simulate_visibility_change(WindowVisibility::Visible);
+        cx.run_until_parked();
+    };
+    write(&repo, "a.ts", 1);
+    come_and_go(cx);
+    after(cx, 1_000);
+    assert_eq!(reads(&review, cx), before + 1);
+    assert!(shows(&review, cx, 1));
+    after(cx, 60_000);
+    assert_eq!(reads(&review, cx), before + 1, "once");
+    // Coming back to the app reads all: not twice then, whichever comes first.
+    come_and_go(cx);
+    cx.update(|window, _| window.activate_window());
+    after(cx, 6_000);
+    assert_eq!(reads(&review, cx), before + 2);
+    cx.deactivate_window();
+    cx.simulate_visibility_change(WindowVisibility::Hidden);
+    after(cx, 5_000);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_visibility_change(WindowVisibility::Visible);
+    after(cx, 6_000);
+    assert_eq!(reads(&review, cx), before + 3);
+}
+
+/// What may have changed is read, but not while nobody can see it.
+#[gpui::test]
+fn what_is_not_watched_is_read_all_the_same(cx: &mut TestAppContext) {
+    let repo = at_work();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    let look = |cx: &mut VisualTestContext| {
+        ws.update_in(cx, |w, window, cx| w.on_disk(News::Unwatched, window, cx));
+        cx.run_until_parked();
+    };
+    write(&repo, "a.ts", 1);
+    look(cx);
+    assert!(shows(&review, cx, 1));
+    after(cx, 5_000);
+    cx.simulate_visibility_change(WindowVisibility::Hidden);
+    let before = reads(&review, cx);
+    write(&repo, "a.ts", 2);
+    for _ in 0..3 {
+        look(cx);
+        after(cx, 5_000);
+    }
+    assert_eq!(reads(&review, cx), before);
+    cx.simulate_visibility_change(WindowVisibility::Visible);
+    cx.run_until_parked();
+    assert!(shows(&review, cx, 2));
+}
+
+/// What is shown gets old then.
+#[gpui::test]
+fn reads_that_go_on_failing_are_told(cx: &mut TestAppContext) {
+    let repo = at_work();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    let (git_dir, aside) = (repo.path.join(".git"), repo.path.join("aside"));
+    let look = |cx: &mut VisualTestContext| {
+        ws.update_in(cx, |w, window, cx| w.on_disk(News::Unwatched, window, cx));
+        after(cx, 2_500);
+        review.read_with(cx, |r, _| r.notice.clone().is_some_and(|n| n.starts_with("Not refreshed: ")))
+    };
+    std::fs::rename(&git_dir, &aside).unwrap();
+    assert_eq!([look(cx), look(cx)], [false; 2]);
+    std::fs::rename(&aside, &git_dir).unwrap();
+    assert!(!look(cx), "it works again");
+    std::fs::rename(&git_dir, &aside).unwrap();
+    assert_eq!([look(cx), look(cx), look(cx)], [false, false, true]);
+    after(cx, 6_000);
+    assert_eq!([look(cx), look(cx)], [false; 2], "once");
+}
+
 /// The system tells of what changes in a worktree, but not of what is ignored in it, nor of what
 /// the app itself does.
 #[test]
 fn the_system_tells_what_changes() {
+    std::thread::scope(|s| {
+        // As a system does it that watches a folder with all in it, and one that watches each.
+        for all_below in [true, false] {
+            s.spawn(move || tells_what_changes(all_below));
+        }
+    });
+}
+
+fn tells_what_changes(all_below: bool) {
     let repo = at_work();
+    // As what a container keeps there for another user. git leaves it out too.
+    let closed = repo.path.join("closed");
+    let let_in = |mode| std::fs::set_permissions(&closed, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    if !all_below {
+        std::fs::create_dir(&closed).unwrap();
+        let_in(0);
+    }
     std::fs::write(repo.path.join(".gitignore"), "out/\n*.log\n").unwrap();
     std::fs::create_dir(repo.path.join("out")).unwrap();
     std::fs::write(repo.path.join("out/x"), "").unwrap();
@@ -369,12 +568,12 @@ fn the_system_tells_what_changes() {
     let places = |root: &Path| {
         let info = dv_core::repo::RepoInfo::load(root).unwrap();
         let left_out = dv_core::repo::status_and_left_out(root).unwrap().1;
-        Places { root: info.root, common_dir: info.common_dir, linked: info.linked, left_out: left_out.into() }
+        Places { root: info.root, common_dir: info.common_dir, linked: info.linked, left_out: left_out.into(), asked: true }
     };
     let (tell, told) = mpsc::channel();
     let tell = std::sync::Mutex::new(tell);
-    let watch = Watch::new(move |n| tell.lock().unwrap().send(n).unwrap());
-    let next = || told.recv_timeout(Duration::from_secs(10)).expect("news");
+    let watch = Watch::with(System { all_below, ..System::default() }, move |n| tell.lock().unwrap().send(n).unwrap());
+    let next = || told.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("no news, with all below: {all_below}"));
     // Until none came for a while.
     let quiet = |ms: u64| while told.recv_timeout(Duration::from_millis(ms)).is_ok() {};
     watch.follow(places(&repo.path), false);
@@ -407,6 +606,37 @@ fn the_system_tells_what_changes() {
     assert_eq!(next(), News::Changed);
     quiet(800);
     assert!(watch.counts()() && !watch.counts()(), "asked once");
+    // Folders that come, with folders in them, and what comes into those later.
+    std::fs::create_dir_all(repo.path.join("made/deep")).unwrap();
+    std::fs::write(repo.path.join("made/deep/a.ts"), "1").unwrap();
+    assert_eq!(next(), News::Changed);
+    quiet(1_500);
+    assert!(watch.counts()());
+    std::fs::write(repo.path.join("made/deep/a.ts"), "2").unwrap();
+    assert_eq!(next(), News::Changed);
+    quiet(800);
+    std::fs::remove_dir_all(repo.path.join("made")).unwrap();
+    assert_eq!(next(), News::Changed);
+    quiet(800);
+    // Many at once, of which one is ignored. On a system that watches all below, what stands in for the
+    // other way begins anew for each folder, which takes long.
+    let many = if all_below || !dv_platform::files().watches_all_below() { 200 } else { 10 };
+    for n in 0..many {
+        std::fs::create_dir_all(repo.path.join(format!("many/{n}/out"))).unwrap();
+    }
+    std::fs::write(repo.path.join(format!("many/{}/a.ts", many - 1)), "1").unwrap();
+    assert_eq!(next(), News::Changed);
+    quiet(1_500);
+    assert!(watch.counts()());
+    std::fs::write(repo.path.join(format!("many/{}/out/x", many - 1)), "1").unwrap();
+    quiet(1_500);
+    assert!(!watch.counts()());
+    std::fs::write(repo.path.join("many/7/a.ts"), "1").unwrap();
+    assert_eq!(next(), News::Changed);
+    quiet(800);
+    std::fs::remove_dir_all(repo.path.join("many")).unwrap();
+    quiet(1_500);
+    watch.forget();
     git(&repo.path, &["commit", "-q", "-am", "more"]);
     assert_eq!(next(), News::Changed);
     quiet(800);
@@ -418,4 +648,7 @@ fn the_system_tells_what_changes() {
     assert_eq!(told.recv_timeout(Duration::from_millis(1_500)), Err(mpsc::RecvTimeoutError::Timeout));
     git(&side, &["commit", "-q", "--allow-empty", "-m", "of the side"]);
     assert_eq!(next(), News::Changed);
+    if !all_below {
+        let_in(0o755);
+    }
 }

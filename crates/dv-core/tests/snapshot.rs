@@ -125,7 +125,7 @@ fn a_reader_holds_no_pipe_it_was_not_given() {
     write(&r, "a.ts", b"a\n");
     commit_all(&r, "first", 1_700_000_000);
     let mut reader = None;
-    assert!(dv_core::process::leaves_pipes_alone(|| reader = Some(Texts::open(&Repo::new(&r), Some("HEAD")).unwrap())));
+    assert!(dv_platform::testing::leaves_pipes_alone(|| reader = Some(Texts::open(&Repo::new(&r), Some("HEAD")).unwrap())));
     assert_eq!(reader.unwrap().read(&["a.ts"]).len(), 1, "it ran on");
 }
 

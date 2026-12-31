@@ -106,10 +106,10 @@ fn the_plus_opens_a_composer_and_its_text_is_kept_as_a_comment(cx: &mut TestAppC
     assert!(cx.debug_bounds("composer").is_some());
     // Letters the diff has keys for are text here.
     cx.simulate_input("just n c j");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.simulate_input("two");
     assert!(threads(&repo).is_empty(), "nothing is kept until it is saved");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
 
     let t = threads(&repo).remove(0);
@@ -140,7 +140,7 @@ fn c_comments_on_the_selected_lines(cx: &mut TestAppContext) {
                 window.focus(&r.diff_focus, cx);
             })
         });
-        cx.simulate_keystrokes("c");
+        cx.press("c");
         cx.run_until_parked();
         review.read_with(cx, |r, _| match r.comments.drafts.last().expect("a composer").on() {
             DraftOn::New(on) => (on.at.path.clone(), on.side, on.at.place.unwrap()),
@@ -170,11 +170,11 @@ fn c_comments_on_the_selected_lines(cx: &mut TestAppContext) {
     let row = review.read_with(cx, |r, _| row_of(r, "src/b.ts", 21));
     assert_eq!(select(cx, (row, 0), (row, 2), SelSide::Old), ("src/b.ts".into(), Side::Old, at(21, 21)));
     // Without a selection or the pointer on a line there is nothing to comment on.
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     review.update(cx, |r, _| r.comments.drafts.clear());
     cx.update(|window, cx| review.update(cx, |r, cx| window.focus(&r.diff_focus, cx)));
     cx.simulate_mouse_move(gpui::point(px(5.), px(5.)), None, gpui::Modifiers::default());
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     review.read_with(cx, |r, _| assert!(r.comments.drafts.is_empty()));
 }
 
@@ -184,8 +184,8 @@ fn text_put_away_is_back_in_its_tab_opened_again(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     comment_on(&active(&ws, cx), cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("note before closing");
-    cx.simulate_keystrokes("escape");
-    cx.simulate_keystrokes("cmd-w cmd-shift-t");
+    cx.press("escape");
+    cx.press("cmd-w cmd-shift-t");
     cx.run_until_parked();
     let review = active(&ws, cx);
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
@@ -199,7 +199,7 @@ fn text_being_written_is_back_in_its_tab_opened_again(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     comment_on(&active(&ws, cx), cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("my unfinished text");
-    cx.simulate_keystrokes("cmd-w cmd-shift-t");
+    cx.press("cmd-w cmd-shift-t");
     cx.run_until_parked();
     let review = active(&ws, cx);
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
@@ -215,18 +215,18 @@ fn text_kept_before_its_file_was_read_goes_with_its_line(cx: &mut TestAppContext
     let held = hold("comment");
     comment_on(&active(&ws, cx), cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("about line 22");
-    cx.simulate_keystrokes("escape cmd-w");
+    cx.press("escape cmd-w");
     cx.run_until_parked();
     release(held, cx);
     let path = repo.path.join("src/a.ts");
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, format!("inserted\n{text}")).unwrap();
-    cx.simulate_keystrokes("cmd-shift-t");
+    cx.press("cmd-shift-t");
     cx.run_until_parked();
     let review = active(&ws, cx);
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     assert_eq!(texts(&review, cx), [""]);
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     comment_on(&review, cx, "src/a.ts", Side::New, (23, 23));
     assert_eq!(texts(&review, cx), ["about line 22"]);
 }
@@ -247,9 +247,9 @@ fn a_comment_saved_after_its_tab_closed_is_shown_in_the_others(cx: &mut TestAppC
     comment_on(&second, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("from the second");
     let held = hold("write");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     drop(second);
-    cx.simulate_keystrokes("cmd-w");
+    cx.press("cmd-w");
     cx.run_until_parked();
     release(held, cx);
     assert_eq!(threads(&repo).len(), 1);
@@ -267,13 +267,13 @@ fn a_comment_being_sent_is_saved_once(cx: &mut TestAppContext) {
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("one send");
     let held = hold("write");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     // Back in it, Esc, and in it again while it is saved.
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     release(held, cx);
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert_eq!(threads(&repo).len(), 1);
     assert_eq!(texts(&review, cx), [""; 0], "nothing left to send");
@@ -289,7 +289,7 @@ fn a_comment_being_sent_cant_be_typed_on(cx: &mut TestAppContext) {
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("one");
     let held = hold("write");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input(" and two");
@@ -315,7 +315,7 @@ fn another_branchs_working_tree_isnt_commented_on_as_this_ones(cx: &mut TestAppC
     let write = |cx: &mut VisualTestContext| {
         comment_on(&review, cx, "other.ts", Side::New, (1, 1));
         cx.simulate_input("about other");
-        cx.simulate_keystrokes("cmd-enter");
+        cx.press("cmd-enter");
         cx.run_until_parked();
         threads(&repo).into_iter().map(|t| (t.path, t.branch, t.uncommitted)).collect::<Vec<_>>()
     };
@@ -333,12 +333,12 @@ fn closed_before_read(cx: &mut TestAppContext, close_tab: bool) -> (Fixture, Ent
     let held = hold("capture");
     comment_on(&active(&ws, cx), cx, "a.ts", Side::New, (2, 2));
     cx.simulate_input("about first");
-    cx.simulate_keystrokes(if close_tab { "cmd-w" } else { "escape" });
+    cx.press(if close_tab { "cmd-w" } else { "escape" });
     cx.run_until_parked();
     write(&repo, "a.ts", "zero\ninserted\nfirst\n");
     git(&repo.path, &["commit", "-q", "-am", "moved"]);
     if close_tab {
-        cx.simulate_keystrokes("cmd-shift-t");
+        cx.press("cmd-shift-t");
         cx.run_until_parked();
     } else {
         refresh(&active(&ws, cx), cx);
@@ -356,7 +356,7 @@ fn text_closed_before_its_file_was_read_follows_its_line(cx: &mut TestAppContext
         let cx = &mut cx;
         comment_on(&review, cx, "a.ts", Side::New, (2, 2));
         assert_eq!(texts(&review, cx), [""], "closed: {close_tab}");
-        cx.simulate_keystrokes("escape");
+        cx.press("escape");
         comment_on(&review, cx, "a.ts", Side::New, (3, 3));
         assert_eq!(texts(&review, cx), ["about first"], "closed: {close_tab}");
     }
@@ -370,7 +370,7 @@ fn escape_keeps_the_text_and_cancel_drops_it(cx: &mut TestAppContext) {
     let text = |cx: &mut VisualTestContext| review.read_with(cx, |r, cx| r.comments.drafts.iter().map(|d| d.input.read(cx).value().to_string()).collect::<Vec<_>>());
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("half a thought");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     assert_eq!(text(cx), [""; 0]);
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
@@ -380,7 +380,7 @@ fn escape_keeps_the_text_and_cancel_drops_it(cx: &mut TestAppContext) {
     assert_eq!(text(cx), ["half a thought", ""]);
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     assert_eq!(text(cx).len(), 2, "the same line doesn't get a second one");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     click(cx, "draft-cancel");
@@ -388,7 +388,7 @@ fn escape_keeps_the_text_and_cancel_drops_it(cx: &mut TestAppContext) {
     assert_eq!(text(cx), [""], "cancelled text is gone");
     // Nothing but spaces isn't saved.
     cx.simulate_input("  ");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert!(threads(&repo).is_empty());
 }
@@ -410,7 +410,7 @@ fn an_unfinished_comment_moves_with_its_line(cx: &mut TestAppContext) {
         assert_eq!(under(r, CardId::Draft(d.id)), Some(row_of(r, "src/a.ts", 25)));
     });
     cx.simulate_input(" yet");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert_eq!(threads(&repo)[0].messages[0].text, "not done yet", "typing went on in it");
     review.read_with(cx, |r, _| {
@@ -458,7 +458,7 @@ fn a_comment_the_agent_resolved_folds_under_the_changed_line(cx: &mut TestAppCon
     });
     click(cx, "comment-reply-1");
     cx.simulate_input("not quite");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let t = &threads(&repo)[0];
     assert!(t.is_open());
@@ -498,9 +498,9 @@ fn own_messages_can_be_changed_and_deleted(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     assert!(cx.debug_bounds("message-edit-1-2").is_none(), "not the agent's");
     click_hidden(cx, "comment-1", "message-edit-1-1");
-    cx.simulate_keystrokes("cmd-a");
+    cx.press("cmd-a");
     cx.simulate_input("typo here");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let t = threads(&repo).remove(0);
     assert_eq!((t.messages[0].text.as_str(), t.messages[0].edited.is_some(), t.messages.len()), ("typo here", true, 2));
@@ -568,7 +568,7 @@ fn type_and_look(review: &Entity<Review>, cx: &mut VisualTestContext) {
     cx.simulate_input("more");
     assert_eq!(review.read_with(cx, |r, _| r.scroll_y()), y, "in view, nothing moves");
     for _ in 0..20 {
-        cx.simulate_keystrokes("enter");
+        cx.press("enter");
         assert!(field_seen(review, cx), "as it grows");
     }
     // Scrolled away from, it is back with the next letter.
@@ -600,7 +600,7 @@ fn the_end_of_an_answer_taller_than_the_window_stays_in_view(cx: &mut TestAppCon
     cx.update(|window, cx| review.update(cx, |r, cx| r.reply_to_comment(1, window, cx)));
     cx.run_until_parked();
     for _ in 0..20 {
-        cx.simulate_keystrokes("enter");
+        cx.press("enter");
         let (field, save) = (cx.debug_bounds("draft-field").unwrap(), cx.debug_bounds("draft-save").unwrap());
         let (area, tools) = (review.read_with(cx, |r, _| r.diff_scroll.bounds()), cx.debug_bounds("collapse-all").unwrap());
         assert!(field.bottom() > area.top() && save.bottom() <= tools.top());
@@ -742,7 +742,7 @@ fn a_commits_diff_has_the_comments_on_its_lines(cx: &mut TestAppContext) {
     cx.run_until_parked();
     comment_on(&review, cx, "src/a.ts", Side::New, (23, 23));
     cx.simulate_input("here");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let first = dv_core::repo::resolve(&Repo::new(&repo.path), "feature~1").unwrap().unwrap();
     assert_eq!(threads(&repo)[2].commit, first);
@@ -761,7 +761,7 @@ fn a_line_that_a_commit_removes_can_be_commented_on(cx: &mut TestAppContext) {
     cx.run_until_parked();
     comment_on(&review, cx, "src/b.ts", Side::Old, (30, 30));
     cx.simulate_input("why?");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let t = threads(&repo).remove(0);
     assert_eq!((t.side, store(&repo).saved(&t).unwrap()), (Side::Old, before));
@@ -780,7 +780,7 @@ fn the_search_replaces_the_comments_list(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     click(cx, "panel-comments");
     review.read_with(cx, |r, _| assert_eq!(r.panel, Panel::Comments));
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("changed");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!((r.panel, r.search.matches.len()), (Panel::Files, 1)));
@@ -794,7 +794,7 @@ fn uncommitted_lines_can_be_commented_on(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     comment_on(&review, cx, "src/b.ts", Side::New, (30, 30));
     cx.simulate_input("finish this");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     // Committed since, it is still there in the branch's diff.
     git(&repo.path, &["commit", "-q", "-am", "wip done"]);
@@ -818,7 +818,7 @@ fn comments_on_a_remote_branch_are_that_branchs(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("x");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert_eq!(threads(&repo)[0].branch, "topic");
     review.read_with(cx, |r, _| assert_eq!(r.comments.open_count(), 1));
@@ -886,14 +886,14 @@ fn the_selection_of_a_file_left_behind_is_not_commented_on(cx: &mut TestAppConte
     let review = active(&ws, cx);
     ws.update(cx, |w, cx| w.set_one_file(true, cx));
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("cmd-a");
+    cx.press("cmd-a");
     let first = review.read_with(cx, |r, _| (r.shown.view_file, r.selection_text().is_some()));
     assert!(first.1);
-    cx.simulate_keystrokes("shift-j");
+    cx.press("shift-j");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert!(r.shown.view_file != first.0 && r.selection_text().is_none()));
     cx.simulate_mouse_move(gpui::point(px(5.), px(5.)), None, gpui::Modifiers::default());
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     review.read_with(cx, |r, _| assert!(r.comments.drafts.is_empty()));
 }
 
@@ -926,7 +926,7 @@ fn comments_on_a_working_tree_read_after_a_checkout_go_to_its_branch(cx: &mut Te
     cx.run_until_parked();
     comment_on(&review, cx, "src/b.ts", Side::New, (1, 1));
     cx.simulate_input("about next");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let saved: Vec<_> = threads(&repo).iter().map(|t| (t.branch.clone(), t.messages[0].text.clone())).collect();
     assert_eq!(saved, [("next".to_owned(), "about next".to_owned())]);
@@ -971,7 +971,7 @@ fn a_draft_on_another_branch_leaves_the_line_free(cx: &mut TestAppContext) {
     comment_on(&review, cx, "src/b.ts", Side::New, (20, 20));
     assert!(cx.debug_bounds("composer").is_some(), "a comment on this branch's line");
     cx.simulate_input("for other");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let saved: Vec<_> = threads(&repo).iter().map(|t| (t.branch.clone(), t.messages[0].text.clone())).collect();
     assert_eq!(saved, [("other".to_owned(), "for other".to_owned())]);
@@ -993,7 +993,7 @@ fn text_waiting_for_another_branch_leaves_the_line_free(cx: &mut TestAppContext)
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     assert!(cx.debug_bounds("composer").is_some(), "a comment on this branch's line");
     cx.simulate_input("for other");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let saved: Vec<_> = threads(&repo).iter().map(|t| (t.branch.clone(), t.messages[0].text.clone())).collect();
     assert_eq!(saved, [("other".to_owned(), "for other".to_owned())]);
@@ -1027,7 +1027,7 @@ fn every_comment_closed_with_escape_keeps_its_text(cx: &mut TestAppContext) {
     for (line, text) in [(22, "my first thought"), (24, "and another")] {
         comment_on(&review, cx, "src/a.ts", Side::New, (line, line));
         cx.simulate_input(text);
-        cx.simulate_keystrokes("escape");
+        cx.press("escape");
         cx.run_until_parked();
     }
     for (line, text) in [(22, "my first thought"), (24, "and another")] {
@@ -1049,7 +1049,7 @@ fn a_comment_is_on_the_code_that_was_shown(cx: &mut TestAppContext) {
     std::fs::remove_file(repo.path.join("src/b.ts")).unwrap();
     comment_on(&review, cx, "src/a.ts", Side::New, (2, 2));
     cx.simulate_input("about second");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let t = threads(&repo).remove(0);
     let saved = store(&repo).saved(&t).unwrap();
@@ -1196,7 +1196,7 @@ fn a_comment_whose_saved_file_is_lost_takes_nothing_with_it(cx: &mut TestAppCont
     std::fs::remove_file(folder.join("files").join(saved)).unwrap();
     comment_on(&review, cx, "src/b.ts", Side::New, (20, 20));
     cx.simulate_input("a new one");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert_eq!(threads(&repo).len(), 2);
     review.read_with(cx, |r, _| {
@@ -1230,7 +1230,7 @@ fn an_edit_begun_before_another_one_doesnt_replace_it_unasked(cx: &mut TestAppCo
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     cx.update(|window, cx| review.update(cx, |r, cx| r.edit_message(1, 1, window, cx)));
-    cx.simulate_keystrokes("cmd-a");
+    cx.press("cmd-a");
     cx.simulate_input("begun earlier");
     store(&repo).edit(1, 1, "original", "from another window").unwrap();
     save_first(&review, cx);
@@ -1259,10 +1259,10 @@ fn an_edit_that_couldnt_be_saved_once_its_tab_closed_is_back_in_another(cx: &mut
     });
     cx.run_until_parked();
     cx.update(|window, cx| second.update(cx, |r, cx| r.edit_message(1, 1, window, cx)));
-    cx.simulate_keystrokes("cmd-a");
+    cx.press("cmd-a");
     cx.simulate_input("intended revision");
     let held = hold("write");
-    cx.simulate_keystrokes("cmd-enter cmd-w");
+    cx.press("cmd-enter cmd-w");
     cx.run_until_parked();
     store(&repo).edit(1, 1, "original", "concurrent edit").unwrap();
     release(held, cx);
@@ -1286,20 +1286,20 @@ fn every_edit_that_couldnt_be_saved_after_the_last_tab_closed_is_back(cx: &mut T
     let mut held = Vec::new();
     for id in 1..=2 {
         cx.update(|window, cx| review.update(cx, |r, cx| r.edit_message(id, 1, window, cx)));
-        cx.simulate_keystrokes("cmd-a");
+        cx.press("cmd-a");
         cx.simulate_input(&format!("intended {id}"));
         held.push(hold("write"));
-        cx.simulate_keystrokes("cmd-enter");
+        cx.press("cmd-enter");
         cx.run_until_parked();
     }
-    cx.simulate_keystrokes("cmd-w");
+    cx.press("cmd-w");
     cx.run_until_parked();
     assert!(ws.read_with(cx, |w, _| w.tabs.is_empty()));
     for (id, held) in (1..=2).zip(held) {
         store(&repo).edit(id, 1, "original", "concurrent").unwrap();
         release(held, cx);
     }
-    cx.simulate_keystrokes("cmd-shift-t");
+    cx.press("cmd-shift-t");
     cx.run_until_parked();
     let review = active(&ws, cx);
     let mut back = texts(&review, cx);
@@ -1318,11 +1318,11 @@ fn an_edit_that_couldnt_be_saved_as_the_app_quit_is_back(cx: &mut TestAppContext
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     cx.update(|window, cx| review.update(cx, |r, cx| r.edit_message(1, 1, window, cx)));
-    cx.simulate_keystrokes("cmd-a");
+    cx.press("cmd-a");
     cx.simulate_input("intended");
     // Made as the app quits, the window long gone.
     let held = hold("write");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     store(&repo).edit(1, 1, "original", "concurrent").unwrap();
     let state = quit(&repo, &ws, cx);
@@ -1398,7 +1398,7 @@ fn text_put_away_is_back_after_a_restart(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     comment_on(&active(&ws, cx), cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("for later");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     let (ws, cx) = restart(&repo, ws, cx);
     let review = active(&ws, cx);
@@ -1491,7 +1491,7 @@ fn what_was_sent_is_what_is_saved(cx: &mut TestAppContext) {
     let reading = hold("comment");
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("intended");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input(" and more");
     release(reading, cx);
@@ -1541,7 +1541,7 @@ fn text_closed_with_escape_moves_with_its_line(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("about new2");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     write(&repo, "src/a.ts", &format!("inserted\n{}", read(&repo, "src/a.ts")));
     refresh(&review, cx);
@@ -1562,7 +1562,7 @@ fn text_closed_with_escape_is_back_after_another_branch_was_shown(cx: &mut TestA
     let review = active(&ws, cx);
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("still thinking");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     for branch in ["main", "feature"] {
         let f = ws.read_with(cx, |w, _| w.repos[0].features(0).into_iter().find(|f| f.branch == branch).unwrap());
@@ -1582,7 +1582,7 @@ fn the_same_words_on_two_lines_are_two_texts(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("why?");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     comment_on(&review, cx, "src/a.ts", Side::New, (24, 24));
     cx.simulate_input("why?");
     review.update_in(cx, |r, window, cx| {
@@ -1687,7 +1687,7 @@ fn a_comment_is_under_its_line_when_the_file_changed_since(cx: &mut TestAppConte
     let line = review.read_with(cx, |r, _| text_over(r, CardId::Draft(r.comments.drafts[0].id)));
     cx.simulate_input("about this line");
     write(&repo, "src/a.ts", &format!("inserted\n{}", read(&repo, "src/a.ts")));
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(text_over(r, CardId::Thread(1)), line));
 }
@@ -1754,7 +1754,7 @@ fn a_comment_that_was_sent_is_saved_though_its_tab_is_closed(cx: &mut TestAppCon
     let reading = hold("comment");
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("sent");
-    cx.simulate_keystrokes("cmd-enter cmd-w");
+    cx.press("cmd-enter cmd-w");
     let closed = review.downgrade();
     drop(review);
     cx.run_until_parked();
@@ -1773,10 +1773,10 @@ fn a_comment_sent_while_its_file_is_read_is_saved_though_put_away(cx: &mut TestA
     let reading = hold("comment");
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("sent");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     // Its composer again, then Esc.
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     release(reading, cx);
     let t = threads(&repo);
     assert_eq!(t.iter().map(|t| t.messages[0].text.as_str()).collect::<Vec<_>>(), ["sent"]);
@@ -1792,7 +1792,7 @@ fn a_comment_sent_is_saved_when_the_app_quits_first(cx: &mut TestAppContext) {
     let _writing = hold("write");
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("sent");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     // As the app quits: its windows go.
     cx.cx.update(|cx| cx.shutdown());
     let t = threads(&repo);
@@ -1811,7 +1811,7 @@ fn comments_and_hidden_lines_of_converted_files(cx: &mut TestAppContext) {
         review.update(cx, |r, cx| r.expand(0, 1, true, cx));
         comment_on(&review, cx, "b.ts.b", Side::New, (5, 5));
         cx.simulate_input("here");
-        cx.simulate_keystrokes("cmd-enter");
+        cx.press("cmd-enter");
         cx.run_until_parked();
         review.read_with(cx, |r, _| {
             assert!(contents(r).contains("line 20"), "{:?}", r.notice);
@@ -1859,7 +1859,7 @@ fn a_comment_shows_what_each_side_said_last(cx: &mut TestAppContext) {
     cx.run_until_parked();
     click(cx, "comment-earlier-1");
     assert_eq!(messages_drawn(cx, 1, 6), [3, 4, 5, 6]);
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     assert_eq!(messages_drawn(cx, 1, 6), [4, 5, 6]);
 
@@ -1953,23 +1953,23 @@ fn control_and_a_digit_change_the_panels_tab(cx: &mut TestAppContext) {
     // The second three: digits typed with shift (Slovak).
     for keys in [["ctrl-3", "ctrl-2", "ctrl-1"], ["ctrl-š", "ctrl-ľ", "ctrl-+"]] {
         for (key, shown) in keys.into_iter().zip([Panel::Comments, Panel::Commits, Panel::Files]) {
-            cx.simulate_keystrokes(key);
+            cx.press(key);
             assert_eq!(panel(cx), shown, "{key}");
         }
     }
     // From the search field, which the comments don't have: the keys are the diff's then.
-    cx.simulate_keystrokes("cmd-shift-f ctrl-3");
+    cx.press("cmd-shift-f ctrl-3");
     cx.update(|window, cx| assert!(review.read(cx).diff_focus.is_focused(window)));
     // A hidden panel opens.
-    cx.simulate_keystrokes("cmd-b");
+    cx.press("cmd-b");
     assert!(cx.debug_bounds("side-panel").is_none());
-    cx.simulate_keystrokes("ctrl-2");
+    cx.press("ctrl-2");
     assert!(cx.debug_bounds("side-panel").is_some());
     assert_eq!(panel(cx), Panel::Commits);
     // An answer being written keeps the keys.
     click(cx, "comment-reply-1");
     cx.simulate_input("a");
-    cx.simulate_keystrokes("ctrl-3");
+    cx.press("ctrl-3");
     cx.simulate_input("b");
     assert_eq!((panel(cx), texts(&review, cx)), (Panel::Comments, vec!["ab".to_owned()]));
 }
@@ -2033,24 +2033,24 @@ fn the_newest_comments_come_first_unless_the_oldest_are_chosen(cx: &mut TestAppC
     let (search, order) = (cx.debug_bounds("comment-search").unwrap(), cx.debug_bounds("comment-order").unwrap());
     assert_eq!((search.left(), search.right(), order), (field.left(), field.right(), funnel));
     click(cx, "comment-order");
-    cx.simulate_keystrokes("down down enter");
+    cx.press("down down enter");
     cx.run_until_parked();
     assert_eq!(in_order(cx, 4), [1, 2, 3, 4]);
     assert!(cx.update(|_, cx| crate::settings::settings(cx).oldest_comments_first), "kept");
     assert_eq!((cx.debug_bounds("comment-search"), cx.debug_bounds("comment-order")), (Some(search), Some(order)));
     // Searched for, they are in that order too.
-    cx.simulate_keystrokes("ctrl-3");
+    cx.press("ctrl-3");
     cx.simulate_input("src/");
     cx.run_until_parked();
     assert_eq!(in_order(cx, 4), [1, 2, 3, 4]);
     click(cx, "comment-order");
-    cx.simulate_keystrokes("down enter");
+    cx.press("down enter");
     cx.run_until_parked();
     assert_eq!(in_order(cx, 4), [3, 2, 1, 4]);
     // Its button closes the menu too: the keys pick nothing then.
     click(cx, "comment-order");
     click(cx, "comment-order");
-    cx.simulate_keystrokes("down down enter");
+    cx.press("down down enter");
     cx.run_until_parked();
     assert_eq!(in_order(cx, 4), [3, 2, 1, 4]);
 }
@@ -2060,12 +2060,12 @@ fn comments_are_searched_by_their_words_files_and_numbers(cx: &mut TestAppContex
     let repo = repo();
     four(&repo);
     let (_ws, cx) = open(cx, &repo.path);
-    cx.simulate_keystrokes("ctrl-3");
+    cx.press("ctrl-3");
     click(cx, "comments-resolved");
     // ⌃3 once more: the field has the keys.
-    cx.simulate_keystrokes("ctrl-3");
+    cx.press("ctrl-3");
     let mut search = |query: &str| {
-        cx.simulate_keystrokes("cmd-a backspace");
+        cx.press("cmd-a backspace");
         cx.simulate_input(query);
         cx.run_until_parked();
         listed(cx, 4)
@@ -2090,33 +2090,33 @@ fn enter_goes_through_the_comments_found(cx: &mut TestAppContext) {
     four(&repo);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("ctrl-3 ctrl-3");
+    cx.press("ctrl-3 ctrl-3");
     cx.simulate_input("a.ts");
     let current = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.comments.current);
     for (key, id) in [("enter", 1), ("enter", 4), ("enter", 1), ("shift-enter", 4)] {
-        cx.simulate_keystrokes(key);
+        cx.press(key);
         cx.run_until_parked();
         assert_eq!(current(cx), Some(id), "{key}");
         assert!(cx.debug_bounds(Box::leak(format!("comment-{id}").into_boxed_str())).is_some(), "shown in the diff");
     }
     // Esc gives the keys to the diff; the list stays as it was searched.
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     assert_eq!(listed(cx, 4), [1, 4]);
-    cx.simulate_keystrokes("ctrl-3 cmd-a");
+    cx.press("ctrl-3 cmd-a");
     cx.simulate_input("#2");
     assert_eq!(listed(cx, 4), [2]);
     click(cx, "clear-comment-search");
     assert_eq!(listed(cx, 4), [1, 2, 3, 4]);
     // The field goes with its tab: the keys are the diff's.
-    cx.simulate_keystrokes("ctrl-3 ctrl-1");
+    cx.press("ctrl-3 ctrl-1");
     cx.update(|window, cx| assert!(review.read(cx).diff_focus.is_focused(window)));
     // One that stays keeps them.
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("a2");
-    cx.simulate_keystrokes("ctrl-2");
+    cx.press("ctrl-2");
     cx.simulate_input("0");
-    cx.simulate_keystrokes("ctrl-1");
+    cx.press("ctrl-1");
     cx.simulate_input("c");
     review.read_with(cx, |r, cx| assert_eq!((r.search_input.read(cx).value().to_string().as_str(), r.comments.drafts.len()), ("a20c", 0)));
 }
@@ -2260,6 +2260,38 @@ fn a_message_cancels_an_earlier_commit_switch(cx: &mut TestAppContext) {
     assert_in_view(&review, cx, 1, 12);
 }
 
+/// A message is as high as measured, at every scale of the screen: so the last one ends where the card
+/// does, and each can be gone to.
+#[gpui::test]
+fn messages_are_where_they_are_measured_to_be(cx: &mut TestAppContext) {
+    let repo = repo();
+    long_talk(&repo);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let handle = cx.update(|window, _| window.window_handle());
+    click(cx, "panel-comments");
+    click(cx, "comment-row-more-1");
+    for scale in [2., 1., 1.25, 1.5, 1.75] {
+        cx.simulate_window_scale_factor_change(handle, scale);
+        for size in [13., 14.] {
+            cx.update(|_, cx| crate::settings::update(cx, |s| s.ui_font_size = size));
+            cx.run_until_parked();
+            for m in [2, 7, 12] {
+                click(cx, format!("comment-row-message-1-{m}").leak());
+                let drawn = cx.debug_bounds(format!("message-1-{m}").leak()).unwrap();
+                let (top, end) = review.update_in(cx, |r, window, cx| {
+                    let from = f32::from(r.diff_scroll.bounds().top()) - r.scroll_y();
+                    let spans = r.message_spans(1, window, cx).unwrap();
+                    let &(_, top, end) = spans.iter().find(|s| s.0 == m).unwrap();
+                    (from + top, from + end)
+                });
+                let off = (f32::from(drawn.top()) - top).abs().max((f32::from(drawn.bottom()) - end).abs());
+                assert!(off < 0.1, "message {m}, {size} px at {scale}: {drawn:?}, measured {top}–{end}");
+            }
+        }
+    }
+}
+
 /// The messages of comment `thread` that are listed in the panel.
 fn messages_listed(cx: &mut VisualTestContext, thread: u32, n: u32) -> Vec<u32> {
     (1..=n).filter(|m| cx.debug_bounds(Box::leak(format!("comment-row-message-{thread}-{m}").into_boxed_str())).is_some()).collect()
@@ -2342,9 +2374,9 @@ fn a_search_in_the_comments_goes_to_the_message_found(cx: &mut TestAppContext) {
     four(&repo);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("ctrl-3 ctrl-3");
+    cx.press("ctrl-3 ctrl-3");
     cx.simulate_input("answer 4");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     assert_in_view(&review, cx, 1, 4);
     assert_eq!(messages_listed(cx, 1, 12), [1, 4]);
@@ -2355,13 +2387,13 @@ fn a_search_in_the_comments_goes_to_the_message_found(cx: &mut TestAppContext) {
     click(cx, "comment-row-more-1");
     click(cx, "comment-search");
     // By its number: the last message.
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.press("cmd-a backspace");
     cx.simulate_input("#1");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     assert_in_view(&review, cx, 1, 12);
     // A resolved one, found by its only answer: there is no more of it.
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.press("cmd-a backspace");
     cx.simulate_input("leftover");
     cx.run_until_parked();
     assert_eq!(messages_listed(cx, 4, 2), [1, 2]);
@@ -2390,12 +2422,12 @@ fn the_list_scrolls_to_the_comment_gone_to(cx: &mut TestAppContext) {
         leave(&repo, "src/long.ts", Side::New, (i, i), &format!("number {i}"));
     }
     let (_ws, cx) = open(cx, &repo.path);
-    cx.simulate_keystrokes("ctrl-3 ctrl-3 shift-enter");
+    cx.press("ctrl-3 ctrl-3 shift-enter");
     cx.run_until_parked();
     // The newest first: the oldest is the last.
     let (card, panel) = (cx.debug_bounds("comment-row-1").expect("the last one"), cx.debug_bounds("side-panel").unwrap());
     assert!(card.bottom() <= panel.bottom() && card.top() > panel.top());
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     let (card, field) = (cx.debug_bounds("comment-row-30").expect("the first one"), cx.debug_bounds("comment-search").unwrap());
     assert!(card.top() >= field.bottom());
@@ -2461,7 +2493,7 @@ fn text_put_away_in_a_tab_closed_since_is_in_the_others(cx: &mut TestAppContext)
     let first = active(&ws, cx);
     comment_on(&first, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("mine");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     let second = ws.update_in(cx, |w, window, cx| {
         let tab = w.make_review(first.read(cx).tab_spec(cx), true, window, cx);
@@ -2486,7 +2518,7 @@ fn text_put_away_in_a_tab_given_another_branch_is_in_a_tab_of_its_own(cx: &mut T
     let review = active(&ws, cx);
     comment_on(&review, cx, "src/a.ts", Side::New, (22, 22));
     cx.simulate_input("mine");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     let common = review.read_with(cx, |r, _| r.info.as_ref().unwrap().common_dir.clone());
     let show = |cx: &mut VisualTestContext, branch: &str, new_tab: bool| {
@@ -2603,17 +2635,17 @@ fn the_keys_answer_and_resolve_the_comment_pointed_at(cx: &mut TestAppContext) {
         for id in [1, 4] {
             let at = cx.debug_bounds(Box::leak(format!("comment-{id}").into_boxed_str())).unwrap();
             move_to(cx, at.origin + gpui::point(px(60.), px(12.)));
-            cx.simulate_keystrokes("c");
+            cx.press("c");
             cx.run_until_parked();
             assert_eq!(writing(&review, cx), Some((Some(id), None)), "split: {split}");
-            cx.simulate_keystrokes("escape");
+            cx.press("escape");
             cx.run_until_parked();
             assert_eq!(writing(&review, cx), None);
         }
         let at = cx.debug_bounds("comment-1").unwrap();
         move_to(cx, at.origin + gpui::point(px(60.), px(12.)));
         for now in [false, true] {
-            cx.simulate_keystrokes("shift-c");
+            cx.press("shift-c");
             cx.run_until_parked();
             assert_eq!(open(1), now, "split: {split}");
         }
@@ -2621,13 +2653,13 @@ fn the_keys_answer_and_resolve_the_comment_pointed_at(cx: &mut TestAppContext) {
         // Beside a card is no comment's.
         let line = on_line(&review, cx, "src/a.ts", 22);
         move_to(cx, line);
-        cx.simulate_keystrokes("shift-c");
+        cx.press("shift-c");
         cx.run_until_parked();
         assert!(open(1) && review.read_with(cx, |r, _| r.notice.is_some()));
-        cx.simulate_keystrokes("c");
+        cx.press("c");
         cx.run_until_parked();
         assert_eq!(writing(&review, cx).map(|w| w.0), Some(None));
-        cx.simulate_keystrokes("escape");
+        cx.press("escape");
         cx.run_until_parked();
     }
 }
@@ -2646,57 +2678,57 @@ fn the_keys_answer_and_resolve_the_comment_gone_to(cx: &mut TestAppContext) {
     let line = on_line(&review, cx, "src/a.ts", 22);
     move_to(cx, line);
     for (keys, id) in [("u", 1), ("m", 2), ("m", 3)] {
-        cx.simulate_keystrokes(keys);
+        cx.press(keys);
         cx.run_until_parked();
         assert_eq!(review.read_with(cx, |r, _| r.comments.current), Some(id), "{keys}");
-        cx.simulate_keystrokes("c");
+        cx.press("c");
         cx.run_until_parked();
         assert_eq!(writing(&review, cx), Some((Some(id), None)), "{keys}");
         cx.simulate_input("said");
-        cx.simulate_keystrokes("cmd-enter");
+        cx.press("cmd-enter");
         cx.run_until_parked();
         for now in [false, true] {
-            cx.simulate_keystrokes("shift-c");
+            cx.press("shift-c");
             cx.run_until_parked();
             assert_eq!(open(id), now, "{keys}");
         }
     }
     // At once, the view still on its way there.
     scroll_to(&review, cx, |_| 0.);
-    cx.simulate_keystrokes("shift-m shift-m m c");
+    cx.press("shift-m shift-m m c");
     cx.run_until_parked();
     assert_eq!(writing(&review, cx), Some((Some(2), None)));
-    cx.simulate_keystrokes("escape m");
+    cx.press("escape m");
     cx.run_until_parked();
     // Out of sight, it is gone back to before it is resolved; C is about the line under the pointer.
     scroll_to(&review, cx, |_| 0.);
     assert!(cx.debug_bounds("comment-3").is_none());
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     cx.run_until_parked();
     assert_eq!(writing(&review, cx).map(|w| w.0), Some(None));
-    cx.simulate_keystrokes("escape shift-c");
+    cx.press("escape shift-c");
     cx.run_until_parked();
     assert!(open(3) && cx.debug_bounds("comment-3").is_some());
-    cx.simulate_keystrokes("shift-c");
+    cx.press("shift-c");
     cx.run_until_parked();
     assert!(!open(3));
-    cx.simulate_keystrokes("shift-c");
+    cx.press("shift-c");
     // From the list.
-    cx.simulate_keystrokes("ctrl-3");
+    cx.press("ctrl-3");
     cx.run_until_parked();
     click(cx, "comment-row-1");
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     cx.run_until_parked();
     assert_eq!(writing(&review, cx), Some((Some(1), None)));
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     // Moved, the pointer says what they are about.
     let line = on_line(&review, cx, "src/a.ts", 22);
     move_to(cx, line);
-    cx.simulate_keystrokes("shift-c");
+    cx.press("shift-c");
     cx.run_until_parked();
     assert!(open(1));
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     cx.run_until_parked();
     assert_eq!(writing(&review, cx), Some((None, Some(22))));
 }
@@ -2719,16 +2751,16 @@ fn c_answers_the_comment_gone_to_though_text_is_selected(cx: &mut TestAppContext
         assert!(review.read_with(cx, |r, _| r.shown.text_sel.is_some()));
     };
     word(cx, 24);
-    cx.simulate_keystrokes("m c");
+    cx.press("m c");
     cx.run_until_parked();
     let id = review.read_with(cx, |r, _| r.comments.current);
     assert_eq!(writing(&review, cx), Some((id, None)));
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     assert_eq!(review.read_with(cx, |r, _| r.held_comment()), id);
     // Not moved, the pointer says nothing: the click does.
     word(cx, 24);
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     cx.run_until_parked();
     assert_eq!(writing(&review, cx), Some((None, Some(24))));
 }
@@ -2744,13 +2776,13 @@ fn both_keys_are_about_the_comment_under_the_pointer_once_the_other_is_gone(cx: 
     let at = cx.debug_bounds("comment-1").unwrap().origin + gpui::point(px(60.), px(12.));
     move_to(cx, at);
     let y = review.read_with(cx, |r, _| r.scroll_y());
-    cx.simulate_keystrokes("m m");
+    cx.press("m m");
     cx.run_until_parked();
     let gone_to = review.read_with(cx, |r, _| r.comments.current);
     assert_ne!(gone_to, Some(1));
     scroll_to(&review, cx, |_| y);
     assert!(!review.read_with(cx, |r, cx| r.comment_in_view(gone_to.unwrap(), cx)), "off the screen");
-    cx.simulate_keystrokes("shift-c");
+    cx.press("shift-c");
     cx.run_until_parked();
     assert!(!threads(&repo).iter().find(|t| t.id == 1).unwrap().is_open());
     assert_eq!(review.read_with(cx, |r, _| r.scroll_y()), y);
@@ -2769,7 +2801,7 @@ fn the_reply_command_goes_back_to_the_comment(cx: &mut TestAppContext) {
     let folded = |r: &mut Review, cx: &mut gpui::Context<Review>| r.set_all_folded(true, cx);
     let commit = |r: &mut Review, cx: &mut gpui::Context<Review>| r.select(nth(r, 1), cx);
     for away in [folded as fn(&mut Review, &mut gpui::Context<Review>), commit] {
-        cx.simulate_keystrokes("m");
+        cx.press("m");
         cx.run_until_parked();
         let id = review.read_with(cx, |r, _| r.held_comment()).unwrap();
         review.update(cx, away);
@@ -2779,7 +2811,7 @@ fn the_reply_command_goes_back_to_the_comment(cx: &mut TestAppContext) {
         assert_eq!(writing(&review, cx), Some((Some(id), None)));
         cx.simulate_input("typed");
         assert_eq!(review.read_with(cx, |r, cx| r.comments.reply_to(id).unwrap().input.read(cx).value().to_string()), "typed");
-        cx.simulate_keystrokes("cmd-a backspace escape");
+        cx.press("cmd-a backspace escape");
         cx.run_until_parked();
     }
 }
@@ -2848,7 +2880,7 @@ fn an_answer_gone_to_is_shown_with_its_lines(cx: &mut TestAppContext) {
             });
             review.update(cx, |r, _| r.comments.current = None);
             focus_diff(&review, cx);
-            cx.simulate_keystrokes("shift-m");
+            cx.press("shift-m");
             cx.run_until_parked();
             assert_in_view(&review, cx, 2, 2);
             review.read_with(cx, |r, _| {
@@ -2887,7 +2919,7 @@ fn a_place_in_an_answer_is_gone_to(cx: &mut TestAppContext) {
     let height = review.read_with(cx, |r, _| r.card_top(CardId::Thread(1)));
     click(cx, "message-link-1-0");
     review.read_with(cx, |r, _| assert!(on_screen(r, row_of(r, "src/long.ts", 150)), "gone to"));
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert_eq!(review.read_with(cx, |r, _| r.card_top(CardId::Thread(1))), height, "back, and nothing moved");
     click(cx, "message-link-2-0");
@@ -2939,7 +2971,7 @@ fn changes_to_comments_are_made_in_the_order_they_are_asked_for(cx: &mut TestApp
     assert!(threads(&repo)[0].is_open());
     click(cx, "comment-reply-1");
     cx.simulate_input("Wait, still relevant.");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     release(held, cx);
     r.update(cx, |r, cx| r.settle(cx));
@@ -2979,7 +3011,7 @@ fn a_comment_on_a_passage_removed_since_viewed_is_on_its_lines(cx: &mut TestAppC
     point_at_row(&review, cx, at);
     click(cx, &format!("plus-{at}"));
     cx.simulate_input("why remove it");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let t = threads(&repo).remove(0);
     let saved = store(&repo).saved(&t).unwrap();

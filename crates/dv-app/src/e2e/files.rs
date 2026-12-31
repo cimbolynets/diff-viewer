@@ -38,10 +38,10 @@ fn text(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 fn go_to(cx: &mut VisualTestContext, query: &str) {
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input(query);
     cx.run_until_parked();
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
 }
 
@@ -59,10 +59,10 @@ fn a_deleted_file_opens_from_the_palette_as_it_was(cx: &mut TestAppContext) {
     git(&repo.path, &["rm", "-q", "legacy.ts"]);
     git(&repo.path, &["commit", "-q", "-m", "no legacy"]);
     let (ws, cx) = open(cx, &repo.path);
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("legacy");
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "legacy.ts".into()], 1));
     assert_eq!(text(&ws, cx), ["legacy"]);
@@ -74,13 +74,13 @@ fn a_deleted_file_opens_from_the_palette_as_it_was(cx: &mut TestAppContext) {
 fn a_file_deleted_while_the_palette_lists_it_opens_as_it_was(cx: &mut TestAppContext) {
     let repo = Fixture::new(&[("a.ts", "a\n".into(), "b\n".into()), ("old.ts", "kept\n".into(), "kept\n".into())]);
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("old");
     cx.run_until_parked();
     std::fs::remove_file(repo.path.join("old.ts")).unwrap();
     refresh(&active(&ws, cx), cx);
     assert!(active(&ws, cx).read_with(cx, |r, _| r.palette.is_some()), "the palette is open");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "old.ts".into()], 1));
     assert_eq!(text(&ws, cx), ["kept"]);
@@ -102,7 +102,7 @@ fn lines_shown_while_the_palette_is_open_dont_copy_the_diff(cx: &mut TestAppCont
         (std::sync::Arc::as_ptr(d) as usize, d.lines.len())
     });
     let (at, before) = diff(cx);
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.run_until_parked();
     review.update(cx, |r, cx| r.expand(file_index(r, "a.ts"), 1, true, cx));
     cx.run_until_parked();
@@ -136,7 +136,7 @@ fn the_headers_icon_opens_the_whole_file_where_it_was_read(cx: &mut TestAppConte
     diff.read_with(cx, |r, _| assert_eq!(r.scroll_y(), y));
     click(cx, &format!("open-{file}"));
     assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "pricing.ts".into()], 1));
-    cx.simulate_keystrokes("cmd-w");
+    cx.press("cmd-w");
     assert_eq!(tabs(&ws, cx), (vec!["diff".into()], 0));
 }
 
@@ -149,7 +149,7 @@ fn a_file_opens_next_to_its_diff_and_closes_onto_it(cx: &mut TestAppContext) {
     let diff = active(&ws, cx);
     open_path(&diff, cx, "src/refund.ts", None);
     assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "refund.ts".into(), "diff".into()], 1));
-    cx.simulate_keystrokes("cmd-w");
+    cx.press("cmd-w");
     assert_eq!(tabs(&ws, cx), (vec!["diff".into(), "diff".into()], 0));
 }
 
@@ -199,7 +199,7 @@ fn go_to_file_lists_every_file_of_the_version(cx: &mut TestAppContext) {
 fn go_to_file_shows_what_kind_each_file_is(cx: &mut TestAppContext) {
     let repo = shop();
     let (_ws, cx) = open(cx, &repo.path);
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("s");
     cx.run_until_parked();
     // As in the tree: a changed file and another, each with its glyph before its name.
@@ -213,16 +213,16 @@ fn find_and_copy_work_in_a_file_and_a_comparisons_keys_do_nothing(cx: &mut TestA
     let (ws, cx) = open(cx, &repo.path);
     go_to(cx, "money");
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     cx.simulate_input("amount");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     review.read_with(cx, |r, _| {
         assert_eq!(r.find.as_ref().unwrap().result.matches.len(), MONEY.matches("amount").count());
         assert_eq!(current_text(r).as_deref(), Some("  amount: number;"));
     });
-    cx.simulate_keystrokes("escape cmd-a");
+    cx.press("escape cmd-a");
     review.read_with(cx, |r, _| assert_eq!(r.selection_text().as_deref().map(str::trim_end), Some(MONEY.trim_end())));
-    cx.simulate_keystrokes("j k cmd-l cmd-shift-f");
+    cx.press("j k cmd-l cmd-shift-f");
     review.read_with(cx, |r, _| assert!(!r.compare_open && r.file.is_some()));
 }
 
@@ -401,13 +401,13 @@ fn a_repository_is_listed_once_whichever_worktree_it_was_opened_in(cx: &mut Test
 fn a_file_hidden_while_the_palette_lists_it_opens_whole(cx: &mut TestAppContext) {
     let repo = Fixture::new(&[("a.ts", "base\n".into(), "base\nfirst\n".into())]);
     let (ws, cx) = open(cx, &repo.path);
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("a.ts");
     cx.run_until_parked();
     cx.update(|_, cx| crate::settings::update(cx, |s| s.hidden_files = vec![crate::file_mark::Kind::Code]));
     cx.run_until_parked();
     assert!(active(&ws, cx).read_with(cx, |r, _| r.palette.is_some() && r.shown.doc.as_ref().unwrap().order.is_empty()));
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let opened = active(&ws, cx).read_with(cx, |r, _| (r.file.as_ref().map(|f| f.path.clone()), r.shown.doc.is_some()));
     assert_eq!(opened, (Some("a.ts".to_owned()), true));
@@ -475,10 +475,10 @@ fn a_line_after_the_path_is_gone_to_from_the_palette(cx: &mut TestAppContext) {
         assert_eq!(tabs(&ws, cx).1, 0);
     }
     // Being typed, the line isn't looked for in the names.
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("a.ts:");
     cx.run_until_parked();
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     diff.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(0)));
     go_to(cx, "same.ts:120");
@@ -486,10 +486,10 @@ fn a_line_after_the_path_is_gone_to_from_the_palette(cx: &mut TestAppContext) {
     active(&ws, cx).read_with(cx, |r, _| landed(r, "src/same.ts", 120));
     // In a tab of its own.
     ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("src/a.ts:90");
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     active(&ws, cx).read_with(cx, |r, _| {
         assert_eq!(r.file.as_ref().unwrap().name(), "a.ts");
@@ -510,11 +510,11 @@ fn a_whole_path_is_that_file_in_the_palette(cx: &mut TestAppContext) {
     let root = repo.path.canonicalize().unwrap();
     for query in ["src/index.ts:100".to_owned(), format!("{}/src/index.ts:100", root.display())] {
         ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
-        cx.simulate_keystrokes("cmd-p");
+        cx.press("cmd-p");
         cx.simulate_input(&query);
         cx.run_until_parked();
         assert!(cx.debug_bounds("palette-selected").is_some(), "in view");
-        cx.simulate_keystrokes("enter");
+        cx.press("enter");
         cx.run_until_parked();
         active(&ws, cx).read_with(cx, |r, _| {
             assert_eq!(r.file.as_ref().map(|f| f.path.as_str()), Some("src/index.ts"), "{query}");
@@ -524,12 +524,12 @@ fn a_whole_path_is_that_file_in_the_palette(cx: &mut TestAppContext) {
     // Once the reader went on to another, that one stays selected as the files are listed.
     ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
     let held = hold("palette-files");
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("src/index.ts");
-    cx.simulate_keystrokes("down");
+    cx.press("down");
     release(held, cx);
     cx.run_until_parked();
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     active(&ws, cx).read_with(cx, |r, _| assert!(r.file.is_none(), "one of the changed ones"));
 }

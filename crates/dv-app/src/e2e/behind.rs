@@ -14,6 +14,8 @@ fn repo(base: &str) -> Fixture {
     git(&up, &["commit", "-q", "-m", "theirs"]);
     git(&repo.path, &["remote", "add", "origin", up.to_str().unwrap()]);
     git(&repo.path, &["fetch", "-q", "origin"]);
+    // Newer versions of git do so by themselves.
+    git(&repo.path, &["remote", "set-head", "origin", base]);
     git(&repo.path, &["merge", "-q", "--no-edit", &format!("origin/{base}")]);
     repo
 }

@@ -3,7 +3,8 @@
 use crate::args::Name;
 use crate::ink::Ink;
 
-/// What a command's help says. Pairs are of what is typed and what that does.
+/// What a command's help says. Pairs are of what is typed and what that does. `dv` in them stands for
+/// what the program is called ([`named`]).
 struct Page {
     /// What comes after its name.
     takes: &'static str,
@@ -156,22 +157,22 @@ impl Name {
                 takes: "[...flags] [<command>]",
                 about: "Who answers comments, with the name and the picture that the app shows.",
                 commands: &[("list", "Those registered; the same as no command"), ("add NAME", "Register one, or change its picture"), ("remove NAME", "Forget one; its messages stay")],
-                flags: &[("--avatar=<FILE>", "With add: its picture (PNG, JPEG, SVG, HEIC…)"), JSON],
+                flags: &[("--avatar=<FILE>", "With add: its picture (PNG, JPEG, SVG…)"), JSON],
                 examples: &[("dv agents add Claude --avatar=claude.svg", "")],
                 ..none
             },
             Name::Update => Page {
                 takes: "[...flags]",
-                about: "Update the app in /Applications to the latest release, from GitHub.",
+                about: "Update the app to the latest version, from GitHub.",
                 examples: &[("dv update", "")],
                 ..none
             },
         }
     }
 
-    /// `dv files [...flags] [PATH]`, without colours.
-    pub(crate) fn usage(self) -> String {
-        format!("dv {} {}", self.name(), self.page().takes)
+    /// `dv files [...flags] [PATH]`, without colours, if the program is called `dv`.
+    pub(crate) fn usage(self, dv: &str) -> String {
+        format!("{dv} {} {}", self.name(), self.page().takes)
     }
 }
 
@@ -188,16 +189,21 @@ const COMMANDS: [(Name, &str, &str); 12] = [
     (Name::Reply, "7 'Why not a set?'", "Answer one, leaving it open"),
     (Name::Resolve, "7 'Uses a set now.'", "Resolve one, saying why"),
     (Name::Agents, "", "Who answers, as the app shows them"),
-    (Name::Update, "", "Update the app to the latest release"),
+    (Name::Update, "", "Update the app to the latest version"),
 ];
 
-/// `dv help`, or that of one command.
-pub fn text(of: Option<Name>, ink: Ink) -> String {
+/// `text` with what the program is called in it.
+fn named(text: &str, dv: &str) -> String {
+    text.replace("dv", dv)
+}
+
+/// `dv help`, or that of one command, of a program called `dv`.
+pub fn text(of: Option<Name>, dv: &str, ink: Ink) -> String {
     let mut out = String::new();
     let heading = |s: &str| ink.bold(s);
     let Some(name) = of else {
-        out += &format!("{} is a read-only git diff viewer. {}\n\n", ink.command("dv"), ink.dim(format!("({})", env!("CARGO_PKG_VERSION"))));
-        out += &format!("{} {} {} {}\n\n{}\n", heading("Usage:"), ink.bold("dv <command>"), ink.cyan("[...flags]"), ink.bold("[...args]"), heading("Commands:"));
+        out += &format!("{} is a read-only git diff viewer. {}\n\n", ink.command(dv), ink.dim(format!("({})", env!("CARGO_PKG_VERSION"))));
+        out += &format!("{} {} {} {}\n\n{}\n", heading("Usage:"), ink.bold(format!("{dv} <command>")), ink.cyan("[...flags]"), ink.bold("[...args]"), heading("Commands:"));
         for (name, example, does) in COMMANDS {
             if matches!(name, Name::Comments | Name::Update) {
                 out.push('\n');
@@ -207,15 +213,15 @@ pub fn text(of: Option<Name>, ink: Ink) -> String {
             out += &line(&format!("  {named}{}  {does}", ink.dim(format!("{example:<21}"))));
         }
         out += &format!("\n  {:<31}  The flags of a command, with examples\n\n{}\n", "<command> --help", heading("Flags:"));
-        flags(&mut out, &[("-h, --help", "This help"), ("-V, --version", "Which version this is")], ink);
-        out += &format!("\n{} dv {} {}\n", ink.dim("Without a command:"), ink.cyan("[...flags]"), "[PATH] opens it in the app, the repository you are in by default.");
+        flags(&mut out, &[("-h, --help", "This help"), ("-V, --version", "Which version this is")], dv, ink);
+        out += &format!("\n{} {dv} {} {}\n", ink.dim("Without a command:"), ink.cyan("[...flags]"), "[PATH] opens it in the app, the repository you are in by default.");
         out += &format!("{}\n", ink.dim("Exits with 1 after an error, with 2 if it was called wrong."));
         return out;
     };
     let page = name.page();
     let (flags_taken, args) = page.takes.split_once(' ').unwrap_or((page.takes, ""));
-    out += &line(&format!("{} {} {} {}", heading("Usage:"), ink.bold(format!("dv {}", name.name())), ink.cyan(flags_taken), ink.bold(args)));
-    out += &format!("\n  {}\n", page.about);
+    out += &line(&format!("{} {} {} {}", heading("Usage:"), ink.bold(format!("{dv} {}", name.name())), ink.cyan(flags_taken), ink.bold(args)));
+    out += &format!("\n  {}\n", named(page.about, dv));
     if !page.commands.is_empty() {
         out += &format!("\n{}\n", heading("Commands:"));
         for (command, does) in page.commands {
@@ -223,15 +229,16 @@ pub fn text(of: Option<Name>, ink: Ink) -> String {
         }
     }
     out += &format!("\n{}\n", heading("Flags:"));
-    flags(&mut out, page.flags, ink);
-    flags(&mut out, &[("-h, --help", "This help")], ink);
+    flags(&mut out, page.flags, dv, ink);
+    flags(&mut out, &[("-h, --help", "This help")], dv, ink);
     if page.compares {
-        out += &format!("\n{} {}\n", heading("What to compare:"), ink.dim("(dv info has the default)"));
-        flags(&mut out, COMPARED, ink);
+        out += &format!("\n{} {}\n", heading("What to compare:"), ink.dim(format!("({dv} info has the default)")));
+        flags(&mut out, COMPARED, dv, ink);
     }
     out += &format!("\n{}\n", heading("Examples:"));
-    let wide = page.examples.iter().map(|e| e.0.chars().count()).max().unwrap_or(0);
-    for (command, does) in page.examples {
+    let examples: Vec<_> = page.examples.iter().map(|(command, does)| (named(command, dv), does)).collect();
+    let wide = examples.iter().map(|e| e.0.chars().count()).max().unwrap_or(0);
+    for (command, does) in examples {
         out += &line(&format!("  {}  {}", ink.command(format!("{command:<wide$}")), if does.is_empty() { String::new() } else { ink.dim(does) }));
     }
     out
@@ -242,10 +249,10 @@ fn line(text: &str) -> String {
     format!("{}\n", text.trim_end())
 }
 
-fn flags(out: &mut String, flags: &[(&str, &str)], ink: Ink) {
+fn flags(out: &mut String, flags: &[(&str, &str)], dv: &str, ink: Ink) {
     for (flag, does) in flags {
         // A long one is under the long name of those that have a short one too.
         let flag = if flag.starts_with("--") { format!("    {flag}") } else { (*flag).to_owned() };
-        *out += &line(&format!("  {}  {does}", ink.cyan(format!("{flag:<20}"))));
+        *out += &line(&format!("  {}  {}", ink.cyan(format!("{flag:<20}")), named(does, dv)));
     }
 }

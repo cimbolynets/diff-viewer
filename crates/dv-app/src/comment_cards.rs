@@ -122,7 +122,7 @@ pub fn avatar(agent: Option<&str>, size: f32, cx: &gpui::App) -> gpui::Div {
 
 /// What a comment is called, "#3": what one refers to it by.
 pub fn number_tag(number: impl IntoElement) -> gpui::Div {
-    tag(number, FG_MUTED, NUMBER_BG).font_family(MONO_FONT).font_weight(FontWeight::SEMIBOLD)
+    tag(number, FG_MUTED, NUMBER_BG).font_family(mono_font()).font_weight(FontWeight::SEMIBOLD)
 }
 
 /// About how wide a tag saying `says` is: a little more, rather than less.
@@ -209,7 +209,7 @@ impl Snippet {
     fn h(&self) -> f32 {
         let rows: usize = self.lines.iter().map(|l| l.1.len() + 1).sum();
         // The bar goes under the lines.
-        rows as f32 * metrics().line_h + SNIPPET_PAD + if self.is_wider() { HBAR_H } else { SNIPPET_PAD }
+        rows as f32 * metrics().line_h + snap(SNIPPET_PAD) + snap(if self.is_wider() { HBAR_H } else { SNIPPET_PAD })
     }
 
     fn bar(&self, id: u32) -> CodeBar {
@@ -361,7 +361,7 @@ impl Review {
         }
         let off = self.comments.off_lines.contains(&CardId::Thread(s.thread.id));
         let lines = snippet_lines(s, off);
-        let mut h = 2. + 2. * ux(MARGIN);
+        let mut h = 2. * (hairline_w() + ux(MARGIN));
         if has_head(s) {
             h += ux(HEAD_H);
         }
@@ -378,20 +378,20 @@ impl Review {
 
     /// What is under a comment's messages: the answer being written, and the buttons.
     fn thread_foot_h(&self, thread: u32, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
-        ux(FOOT_H) + self.comments.reply_to(thread).map_or(0., |d| self.field_h(d, w, window, cx) + FIELD_MARGIN)
+        ux(FOOT_H) + self.comments.reply_to(thread).map_or(0., |d| self.field_h(d, w, window, cx) + snap(FIELD_MARGIN))
     }
 
     /// Height of a message, its text `w` wide.
     pub(crate) fn message_h(&self, thread: u32, m: &Message, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
         let frame = 2. * ux(MESSAGE_PAD) + ux(TEXT_H);
         if let Some(d) = self.comments.edit_of(thread, m.id) {
-            return frame + 4. + self.field_rows_h(d, w, window, cx) + ux(EDIT_BUTTONS_H);
+            return frame + snap(4.) + self.field_rows_h(d, w, window, cx) + ux(EDIT_BUTTONS_H);
         }
         frame + crate::markdown::read(&m.text).height(w, window.text_system())
     }
 
     fn composer_h(&self, d: &Draft, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
-        2. + FIELD_MARGIN + self.field_h(d, w, window, cx) + ux(FOOT_H)
+        2. * hairline_w() + snap(FIELD_MARGIN) + self.field_h(d, w, window, cx) + ux(FOOT_H)
     }
 
     /// Height of a draft's field in a card `w` wide.
@@ -402,17 +402,17 @@ impl Review {
     /// Height of a draft's field `w` wide: it grows with its text.
     pub(crate) fn field_rows_h(&self, d: &Draft, w: f32, window: &Window, cx: &Context<Self>) -> f32 {
         let text = d.input.read(cx).value();
-        let run = TextRun { len: text.len(), font: font(UI_FONT), color: c(FG), background_color: None, underline: None, strikethrough: None };
+        let run = TextRun { len: text.len(), font: font(ui_font()), color: c(FG), background_color: None, underline: None, strikethrough: None };
         // The caret needs a little room at the end of a row.
         let rows = text_rows(text, &[run], w - 2. - 2. * FIELD_PAD_X - 4., tx(13.), window);
-        let h = rows.clamp(FIELD_ROWS.0, FIELD_ROWS.1) as f32 * ux(TEXT_H) + 2. * FIELD_PAD_Y + 2.;
+        let h = rows.clamp(FIELD_ROWS.0, FIELD_ROWS.1) as f32 * ux(TEXT_H) + 2. * (snap(FIELD_PAD_Y) + hairline_w());
         self.comments.fields.borrow_mut().insert(d.id, h);
         h
     }
 
     /// Height of a card after the diff, with the gap above it.
     fn end_card_h(&self, card: CardId, window: &Window, cx: &Context<Self>) -> f32 {
-        CARD_GAP + metrics().file_h + 2. + CARD_FOOT + self.card_h(card, None, window, cx)
+        snap(CARD_GAP) + metrics().file_h + 2. * hairline_w() + snap(CARD_FOOT) + self.card_h(card, None, window, cx)
     }
 
     // ---- scrolling -------------------------------------------------------------------
@@ -431,8 +431,8 @@ impl Review {
     /// Where the cards under row `ix` start: over the strip and the foot the row may have.
     fn slot_top(&self, ix: usize, h: f32) -> f32 {
         let Some(doc) = &self.shown.doc else { return 0. };
-        let trailing = if self.shown.trailing.binary_search(&(ix as u32)).is_ok() { H_EXPAND } else { 0. };
-        let foot = if crate::diff_pane::ends_card(doc, ix) { CARD_FOOT } else { 0. };
+        let trailing = if self.shown.trailing.binary_search(&(ix as u32)).is_ok() { snap(H_EXPAND) } else { 0. };
+        let foot = if crate::diff_pane::ends_card(doc, ix) { snap(CARD_FOOT) } else { 0. };
         self.shown.layout.top(ix) + self.shown.layout.height(ix) - foot - trailing - h
     }
 
@@ -452,7 +452,7 @@ impl Review {
             };
             return Some((top + y + ux(FOLDED_MARGIN), h(&card) - 2. * ux(FOLDED_MARGIN)));
         }
-        after(&c.end).map(|y| (self.shown.layout.total() + self.hidden_message_h() + y + CARD_GAP, h(&card) - CARD_GAP))
+        after(&c.end).map(|y| (self.shown.layout.total() + self.hidden_message_h() + y + snap(CARD_GAP), h(&card) - snap(CARD_GAP)))
     }
 
     /// Whether comment `id`'s card is on screen, or part of it: once the view is where it goes.
@@ -495,7 +495,7 @@ impl Review {
         let (top, h) = self.card_top(card)?;
         let w = self.card_w(s);
         // From its end up: its margin, border and foot, then each message.
-        let mut end = top + h + ux(FOLDED_MARGIN) - 1. - ux(MARGIN) - self.thread_foot_h(thread, w, window, cx);
+        let mut end = top + h + ux(FOLDED_MARGIN) - hairline_w() - ux(MARGIN) - self.thread_foot_h(thread, w, window, cx);
         let mut spans: Vec<(u32, f32, f32)> = s
             .thread
             .messages
@@ -550,7 +550,7 @@ impl Review {
                 if with_foot && i + 1 == messages.len() { (0., h(&messages[i]) + foot) } else { (foot + under, h(&messages[i])) }
             }
         };
-        Some((under + 1. + ux(MARGIN), h))
+        Some((under + hairline_w() + ux(MARGIN), h))
     }
 
     /// Scrolls so that `card` is in view; whether it is in the diff.
@@ -701,7 +701,7 @@ impl Review {
                 let d = self.comments.draft(id)?;
                 let DraftOn::New(on) = d.on() else { return None };
                 let path = on.at.path.clone();
-                let body = self.composer_card(d, at, h - CARD_GAP - metrics().file_h - 2. - CARD_FOOT, cx);
+                let body = self.composer_card(d, at, h - snap(CARD_GAP) - metrics().file_h - 2. * hairline_w() - snap(CARD_FOOT), cx);
                 let (dir, name) = path.rfind('/').map_or(("", path.as_str()), |i| path.split_at(i + 1));
                 let head = div()
                     .h(px(metrics().file_h))
@@ -724,11 +724,10 @@ impl Review {
                             .text_color(c(FG_DIM))
                             .child(dir.to_owned())
                             .child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned())),
-                    )
-;
+                    );
                 Some(
                     div()
-                        .h(px(h - CARD_GAP))
+                        .h(px(h - snap(CARD_GAP)))
                         .mt(px(CARD_GAP))
                         .mx(px(CARD_INSET))
                         .flex_none()
@@ -911,7 +910,7 @@ impl Review {
         let foot = div().h(px(ux(FOOT_H))).flex_none().flex().items_center().gap(px(8.)).px(px(12.));
         card = match self.comments.reply_to(id) {
             Some(d) => card
-                .child(div().flex_none().border_t_1().border_color(ca(HAIRLINE)).pt(px(FIELD_MARGIN - 1.)).px(px(FIELD_MARGIN)).child(self.field(d, at.w - 2. - 2. * FIELD_MARGIN, cx)))
+                .child(div().flex_none().border_t_1().border_color(ca(HAIRLINE)).pt(px(snap(FIELD_MARGIN) - hairline_w())).px(px(FIELD_MARGIN)).child(self.field(d, at.w - 2. - 2. * FIELD_MARGIN, cx)))
                 .child(foot.child(number).child(div().flex_1()).children(self.draft_buttons(d, "Reply", cx))),
             None => {
                 let open = t.is_open();
@@ -1008,7 +1007,7 @@ impl Review {
             .flex()
             .gap(px(10.))
             .px(px(pad))
-            .pt(px(ux(MESSAGE_PAD) - if line { 1. } else { 0. }))
+            .pt(px(ux(MESSAGE_PAD) - if line { hairline_w() } else { 0. }))
             .pb(px(ux(MESSAGE_PAD)))
             .when(line, |d| d.border_t_1().border_color(ca(HAIRLINE)))
             .children(self.shown.flash.as_ref().and_then(|f| f.around_message(thread, message)))
@@ -1105,7 +1104,7 @@ impl Review {
             .on_action(cx.listener(move |this, _: &gpui_component::input::Escape, window, cx| this.cancel_draft(id, true, window, cx)))
             .child(crate::ui::faint_placeholder(&d.input))
             // What is sent is what was typed: not typed on while it is on its way.
-            .child(Textarea::new(&d.input).appearance(false).readonly(d.saving).h(px(h - 2.)).text_size(tx(TEXT)).line_height(px(ux(TEXT_H))))
+            .child(Textarea::new(&d.input).appearance(false).readonly(d.saving).h(px(h - 2. * hairline_w())).text_size(tx(TEXT)).line_height(px(ux(TEXT_H))))
             .into_any_element()
     }
 
@@ -1120,7 +1119,10 @@ impl Review {
                 .into_any_element(),
             main_button(eid("draft-save", id as usize), save, !off)
                 .debug_selector(|| "draft-save".into())
-                .child(div().text_size(tx(SMALL)).opacity(0.75).child("⌘↩"))
+                .map(|b| {
+                    let keys = div().text_size(tx(SMALL)).opacity(0.75).child(crate::system::keys().written("⌘↩"));
+                    if d.saving { b.child(crate::ui::later(format!("draft-saving-{id}"), crate::ui::spinner()).after(keys)) } else { b.child(keys) }
+                })
                 .when(!off, |d| {
                     d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.save_draft(id, cx);

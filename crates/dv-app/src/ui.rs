@@ -65,15 +65,17 @@ pub struct Tip {
 
 impl Render for Tip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let label = self.label.clone();
         // The outer padding keeps the card off the pointer.
         div().pl(px(10.)).pt(px(14.)).child(
             glass::bar(div()
+                .debug_selector(move || format!("tip: {label}"))
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .h(px(24.))
                 .px(px(8.))
-                .font_family(UI_FONT)
+                .font_family(ui_font())
                 .text_size(tx(SECONDARY))
                 .text_color(c(FG))
                 .whitespace_nowrap()
@@ -92,13 +94,27 @@ pub trait TipExt: StatefulInteractiveElement + Sized {
     /// A tooltip with the shortcut beside the label.
     fn tip_keys(self, label: impl Into<SharedString>, keys: Option<&'static str>) -> Self {
         let label = label.into();
-        let keys = keys.map(SharedString::from);
+        let keys = keys.map(|keys| crate::system::keys().written(keys));
         self.tooltip_show_delay(TIP_DELAY)
             .tooltip(move |_, cx| cx.new(|_| Tip { label: label.clone(), keys: keys.clone() }).into())
     }
 }
 
 impl<T: StatefulInteractiveElement> TipExt for T {}
+
+/// Asks for files or folders. Says so if the system has nothing to ask with: `None`, as when the
+/// user picks nothing.
+pub fn ask_for_paths(options: gpui::PathPromptOptions, window: &mut Window, cx: &mut App) -> gpui::Task<Option<Vec<std::path::PathBuf>>> {
+    let asked = cx.prompt_for_paths(options);
+    window.spawn(cx, async move |cx| match asked.await.ok()? {
+        Ok(paths) => paths,
+        Err(e) => {
+            let said = cx.update(|window, cx| window.prompt(gpui::PromptLevel::Warning, "Can't ask for a file", Some(&format!("{e:#}")), &["OK"], cx));
+            said.ok()?.await.ok();
+            None
+        }
+    })
+}
 
 /// Why something couldn't be shown: a title, git's (or the system's) message, and actions.
 pub fn error_panel(title: impl Into<SharedString>, detail: impl Into<SharedString>, actions: Vec<AnyElement>) -> gpui::Div {
@@ -123,7 +139,7 @@ pub fn error_panel(title: impl Into<SharedString>, detail: impl Into<SharedStrin
                     .gap(px(6.))
                     .child(div().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(c(FG)).child(title.into()))
                     .when(!detail.is_empty(), |d| {
-                        d.child(div().font_family(MONO_FONT).text_size(tx(SECONDARY)).text_color(c(FG_MUTED)).child(detail))
+                        d.child(div().font_family(mono_font()).text_size(tx(SECONDARY)).text_color(c(FG_MUTED)).child(detail))
                     })
                     .when(!actions.is_empty(), |d| d.child(div().flex().gap(px(8.)).pt(px(6.)).children(actions))),
             ),
@@ -137,6 +153,8 @@ pub fn error_panel(title: impl Into<SharedString>, detail: impl Into<SharedStrin
 
 /// How high a control is, and one that is in a field, in a tab or in a line of text.
 pub const CONTROL_H: f32 = 28.;
+/// The icon of an [`icon_button`], in its middle.
+const ICON: f32 = 16.;
 pub const INNER_H: f32 = 22.;
 /// The top of a panel: its name or its tabs, in line with a file's header.
 pub const PANEL_HEAD_H: f32 = 40.;
@@ -182,10 +200,18 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Icon) -> Stateful<Div> {
 
 /// One that may have nothing to do now.
 pub fn icon_button_if(id: impl Into<ElementId>, icon: Icon, enabled: bool) -> Stateful<Div> {
+    icon_box(id, enabled).child(icon.size(px(ICON)))
+}
+
+/// One whose work isn't done yet: that shows in place of the icon, as `loading`.
+pub fn icon_button_busy(id: impl Into<ElementId>, icon: Icon, loading: impl Into<SharedString>) -> Stateful<Div> {
+    icon_box(id, true).child(later(loading, spinner()).after(icon.size(px(ICON))))
+}
+
+fn icon_box(id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
     outlined(round(id, CONTROL_H))
         .text_color(c(if enabled { FG_MUTED } else { FG_DISABLED }))
         .when(enabled, |d| d.cursor_pointer().hover(pointed))
-        .child(icon.size(px(16.)))
 }
 
 /// An icon to click in a field, in a tab or in a line of text.
@@ -196,7 +222,7 @@ pub fn inner_button(id: impl Into<ElementId>, icon: Icon) -> Stateful<Div> {
 /// A sign to turn something on and off with, in a field.
 pub fn sign_toggle(id: impl Into<ElementId>, sign: &'static str, on: bool) -> Stateful<Div> {
     round(id, INNER_H)
-        .font_family(MONO_FONT)
+        .font_family(mono_font())
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(tx(SMALL))
         .text_color(c(if on { FG_ACTIVE } else { FG_DIM }))
@@ -332,13 +358,13 @@ pub fn segments() -> Div {
     div().flex().gap(px(SEGMENTS_GAP)).p(px(SEGMENTS_PAD)).glass_track()
 }
 
-const SEGMENTS_GAP: f32 = 2.;
+pub const SEGMENTS_GAP: f32 = 2.;
 const SEGMENTS_PAD: f32 = 2.;
 pub const SEGMENT_PAD: f32 = 9.;
 
 /// How wide [`segments`] of [`segment`]s saying `says` are, none of them cut off.
 pub fn segments_width<'a>(says: impl IntoIterator<Item = &'a str>, window: &Window) -> f32 {
-    let font = gpui::font(UI_FONT);
+    let font = gpui::font(ui_font());
     let widths: Vec<f32> = says.into_iter().map(|text| f32::from(text_width(text.to_owned(), font.clone(), tx(TEXT), window))).collect();
     // Each in its border and padding; the track's around them, and the gaps between.
     let each: f32 = widths.iter().map(|w| w + 2. + 2. * SEGMENT_PAD).sum();
@@ -379,10 +405,12 @@ impl RowExt for Stateful<Div> {
     }
 }
 
+const LIST_LINE_H: f32 = 20.;
+
 /// Over a list of the side panel: what is listed.
 pub fn list_line() -> Div {
     div()
-        .h(px(20.))
+        .h(px(LIST_LINE_H))
         .mb(px(4.))
         .flex_none()
         .flex()
@@ -489,7 +517,7 @@ pub fn stepper(id: &'static str, value: String, can: [bool; 2], step: impl Fn(bo
         .items_center()
         .gap(px(6.))
         .child(button(false))
-        .child(div().w(px(ux(52.))).text_center().font_family(MONO_FONT).text_size(tx(TEXT)).child(value))
+        .child(div().w(px(ux(52.))).text_center().font_family(mono_font()).text_size(tx(TEXT)).child(value))
         .child(button(true))
 }
 
@@ -506,7 +534,7 @@ pub fn text_field(input: &gpui::Entity<InputState>, window: &Window, cx: &App) -
 
 /// The text of a field that has a look of its own.
 pub fn typed_in(input: &gpui::Entity<InputState>) -> Div {
-    let text = Input::new(input).appearance(false).px(px(0.)).font_family(MONO_FONT).text_size(tx(SECONDARY));
+    let text = Input::new(input).appearance(false).px(px(0.)).font_family(mono_font()).text_size(tx(SECONDARY));
     div().flex_1().min_w_0().child(faint_placeholder(input)).child(text)
 }
 
@@ -536,9 +564,119 @@ pub fn heading(text: impl Into<SharedString>) -> Div {
     div().flex_none().whitespace_nowrap().text_size(tx(SECONDARY)).font_weight(FontWeight::SEMIBOLD).text_color(c(FG_DIM)).child(text.into())
 }
 
-/// In place of a list.
+/// In place of a list of the side panel, where the line over it ([`list_line`]) would be.
 pub fn note(text: impl Into<SharedString>) -> Div {
-    div().px(px(16.)).py(px(10.)).text_size(tx(TEXT)).text_color(c(FG_DIM)).child(text.into())
+    div().px(px(PANEL_TEXT)).text_size(tx(TEXT)).line_height(px(LIST_LINE_H)).text_color(c(FG_DIM)).child(text.into())
+}
+
+/// Something is going on.
+pub fn spinner() -> impl IntoElement {
+    let turns = Animation::new(Duration::from_millis(900)).repeat();
+    app_icon("loader-circle").size(px(14.)).flex_none().text_color(c(ICON_ACTIVE)).with_animation("spinner", turns, |icon, done| icon.rotate(gpui::percentage(done)))
+}
+
+/// How long nothing is said of what is going on: if it is over by then, that would only flash.
+pub const PATIENCE: Duration = Duration::from_millis(200);
+/// How long it takes to appear then: of what is over soon after, no more than a trace is seen.
+const APPEARS: Duration = Duration::from_millis(200);
+
+/// What says that something is going on, shown once it has been there for [`PATIENCE`]. It has its room
+/// from the start.
+#[derive(IntoElement)]
+pub struct Later {
+    id: SharedString,
+    says: AnyElement,
+    until_then: Option<AnyElement>,
+}
+
+pub fn later(id: impl Into<SharedString>, says: impl IntoElement) -> Later {
+    Later { id: id.into(), says: says.into_any_element(), until_then: None }
+}
+
+impl Later {
+    /// `el` is there until then, and keeps its room.
+    pub fn after(mut self, el: impl IntoElement) -> Later {
+        self.until_then = Some(el.into_any_element());
+        self
+    }
+}
+
+impl gpui::RenderOnce for Later {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let long = window.use_keyed_state(ElementId::Name(self.id.clone()), cx, |_, cx| {
+            cx.spawn(async move |long, cx| {
+                cx.background_executor().timer(PATIENCE).await;
+                long.update(cx, |long, cx| {
+                    *long = true;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+            false
+        });
+        let (long, id) = (*long.read(cx), self.id);
+        let instead = self.until_then.is_some();
+        let says = div().when(instead, |d| d.absolute().inset_0().flex().items_center().justify_center()).child(self.says);
+        let says = if !long {
+            says.opacity(0.).into_any_element()
+        } else {
+            let name = ElementId::Name(format!("{id}-appears").into());
+            let says = says.debug_selector(move || id.to_string());
+            match cx.reduce_motion() {
+                true => says.into_any_element(),
+                false => says.with_animation(name, Animation::new(APPEARS), |d, done| d.opacity(done)).into_any_element(),
+            }
+        };
+        match self.until_then {
+            Some(el) => div().relative().child(div().when(long, |d| d.opacity(0.)).child(el)).child(says),
+            None => div().child(says),
+        }
+    }
+}
+
+/// What is said in few signs, such as a count: `now`, or while that isn't known, what was said before.
+/// Once that has taken [`PATIENCE`], it is `meanwhile`.
+pub fn said(id: impl Into<ElementId>, now: Option<SharedString>, meanwhile: impl FnOnce() -> SharedString, window: &mut Window, cx: &mut App) -> SharedString {
+    #[derive(Default)]
+    struct Said {
+        last: SharedString,
+        long: bool,
+        waits: Option<gpui::Task<()>>,
+    }
+    window.use_keyed_state(id, cx, |_, _| Said::default()).update(cx, |said, cx| {
+        if let Some(now) = now {
+            *said = Said { last: now.clone(), ..Said::default() };
+            return now;
+        }
+        if said.waits.is_none() {
+            said.waits = Some(cx.spawn(async move |said, cx| {
+                cx.background_executor().timer(PATIENCE).await;
+                said.update(cx, |said: &mut Said, cx| {
+                    said.long = true;
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+        if said.long { meanwhile() } else { said.last.clone() }
+    })
+}
+
+/// `says` what is going on, beside something that turns.
+pub fn busy(id: impl Into<SharedString>, says: impl Into<SharedString>) -> Later {
+    busy_with(id, says, 8.)
+}
+
+fn busy_with(id: impl Into<SharedString>, says: impl Into<SharedString>, gap: f32) -> Later {
+    later(id, div().flex().items_center().gap(px(gap)).whitespace_nowrap().text_color(c(FG_DIM)).child(spinner()).child(says.into()))
+}
+
+/// That where a [`note`] would be. What turns is under the icon of the search field, and the text under
+/// what is typed there.
+pub fn busy_note(id: impl Into<SharedString>, says: impl Into<SharedString>) -> Div {
+    let line = div().h(px(LIST_LINE_H)).flex().items_center().child(busy_with(id, says, 6.));
+    div().pl(px(PANEL_INSET + 7.)).text_size(tx(TEXT)).child(line)
 }
 
 /// How many files aren't committed.
@@ -591,6 +729,12 @@ pub fn toast(text: SharedString, done: bool, key: u64, leaving: bool, on_close: 
             |toast, t| toast.top(px((1. - t) * TOAST_RISE)).opacity(t.clamp(0., 1.)),
         )
         .into_any_element()
+}
+
+/// What is going on and shows nowhere else, where a toast says how it ended.
+pub fn under_way(says: SharedString, key: u64) -> impl IntoElement {
+    let says = div().flex().items_center().gap(px(10.)).max_w(px(640.)).px(px(14.)).py(px(9.)).text_size(tx(TEXT)).text_color(c(FG)).child(spinner()).child(div().min_w_0().child(says));
+    later(format!("under-way-{key}"), glass::message(says, false))
 }
 
 /// How far a toast rises as it appears, and in how long; how long it takes to go.
@@ -843,8 +987,26 @@ pub fn resize_handle(edge: Edge) -> gpui::Stateful<gpui::Div> {
         })
 }
 
-/// New widths after dragging `edge` to window x `x`; `left` is where its panel starts.
-pub fn resized(p: Panels, edge: Edge, x: f32, left: f32, window_w: f32) -> Panels {
+/// The part of the window that the app draws in: not its shadow and its border, where those are the app's
+/// to draw. Only at the edges of the screen does it have none.
+pub fn inside(window: &Window) -> gpui::Bounds<gpui::Pixels> {
+    const BORDER: f32 = 1.;
+    let around = gpui_component::window_paddings(window).map(|shadow| if *shadow > px(0.) { *shadow + px(BORDER) } else { px(0.) });
+    let gpui::Size { width, height } = window.viewport_size();
+    gpui::Bounds {
+        origin: gpui::point(around.left, around.top),
+        size: gpui::size(width - around.left - around.right, height - around.top - around.bottom),
+    }
+}
+
+/// [`resized`], by the pointer at `x` in the window.
+pub fn dragged(p: Panels, edge: Edge, x: gpui::Pixels, left: f32, window: &Window) -> Panels {
+    let inside = inside(window);
+    resized(p, edge, f32::from(x - inside.left()), left, inside.size.width.into())
+}
+
+/// New widths after dragging `edge` to `x` in the window; `left` is where its panel starts.
+fn resized(p: Panels, edge: Edge, x: f32, left: f32, window_w: f32) -> Panels {
     let mut p = p;
     let min = minimum(edge);
     match edge {

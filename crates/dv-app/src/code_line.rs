@@ -236,16 +236,18 @@ fn paint(text: Option<&Placed>, window: &mut Window, cx: &mut App) {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
-    use gpui::{Font, FontRun, FontStyle, FontWeight, PlatformTextSystem, font, px};
+    use gpui::{Font, FontRun, FontStyle, FontWeight, font, px};
 
     /// Lines are shaped on several threads, whatever is drawn meanwhile.
     #[test]
     fn a_line_is_shaped_the_same_beside_others() {
         let shaped = |threads: usize| -> Vec<String> {
-            let system = gpui_platform_apple::AppleTextSystem::new();
-            let fonts = [font("Menlo"), Font { weight: FontWeight::BOLD, ..font("Menlo") }, Font { style: FontStyle::Italic, ..font("Menlo") }];
+            let system = crate::system::text_system();
+            crate::fonts::register(&gpui::TextSystem::new(system.clone()));
+            let family = crate::fonts::CodeFont::default().family();
+            let fonts = [font(family), Font { weight: FontWeight::BOLD, ..font(family) }, Font { style: FontStyle::Italic, ..font(family) }];
             let shape = |i: usize| {
                 let text = format!("let\tvalue_{i} = \"čaj – 茶 🫖\" != {i}; // {}", "words ".repeat(i % 7));
                 let cut = text.find('=').unwrap();

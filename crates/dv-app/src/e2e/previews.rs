@@ -55,7 +55,7 @@ fn passage(r: &Review, path: &str, text: &str) -> usize {
 }
 
 /// Where the middle of `word` is drawn, in the passage of `path` that has it.
-fn place(r: &Review, path: &str, word: &str, side: SelSide) -> Point<Pixels> {
+pub(super) fn place(r: &Review, path: &str, word: &str, side: SelSide) -> Point<Pixels> {
     let row = passage(r, path, word);
     let at = r.shown.doc.as_ref().unwrap().said(row, side == SelSide::New).unwrap().text.find(word).unwrap();
     let b = r.read_boxes(row, side, &(at..at + word.len()))[0];
@@ -84,7 +84,7 @@ fn p_shows_the_file_as_it_reads_and_its_lines_again(cx: &mut TestAppContext) {
     focus_diff(&review, cx);
     let header = |r: &Review| r.shown.layout.top(r.shown.doc.as_ref().unwrap().file_rows[file_index(r, "docs/guide.md")] as usize) - r.scroll_y();
     let was = review.read_with(cx, |r, _| header(r));
-    cx.simulate_keystrokes("p");
+    cx.press("p");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         let read = says(r, "docs/guide.md");
@@ -92,11 +92,11 @@ fn p_shows_the_file_as_it_reads_and_its_lines_again(cx: &mut TestAppContext) {
         assert!(says(r, "docs/long.md").iter().skip(1).all(|s| s.starts_with("line") || s == "~"), "the other file isn't");
         assert_eq!(header(r), was, "its header stays where it was");
     });
-    cx.simulate_keystrokes("p");
+    cx.press("p");
     review.read_with(cx, |r, _| assert_eq!(says(r, "docs/guide.md"), lines));
 
     review.update(cx, |r, cx| r.go_to_file(file_index(r, "src/a.ts"), cx));
-    cx.simulate_keystrokes("p");
+    cx.press("p");
     review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("Only Markdown has a preview")));
 }
 
@@ -121,7 +121,7 @@ fn text_is_selected_and_copied_as_it_reads(cx: &mut TestAppContext) {
     };
     word(cx, "happen", 2);
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("cmd-c");
+    cx.press("cmd-c");
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("happen"));
     word(cx, "three", 2);
     review.read_with(cx, |r, _| assert_eq!(selected(r), "three", "it alone is"));
@@ -156,7 +156,7 @@ fn only_what_matches_is_level_side_by_side(cx: &mut TestAppContext) {
     let unified = review.read_with(cx, |r, _| says(r, "a.md"));
     let (slate, now) = ("Slate is split along its planes", "Slate is split along all its planes");
     assert_eq!(unified, ["#", "Guide", "Mountains", "Granite", slate, "Ocean", "Coral", "Pluto", "Shared", "Wheat", now, "Venus"]);
-    cx.simulate_keystrokes("s");
+    cx.press("s");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         assert_eq!(starts(r, "a.md"), [(1, 1), (3, 3), (5, 5), (7, 7), (9, 9), (11, 11), (0, 13)]);
@@ -170,7 +170,7 @@ fn only_what_matches_is_level_side_by_side(cx: &mut TestAppContext) {
         assert!(clear("Ocean") > 0. && clear("Wheat") > 0.);
         assert_eq!((clear("Coral"), clear("Pluto"), clear("Venus")), (0., 0., 0.));
     });
-    cx.simulate_keystrokes("s");
+    cx.press("s");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(says(r, "a.md"), unified));
 }
@@ -190,7 +190,7 @@ fn what_matches_has_clear_space_over_it(cx: &mut TestAppContext) {
             assert!(clear("Retries") > 0. && clear("Errors") > 0. && clear("first") > 0.);
             assert_eq!(clear("second"), 0., "no blank line is over it");
         });
-        cx.simulate_keystrokes("s");
+        cx.press("s");
         cx.run_until_parked();
     }
 }
@@ -203,7 +203,7 @@ fn one_block_in_place_of_another_is_as_high_as_what_it_says(cx: &mut TestAppCont
     let review = active(&ws, cx);
     preview(&review, cx, "a.md");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("s");
+    cx.press("s");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         let row = passage(r, "a.md", "Ocean");
@@ -220,7 +220,7 @@ fn each_side_is_selected_by_itself(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     preview(&review, cx, "docs/guide.md");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("s");
+    cx.press("s");
     cx.run_until_parked();
     for (side, word, says) in [(SelSide::Old, "three", "Retries happen three times, with a pause."), (SelSide::New, "five", "Retries happen five times, with a pause.")] {
         let position = review.read_with(cx, |r, _| place(r, "docs/guide.md", word, side));
@@ -239,12 +239,12 @@ fn the_search_goes_to_what_it_finds_wherever_that_is(cx: &mut TestAppContext) {
     preview(&review, cx, "docs/guide.md");
     preview(&review, cx, "docs/long.md");
     let find = |cx: &mut VisualTestContext, text: &str| {
-        cx.simulate_keystrokes("cmd-shift-f");
+        cx.press("cmd-shift-f");
         cx.simulate_input(text);
-        cx.simulate_keystrokes("enter");
+        cx.press("enter");
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-shift-f");
-        cx.simulate_keystrokes("cmd-a");
+        cx.press("cmd-shift-f");
+        cx.press("cmd-a");
     };
     find(cx, "five times");
     review.read_with(cx, |r, _| {
@@ -273,10 +273,10 @@ fn a_comment_is_on_the_lines_of_what_it_is_under(cx: &mut TestAppContext) {
     let position = review.read_with(cx, |r, _| place(r, "docs/guide.md", "happen", SelSide::Unified));
     drag(cx, position, position + point(px(20.), px(0.)));
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     cx.run_until_parked();
     cx.simulate_input("why five?");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let t = threads(&repo).remove(0);
     assert_eq!((t.path.as_str(), t.side, t.start, t.end), ("docs/guide.md", Side::New, 3, 3));
@@ -286,7 +286,7 @@ fn a_comment_is_on_the_lines_of_what_it_is_under(cx: &mut TestAppContext) {
     // One on lines of code in it is under all of the code.
     comment_on(&review, cx, "docs/guide.md", Side::New, (11, 11));
     cx.simulate_input("a?");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert!(r.comments.slot(passage(r, "docs/guide.md", "let a")).is_some()));
 }
@@ -300,7 +300,7 @@ fn a_comment_among_unrelated_blocks_moves_only_its_own_side(cx: &mut TestAppCont
     let review = active(&ws, cx);
     preview(&review, cx, "a.md");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("s");
+    cx.press("s");
     cx.run_until_parked();
     let (left, right) = (["Granite", "Slate", "Basalt", "Shared"], ["Ocean", "Coral", "Pluto", "Shared"]);
     let tops = |cx: &mut VisualTestContext| {
@@ -316,7 +316,7 @@ fn a_comment_among_unrelated_blocks_moves_only_its_own_side(cx: &mut TestAppCont
 
     comment_on(&review, cx, "a.md", Side::New, (3, 3));
     cx.simulate_input("how deep?");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let (id, now) = (threads(&repo)[0].id, tops(cx));
     let h = review.read_with(cx, |r, _| high(r, id));
@@ -337,7 +337,7 @@ fn a_comment_among_unrelated_blocks_moves_only_its_own_side(cx: &mut TestAppCont
     // One on the other side: each has its own.
     comment_on(&review, cx, "a.md", Side::Old, (5, 5));
     cx.simulate_input("how old?");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let (both, second) = (tops(cx), threads(&repo).iter().map(|t| t.id).max().unwrap());
     let g = review.read_with(cx, |r, _| high(r, second));
@@ -357,7 +357,7 @@ fn a_field_among_unrelated_blocks_is_typed_in_out_of_view(cx: &mut TestAppContex
     scroll_to(&review, cx, |r| r.max_scroll());
     review.read_with(cx, |r, _| assert!(!seen(r)));
     cx.simulate_input("a comment");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert_eq!(threads(&repo).iter().map(|t| t.messages[0].text.as_str()).collect::<Vec<_>>(), ["half a comment"]);
 }
@@ -375,7 +375,7 @@ fn rewritten(cx: &mut TestAppContext, old: String, new: String) -> (Fixture, Ent
     let review = active(&ws, cx);
     preview(&review, cx, "a.md");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("s");
+    cx.press("s");
     cx.run_until_parked();
     (repo, ws, review, cx)
 }
@@ -412,9 +412,9 @@ fn find_stays_in_the_file_whose_match_is_in_view(cx: &mut TestAppContext) {
     // The last of the long blocks is far under what is beside it.
     let old = blocks("granite", 12, 6) + "granite and a tail\n\nslate\n";
     let (_repo, _ws, review, cx) = rewritten(cx, old, blocks("ocean", 14, 1));
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     cx.simulate_input("tail");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     let tail = |r: &Review| f32::from(place(r, "a.md", "tail", SelSide::Old).y - r.diff_scroll.bounds().top());
     // At the top, with the next file in the middle of the view.
@@ -423,7 +423,7 @@ fn find_stays_in_the_file_whose_match_is_in_view(cx: &mut TestAppContext) {
         assert!(tail(r) > r.head_h() && r.current_file() == Some(file_index(r, "b.ts")));
         assert_eq!(current_text(r).as_deref(), Some("granite and a tail"));
     });
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(current_text(r).as_deref(), Some("granite and a tail")));
 }
@@ -451,7 +451,7 @@ fn what_is_written_stays_where_it_is_when_a_comment_over_it_grows(cx: &mut TestA
     let (repo, ws, review, cx) = rewritten(cx, blocks("granite", 8, 6), blocks("ocean", 12, 3));
     comment_on(&review, cx, "a.md", Side::New, (1, 3));
     cx.simulate_input("how deep?");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     comment_on(&review, cx, "a.md", Side::New, (29, 31));
     cx.simulate_input("half ");
@@ -494,14 +494,14 @@ fn the_source_is_shown_where_the_preview_was_read(cx: &mut TestAppContext) {
     let (_repo, _ws, review, cx) = rewritten(cx, blocks("granite", 12, 6), blocks("ocean", 24, 1));
     for (word, side) in [("granite5", SelSide::Old), ("ocean20", SelSide::New)] {
         scroll_to(&review, cx, |r| r.scroll_y() + f32::from(place(r, "a.md", word, side).y - r.diff_scroll.bounds().top()) - r.head_h() - 20.);
-        cx.simulate_keystrokes("p");
+        cx.press("p");
         cx.run_until_parked();
         review.read_with(cx, |r, _| {
             let doc = r.shown.doc.as_ref().unwrap();
             let first = (r.top_row()..doc.rows.len()).find_map(|row| row_text(doc, row, side).filter(|t| !t.is_empty())).unwrap();
             assert_eq!((r.is_previewed(file_index(r, "a.md")), first.trim()), (false, word));
         });
-        cx.simulate_keystrokes("p");
+        cx.press("p");
         cx.run_until_parked();
         review.read_with(cx, |r, _| {
             let y = f32::from(place(r, "a.md", word, side).y - r.diff_scroll.bounds().top()) - r.head_h();
@@ -796,7 +796,7 @@ fn the_view_stays_where_it_is_side_by_side_and_back(cx: &mut TestAppContext) {
     let high = |r: &Review| r.shown.layout.height(passage(r, "b.md", "at some length"));
     let (was, one) = review.read_with(cx, |r, _| (top(r), high(r)));
     for side_by_side in [true, false] {
-        cx.simulate_keystrokes("s");
+        cx.press("s");
         cx.run_until_parked();
         review.read_with(cx, |r, _| {
             assert_eq!(high(r) > one, side_by_side);
@@ -893,16 +893,20 @@ fn what_is_read_near_the_end_stays_in_the_other_layout(cx: &mut TestAppContext) 
     });
 }
 
+/// Also on a screen where what is added up is no whole number.
 #[gpui::test]
 fn the_other_layout_and_back_is_where_it_was_read(cx: &mut TestAppContext) {
-    for path in ["a.md", "b.ts"] {
-        at_the_end_of(path, &NEAR_THE_END, cx, |ws, review, split, cx| {
-            let was = review.read_with(cx, |r, _| (read_at(r), r.scroll_y()));
+    for (path, scale, from_end) in [("a.md", 2., &NEAR_THE_END[..]), ("b.ts", 2., &NEAR_THE_END), ("a.md", 1.25, &[0., 40., 300.]), ("b.ts", 1.5, &[0., 40., 300.])] {
+        at_the_end_of(path, from_end, cx, |ws, review, split, cx| {
+            let window = cx.update(|window, _| window.window_handle());
+            cx.simulate_window_scale_factor_change(window, scale);
+            cx.run_until_parked();
+            let was = review.read_with(cx, |r, _| (read_at(r), r.scroll_y().round()));
             for to in [!split, split, !split, split] {
                 ws.update(cx, |w, cx| w.set_split(to, cx));
                 cx.run_until_parked();
             }
-            let now = review.read_with(cx, |r, _| (read_at(r), r.scroll_y()));
+            let now = review.read_with(cx, |r, _| (read_at(r), r.scroll_y().round()));
             (now != was).then(|| format!("{:?} -> {:?}", (was.0.0.chars().take(20).collect::<String>(), was.0.1, was.1), (now.0.0.chars().take(20).collect::<String>(), now.0.1, now.1)))
         });
     }
@@ -1018,11 +1022,11 @@ fn a_match_is_told_of_on_the_side_that_has_it(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     preview(&review, cx, "a.md");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("s");
+    cx.press("s");
     let hides = |cx: &mut VisualTestContext, query: &str| {
-        cx.simulate_keystrokes("cmd-shift-f cmd-a");
+        cx.press("cmd-shift-f cmd-a");
         cx.simulate_input(query);
-        cx.simulate_keystrokes("enter");
+        cx.press("enter");
         cx.run_until_parked();
         review.read_with(cx, |r, _| {
             assert!(r.highlights().1.is_some(), "{query} is found");
@@ -1055,13 +1059,13 @@ fn the_setting_says_how_files_are_shown_that_nothing_was_chosen_for(cx: &mut Tes
     let review = active(&ws, cx);
     let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| previewed(r));
     assert_eq!(shown(cx), Vec::<String>::new());
-    cx.simulate_keystrokes("cmd-,");
+    cx.press("cmd-,");
     cx.run_until_parked();
     super::settings::scroll_to(&ws, cx, "markdown-preview");
     click(cx, "markdown-preview");
     cx.run_until_parked();
     assert_eq!(shown(cx), ["docs/guide.md", "docs/long.md"], "at once, and nothing else");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
 
     // What is chosen for one stays, whatever the others are.
     preview(&review, cx, "docs/guide.md");
@@ -1409,10 +1413,10 @@ fn precise_comments_use_the_selected_code_line(cx: &mut TestAppContext) {
     let pos = review.read_with(cx, |r, _| place(r, "a.md", "total", SelSide::Unified));
     drag(cx, pos, pos + point(px(18.), px(0.)));
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     cx.run_until_parked();
     cx.simulate_input("only the total");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let t = threads(&repo).remove(0);
     assert_eq!((t.side, t.start, t.end), (Side::New, 3, 3));
@@ -1427,7 +1431,7 @@ fn inserted_code_and_table_rows_leave_the_next_match_level(cx: &mut TestAppConte
     let review = active(&ws, cx);
     preview(&review, cx, "a.md");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("s");
+    cx.press("s");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         for word in ["prepare", "second"] {
@@ -1449,7 +1453,7 @@ fn a_list_goes_on_beside_a_tall_block(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     preview(&review, cx, "a.md");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("s");
+    cx.press("s");
     cx.run_until_parked();
     let at = |r: &Review, word, side| place(r, "a.md", word, side);
     review.read_with(cx, |r, _| {
@@ -1467,10 +1471,10 @@ fn a_list_goes_on_beside_a_tall_block(cx: &mut TestAppContext) {
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(selected(r), "Granite"));
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     cx.run_until_parked();
     cx.simulate_input("This was on the left");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let t = threads(&repo).remove(0);
     assert_eq!((t.side, t.start, t.end), (Side::Old, 13, 13));
@@ -1504,7 +1508,7 @@ fn large_rewrites_load_pictures_near_their_actual_position(cx: &mut TestAppConte
     let review = active(&ws, cx);
     preview(&review, cx, "a.md");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("s");
+    cx.press("s");
     cx.run_until_parked();
     let drawn = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.shown.previews.pictures_shown().len());
     assert_eq!(drawn(cx), 0);
@@ -1525,12 +1529,12 @@ fn large_rewrites_load_pictures_near_their_actual_position(cx: &mut TestAppConte
     release(laying, cx);
     assert!((pos(cx) - was).abs() < 1.);
     assert_eq!(drawn(cx), 1);
-    cx.simulate_keystrokes("cmd-=");
+    cx.press("cmd-=");
     cx.run_until_parked();
     assert!(pos(cx).abs() < 100.);
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
     cx.simulate_input("Granite");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         let pos = place(r, "a.md", "Granite", SelSide::Old);

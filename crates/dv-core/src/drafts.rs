@@ -114,7 +114,7 @@ impl Drafts {
 
     /// Keeps `r`, in place of what it was.
     pub fn put(&self, r: &Record) -> Result<(), FileError> {
-        fs::create_dir_all(&self.dir).map_err(io_at(&self.dir))?;
+        dv_platform::files().create_private_folders(&self.dir).map_err(io_at(&self.dir))?;
         write_json(&self.path(r.key), r)
     }
 
@@ -167,7 +167,7 @@ impl Drafts {
             Ok(f) => f.set_modified(SystemTime::now()).map_err(io_at(&path)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let dir = self.dir.join(SOURCES);
-                fs::create_dir_all(&dir).map_err(io_at(&dir))?;
+                dv_platform::files().create_private_folders(&dir).map_err(io_at(&dir))?;
                 write_atomic(&path, text.as_bytes())
             }
             Err(e) => Err(io_at(&path)(e)),

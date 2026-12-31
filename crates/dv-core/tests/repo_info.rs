@@ -769,9 +769,13 @@ fn what_a_status_leaves_out() {
     out.sort_unstable();
     assert_eq!(out, ["c.log", "out/a.txt", "sub/out", "wt/inner"]);
     // Those that came since, or are gone again, are asked for by name.
-    let all = |names: &[&str]| repo::all_ignored(&r, &names.iter().map(|n| r.join(n)).collect::<Vec<_>>()).unwrap();
-    assert!(all(&["d.log", "out/new", "a\nb.log", "sub/out/deep/x"]));
-    assert!(!all(&["d.log", "new/d.txt"]) && !all(&["out/kept.txt"]) && !all(&["d.txt"]));
+    let ignored = |names: &[&str]| {
+        let found = repo::ignored(&r, &names.iter().map(|n| r.join(n)).collect::<Vec<_>>()).unwrap();
+        names.iter().map(|n| found.contains(&r.join(n))).collect::<Vec<_>>()
+    };
+    assert_eq!(ignored(&["d.log", "out/new", "a\nb.log", "sub/out/deep/x"]), [true; 4]);
+    assert_eq!(ignored(&["d.log", "new/d.txt", "out/kept.txt"]), [true, false, false]);
+    assert_eq!((ignored(&["d.txt"]), ignored(&[])), (vec![false], vec![]));
 }
 
 /// What a comparison is read from is another once anything in it may be.

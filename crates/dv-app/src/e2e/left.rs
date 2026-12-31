@@ -264,13 +264,13 @@ fn a_file_picked_once_another_comparison_is_shown_is_the_one_listed(cx: &mut Tes
     git(&repo.path, &["commit", "-q", "-m", "third"]);
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::direct("main", "feature~1"));
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-p");
+    cx.press("cmd-p");
     cx.simulate_input("c.ts");
     cx.run_until_parked();
     review.update(cx, |r, cx| r.load_doc(DiffSpec::direct("main", "feature"), cx));
     cx.run_until_parked();
     assert!(review.read_with(cx, |r, _| r.palette.is_some()));
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         let doc = r.shown.doc.as_ref().unwrap();

@@ -1,10 +1,10 @@
 //! The tab shown follows the files: what changes on disk is read once the writes pause.
 
 use crate::review::Review;
-use crate::watch::{News, Places, Watch};
+use crate::watch::{LOOK_AFTER, News, Places, Watch};
 use crate::workspace::Workspace;
 use futures::StreamExt;
-use gpui::{Context, Task, Window};
+use gpui::{Context, Entity, EntityId, Task, Window};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -17,6 +17,8 @@ const EVERY: Duration = Duration::from_secs(5);
 const AGAIN: Duration = Duration::from_millis(500);
 /// So is a read on its way: slow ones follow each other with a pause.
 const REST: Duration = Duration::from_secs(2);
+/// A window that is seen again is active this soon, if it is to be: then all is read anyway.
+const ACTIVE_SOON: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 pub struct Live {
@@ -26,14 +28,24 @@ pub struct Live {
     /// The first change not read yet, and when it is to be.
     since: Option<Instant>,
     due: Option<Instant>,
-    /// That is to be read whatever changed.
-    sure: bool,
-    /// When they were read last, and until when nothing is read after that.
+    /// When all is to be read, whether it is known to have changed or not.
+    look: Option<Instant>,
+    /// When it was read last, and until when nothing is read after that.
     read: Option<Instant>,
     rest: Option<Instant>,
+    /// The read of a tab that is on its way, by its number, and how long the last one took.
+    reading: Option<(EntityId, u64)>,
+    took: Duration,
     timer: Option<Task<()>>,
     /// Whether what changed is ignored, while git is asked.
     asking: Option<Task<()>>,
+}
+
+impl Live {
+    /// Has all read at `at`, if not before.
+    fn look_at(&mut self, at: Instant) {
+        self.look = Some(self.look.map_or(at, |look| look.min(at)));
+    }
 }
 
 impl Workspace {
@@ -61,7 +73,7 @@ impl Workspace {
     pub(crate) fn follow_disk(&mut self, read: bool, cx: &gpui::App) {
         let Some(r) = self.active_review().map(|r| r.read(cx)) else { return };
         let places = match &r.info {
-            Some(i) => Places { root: i.root.clone(), common_dir: i.common_dir.clone(), linked: i.linked.clone(), left_out: r.left_out.clone() },
+            Some(i) => Places { root: i.root.clone(), common_dir: i.common_dir.clone(), linked: i.linked.clone(), left_out: r.left_out.clone(), asked: true },
             None => match Places::at(r.spec_path()) {
                 Some(p) => p,
                 None => return,
@@ -78,11 +90,39 @@ impl Workspace {
     pub(crate) fn on_disk(&mut self, news: News, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let live = &mut self.live;
-        let since = *live.since.get_or_insert(now);
-        let due = (now + PAUSE).min(since + EVERY);
-        live.sure |= news == News::Began;
-        live.due = Some(if live.sure { now } else { live.read.map_or(due, |read| due.max(read + EVERY)) });
+        match news {
+            News::Changed => {
+                let since = *live.since.get_or_insert(now);
+                let due = (now + PAUSE).min(since + EVERY);
+                live.due = Some(live.read.map_or(due, |read| due.max(read + EVERY)));
+            }
+            News::Began => live.look_at(now),
+            News::Unwatched => {
+                let next = live.read.map_or(now, |read| now.max(read + live.took * LOOK_AFTER));
+                live.look_at(next);
+            }
+        }
         self.read_when_due(window, cx);
+    }
+
+    /// The window can be seen again, or no longer. What changed meanwhile is read; and as not all changes
+    /// are told everywhere, there is a look for others.
+    pub(crate) fn seen_or_not(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let live = &mut self.live;
+        if window.is_visible() && !crate::entrance::just_opened(cx) && live.read.is_none_or(|read| now > read + REST) {
+            live.look_at(now + ACTIVE_SOON);
+        }
+        self.read_when_due(window, cx);
+    }
+
+    /// The repository of `review`, the tab shown, was read.
+    pub(crate) fn repository_read(&mut self, review: &Entity<Review>, cx: &gpui::App) {
+        let live = &mut self.live;
+        let this = (review.entity_id(), review.read(cx).repo_reads);
+        if let Some(read) = live.read.filter(|_| live.reading == Some(this)) {
+            live.took = cx.background_executor().now() - read;
+        }
     }
 
     /// Reads what changed, or waits for when it can be. While the window can't be seen, that is
@@ -97,7 +137,8 @@ impl Workspace {
         if reading {
             live.rest = Some(now + REST);
         }
-        let Some(due) = live.due.filter(|_| window.is_visible() && live.asking.is_none()) else { return };
+        let due = live.due.into_iter().chain(live.look).min();
+        let Some(due) = due.filter(|_| window.is_visible() && live.asking.is_none()) else { return };
         let due = live.rest.map_or(due, |rest| rest.max(due));
         if due > now || in_hand {
             let wait = if due > now { due - now } else { AGAIN };
@@ -107,7 +148,8 @@ impl Workspace {
             }));
             return;
         }
-        let Some(counts) = live.watch.as_ref().filter(|_| !live.sure).map(Watch::counts) else { return self.read_changed(cx) };
+        let look = live.look.is_some_and(|look| look <= now);
+        let Some(counts) = live.watch.as_ref().filter(|_| !look).map(Watch::counts) else { return self.read_changed(cx) };
         (live.since, live.due) = (None, None);
         live.asking = Some(cx.spawn_in(window, async move |this, cx| {
             let counts = cx.background_executor().spawn(async move { counts() }).await;
@@ -127,12 +169,13 @@ impl Workspace {
     fn read_changed(&mut self, cx: &mut Context<Self>) {
         let root = self.live.root.clone();
         self.refresh_tabs_of(root.as_deref(), cx);
+        self.live.reading = self.active_review().map(|r| (r.entity_id(), r.read(cx).repo_reads));
     }
 
     /// The tab shown is read again, whatever changed.
     pub(crate) fn disk_read(&mut self, cx: &gpui::App) {
         let live = &mut self.live;
-        (live.since, live.due, live.sure, live.timer, live.asking) = (None, None, false, None, None);
+        (live.since, live.due, live.look, live.timer, live.asking) = (None, None, None, None, None);
         live.read = Some(cx.background_executor().now());
         if let Some(w) = &live.watch {
             w.forget();

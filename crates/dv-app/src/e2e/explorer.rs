@@ -82,7 +82,7 @@ fn a_file_clicked_takes_the_tab_and_the_tree_stays(cx: &mut TestAppContext) {
     click(cx, "explorer:src/app/main.ts");
     assert_eq!(active(&ws, cx), main);
     // Back to the one before, in the same tree.
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     active(&ws, cx).read_with(cx, |r, _| assert_eq!(r.file.as_ref().unwrap().path, "src/app/other.ts"));
     assert_eq!(rows(cx), before);
@@ -146,10 +146,10 @@ fn the_panel_keys_work_beside_a_file(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
     let file = open_file(&ws, cx, "src/app/other.ts", version(Some("feature")));
-    cx.simulate_keystrokes("cmd-b");
+    cx.press("cmd-b");
     cx.run_until_parked();
     assert!(bounds(cx, "side-panel").is_none());
-    cx.simulate_keystrokes("ctrl-1");
+    cx.press("ctrl-1");
     cx.run_until_parked();
     assert_eq!(listed(cx, &["src/app/other.ts"]), ["src/app/other.ts"]);
     // The commits and the comments are the diff's.
@@ -157,7 +157,7 @@ fn the_panel_keys_work_beside_a_file(cx: &mut TestAppContext) {
         let at = ws.read_with(cx, |w, _| w.tabs.iter().position(|t| *t == file).unwrap());
         click(cx, &format!("tab-{at}"));
         assert_eq!(active(&ws, cx), file);
-        cx.simulate_keystrokes(key);
+        cx.press(key);
         cx.run_until_parked();
         assert_eq!(active(&ws, cx), diff);
         diff.read_with(cx, |r, _| assert_eq!(r.panel, panel));
@@ -176,7 +176,7 @@ pub(super) fn tabs(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize 
 }
 
 pub(super) fn keys(cx: &mut VisualTestContext, keys: &str) {
-    cx.simulate_keystrokes(keys);
+    cx.press(keys);
     cx.run_until_parked();
 }
 

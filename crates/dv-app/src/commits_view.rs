@@ -9,7 +9,7 @@ use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::ui::{
     CONTROL_H, PANEL_GAP, PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, UNDER_PANEL_HEAD, RowExt, TipExt, button, equal, icon_button, icon_button_if,
-    list_line, note, segment, segments, tag, text_button,
+    list_line, segment, segments, tag, text_button,
 };
 use crate::vlist::Layout;
 use dv_core::behind::{self, Behind};
@@ -113,6 +113,7 @@ impl Commits {
 /// since the comments, what the base is behind, and the range's ends.
 type Listed = ((Arc<Vec<Commit>>, bool), Option<HashSet<String>>, Option<Box<Since>>, Option<Box<Behind>>, String, String);
 
+#[expect(clippy::large_enum_variant, reason = "a tab has one")]
 pub enum CommitsState {
     Loading,
     Ready(Commits),
@@ -728,9 +729,8 @@ impl Review {
 
     /// Summary line, the list, and the key hint.
     pub fn render_commits(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let message = |text: SharedString| note(text);
         let cs = match &self.commits {
-            CommitsState::Loading => return message("Loading…".into()).into_any_element(),
+            CommitsState::Loading => return crate::ui::busy_note("commits-loading", "Loading…").into_any_element(),
             CommitsState::Failed(e) => return crate::ui::error_panel("Can't list commits", e.trim().to_owned(), Vec::new()).into_any_element(),
             CommitsState::Ready(cs) => cs,
         };
@@ -748,7 +748,7 @@ impl Review {
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .font_family(MONO_FONT)
+                    .font_family(mono_font())
                     .text_size(tx(SMALL))
                     .text_color(c(FG_DIM))
                     .child(cs.range_label.clone()),
@@ -871,7 +871,7 @@ impl Review {
                                 .text_size(tx(SMALL))
                                 .text_color(c(FG_DIM))
                                 .whitespace_nowrap()
-                                .when(!hash.is_empty(), |d| d.child(div().font_family(MONO_FONT).child(hash)))
+                                .when(!hash.is_empty(), |d| d.child(div().font_family(mono_font()).child(hash)))
                                 .child(meta)
                                 .when_some(add_del, |d, (a, del)| d.child(crate::diff_pane::counts(a, del))),
                         ),
@@ -1028,11 +1028,12 @@ impl Review {
             .whitespace_nowrap()
             .text_size(tx(SECONDARY))
             .text_color(c(FG_DIM))
-            .when(!hash.is_empty(), |d| d.child(div().flex_none().font_family(MONO_FONT).text_size(tx(SMALL)).child(hash)).child("·"))
+            .when(!hash.is_empty(), |d| d.child(div().flex_none().font_family(mono_font()).text_size(tx(SMALL)).child(hash)).child("·"))
             .child(div().min_w_0().overflow_hidden().text_ellipsis().child(meta))
             .child(div().flex_1())
             .when(unpushed, |d| d.child(unpushed_badge()))
-            .child(browse_button("browse-commit", true).debug_selector(|| "browse-commit".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            // Past the end of the text, in one column with the buttons above and below.
+            .child(browse_button("browse-commit", true).mr(px(PANEL_INSET - PANEL_TEXT)).debug_selector(|| "browse-commit".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if let Some(version) = this.version_of(&shown, false) {
                     this.browse(version, cx);
                 }
@@ -1127,7 +1128,7 @@ impl Review {
                                 .overflow_hidden()
                                 .text_size(tx(SECONDARY))
                                 .text_color(c(FG_DIM))
-                                .child(div().flex_none().font_family(MONO_FONT).child(hash))
+                                .child(div().flex_none().font_family(mono_font()).child(hash))
                                 .child(div().min_w_0().overflow_hidden().text_ellipsis().child(format!("· {meta}"))),
                         ),
                 )

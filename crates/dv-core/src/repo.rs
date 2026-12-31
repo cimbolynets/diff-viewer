@@ -5,8 +5,6 @@
 use crate::git::{DiffSpec, GitError, Repo, Target};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -445,12 +443,12 @@ fn short_ref(r: &str) -> String {
     r.strip_prefix("refs/heads/").or_else(|| r.strip_prefix("refs/remotes/")).unwrap_or(r).to_owned()
 }
 
-/// What tells a directory from any other there was on its disk: macOS doesn't reuse file numbers.
+/// What tells a directory from any other there was on its disk: its number, and when it was made, as
+/// some systems give a number again.
 pub(crate) fn directory_identity(dir: &Path) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(dir).ok()?;
-    let born = meta.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some(format!("{}-{}.{:09}", meta.ino(), born.as_secs(), born.subsec_nanos()))
+    let number = dv_platform::files().id(dir)?.number;
+    let born = std::fs::metadata(dir).ok()?.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{number}-{}.{:09}", born.as_secs(), born.subsec_nanos()))
 }
 
 /// Which repository it is, whatever path it has on its disk: another one in the same place isn't it. The
@@ -546,13 +544,17 @@ impl State {
     }
 }
 
-/// Whether git ignores all of `paths`: files of the worktree `worktree`, not of another repository in
-/// it, there or not.
-pub fn all_ignored(worktree: &Path, paths: &[PathBuf]) -> Result<bool, GitError> {
-    let Some(paths) = paths.iter().map(|p| p.to_str()).collect::<Option<Vec<&str>>>() else { return Ok(false) };
-    let ignored = Repo::new(worktree).offline().run_allowing(&[&["check-ignore", "--"][..], &paths].concat(), 1)?;
-    // One a line: a line break in a name is quoted.
-    Ok(ignored.is_some_and(|out| out.iter().filter(|&&b| b == b'\n').count() == paths.len()))
+/// Which of `paths` git ignores: files and folders of the worktree `worktree`, not of another repository
+/// in it, there or not.
+pub fn ignored(worktree: &Path, paths: &[PathBuf]) -> Result<HashSet<PathBuf>, GitError> {
+    let mut asked = Vec::new();
+    for path in paths {
+        asked.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        asked.push(0);
+    }
+    let answer = Repo::new(worktree).offline().run_with_allowing(&["check-ignore", "-z", "--stdin"], &asked, 1)?.unwrap_or_default();
+    let ignored: HashSet<&[u8]> = answer.split(|&b| b == 0).collect();
+    Ok(paths.iter().filter(|p| ignored.contains(p.as_os_str().as_encoded_bytes())).cloned().collect())
 }
 
 fn read_status(worktree: &Path, ignored: &str) -> Result<Vec<StatusEntry>, GitError> {
@@ -884,7 +886,7 @@ fn lossy(b: &[u8]) -> String {
 }
 
 fn path_from(b: &[u8]) -> PathBuf {
-    PathBuf::from(OsStr::from_bytes(b))
+    PathBuf::from(dv_platform::files().os_string(b))
 }
 
 #[cfg(test)]

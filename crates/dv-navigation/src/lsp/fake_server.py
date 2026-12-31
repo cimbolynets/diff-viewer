@@ -44,7 +44,7 @@ while (message := read()) is not None:
         send(method="$/progress", params={"token": 1, "value": {"kind": "report", "percentage": 43}})
         if name == "rust-analyzer":
             send(method="experimental/serverStatus", params={"health": "ok", "quiescent": False})
-            send(method="experimental/serverStatus", params={"health": "ok", "quiescent": True})
+            send(method="experimental/serverStatus", params={"health": table.get("health", "ok"), "quiescent": True})
             with open(log_path, "a") as log:
                 log.write('{"method": "quiescent"}\n')
     elif method == "shutdown":

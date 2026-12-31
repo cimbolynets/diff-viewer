@@ -189,7 +189,7 @@ impl Bench {
             let w: Vec<f64> = self.work.iter().filter(|(q, _)| *q == p).map(|x| x.1).collect();
             phases.push(PhaseStats::new(p.name(), &v, &w, vsync));
         }
-        let (rss, user, sys) = rusage();
+        let dv_platform::Usage { peak_memory: rss, user, system: sys } = dv_platform::this_process().usage();
         let report = Report {
             framework: self.framework.clone(),
             label: self.label.clone(),
@@ -271,16 +271,6 @@ pub fn pct(v: &[f64], p: f64) -> f64 {
 
 pub fn median(v: &[f64]) -> Option<f64> {
     (!v.is_empty()).then(|| pct(v, 50.0))
-}
-
-/// (peak RSS in bytes, user CPU s, system CPU s) for this process.
-fn rusage() -> (u64, f64, f64) {
-    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
-    let tv = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
-    // ru_maxrss is bytes on macOS, kilobytes on Linux.
-    let rss = if cfg!(target_os = "macos") { ru.ru_maxrss as u64 } else { ru.ru_maxrss as u64 * 1024 };
-    (rss, tv(ru.ru_utime), tv(ru.ru_stime))
 }
 
 #[cfg(test)]

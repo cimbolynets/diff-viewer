@@ -421,6 +421,11 @@ impl Review {
         }
     }
 
+    /// Whether lines asked for in `gap` are still to come.
+    pub(crate) fn is_revealing(&self, file: usize, gap: usize) -> bool {
+        self.shown.pending_reveals.iter().any(|&(f, g, _)| (f, g) == (file, gap))
+    }
+
     /// Shows up to [`STEP`] more lines of gap `gap` of `file` (all with `all`): gap `h` is
     /// above hunk `h`, gap `hunks.len()` after the last hunk.
     pub fn expand(&mut self, file: usize, gap: usize, all: bool, cx: &mut Context<Self>) {

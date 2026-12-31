@@ -222,7 +222,7 @@ pub(crate) fn hit_row(
         .pl(px(10.))
         .pr(px(8.))
         .list_row(selected)
-        .font_family(MONO_FONT)
+        .font_family(mono_font())
         .text_size(tx(SECONDARY))
         .whitespace_nowrap()
         .overflow_hidden()
@@ -323,7 +323,7 @@ impl Review {
         // The other lists have one of their own.
         let line = match (alone, has_query || comments || commits) {
             (_, true) => None,
-            (true, _) => Some(self.render_explorer_line(cx)),
+            (true, _) => self.render_explorer_line(cx),
             (false, _) => self.render_totals(window, cx),
         };
         glass::panel(div()
@@ -362,15 +362,15 @@ impl Review {
             );
         let all_commits = self.searching_all_commits();
         let found = self.lists_found();
-        let summary: SharedString = if found {
-            self.found_summary()
-        } else if let Some(s) = self.all_hits_summary().filter(|_| all_commits && !self.search_error) {
-            s
+        let (list, known) = if found {
+            ("said-found", (!self.found_looking()).then(|| self.found_summary()))
         } else if all_commits && !self.search_error {
-            "…".into()
+            ("said-all-commits", self.all_hits_summary())
         } else {
-            self.results_summary()
+            ("said-diff", self.searching.is_none().then(|| self.results_summary()))
         };
+        let meanwhile = || if found { self.found_summary() } else { "…".into() };
+        let summary = crate::ui::said(list, known, meanwhile, window, cx);
         let scope = |id: &'static str, sign: &'static str, on: bool| sign_toggle(id, sign, on).size(px(CONTROL_H)).text_size(tx(TEXT));
         let controls = div()
             .flex()
@@ -431,7 +431,7 @@ impl Review {
     fn side_rows(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, overlay: Option<(AnyElement, f32)>, kept: Option<usize>, window: &Window, cx: &Context<Self>) -> gpui::Div {
         let scroll = self.list_scroll();
         let y = scrolled_to(scroll, layout);
-        let h = crate::vlist::drawn_height(scroll, window);
+        let h = crate::vlist::drawn_height(window);
         let clip = y + overlay.as_ref().map_or(0., |o| o.1);
         let visible = layout.visible(y, h, 1);
         let kept = kept.filter(|ix| !visible.contains(ix));
@@ -673,8 +673,7 @@ impl Review {
     fn render_results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(doc) = &self.shown.doc else { return div().into_any_element() };
         if self.search.matches.is_empty() {
-            // Not known yet while the search goes on.
-            return if self.searching.is_some() { div().into_any_element() } else { note("No matches").into_any_element() };
+            return if self.searching.is_some() { crate::ui::busy_note("results-loading", "Searching…") } else { note("No matches") }.into_any_element();
         }
         let mono = code_font();
         let row_el = |ix: usize| -> AnyElement {

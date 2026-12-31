@@ -30,8 +30,8 @@ fn menu_at(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
 /// Picks an item of the menu of what is drawn as `name`: `keys` go to it.
 fn pick(cx: &mut VisualTestContext, name: &str, keys: &str) {
     menu(cx, name);
-    cx.simulate_keystrokes(keys);
-    cx.simulate_keystrokes("enter");
+    cx.press(keys);
+    cx.press("enter");
     cx.run_until_parked();
 }
 
@@ -180,13 +180,13 @@ fn a_comment_is_answered_from_the_list_where_it_is(cx: &mut TestAppContext) {
         let diff = review.read_with(cx, |r, _| r.diff_scroll.bounds());
         assert!(diff.contains(&bounds(cx, "draft-field").unwrap().center()), "in view, in the diff");
         cx.simulate_input("said");
-        cx.simulate_keystrokes("cmd-enter");
+        cx.press("cmd-enter");
         cx.run_until_parked();
         assert_eq!(threads(&repo).iter().find(|t| t.id == id).unwrap().messages.last().unwrap().text, "said");
     }
     assert!(is_open(&repo, done), "answered, it is open again");
     // Back is where it was.
-    cx.simulate_keystrokes("cmd-[ cmd-[");
+    cx.press("cmd-[ cmd-[");
     wait(cx, 1000);
     assert_eq!(review.read_with(cx, |r, _| r.scroll_y()), at);
     // From the diff of a commit without its line, in the whole comparison.
@@ -200,7 +200,7 @@ fn a_comment_is_answered_from_the_list_where_it_is(cx: &mut TestAppContext) {
     review.read_with(cx, |r, _| assert!(r.shown.sel == nth(r, 1) && !r.comments.files.contains_key(&far)));
     pick(cx, "comment-row-1", REPLY);
     assert_eq!((answering(&review, cx), review.read_with(cx, |r, _| r.shown.sel.clone())), (Some(far), Selection::All));
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     // Not in the diff, in the list.
     review.update(cx, |r, cx| r.pick_preset(Preset::Uncommitted, cx));
     cx.run_until_parked();
@@ -258,7 +258,7 @@ fn a_menu_left_open_does_only_what_it_says(cx: &mut TestAppContext) {
     menu(cx, "comment-row-1");
     store(&repo).resolve(id, Some("Claude"), Some("Done.")).unwrap();
     tell(&ws, cx, &repo);
-    cx.simulate_keystrokes("down enter");
+    cx.press("down enter");
     cx.run_until_parked();
     assert_eq!(threads(&repo)[0].resolved.as_ref().unwrap().agent.as_deref(), Some("Claude"));
     // Deleted meanwhile, there is nothing to do.
@@ -268,8 +268,8 @@ fn a_menu_left_open_does_only_what_it_says(cx: &mut TestAppContext) {
         menu(cx, &format!("comment-row-{id}"));
         store(&repo).delete(id, 1).unwrap();
         tell(&ws, cx, &repo);
-        cx.simulate_keystrokes(keys);
-        cx.simulate_keystrokes("enter");
+        cx.press(keys);
+        cx.press("enter");
         cx.run_until_parked();
         review.read_with(cx, |r, _| assert!(r.notice.is_none() && r.comments.drafts.is_empty(), "{keys}: {:?}", r.notice));
     }
@@ -322,14 +322,14 @@ fn the_menu_is_only_on_comments(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     click(cx, "panel-comments");
     menu(cx, "comment-row-1");
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     focus_diff(&review, cx);
     pick(cx, "comments-open", TOGGLE);
     assert!(is_open(&repo, id) && in_diff(&review, cx));
     let under = bounds(cx, "comment-row-1").unwrap().bottom_left() + gpui::point(px(40.), px(3.));
     menu_at(cx, under);
-    cx.simulate_keystrokes("down enter");
+    cx.press("down enter");
     cx.run_until_parked();
     assert!(is_open(&repo, id) && in_diff(&review, cx), "beside a card, over none");
     // Opened in the list, and in the diff.
@@ -340,7 +340,7 @@ fn the_menu_is_only_on_comments(cx: &mut TestAppContext) {
         wait(cx, 1000);
         menu(cx, "draft-field");
         assert_eq!(answering(&review, cx), Some(id), "the keys stay in it, no menu of ours has them");
-        cx.simulate_keystrokes("escape");
+        cx.press("escape");
         cx.run_until_parked();
     }
 }
@@ -396,7 +396,7 @@ fn a_menu_is_never_of_what_was_right_clicked_before(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     click(cx, "panel-comments");
     let escape = |cx: &mut VisualTestContext| {
-        cx.simulate_keystrokes("escape");
+        cx.press("escape");
         cx.run_until_parked();
     };
     menu(cx, "comment-row-1");
@@ -435,7 +435,7 @@ fn the_question_to_delete_a_comment_is_in_view(cx: &mut TestAppContext) {
     assert!(list.contains(&asks.origin) && list.contains(&asks.bottom_right()), "{asks:?} {list:?}");
     // One whose top is in view moves nothing.
     let at = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.side_scroll.offset().y);
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     let before = at(cx);
     pick(cx, "comment-row-8", DELETE);
     assert!(bounds(cx, "comment-delete-now-8").is_some() && at(cx) == before);
@@ -463,7 +463,7 @@ fn the_question_to_delete_a_comment_doesnt_wait(cx: &mut TestAppContext) {
         pick(cx, "comment-row-30", DELETE);
         assert!(bounds(cx, "comment-delete-now-30").is_some(), "{away}");
         for (go, y) in [(away, 1200.), (back, 0.)] {
-            if go == "scroll" { scroll(cx, y) } else { cx.simulate_keystrokes(go) }
+            if go == "scroll" { scroll(cx, y) } else { cx.press(go) }
             cx.run_until_parked();
         }
         assert!(bounds(cx, "comment-row-30").is_some() && bounds(cx, "comment-delete-now-30").is_none(), "{away}");
@@ -504,7 +504,7 @@ fn a_comment_is_answered_before_it_is_placed(cx: &mut TestAppContext) {
         release(held, cx);
         release(commits, cx);
         assert_eq!(answering(&review, cx), Some(id), "{preset:?}");
-        cx.simulate_keystrokes("escape");
+        cx.press("escape");
         cx.run_until_parked();
         if preset == Preset::Uncommitted {
             click(cx, "comment-close-1");
@@ -535,8 +535,8 @@ fn an_answer_that_comes_behind_the_menu_stays_new(cx: &mut TestAppContext) {
         menu(cx, "comment-row-1");
         store(&repo).reply(id, Some("Claude"), "But it can't stay.").unwrap();
         tell(&ws, cx, &repo);
-        cx.simulate_keystrokes(keys);
-        cx.simulate_keystrokes("enter");
+        cx.press(keys);
+        cx.press("enter");
         cx.run_until_parked();
         assert_eq!((unseen(&review, cx), is_open(&repo, id)), (vec![id], open), "{keys}");
     }

@@ -37,7 +37,7 @@ fn bare_dv_opens_the_current_directory_from_a_terminal() {
 
 #[test]
 fn bare_dv_from_finder_becomes_the_app() {
-    let finder = Env { stdin_is_terminal: false, parent_is_launchd: true, ..term() };
+    let finder = Env { stdin_is_terminal: false, started_by_desktop: true, ..term() };
     assert_eq!(parse_in(&finder, &[]).unwrap(), Command::Gui(OpenRequest::default()));
     // Older macOS passes a process serial number.
     assert_eq!(parse_in(&finder, &["-psn_0_1234567"]).unwrap(), Command::Gui(OpenRequest::default()));
@@ -232,6 +232,26 @@ fn the_examples_are_right() {
             assert!(!matches!(parsed, Command::Help(_)), "{line}");
         }
     }
+}
+
+/// So that what is copied from it is about the app it is of.
+#[test]
+fn a_program_with_another_name_says_that_everywhere() {
+    let env = Env { command: "dv-alpha", ..term() };
+    let named = |text: &str| {
+        let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').filter(|w| w.starts_with("dv"));
+        let words: Vec<&str> = words.collect();
+        assert!(!words.is_empty() && words.iter().all(|w| *w == "dv-alpha"), "{words:?} in {text}");
+    };
+    named(&ok(&env, &["help"]));
+    named(&ok(&env, &["--version"]));
+    for c in COMMANDS {
+        named(&ok(&env, &[c, "--help"]));
+    }
+    named(&fails(&env, &["help", "me"], 1));
+    named(&fails(&env, &["files", "--bogus"], 2));
+    let page = ok(&env, &["comments", "--help"]);
+    assert!(page.contains("\n  dv-alpha comments 7      One in full, open or resolved\n"), "{page}");
 }
 
 #[test]

@@ -13,7 +13,6 @@ use dv_core::git::{GitError, is_binary};
 use dv_core::when::when;
 use dv_core::{Repo, RepoInfo, Target, repo};
 use std::collections::HashSet;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -92,7 +91,7 @@ pub(crate) fn list(a: &CommentsArgs, env: &Env, out: Out) -> Result<(), Failure>
     // Resolved ones are mostly done with: enough to tell which is which.
     for (i, (t, l)) in found.filter(|(t, _)| !t.is_open()).enumerate() {
         if i == 0 {
-            writeln!(out, "\n{}", ink.dim("Resolved (dv comments N: one in full)"))?;
+            writeln!(out, "\n{}", ink.dim(format!("Resolved ({} comments N: one in full)", env.command)))?;
         }
         let text = t.messages[0].text.split_whitespace().collect::<Vec<_>>().join(" ");
         let cut = text.char_indices().nth(BRIEF).map(|(at, _)| format!("{}…", text[..at].trim_end()));
@@ -303,7 +302,7 @@ fn as_git_spells(repo: &Repo, root: &Path, path: String) -> Result<String, GitEr
     let out = repo.run(&["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", &format!(":(top,icase,literal){path}")])?;
     let out = String::from_utf8_lossy(&out);
     let same = |p: &str| {
-        let of = |p: &str| std::fs::symlink_metadata(root.join(p)).ok().map(|m| (m.dev(), m.ino()));
+        let of = |p: &str| dv_platform::files().link_id(&root.join(p));
         of(p).is_some_and(|f| Some(f) == of(&path))
     };
     let known: Vec<&str> = out.split('\0').filter(|p| !p.is_empty()).collect();

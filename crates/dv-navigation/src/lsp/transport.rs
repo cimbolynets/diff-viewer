@@ -88,8 +88,10 @@ impl Wire {
     }
 
     pub fn send(&self, message: Value) -> Result<()> {
-        ensure!(self.send.try_send(message).is_ok(), "The language server doesn't respond");
-        Ok(())
+        self.send.try_send(message).map_err(|e| match e {
+            mpsc::TrySendError::Full(_) => anyhow::anyhow!("The language server doesn't respond"),
+            mpsc::TrySendError::Disconnected(_) => anyhow::anyhow!("The language server stopped"),
+        })
     }
 
     pub fn request(&mut self, method: &str, params: Value) -> Result<u64> {

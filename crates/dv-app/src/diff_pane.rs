@@ -56,7 +56,7 @@ const NEW_COUNTED_FROM: f32 = 400.;
 
 /// Height of a file header's row: the gap above the card, and the header.
 pub fn head_h() -> f32 {
-    metrics().file_h + CARD_GAP
+    metrics().file_h + snap(CARD_GAP)
 }
 
 /// Whether `row` is the last of its file's card (not the header of a folded file).
@@ -88,7 +88,7 @@ pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], notes: 
     Layout::new(doc.rows.iter().enumerate().map(move |(ix, r)| {
         let mut extra = if next.peek().is_some_and(|&&t| t as usize == ix) {
             next.next();
-            H_EXPAND
+            snap(H_EXPAND)
         } else {
             0.
         };
@@ -102,7 +102,7 @@ pub fn layout(doc: &DiffDocument, only: Option<usize>, trailing: &[u32], notes: 
                 _ => {}
             }
         } else if ends_card(doc, ix) {
-            extra += CARD_FOOT;
+            extra += snap(CARD_FOOT);
         }
         match only {
             Some(f) if r.file as usize != f => 0.,
@@ -556,7 +556,8 @@ pub fn file_span(doc: &DiffDocument, file: usize) -> std::ops::Range<usize> {
 }
 
 /// Gutter-wide button that shows hidden lines (⌥-click: all of them).
-pub(crate) fn expand_button(id: ElementId, on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static) -> gpui::Stateful<gpui::Div> {
+/// `loading`: they are on their way.
+pub(crate) fn expand_button(id: ElementId, loading: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .w(px(metrics().gutter_w * 2.))
@@ -570,7 +571,10 @@ pub(crate) fn expand_button(id: ElementId, on_click: impl Fn(&ClickEvent, &mut W
         .cursor_pointer()
         .hover(|s| s.bg(c(HUNK_HOVER)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(app_icon("unfold-vertical").size(px(14.)))
+        .map(|d| {
+            let icon = app_icon("unfold-vertical").size(px(14.));
+            if loading { d.child(crate::ui::later("expand-loading", crate::ui::spinner()).after(icon)) } else { d.child(icon) }
+        })
         .tip_keys("Show more lines", Some("⌥-click: all"))
         .on_click(on_click)
 }
@@ -604,7 +608,7 @@ pub fn counts(add: u64, del: u64) -> impl IntoElement {
 /// Lines added and removed, written with `fmt`; nothing for none, nor a gap where it would be.
 pub fn counts_as(add: u64, del: u64, fmt: impl Fn(u64) -> String) -> gpui::Div {
     let part = |sign: &str, n: u64, color: Tone| (n > 0).then(|| div().text_color(c(color)).child(format!("{sign}{}", fmt(n))));
-    div().flex().flex_none().gap(px(6.)).font_family(MONO_FONT).text_size(tx(SMALL)).children(part("+", add, FG_ADD)).children(part("−", del, FG_DEL))
+    div().flex().flex_none().gap(px(6.)).font_family(mono_font()).text_size(tx(SMALL)).children(part("+", add, FG_ADD)).children(part("−", del, FG_DEL))
 }
 
 /// Columns a tab takes: it becomes this many spaces.
@@ -848,7 +852,7 @@ impl Review {
         let y = self.scroll_y();
         let mut h = self.viewport_height();
         if h <= 1. {
-            h = f32::from(window.viewport_size().height);
+            h = f32::from(crate::ui::inside(window).size.height);
         }
         let mut range = self.shown.layout.visible(y, h, 1);
         if self.one_file {
@@ -902,7 +906,7 @@ impl Review {
         let clip = if whole { y } else { y + self.head_h() + push };
         // From where to where a file's card is, near the view.
         let card_part = |f: usize| {
-            let top = (self.shown.layout.top(doc.file_rows[f] as usize) + CARD_GAP).max(y - 100.);
+            let top = (self.shown.layout.top(doc.file_rows[f] as usize) + snap(CARD_GAP)).max(y - 100.);
             (top, self.shown.layout.top(file_span(doc, f).end).min(y + h + 100.))
         };
         // A card is drawn in slices; its shadow is one, around the part of it near the view.
@@ -981,7 +985,7 @@ impl Review {
                 if doc.rows[ix].kind == RowKind::Line && slot.is_none() && !trailing && !foot {
                     return self.code_line(doc, ix, Place::By { top, inset: CARD_INSET, h, card: true }, &mono, current, view, cx);
                 }
-                let content_h = h - notes_h - if trailing { H_EXPAND } else { 0. } - if foot { CARD_FOOT } else { 0. };
+                let content_h = h - notes_h - if trailing { snap(H_EXPAND) } else { 0. } - if foot { snap(CARD_FOOT) } else { 0. };
                 let gap = doc.diff.files[file].hunks.len();
                 row.child(card_side(div()).h(px(content_h)).child(self.render_row(doc, ix, &mono, current, view, cx)))
                     .when_some(slot, |d, s| {
@@ -1005,7 +1009,7 @@ impl Review {
                                     .bg(c(HUNK_BG))
                                     .border_t_1()
                                     .border_color(c(HUNK_BORDER))
-                                    .child(expand_button(eid("expand-end", file), cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                    .child(expand_button(eid("expand-end", file), self.is_revealing(file, gap), cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                         this.expand(file, gap, ev.modifiers().alt, cx)
                                     }))),
                             )
@@ -1206,7 +1210,7 @@ impl Review {
             .children(flash)
             .children(tools)
             .children(beside)
-            .children(self.render_find_bar(cx))
+            .children(self.render_find_bar(window, cx))
             .children(follow)
             .context_menu(crate::menus::diff_menu(cx.entity().downgrade()));
         let ruler = self.render_ruler(cx);
@@ -1287,7 +1291,7 @@ impl Review {
                     .overflow_hidden()
                     .child(if doc.hidden_lines(file, row.index as usize, None).is_some() {
                         let gap = row.index as usize;
-                        expand_button(eid("expand", ix), cx.listener(move |this, ev: &ClickEvent, _, cx| this.expand(file, gap, ev.modifiers().alt, cx)))
+                        expand_button(eid("expand", ix), self.is_revealing(file, gap), cx.listener(move |this, ev: &ClickEvent, _, cx| this.expand(file, gap, ev.modifiers().alt, cx)))
                             .into_any_element()
                     } else {
                         div().w(px(metrics().gutter_w * 2.)).h_full().flex_none().bg(c(HUNK_GUTTER_BG)).into_any_element()
@@ -1676,7 +1680,7 @@ fn header_icon(id: &'static str, file: usize, icon: &str) -> gpui::Stateful<gpui
 /// A header's path: the folder dim, the name in its status color (struck through and faded
 /// when deleted), the selected part highlighted.
 fn path_text(path: &str, dir_len: usize, status: dv_core::model::FileStatus, sel: Option<std::ops::Range<usize>>) -> StyledText {
-    let ui = font(UI_FONT);
+    let ui = font(ui_font());
     let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..ui.clone() };
     let deleted = status == dv_core::model::FileStatus::Deleted;
     let name_color = if deleted { ca(status_color(status) << 8 | if is_light() { 0xeb } else { 0x9e }) } else { c(status_color(status)) };

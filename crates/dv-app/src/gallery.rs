@@ -43,6 +43,8 @@ impl Gallery {
             ("icon_button_if, off", icon_button_if("g-icon-off", icon(), false).into_any_element()),
             ("lit", lit(icon_button("g-lit", icon()), true).into_any_element()),
             ("icon_button, capsule", line().child(glass::capsule(icon_button("g-capsule", icon()))).into_any_element()),
+            ("icon_button_busy", icon_button_busy("g-icon-busy", icon(), "g-icon-turning").into_any_element()),
+            ("busy", busy("g-busy", "Loading…").into_any_element()),
             ("inner_button", inner_button("g-inner", Icon::new(IconName::Close)).into_any_element()),
             ("sign_toggle", sign_toggle("g-sign", "Aa", false).into_any_element()),
             ("sign_toggle, on", sign_toggle("g-sign-on", "Aa", true).into_any_element()),

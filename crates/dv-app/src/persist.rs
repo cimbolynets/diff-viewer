@@ -1,6 +1,6 @@
 //! What the app remembers between runs: repositories, tabs, recent comparisons, and the
-//! user's settings. Everything lives in `~/Library/Application Support/Diff Viewer/`
-//! (`DV_STATE_DIR` overrides it, for development).
+//! user's settings. Everything lives in the system's folder for it ([`dv_platform::Folders`];
+//! `DV_STATE_DIR` overrides it, for development).
 
 use crate::backdrop::Background;
 use crate::file_mark::Kind;
@@ -463,7 +463,7 @@ impl Default for Settings {
         Settings {
             editor: None,
             editor_app: None,
-            code_font: CodeFont::Menlo,
+            code_font: CodeFont::default(),
             ligatures: true,
             code_font_size: 12.,
             ui_font_size: 13.,
@@ -544,6 +544,7 @@ impl Settings {
         let clamp = |v: f32, r: &std::ops::RangeInclusive<f32>, d: f32| if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { d };
         let d = Settings::default();
         Settings {
+            code_font: if crate::system::fonts().code().contains(&self.code_font) { self.code_font } else { d.code_font },
             code_font_size: clamp(self.code_font_size, &CODE_FONT_SIZES, d.code_font_size),
             ui_font_size: clamp(self.ui_font_size, &UI_FONT_SIZES, d.ui_font_size),
             scroll_speed: clamp(self.scroll_speed, &SCROLL_SPEEDS, d.scroll_speed),
@@ -623,7 +624,7 @@ fn is_link(path: &Path) -> bool {
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let path = if is_link(path) { &std::fs::canonicalize(path)? } else { path };
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
+        dv_platform::files().create_private_folders(d)?;
     }
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     std::fs::write(&tmp, bytes)?;
@@ -918,17 +919,17 @@ mod tests {
     }
 
     #[test]
-    fn the_code_is_in_menlo_with_ligatures_unless_set() {
+    fn the_code_is_in_the_systems_first_font_with_ligatures_unless_set() {
         let parse = |j: &str| Settings::from_fields(serde_json::from_str(j).unwrap());
         let s = parse(r#"{"code_font_size": 15}"#);
-        assert_eq!((s.code_font, s.ligatures), (CodeFont::Menlo, true));
-        for f in CodeFont::ALL {
+        assert_eq!((s.code_font, s.ligatures), (CodeFont::default(), true));
+        for &f in crate::system::fonts().code() {
             let s = parse(&format!(r#"{{"code_font": "{}", "ligatures": false}}"#, f.family()));
             assert_eq!((s.code_font, s.ligatures), (f, false));
             assert_eq!(parse(&serde_json::to_string(&s).unwrap()), s);
         }
         let s = parse(r#"{"code_font_size": 15, "code_font": "Comic Mono"}"#);
-        assert_eq!((s.code_font_size, s.code_font), (15., CodeFont::Menlo));
+        assert_eq!((s.code_font_size, s.code_font), (15., CodeFont::default()));
     }
 
     #[test]

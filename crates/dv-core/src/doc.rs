@@ -427,12 +427,12 @@ impl DiffDocument {
     /// gives no blob for (an untracked one) is told by its size, time and inode.
     pub fn find_changes(&mut self, tree: Option<&std::path::Path>) {
         use rayon::prelude::*;
-        use std::os::unix::fs::MetadataExt;
         let diff = &self.diff;
         let stat = |f: &FileDiff| {
             let path = f.new_path.as_ref().filter(|_| f.binary && f.index.is_none())?;
             let m = std::fs::symlink_metadata(tree?.join(path)).ok()?;
-            Some(format!("{} {}.{} {}", m.size(), m.mtime(), m.mtime_nsec(), m.ino()))
+            let of = dv_platform::files().facts(&m);
+            Some(format!("{} {}.{} {}", m.len(), of.modified.0, of.modified.1, of.number))
         };
         self.changes = diff.files.par_iter().map(|f| f.since_viewed.as_ref().map_or_else(|| crate::marks::change_of(diff, f, stat(f).as_deref()), |s| s.change.clone())).collect();
     }

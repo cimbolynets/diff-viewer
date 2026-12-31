@@ -66,7 +66,7 @@ pub fn begin(ws: Entity<Workspace>, background: bool, window: &mut Window, cx: &
                 }
                 window.refresh();
                 cx.set_global(Shown(Some(Instant::now())));
-                (crate::os::shower(window), cx.reduce_motion())
+                (crate::system::desktop().shower(window), cx.reduce_motion())
             });
             // Not while the app is borrowed: the system calls back into it.
             if let Ok((show, still)) = shown

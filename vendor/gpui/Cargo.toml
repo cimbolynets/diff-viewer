@@ -8,7 +8,9 @@
 #   GPUI Kit's menus, which take only a color.
 # - A cached view is drawn again also when an entity that it read as it was drawn is notified
 #   (src/{view,window}.rs), not only when it is notified itself: a text field in it, say.
-# - `Window::element_opacity` is public: the app leaves out what an opaque pane covers.
+# - `Window::element_opacity` is public: the app leaves out what an opaque pane covers. So is
+#   `Window::with_element_opacity`, and `Window::with_fading_ends` lets what is painted fade out towards
+#   the ends of a strip (src/{scene,window}.rs).
 # The crate's examples, tests, benchmarks and docs are left out.
 
 [package]

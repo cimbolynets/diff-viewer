@@ -9,8 +9,8 @@
 //! (dialogs, menus, tooltips, the controls over the code) has anything behind it, and blurs
 //! what the frame has there.
 //!
-//! With the desktop as the background the window is see-through instead, over a blur macOS
-//! makes of it, and what lies on it is translucent.
+//! With the desktop as the background the window is see-through instead, over a blur the
+//! system makes of it, and what lies on it is translucent.
 //!
 //! Glass hides nothing, so what scrolls under a pinned row is clipped there instead.
 
@@ -30,33 +30,76 @@ pub const GAP: f32 = 8.;
 pub const SURFACE_RADIUS: f32 = 14.;
 pub const ROW_RADIUS: f32 = 9.;
 
-/// macOS's "Reduce transparency", as of this frame: glass is solid then.
+/// Whether the user has windows see-through less, as of this frame: glass is solid then.
 static SOLID: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+pub fn solid() -> bool {
+    SOLID.load(Relaxed)
+}
+
+/// The corners of what fills the window inside its frame, which is a point wide: nothing cuts what is
+/// painted there. Square at the edges of the screen.
+pub fn window_corners(window: &Window, cx: &App) -> Corners<Pixels> {
+    gpui_component::window_corner_radii(window, cx).map(|r| (*r - px(1.)).max(px(0.)))
+}
+
+/// `el`, which fills the window, with the window's corners.
+pub fn to_corners<E: Styled>(el: E, window: &Window, cx: &App) -> E {
+    let Corners { top_left, top_right, bottom_right, bottom_left } = window_corners(window, cx);
+    el.rounded_tl(top_left).rounded_tr(top_right).rounded_br(bottom_right).rounded_bl(bottom_left)
+}
 
 /// What everything lies on, the size of the window.
 pub fn ground(window: &Window, cx: &App) -> impl IntoElement {
-    let solid = crate::os::reduce_transparency();
+    let desktop = crate::system::desktop();
+    let solid = desktop.reduce_transparency();
     if SOLID.swap(solid, Relaxed) != solid {
         // Also what is kept as it was drawn.
         window.on_next_frame(|window, _| window.refresh());
     }
     let mut under = ca(GROUND);
     // In full screen there is no desktop behind the window.
-    if window.is_fullscreen() || SOLID.load(Relaxed) || !over_desktop(cx) {
+    if window.is_fullscreen() || solid || !over_desktop(cx) || !desktop.blurs_desktop() {
         under.a = 1.;
     }
-    div().absolute().inset_0().bg(under).child(
+    let corners = window_corners(window, cx);
+    to_corners(div(), window, cx).absolute().inset_0().bg(under).child(
         canvas(
             |_, _, _| (),
-            |bounds, _, window, cx| {
+            move |bounds, _, window, cx| {
                 if let Some(Images { sharp, .. }) = backdrop::shown(cx) {
                     let (image, at) = (sharp.clone(), backdrop::cover(sharp, window, cx));
-                    let _ = window.paint_image(bounds, at, Corners::default(), image, 0, false);
+                    let _ = window.paint_image(bounds, at, corners, image, 0, false);
                 }
             },
         )
         .size_full(),
     )
+}
+
+/// Paints the background over so much of the left and the right end of `bounds`, the less the further in:
+/// what is there fades out.
+pub fn cover_ends(bounds: Bounds<Pixels>, left: Pixels, right: Pixels, window: &mut Window, cx: &App) {
+    let Some(Images { sharp, .. }) = backdrop::shown(cx) else { return };
+    let (image, at) = (sharp.clone(), backdrop::cover(sharp, window, cx));
+    // Whole pixels of the screen, for none to be in two parts.
+    let scale = window.scale_factor();
+    let step = scale.round().max(1.) / scale;
+    let snapped = |p: Pixels| (f32::from(p) * scale).round() / scale;
+    let steps = |width: Pixels| (f32::from(width) / step).round() as usize;
+    let hidden = |i: usize, of: usize| 1. - (i as f32 + 0.5) / of as f32;
+    let (left, right) = (steps(left), steps(right));
+    let from_left = (0..left).map(|i| (snapped(bounds.left()) + i as f32 * step, hidden(i, left)));
+    let from_right = (0..right).map(|i| (snapped(bounds.right()) - (i + 1) as f32 * step, hidden(i, right)));
+    for (from, hidden) in from_left.chain(from_right) {
+        let part = Bounds::new(point(px(from), bounds.top()), size(px(step), bounds.size.height));
+        window.with_content_mask(Some(ContentMask { bounds: part }), |window| {
+            window.with_element_opacity(Some(hidden), |window| {
+                let _ = window.paint_image(bounds, at, Corners::default(), image.clone(), 0, false);
+            });
+        });
+    }
 }
 
 fn over_desktop(cx: &App) -> bool {
@@ -260,7 +303,7 @@ pub fn over_code(el: impl Styled + IntoElement) -> Pane {
     Pane { kind: Kind::OverCode, child: edged(el).rounded_full().into_any_element() }
 }
 
-/// A bar of the window with text in it.
+/// The bar at the bottom of the window, with text in it.
 pub fn strip(el: impl IntoElement) -> Pane {
     Pane { kind: Kind::Strip, child: el.into_any_element() }
 }
@@ -304,21 +347,26 @@ impl Pane {
         };
         let tint = kind.tint();
         if kind == Kind::Strip {
+            let corners = Corners { top_left: px(0.), top_right: px(0.), ..window_corners(window, cx) };
             show((bounds, corners), at, window);
-            return window.paint_quad(fill(bounds, tint));
+            return window.paint_quad(fill(bounds, tint).corner_radii(corners));
         }
-        let mut shadows = kind.shadows();
-        if kind != Kind::Head {
-            shadows.push(shadow(0., 0., 0.5, GLASS_LINE));
-        }
+        let under = |window: &mut Window| {
+            window.paint_drop_shadows(bounds, corners, &kind.shadows());
+            if kind != Kind::Head {
+                // As thick in the corners as between them: around the same points.
+                let line = snap_up(0.5);
+                window.paint_drop_shadows(bounds, corners.map(|r| *r + px(line)), &[shadow(0., 0., line, GLASS_LINE)]);
+            }
+        };
         // A panel's background image is opaque. Leave the entire rim, corners
         // and shadow tails intact, and keep the full shadow during a fade.
         if kind == Kind::Panel && window.element_opacity() == 1. && bounds.size.width.min(bounds.size.height) > px(4. * EDGE) {
             for strip in outside(bounds.inset(px(EDGE)), px(0.), window.scale_factor()) {
-                window.with_content_mask(Some(ContentMask { bounds: strip }), |window| window.paint_drop_shadows(bounds, corners, &shadows));
+                window.with_content_mask(Some(ContentMask { bounds: strip }), under);
             }
         } else {
-            window.paint_drop_shadows(bounds, corners, &shadows);
+            under(window);
         }
 
         let Layers { rings, middle, inner } = layers(kind, bounds);
@@ -477,7 +525,8 @@ struct Layers {
 }
 
 fn layers(kind: Kind, bounds: Bounds<Pixels>) -> Layers {
-    let inside = |by: f32| inset(bounds, kind.corners(&bounds), by);
+    // Whole pixels of the screen, as boxes are drawn: its corners wouldn't fit it otherwise.
+    let inside = |by: f32| inset(bounds, kind.corners(&bounds), snap(by));
     // A low pane keeps some of its middle.
     let rim = kind.rim().min(f32::from(bounds.size.width.min(bounds.size.height)) / 2. - 3.);
     let steps = if rim > 1. { STEPS } else { 0 };
@@ -699,7 +748,11 @@ mod tests {
     }
 
     fn drawn_with<V: Render>(wide: f32, high: f32, setup: impl FnOnce(&mut App), view: impl FnOnce(&mut Window, &mut App) -> V) -> (image::RgbaImage, f32) {
-        let mut cx = crate::test_render::context();
+        drawn_by(crate::system::renderer, wide, high, setup, view)
+    }
+
+    fn drawn_by<V: Render>(renderer: fn() -> Box<dyn gpui::PlatformHeadlessRenderer>, wide: f32, high: f32, setup: impl FnOnce(&mut App), view: impl FnOnce(&mut Window, &mut App) -> V) -> (image::RgbaImage, f32) {
+        let mut cx = crate::test_render::context(renderer);
         cx.update(setup);
         let window = cx.open_window(size(px(wide), px(high)), |window, cx| {
             let view = view(window, cx);
@@ -780,6 +833,15 @@ mod tests {
         assert!(*light < 120 && *dark > 20, "and what is behind it does: {dark} to {light}");
     }
 
+    /// The background, as sharp as it is.
+    fn ground() -> impl IntoElement {
+        let paint = |bounds, _, window: &mut Window, cx: &mut App| {
+            let sharp = backdrop::shown(cx).unwrap().sharp.clone();
+            let _ = window.paint_image(bounds, backdrop::cover(&sharp, window, cx), Corners::default(), sharp, 0, false);
+        };
+        canvas(|_, _, _| (), paint).size_full()
+    }
+
     /// A control on the background, or one that floats at the same place.
     struct OnBackground(bool);
 
@@ -787,16 +849,9 @@ mod tests {
 
     impl Render for OnBackground {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let ground = canvas(
-                |_, _, _| (),
-                |bounds, _, window, cx| {
-                    let sharp = backdrop::shown(cx).unwrap().sharp.clone();
-                    let _ = window.paint_image(bounds, backdrop::cover(&sharp, window, cx), Corners::default(), sharp, 0, false);
-                },
-            );
             let [x, y, w, h] = CONTROL.map(px);
             let control = div().absolute().left(x).top(y).w(w).h(h);
-            div().size_full().relative().child(ground.size_full()).child(if self.0 { over_code(control) } else { capsule(control) })
+            div().size_full().relative().child(ground()).child(if self.0 { over_code(control) } else { capsule(control) })
         }
     }
 
@@ -829,6 +884,47 @@ mod tests {
             edge.sort();
             let of = |v: &[u8]| (v[v.len() / 2], v[v.len() * 95 / 100], v[v.len() - 1]);
             assert!(of(&inside).1 <= 5 && of(&edge).1 <= 12, "light={light}: they differ by {:?} inside, by {:?} along the edge", of(&inside), of(&edge));
+        }
+    }
+
+    /// Controls on the background and floating, and a floating pane with a control on it.
+    #[cfg(feature = "wgpu")]
+    struct AllGlass;
+
+    #[cfg(feature = "wgpu")]
+    impl Render for AllGlass {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let at = |x: f32, y: f32, w: f32, h: f32| div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h));
+            let pane = over_code(at(560., 60., 320., 400.).child(over_code(at(40., 40., 200., 80.))));
+            div().size_full().relative().child(ground()).child(capsule(at(40., 60., 180., 32.))).child(over_code(at(40., 200., 60., 30.))).child(over_code(at(300., 100., 220., 40.))).child(pane)
+        }
+    }
+
+    /// The renderer that other systems have draws the same, but for how it rounds.
+    #[cfg(feature = "wgpu")]
+    #[test]
+    fn the_glass_is_the_same_with_the_other_renderer() {
+        let other = || Box::new(gpui_renderer_wgpu::WgpuHeadlessRenderer::new().unwrap()) as Box<dyn gpui::PlatformHeadlessRenderer>;
+        for light in [false, true] {
+            let look = |renderer| {
+                let setup = |cx: &mut App| {
+                    set_roles(crate::themes::ColorTheme::GitHub, light);
+                    let wave = |v: f32, n: f32| 0.5 + 0.5 * (v * n * std::f32::consts::TAU).sin();
+                    backdrop::show_test(|x, y| [wave(x, 24.) * wave(y, 9.), wave(x + y, 17.), wave(x, 60.)], light, cx);
+                };
+                drawn_by(renderer, 960., 540., setup, |_, _| AllGlass).0
+            };
+            let (own, others) = (look(crate::system::renderer), look(other));
+            assert_eq!(own.dimensions(), others.dimensions());
+            if let Some(dir) = std::env::var_os("DV_GLASS") {
+                for (name, image) in [("own", &own), ("other", &others)] {
+                    image.save(std::path::Path::new(&dir).join(format!("{name}-{light}.png"))).unwrap();
+                }
+            }
+            let mut off: Vec<u8> = own.pixels().zip(others.pixels()).map(|(a, b)| (0..3).map(|k| a.0[k].abs_diff(b.0[k])).max().unwrap()).collect();
+            off.sort();
+            let of = |share: f32| off[((off.len() - 1) as f32 * share) as usize];
+            assert!(of(0.99) <= 2 && of(1.) <= 16, "light={light}: they differ by {}, {} and {} (median, 99%, most)", of(0.5), of(0.99), of(1.));
         }
     }
 

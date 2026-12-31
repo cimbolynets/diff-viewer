@@ -13,7 +13,6 @@ use crate::repo::{Head, RepoInfo, RepositoryId, directory_identity};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::{fs, io};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -290,8 +289,8 @@ impl Store {
         let here = |f: &RepoFile| f.root.as_ref().is_none_or(|r| self.has_commit(r));
         // One that was here, or whose place is empty now, with our first commit; not if it is
         // somewhere else on the disk: then this is a clone of it.
-        let found = folders.iter().find(|(_, f)| f.repository == self.common_dir && !self.elsewhere(f) && here(f)).or_else(|| {
-            let gone = folders.iter().filter(|(_, f)| f.root.is_some() && !f.repository.exists() && !self.elsewhere(f) && here(f));
+        let found = folders.iter().find(|(_, f)| f.repository == self.common_dir && here(f) && !self.elsewhere(f)).or_else(|| {
+            let gone = folders.iter().filter(|(_, f)| f.root.is_some() && !f.repository.exists() && here(f) && !self.elsewhere(f));
             gone.max_by_key(|(dir, _)| dir.join(REPO_FILE).metadata().and_then(|m| m.modified()).ok())
         });
         let Some((dir, _)) = found else {
@@ -313,9 +312,9 @@ impl Store {
 
     /// Whether the repository of `f` is still on this disk, whatever its path is by now.
     fn elsewhere(&self, f: &RepoFile) -> bool {
-        let Some(number) = f.identity.as_deref().and_then(|i| i.split('-').next()) else { return false };
-        let Ok(disk) = fs::metadata(&self.common_dir).map(|m| m.dev()) else { return false };
-        directory_identity(Path::new(&format!("/.vol/{disk}/{number}"))) == f.identity
+        let number = f.identity.as_deref().and_then(|i| i.split('-').next()?.parse().ok());
+        let found = number.and_then(|n| dv_platform::files().by_number(&f.repository, n));
+        found.is_some_and(|path| directory_identity(&path) == f.identity)
     }
 
     /// The repository's name, for its folder.
@@ -336,7 +335,7 @@ impl Store {
         if let Some(d) = self.dir()? {
             return Ok(d);
         }
-        fs::create_dir_all(&self.all).map_err(io_at(&self.all))?;
+        dv_platform::files().create_private_folders(&self.all).map_err(io_at(&self.all))?;
         let _lock = lock(&self.all)?;
         // Another process may have made it meanwhile.
         if let Some(d) = self.dir()? {

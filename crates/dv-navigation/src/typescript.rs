@@ -1,7 +1,7 @@
-//! TypeScript and JavaScript: the language service, in JavaScriptCore, over a version's files as
+//! TypeScript and JavaScript: the language service, in a script engine, over a version's files as
 //! git has them. It asks for the ones it needs.
 
-pub(crate) mod jsc;
+pub(crate) mod engine;
 #[cfg(test)]
 mod tests;
 
@@ -195,7 +195,7 @@ struct Query<'a> {
 
 #[derive(Default)]
 pub(crate) struct TypeScript {
-    engine: Option<jsc::Context>,
+    engine: Option<Box<dyn engine::ScriptEngine>>,
 }
 
 impl Provider for TypeScript {
@@ -268,7 +268,7 @@ impl TypeScript {
         let paths = (!known).then(|| serde_json::to_string(&new.tree.paths().collect::<Vec<_>>())).transpose()?;
         SHOWN.set(Some(new));
         if self.engine.is_none() {
-            let engine = jsc::Context::new(host)?;
+            let engine = engine::start(host)?;
             engine.eval("typescript.js", &inflate(COMPILER)?)?;
             engine.eval("bridge.js", BRIDGE)?;
             engine.call("dvLibraries", &inflate(LIBRARIES)?)?;

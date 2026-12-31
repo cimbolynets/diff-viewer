@@ -52,9 +52,9 @@ fn what_is_held_on_to_stays_as_other_lines_change(cx: &mut TestAppContext) {
     // And in the find bar, which looks through the lines shown around too.
     review.update(cx, |r, cx| r.go_to_file(file_index(r, "b.ts"), cx));
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     cx.simulate_input("50; //");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     let at = review.update(cx, |r, cx| {
         let ix = r.search.matches.iter().position(|&m| text_of(r, m).starts_with("58:")).unwrap();
@@ -127,7 +127,7 @@ fn the_current_file_stays(cx: &mut TestAppContext) {
         edit(&repo, "c.ts", |i, l| if i == 5 { format!("{l}let more{file} = 1;\n") } else { l });
         refresh(&review, cx);
         review.read_with(cx, |r, _| assert_eq!(r.current_file(), Some(file)));
-        cx.simulate_keystrokes("v");
+        cx.press("v");
         review.read_with(cx, |r, _| assert_eq!(r.view(file), View::Yes));
         review.update(cx, |r, cx| r.toggle_viewed(file, cx));
         cx.run_until_parked();

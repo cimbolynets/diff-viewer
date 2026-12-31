@@ -4,7 +4,7 @@ use super::*;
 use gpui::{Modifiers, MouseButton, MouseDownEvent};
 
 /// Sets the interface font, the window's width and the width of the Files/Commits panel.
-fn sized(cx: &mut VisualTestContext, font: f32, window: f32, side: f32) {
+pub(super) fn sized(cx: &mut VisualTestContext, font: f32, window: f32, side: f32) {
     cx.update(|_, cx| {
         crate::settings::update(cx, |s| s.ui_font_size = font);
         crate::ui::set_panels(cx, |p| p.side_w = side);
@@ -18,6 +18,29 @@ fn right_of(cx: &mut VisualTestContext, name: &'static str) -> f32 {
     f32::from(cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}")).right())
 }
 
+/// What fills the window follows its round corners, inside the frame's border; at the edges of the
+/// screen, and where the system draws the frame, they are square.
+#[gpui::test]
+fn what_fills_the_window_has_its_corners(cx: &mut TestAppContext) {
+    use gpui::{Decorations, Tiling};
+    let repo = search_repo();
+    let (_, cx) = open(cx, &repo.path);
+    cx.update(|_, cx| gpui_component::Theme::global_mut(cx).window_radius = px(12.));
+    let at_left = Tiling { top: true, bottom: true, left: true, right: false };
+    for (decorations, round) in [
+        (Decorations::Server, [0.; 4]),
+        (Decorations::Client { tiling: Tiling::default() }, [11.; 4]),
+        (Decorations::Client { tiling: Tiling { right: true, ..Tiling::default() } }, [11., 0., 0., 11.]),
+        (Decorations::Client { tiling: at_left }, [0.; 4]),
+        (Decorations::Client { tiling: Tiling::tiled() }, [0.; 4]),
+    ] {
+        let window = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_decorations_change(window, decorations);
+        let c = cx.update(|window, cx| crate::glass::window_corners(window, cx));
+        assert_eq!([c.top_left, c.top_right, c.bottom_right, c.bottom_left], round.map(px), "{decorations:?}");
+    }
+}
+
 #[gpui::test]
 fn the_search_results_row_fits_its_panel(cx: &mut TestAppContext) {
     let repo = search_repo();
@@ -29,6 +52,23 @@ fn the_search_results_row_fits_its_panel(cx: &mut TestAppContext) {
         sized(cx, font, 1440., side);
         let (button, panel) = (right_of(cx, "next-match"), right_of(cx, "side-panel"));
         assert!(button <= panel, "{font} px, {side} wide: the button ends at {button}, the panel at {panel}");
+    }
+}
+
+/// The button for a commit's files is in one column with those above and below it in an opened commit,
+/// and inside its row in the list.
+#[gpui::test]
+fn the_button_for_a_commits_files_is_in_line_with_what_is_around_it(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_, cx) = open(cx, &repo.path);
+    cx.press("ctrl-2");
+    cx.run_until_parked();
+    for (font, side) in [(13., 300.), (14., 320.), (14., 645.)] {
+        sized(cx, font, 1440., side);
+        assert_eq!(right_of(cx, "browse-row-1"), right_of(cx, "commit-row-1") - 10., "the list, {font} px, {side} wide");
+        click(cx, "commit-row-1");
+        assert_eq!(right_of(cx, "browse-commit"), right_of(cx, "filter-files"), "a commit, {font} px, {side} wide");
+        click(cx, "commit-back");
     }
 }
 
@@ -293,12 +333,15 @@ fn with_many_tabs_the_active_one_and_the_button_stay_in_view(cx: &mut TestAppCon
     // Each opened beside the diff, so the last one is the first. Short names stay whole; a long
     // one gives way, but not all of it.
     let widths = |cx: &mut VisualTestContext| ["tab-9", "tab-1"].map(|n| f32::from(cx.debug_bounds(n).unwrap().size.width));
-    sized(cx, 14., 880., 300.);
-    let [short, long] = widths(cx);
     sized(cx, 14., 4000., 300.);
     let [whole, longest] = widths(cx);
+    // How wide the window is then depends on the font.
+    let [short, long] = (2000..4000).rev().step_by(20).map(|w| {
+        sized(cx, 14., w as f32, 300.);
+        widths(cx)
+    }).find(|w| w[1] < longest).unwrap();
     assert!((short - whole).abs() <= 1., "{short} of {whole}");
-    assert!(long >= 160. && long < longest, "{long} of {longest}");
+    assert!(long >= 168. && long < longest, "{long} of {longest}");
 }
 
 #[gpui::test]
@@ -391,7 +434,7 @@ fn counts_end_in_line_with_and_without_removed_lines(cx: &mut TestAppContext) {
     let (_ws, cx) = open(cx, &repo.path);
     let [added, both] = ["tree-counts-0", "tree-counts-1"].map(|n| cx.debug_bounds(n).unwrap());
     assert_eq!(added.right(), both.right());
-    let mono = gpui::font(crate::theme::MONO_FONT);
+    let mono = gpui::font(crate::theme::mono_font());
     let width = cx.update(|window, _| crate::ui::text_width("+1", mono, crate::theme::tx(crate::theme::SMALL), window));
     assert!((added.size.width - width).abs() < px(1.), "nothing after the number: {added:?}, {width:?}");
 }
@@ -683,4 +726,138 @@ fn nothing_in_the_title_bar_moves_whatever_the_fetch_button_says(cx: &mut TestAp
     refresh(&review, cx);
     assert!(review.read_with(cx, |r, _| r.info.as_ref().unwrap().remote.is_none()));
     assert_eq!(title_bar(cx), was, "without a remote");
+}
+
+/// The app in a window whose frame it draws itself, with a shadow around it.
+struct Framed(Entity<Workspace>);
+
+impl gpui::Render for Framed {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::ParentElement;
+        gpui_component::window_border().shadow_size(px(20.)).child(self.0.clone())
+    }
+}
+
+#[gpui::test]
+fn in_a_frame_of_its_own_the_app_keeps_to_what_is_inside(cx: &mut TestAppContext) {
+    use gpui::{AppContext, Decorations};
+    let repo = search_repo();
+    open(cx, &repo.path);
+    let spec = TabSpec { path: repo.path.clone(), ..TabSpec::default() };
+    let (_, cx) = cx.add_window_view(|window, cx| Framed(cx.new(|cx| Workspace::new(State::default(), Some(spec), window, cx))));
+    let window = cx.update(|window, _| window.window_handle());
+    cx.simulate_window_decorations_change(window, Decorations::Client { tiling: Default::default() });
+    sized(cx, 13., 1440., 320.);
+    let inside = cx.update(|window, _| crate::ui::inside(window));
+    assert_eq!(cx.debug_bounds("workspace").unwrap(), inside);
+    assert_eq!((inside.origin, inside.size), (gpui::point(px(21.), px(21.)), size(px(1398.), px(858.))));
+    // The panels' edges stay where they are under the pointer.
+    for (edge, panel) in [("resize-sidebar", "workspace-panel"), ("resize-side-panel", "side-panel")] {
+        let from = cx.debug_bounds(edge).unwrap().center();
+        let was = cx.debug_bounds(panel).unwrap().right();
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        for by in [10., 40.] {
+            cx.simulate_mouse_move(from + gpui::point(px(by), px(0.)), MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+        }
+        cx.simulate_mouse_up(from + gpui::point(px(40.), px(0.)), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let moved = f32::from(cx.debug_bounds(panel).unwrap().right() - was);
+        assert!((moved - 40.).abs() <= 4., "{panel} by {moved}");
+    }
+}
+
+/// The rectangles of `color`, from which row of the screen's pixels to which, from the top down.
+fn spans(color: impl Into<gpui::Background>, cx: &mut VisualTestContext) -> Vec<(f32, f32)> {
+    let color = color.into();
+    let quads = cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.painted_quads()
+    });
+    let mut spans: Vec<(f32, f32)> = quads.iter().filter(|q| q.background == color).map(|q| (q.bounds.top().0, q.bounds.bottom().0)).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    spans
+}
+
+/// The diff is there, no longer fading in.
+fn faded_in(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+/// A row is as high as its font makes it, which at some scales of the screen is no whole number of its
+/// pixels.
+#[gpui::test]
+fn rows_touch_at_every_scale_of_the_screen(cx: &mut TestAppContext) {
+    let text = |what: &str| lines(80, |i| format!("{what} {i}"));
+    let read = lines(40, |i| format!("- point {i}"));
+    let names: Vec<String> = (0..12).map(|i| format!("src/n{i:02}.ts")).collect();
+    let mut files = vec![("a.ts", "old\n".to_owned(), text("new")), ("b.md", "Old\n".to_owned(), read)];
+    files.extend(names.iter().map(|n| (n.as_str(), "a\n".to_owned(), "b\n".to_owned())));
+    let repo = Fixture::new(&files);
+    for i in 0..12 {
+        std::fs::write(repo.path.join("src/n00.ts"), format!("c{i}\n")).unwrap();
+        git(&repo.path, &["commit", "-q", "-am", &format!("change {i}")]);
+    }
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let handle = cx.update(|window, _| window.window_handle());
+    faded_in(cx);
+    let mut apart = Vec::new();
+    for scale in [2., 1., 1.25, 1.5, 1.75] {
+        cx.simulate_window_scale_factor_change(handle, scale);
+        for size in [12., 13., 14., 15., 16.] {
+            cx.update(|_, cx| crate::settings::update(cx, |s| (s.code_font_size, s.ui_font_size, s.markdown_preview) = (size, size, true)));
+            cx.run_until_parked();
+            for (panel, row) in [(crate::commits_view::Panel::Files, "tree-row"), (crate::commits_view::Panel::Commits, "commit-row")] {
+                review.update(cx, |r, cx| r.set_panel(panel, cx));
+                cx.run_until_parked();
+                let rows: Vec<_> = (1..9).map(|i| cx.debug_bounds(format!("{row}-{i}").leak()).unwrap_or_else(|| panic!("{row}-{i}"))).collect();
+                let open = rows.windows(2).filter(|w| w[1].top() - w[0].bottom() > px(0.1)).count();
+                if open > 0 {
+                    apart.push(format!("{row}, {size} px at {scale}: {open} of {}", rows.len()));
+                }
+            }
+            for split in [false, true] {
+                if review.read_with(cx, |r, _| r.shown.doc.as_ref().unwrap().split_file(0)) != split {
+                    cx.dispatch_action(crate::actions::ToggleSplit);
+                    cx.run_until_parked();
+                }
+                for (path, y) in [("a.ts", 0.), ("a.ts", 107.3), ("b.md", 0.), ("b.md", 61.7)] {
+                    scroll_to(&review, cx, |r| r.shown.layout.top(r.shown.doc.as_ref().unwrap().file_rows[file_index(r, path)] as usize) + y);
+                    let color = crate::theme::line_colors(dv_core::model::LineKind::Added).bg.unwrap();
+                    let rows = spans(crate::theme::ca(color), cx);
+                    let (open, of) = (rows.windows(2).filter(|w| w[1].0 > w[0].1).count(), rows.len());
+                    if of < 10 || open > 0 {
+                        apart.push(format!("{path} from {y}, split {split}, {size} px at {scale}: {open} of {of}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(apart.is_empty(), "{} are apart:\n{}", apart.len(), apart.join("\n"));
+}
+
+/// They are translucent: where two overlapped there would be a darker line.
+#[gpui::test]
+fn marks_of_the_overview_dont_overlap(cx: &mut TestAppContext) {
+    let new = lines(300, |i| if i % 40 < 25 { format!("new {i}") } else { format!("old {i}") });
+    let repo = Fixture::new(&[("a.ts", lines(300, |i| format!("old {i}")), new.clone()), ("b.ts", "old\n".into(), new)]);
+    let (_ws, cx) = open(cx, &repo.path);
+    let handle = cx.update(|window, _| window.window_handle());
+    faded_in(cx);
+    for scale in [2., 1., 1.25, 1.5, 1.75] {
+        cx.simulate_window_scale_factor_change(handle, scale);
+        for height in [871., 900., 933.] {
+            cx.simulate_resize(size(px(1440.), px(height)));
+            cx.run_until_parked();
+            for color in [crate::theme::RULER_ADD, crate::theme::RULER_DEL] {
+                let marks = spans(crate::theme::ca(color), cx);
+                let over = marks.windows(2).filter(|w| w[1].0 < w[0].1).count();
+                assert!(marks.len() > 3 && over == 0, "{over} of {} overlap, {height} px high at {scale}", marks.len());
+            }
+        }
+    }
 }

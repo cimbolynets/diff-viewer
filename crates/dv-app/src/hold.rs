@@ -58,6 +58,12 @@ pub(crate) struct Hold {
     settled: Option<f32>,
 }
 
+/// Whether two places in the diff are one: added up in another order, they differ by a little on a
+/// screen where they aren't whole numbers.
+fn same(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.5
+}
+
 impl Review {
     /// The row that `on` of `file` is in, if it is shown.
     fn row_on(&self, file: usize, on: On) -> Option<usize> {
@@ -103,9 +109,9 @@ impl Review {
 
     /// What is held, with the view scrolled to `now`.
     fn held(&self, now: f32) -> Option<&Hold> {
-        let hold = self.shown.hold.as_ref().filter(|h| h.diff == self.shown.serial && h.left == now && (!self.one_file || self.shown.view_file == h.anchor.file))?;
+        let hold = self.shown.hold.as_ref().filter(|h| h.diff == self.shown.serial && same(h.left, now) && (!self.one_file || self.shown.view_file == h.anchor.file))?;
         // Rows over it can have come or gone since with nothing scrolled.
-        hold.settled.is_none_or(|y| self.scroll_for_anchor(&hold.anchor) == Some(y)).then_some(hold)
+        hold.settled.is_none_or(|y| self.scroll_for_anchor(&hold.anchor).is_some_and(|now| same(now, y))).then_some(hold)
     }
 
     /// The file gone back to, while it is held. Not for its header alone.

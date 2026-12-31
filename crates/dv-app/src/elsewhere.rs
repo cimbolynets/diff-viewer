@@ -81,13 +81,13 @@ struct Parts {
 
 /// The head of an opened comment, with the space around it.
 fn head_h() -> f32 {
-    PAD_Y + ux(H_HEAD) + HEAD_GAP
+    snap(PAD_Y) + ux(H_HEAD) + snap(HEAD_GAP)
 }
 
 impl Parts {
     /// With the border.
     fn height(&self) -> f32 {
-        2. + head_h() + self.code_h + self.messages.iter().sum::<f32>() + self.foot
+        2. * hairline_w() + head_h() + self.code_h + self.messages.iter().sum::<f32>() + self.foot
     }
 }
 
@@ -123,7 +123,7 @@ fn code_rows(s: &Shown, width: f32, window: &Window) -> (Vec<CodeRow>, f32) {
     // Digits are all as wide.
     let longest = lines.iter().map(|(no, _)| *no).max().unwrap_or(1).to_string();
     let no_w = CODE_NO.max(f32::from(crate::ui::text_width(longest, code_font(), tx(CODE_TEXT), window)).ceil() + 2. * CODE_PAD_X);
-    let room = (width - 2. - no_w - CODE_PAD_X).floor();
+    let room = (width - 2. * hairline_w() - snap(no_w) - snap(CODE_PAD_X)).floor();
     let row = |(no, text): (u32, String)| {
         let text = SharedString::from(text.get(indent..).unwrap_or_default().trim_end().to_owned());
         let run = TextRun { len: text.len(), font: code_font(), color: c(FG_CODE), background_color: None, underline: None, strikethrough: None };
@@ -331,6 +331,7 @@ impl Review {
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
             let ways = cx.background_executor().spawn(async move { ways_to(&repo, &others, &presets, &bases) }).await;
+            crate::pause("ways").await;
             this.update(cx, |this, cx| {
                 if this.comments.ways_read == read {
                     this.comments.ways.extend(ways);
@@ -412,9 +413,9 @@ impl Review {
         let id = s.thread.id;
         let (code, no_w) = code_rows(s, width, window);
         let rows: usize = code.iter().map(|r| r.rows).sum();
-        let code_h = if rows == 0 { 0. } else { 2. + 2. * CODE_PAD + rows as f32 * ux(CODE_ROW) };
+        let code_h = if rows == 0 { 0. } else { 2. * (hairline_w() + snap(CODE_PAD)) + rows as f32 * ux(CODE_ROW) };
         let text_w = message_w(width + 2. + 2. * PAD_X, PAD_X);
-        let foot = self.comments.reply_to(id).map_or(FOOT_H, |d| self.field_rows_h(d, width, window, cx) + FIELD_FOOT_H);
+        let foot = self.comments.reply_to(id).map_or(snap(FOOT_H), |d| self.field_rows_h(d, width, window, cx) + snap(FIELD_FOOT_H));
         Parts { code, no_w, code_h, messages: s.thread.messages.iter().map(|m| self.message_h(id, m, text_w, window, cx)).collect(), foot }
     }
 
@@ -431,7 +432,7 @@ impl Review {
         let s = self.comments.thread(id)?;
         let (top, _) = self.listed_at(id)?;
         let parts = self.parts(s, window, cx);
-        let mut end = top + 1. + head_h() + parts.code_h;
+        let mut end = top + hairline_w() + head_h() + parts.code_h;
         let messages = s.thread.messages.iter().zip(&parts.messages).map(|(m, h)| {
             end += h;
             (m.id, end - h, end)
@@ -483,7 +484,7 @@ impl Review {
         let id = s.thread.id;
         let current = self.comments.current == Some(id);
         let parts = self.parts(s, window, cx);
-        let under = under.clamp(0., (h - 2. - head_h() - parts.foot).max(0.));
+        let under = under.clamp(0., (h - 2. * hairline_w() - head_h() - parts.foot).max(0.));
         let width = text_width(cx);
         let text_w = message_w(width + 2. + 2. * PAD_X, PAD_X);
         let messages = s.thread.messages.iter().map(|m| {
@@ -620,7 +621,7 @@ impl Review {
             let says = way.says();
             let arrow = app_icon("arrow-right").size(px(ux(14.)));
             // Its button's space, text and arrow, beside the other two; else the arrow alone.
-            let wide = |says: &str| f32::from(crate::ui::text_width(says.to_owned(), gpui::font(UI_FONT), tx(TEXT), window));
+            let wide = |says: &str| f32::from(crate::ui::text_width(says.to_owned(), gpui::font(ui_font()), tx(TEXT), window));
             let button = |says: &str| wide(says) + 2. * 12. + 2.;
             let named = wide(&says) + 6. + ux(14.) + 2. * 8. + 2.;
             let fits = button("Reply") + button(toggle) + 2. * BUTTON_GAP + named <= width + 6.;
@@ -646,6 +647,9 @@ impl Review {
             )
             .child(div().flex_1())
             .children(way)
+            .when(!self.comments.ways.contains_key(&id) && self.subject.is_some(), |d| {
+                d.child(div().h(px(crate::ui::CONTROL_H)).flex().items_center().child(crate::ui::later(format!("comment-way-loading-{id}"), crate::ui::spinner())))
+            })
             .into_any_element()
     }
 }

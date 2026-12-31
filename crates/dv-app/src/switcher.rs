@@ -188,7 +188,7 @@ impl Switcher {
                 )
                 .child(beside(feature.worktree.as_ref().map(|p| display_path(p)).unwrap_or_default()))
                 .when(feature.dirty > 0, |d| d.child(uncommitted(feature.dirty)))
-                .when(!ab.is_empty(), |d| d.child(popup::aside(ab).font_family(MONO_FONT).text_size(tx(SMALL))))
+                .when(!ab.is_empty(), |d| d.child(popup::aside(ab).font_family(mono_font()).text_size(tx(SMALL))))
                 .when(*current, |d| d.child(popup::aside("current")))
                 .into_any_element()
             }

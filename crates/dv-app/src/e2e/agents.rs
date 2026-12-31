@@ -37,7 +37,7 @@ fn an_agents_comment_is_new_until_it_is_seen(cx: &mut TestAppContext) {
     wait(cx, SEEN_AFTER.as_millis() as u64 * 2);
     assert_eq!(unseen(&review, cx), [id], "its lines aren't on screen");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("u");
+    cx.press("u");
     cx.run_until_parked();
     assert!(bounds(cx, format!("unseen-{id}-1")).is_some());
     wait(cx, SEEN_AFTER.as_millis() as u64 * 2);
@@ -114,7 +114,7 @@ fn a_comment_resolved_is_seen(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(unseen(&review, cx), [ids[1]]);
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("u shift-c");
+    cx.press("u shift-c");
     cx.run_until_parked();
     assert_eq!(unseen(&review, cx), Vec::<u32>::new());
     assert!(threads(&repo).iter().all(|t| !t.is_open()));
@@ -142,7 +142,7 @@ fn a_listed_comment_has_the_rows_it_takes(cx: &mut TestAppContext) {
         let h = f32::from(row.size.height);
         let drawn = cx.update(|window, cx| {
             let w = crate::comments_panel::text_width(cx) - if theirs { crate::theme::ux(16.) + 6. } else { 0. };
-            let run = gpui::TextRun { len: text.len(), font: gpui::font(crate::theme::UI_FONT), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            let run = gpui::TextRun { len: text.len(), font: gpui::font(crate::theme::ui_font()), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
             crate::comment_cards::text_rows(text.clone().into(), &[run], w, crate::theme::tx(crate::theme::TEXT), window).min(2)
         });
         assert_eq!((h / crate::theme::ux(18.)).round() as usize, drawn, "{} chars, an agent's: {theirs}", text.len());

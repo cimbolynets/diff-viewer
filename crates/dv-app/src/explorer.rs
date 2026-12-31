@@ -99,6 +99,7 @@ impl Explorer {
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
             let files = cx.background_executor().spawn(async move { repo.list_files(of.as_deref()).map(PathTree::new) }).await;
+            crate::pause("explorer").await;
             this.update(cx, |this, cx| {
                 this.reading = false;
                 match files {
@@ -257,7 +258,7 @@ impl Review {
     pub fn render_explorer_head(&self, file: &FileRef, aside: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let head = div().debug_selector(|| "explorer-head".into()).h(px(PANEL_HEAD_H)).flex().items_center();
         if aside {
-            let label = div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(MONO_FONT).text_size(tx(SECONDARY)).text_color(c(FG_MUTED));
+            let label = div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(mono_font()).text_size(tx(SECONDARY)).text_color(c(FG_MUTED));
             return head.px(px(PANEL_TEXT)).gap(px(8.)).whitespace_nowrap().child(heading("Files")).child(label.child(file.version.label.clone()));
         }
         // As far from the field below as that is from what is under it.
@@ -274,15 +275,11 @@ impl Review {
     }
 
     /// Over the tree, as the totals are over a diff's.
-    pub fn render_explorer_line(&self, cx: &Context<Self>) -> AnyElement {
-        let files = self.explorer.as_ref().and_then(|e| Some(e.files.read(cx).files.as_ref()?.files()));
-        list_line()
-            .debug_selector(|| "explorer-line".into())
-            .children(files.map(|n| {
-                let many = div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(dv_core::doc::fmt_thousands(n as u64));
-                div().flex().gap(px(4.)).child(many).child(if n == 1 { "file" } else { "files" })
-            }))
-            .into_any_element()
+    pub fn render_explorer_line(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let n = self.explorer.as_ref()?.files.read(cx).files.as_ref()?.files();
+        let many = div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(dv_core::doc::fmt_thousands(n as u64));
+        let says = div().flex().gap(px(4.)).child(many).child(if n == 1 { "file" } else { "files" });
+        Some(list_line().debug_selector(|| "explorer-line".into()).child(says).into_any_element())
     }
 
     pub fn fold_explorer(&mut self, cx: &mut Context<Self>) {
@@ -336,7 +333,7 @@ impl Review {
             let files = files.read(cx);
             // Not drawn yet: about what is left of the window.
             let view = match f32::from(self.side_scroll.bounds().size.height) {
-                0. => f32::from(window.viewport_size().height) - 250.,
+                0. => f32::from(crate::ui::inside(window).size.height) - 250.,
                 h => h,
             };
             // Its folders are pinned over the top.
@@ -386,8 +383,13 @@ impl Review {
         let Some(e) = &self.explorer else { return div().into_any_element() };
         let shown = files.read(cx);
         let Some(tree) = &shown.files else {
-            let note = shown.failed.clone().unwrap_or_default();
-            return crate::ui::note(note).flex_1().into_any_element();
+            let note = match &shown.failed {
+                Some(why) => crate::ui::note(why.clone()),
+                // They aren't listed for a version that can't be read.
+                None if !shown.reading && matches!(self.state, crate::review::LoadState::Failed(_)) => crate::ui::note(""),
+                None => crate::ui::busy_note("explorer-loading", "Loading files…"),
+            };
+            return note.flex_1().into_any_element();
         };
         let pinned = self.render_pinned_dirs(&shown.rows, &shown.layout, cx);
         let rows = |ix: usize| -> AnyElement {

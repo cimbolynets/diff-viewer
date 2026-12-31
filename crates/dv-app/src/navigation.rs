@@ -921,7 +921,9 @@ impl Review {
         beside.shows = Shows::Previewing;
         self.look_up(backend, &name.clone(), Action::Definition, window, cx, move |this, found, _, cx| {
             let Some(beside) = this.nav.beside.as_mut().filter(|_| this.nav.asked == asked) else { return };
-            if beside.stays {
+            // Who has just allowed the server waits for what it finds.
+            let nothing = found.as_ref().map_or(true, |a| a.results.definitions.is_empty());
+            if beside.stays || allowed && nothing {
                 return this.finish_definition(name, found, cx);
             }
             beside.shows = match found {

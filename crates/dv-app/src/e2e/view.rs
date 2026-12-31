@@ -79,7 +79,7 @@ fn a_menu_opens_the_one_of_two_files_at_a_path_it_was_opened_on(cx: &mut TestApp
             write(&repo, "b.ts", "other\n");
             refresh(&review, cx);
         }
-        cx.simulate_keystrokes("down enter");
+        cx.press("down enter");
         cx.run_until_parked();
         let text = if added { "new content\nat path\n" } else { "base\nfirst\n" };
         active(&ws, cx).read_with(cx, |r, _| assert_eq!((r.file.is_some(), contents(r).as_str()), (true, text), "added {added}, again {again}"));
@@ -105,7 +105,7 @@ fn a_menu_on_a_file_gone_since_acts_on_no_other_at_its_path(cx: &mut TestAppCont
     press(cx, at, MouseButton::Right, 1);
     std::fs::remove_file(repo.path.join("a.ts")).unwrap();
     refresh(&review, cx);
-    cx.simulate_keystrokes("down enter");
+    cx.press("down enter");
     cx.run_until_parked();
     active(&ws, cx).read_with(cx, |r, _| assert!(r.file.is_none() && r.notice.as_ref().is_some_and(|n| n.contains("Not in this diff")), "{:?}", r.notice));
 }
@@ -158,7 +158,7 @@ fn the_keys_comment_on_nothing_under_the_pinned_header(cx: &mut TestAppContext) 
     let at = review.read_with(cx, |r, _| r.diff_scroll.bounds().origin + point(px(400.), px(r.head_h() / 2.)));
     cx.simulate_mouse_move(at, None, Modifiers::default());
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         assert!(r.comments.drafts.is_empty());
@@ -174,22 +174,22 @@ fn find_goes_on_in_the_file_shown(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     ws.update(cx, |w, cx| w.set_one_file(true, cx));
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("shift-j cmd-f");
+    cx.press("shift-j cmd-f");
     cx.simulate_input("word");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     review.read_with(cx, |r, _| assert_eq!(current_text(r).as_deref(), Some("b only word")));
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("shift-k cmd-g");
+    cx.press("shift-k cmd-g");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!((current_text(r).as_deref(), r.current_file()), (Some("a only word"), Some(0))));
     // Nothing is found in what is filtered out, and it is once that is back.
     set_filter(&review, cx, "nothing-like-this");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("cmd-g");
+    cx.press("cmd-g");
     review.read_with(cx, |r, _| assert_eq!(current_text(r), None));
     set_filter(&review, cx, "");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("cmd-g");
+    cx.press("cmd-g");
     review.read_with(cx, |r, _| assert!(current_text(r).is_some()));
 }
 
@@ -236,9 +236,9 @@ fn a_match_far_down_a_wrapped_line_is_in_view(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1000.), px(600.)));
     cx.update(|_, cx| crate::settings::update(cx, |s| s.word_wrap = true));
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     cx.simulate_input("NEEDLE");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         let m = r.highlights().1.unwrap();
@@ -461,7 +461,7 @@ fn hunks_are_highlighted_as_in_their_files_first_and_later_and_in_a_commit(cx: &
     assert!(!pending(cx));
     check(cx, "later", &["src/a.ts", "src/z.ts"]);
     // A commit's first screen.
-    cx.simulate_keystrokes("ctrl-2");
+    cx.press("ctrl-2");
     click(cx, "commit-row-1");
     review.read_with(cx, |r, _| assert_eq!(r.shown.sel, nth(r, 0)));
     check(cx, "the commit", &["src/a.ts"]);
@@ -508,7 +508,7 @@ fn a_wrapped_line_is_pointed_at_where_it_is_drawn(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     review.update(cx, |r, cx| r.set_split(true, cx));
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("alt-z");
+    cx.press("alt-z");
     assert!(review.read_with(cx, |r, _| r.wrap));
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
@@ -835,7 +835,7 @@ fn a_pinned_folder_has_its_own_menu(cx: &mut TestAppContext) {
         cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::default());
         cx.run_until_parked();
         // Mark Viewed, then the paths.
-        cx.simulate_keystrokes("down down down enter");
+        cx.press("down down down enter");
         cx.run_until_parked();
         cx.read_from_clipboard().and_then(|c| c.text())
     };

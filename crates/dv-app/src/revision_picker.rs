@@ -90,6 +90,8 @@ pub struct RevisionPicker {
     error: Option<SharedString>,
     /// Edits and confirmations so far: an answer is for the one it was asked at.
     edits: u64,
+    /// The one whose answer is still to come.
+    asked: Option<u64>,
     _sub: Subscription,
 }
 
@@ -130,12 +132,13 @@ impl Review {
             }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        let picker = RevisionPicker { input, refs: Vec::new(), line: None, items: Vec::new(), selected: 0, scroll: ScrollHandle::new(), wheel_input: Default::default(), error: None, edits: 0, _sub };
+        let picker = RevisionPicker { input, refs: Vec::new(), line: None, items: Vec::new(), selected: 0, scroll: ScrollHandle::new(), wheel_input: Default::default(), error: None, edits: 0, asked: None, _sub };
         self.revision_picker = Some(picker);
         self.list_revisions(cx);
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
             let refs = cx.background_executor().spawn(async move { repo::list_refs(&repo) }).await;
+            crate::pause("refs").await;
             this.update(cx, |this, cx| {
                 let Some(p) = this.revision_picker.as_mut() else { return };
                 p.refs = refs.unwrap_or_default();
@@ -211,6 +214,7 @@ impl Review {
             Some(Item::Rev(rev)) => {
                 let Some(p) = self.revision_picker.as_mut() else { return };
                 p.edits += 1;
+                p.asked = Some(p.edits);
                 let (repo, input, typed, edits) = (self.repo.clone(), p.input.clone(), rev.clone(), p.edits);
                 cx.spawn_in(window, async move |this, cx| {
                     let found = cx.background_executor().spawn(async move { repo::resolve(&repo, &typed) }).await;
@@ -226,6 +230,7 @@ impl Review {
                         }
                         _ => {
                             if let Some(p) = this.revision_picker.as_mut() {
+                                p.asked = None;
                                 p.error = Some(format!("No commit named {rev}").into());
                             }
                             cx.notify();
@@ -234,6 +239,7 @@ impl Review {
                     .ok();
                 })
                 .detach();
+                cx.notify();
             }
             None => {}
         }
@@ -293,7 +299,7 @@ impl Review {
             .when(in_panel, |d| d.flex_1())
             .when(!in_panel, |d| d.max_w(px(ux(CHIP_W))))
             .children(end.map(|end| heading(end).text_color(c(FG_MUTED))))
-            .child(says(div()).font_family(MONO_FONT).map(|d| if subject.is_some() { d.flex_none() } else { d.when(in_panel, |d| d.flex_1()) }).child(name))
+            .child(says(div()).font_family(mono_font()).map(|d| if subject.is_some() { d.flex_none() } else { d.when(in_panel, |d| d.flex_1()) }).child(name))
             .children(subject.map(|s| says(div()).flex_1().text_color(c(FG_MUTED)).child(s)))
             .child(arrow())
             .child(measured(&self.revision_chip, cx.entity_id()))
@@ -324,11 +330,12 @@ impl Review {
             Some(e) => Some((e.clone(), true)),
             None if !p.items.is_empty() => None,
             None if p.line.is_some() => Some(("No revision matches".into(), false)),
-            None => Some(failed.map_or_else(|| ("Reading commits…".into(), false), |e| (e, true))),
+            None => failed.map(|e| (e, true)),
         };
+        let loading = p.items.is_empty() && status.is_none();
         let changed = |i: usize| placed.as_ref().and_then(|p| p.trail.as_ref()).is_some_and(|t| t.changed[i]);
         let of_file = self.file.as_ref().is_some_and(|f| f.is_chosen());
-        let name = |text: String| div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(MONO_FONT).text_size(tx(SECONDARY)).child(text);
+        let name = |text: String| div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(mono_font()).text_size(tx(SECONDARY)).child(text);
         let age = |time: i64| div().min_w(px(ux(30.))).flex_none().flex().justify_end().child(popup::aside(dv_core::when::short(time)));
         let row = |ix: usize, cx: &mut Context<Self>| {
             let el = popup::row(crate::diff_pane::eid("revision-item", ix), ix == p.selected).debug_selector(move || format!("revision-{ix}"));
@@ -338,7 +345,7 @@ impl Review {
                             .child(popup::mark().items_center().map(|d| if of_file { d.child(dot(changed(*i))) } else { d.child(commit_icon()) }))
                             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(commit.subject.clone()))
                             .when(shown == Some(*i), |d| d.child(popup::aside("current")))
-                            .child(div().flex_none().font_family(MONO_FONT).text_size(tx(SMALL)).text_color(c(FG_DIM)).child(short(&commit.sha).to_owned()))
+                            .child(div().flex_none().font_family(mono_font()).text_size(tx(SMALL)).text_color(c(FG_DIM)).child(short(&commit.sha).to_owned()))
                             .child(age(commit.time)),
                         None => el
                             .child(popup::mark().child(end_icon(&line.version(*i), &p.refs)))
@@ -357,21 +364,22 @@ impl Review {
         };
         let layout = p.layout();
         // What the window has room for, under the chip.
-        let room = f32::from(window.viewport_size().height - chip.bottom()) - ux(42. + 34.) - 12. - 4. - STATUS_BAR_H;
+        let room = f32::from(crate::ui::inside(window).bottom() - chip.bottom()) - ux(42. + 34.) - 12. - 4. - STATUS_BAR_H;
         let most = ((room / ux(popup::ROW_H)) as usize).clamp(3, VISIBLE_ROWS);
         let height = ux(popup::ROW_H) * p.items.len().min(most) as f32;
         let rows = (!p.items.is_empty())
             .then(|| popup::rows("revision-list", (&layout, height), &p.scroll, |r: &mut Self| r.revision_picker.as_mut().map(|p| &mut p.wheel_input), cx, row));
         let foot = popup::foot(&[("⌥↑ ⌥↓", "Step")])
             .when(of_file, |d| d.child(div().flex_1()).child(div().flex().items_center().gap(px(6.)).child(dot(true)).child("Changed this file")));
-        let width = ux(WIDTH).min(f32::from(window.viewport_size().width) - 16.);
+        let width = ux(WIDTH).min(f32::from(crate::ui::inside(window).size.width) - 16.);
         let menu = glass::popover(
             popup::frame("revisions", width)
                 .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_revision(-1, cx)))
                 .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_revision(1, cx)))
                 .on_action(cx.listener(|this, _: &PaletteConfirm, window, cx| this.confirm_revision(None, window, cx)))
                 .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.close_revisions(window, cx)))
-                .child(popup::search(&p.input, false, None))
+                .child(popup::search(&p.input, false, (p.asked == Some(p.edits)).then(|| popup::busy("revision-asked", "Looking up…"))))
+                .when(loading, |d| d.child(popup::busy_note("revisions-loading", "Loading commits…")))
                 .children(status.map(|(s, wrong)| popup::note(s).when(wrong, |d| d.text_color(c(FG_DEL)))))
                 .children(rows)
                 .child(foot),

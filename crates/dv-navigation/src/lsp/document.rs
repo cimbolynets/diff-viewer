@@ -1,12 +1,11 @@
 use std::collections::HashSet;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
-use dv_core::physical::open_beneath;
+use dv_platform::files;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
@@ -23,11 +22,7 @@ pub(super) struct Worktree {
 impl Worktree {
     pub fn new(root: &Path) -> Result<Self> {
         let root = root.canonicalize().context("Cannot resolve the working-tree directory")?;
-        let directory = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(&root)
-            .context("Cannot open the working-tree directory")?;
+        let directory = files().open_folder(&root).context("Cannot open the working-tree directory")?;
         Ok(Self { root, directory })
     }
 
@@ -56,7 +51,7 @@ impl Worktree {
         let uri = Url::from_file_path(&canonical)
             .map_err(|()| anyhow::anyhow!("Cannot represent the working-tree path as a file URL"))?;
         // Links within the repository are fine, but not one that replaced a part of it since.
-        let file = open_beneath(&self.directory, relative).context("Cannot open the working-tree file")?;
+        let file = files().open_beneath(&self.directory, relative).context("Cannot open the working-tree file")?;
         let metadata = file.metadata()?;
         ensure!(metadata.is_file(), "Language server locations require a regular file");
         ensure!(metadata.len() <= MAX_FILE_BYTES as u64, "Working-tree file is too large for navigation");
@@ -254,7 +249,7 @@ fn owner(uri: &str) -> String {
     if let Some(rest) = after("/registry/src/").and_then(|r| r.split_once('/')) {
         return first(rest.1);
     }
-    if let Some(rest) = after("/rust/library/").or_else(|| after("/site-packages/")) {
+    if let Some(rest) = ["/rust/library/", "/site-packages/", "/dist-packages/"].into_iter().find_map(after) {
         return first(rest).trim_end_matches(".py").to_owned();
     }
     if let Some(rest) = after("/pkg/mod/") {
@@ -270,4 +265,23 @@ fn percent_decoded(path: &str) -> String {
         .ok()
         .and_then(|u| u.to_file_path().ok())
         .map_or_else(|| path.to_owned(), |p| p.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_outside_is_named_by_the_package_it_is_in() {
+        for (path, of) in [
+            ("/home/u/.cargo/registry/src/index.crates.io-1/serde-1.0.1/src/lib.rs", "serde-1.0.1"),
+            ("/home/u/.rustup/toolchains/stable/lib/rustlib/src/rust/library/alloc/src/vec.rs", "alloc"),
+            ("/home/u/p/.venv/lib/python3.12/site-packages/six.py", "six"),
+            ("/usr/lib/python3/dist-packages/yaml/loader.py", "yaml"),
+            ("/home/u/go/pkg/mod/golang.org/x/text@v0.3.0/doc.go", "golang.org/x/text@v0.3.0"),
+            ("/usr/include/stdio.h", "stdio.h"),
+        ] {
+            assert_eq!(owner(&format!("file://{path}")), of);
+        }
+    }
 }

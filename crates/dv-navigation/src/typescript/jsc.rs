@@ -1,5 +1,6 @@
-//! The JavaScriptCore C API needed by the bundled, synchronous bridge.
+//! macOS's own engine, JavaScriptCore: what the bundled, synchronous bridge needs of its C API.
 
+use super::{Host, Rest, ScriptEngine, Waker};
 use anyhow::{Context as _, Result, bail, ensure};
 use std::{
     cell::Cell,
@@ -16,9 +17,6 @@ type Value = *const JsValue;
 type Object = *mut JsValue;
 type StringRef = *mut JsString;
 type Callback = unsafe extern "C" fn(*const JsContext, Object, Object, usize, *const Value, *mut Value) -> Value;
-
-/// What the scripts call as `host(what, argument)`; `None` is `undefined` there.
-pub(super) type Host = fn(&str, &str) -> Option<String>;
 
 thread_local! {
     static HOST: Cell<Option<Host>> = const { Cell::new(None) };
@@ -78,25 +76,34 @@ unsafe extern "C" {
 
 /// This thread's run loop: the engine cleans up on its timers.
 #[derive(Clone, Copy)]
-pub(crate) struct RunLoop(*mut Loop);
+pub(super) struct RunLoop(*mut Loop);
 
 // SAFETY: a thread's run loop can be stopped from any other; that of the worker's first thread
 // lives as long as its process.
 unsafe impl Send for RunLoop {}
 
 impl RunLoop {
-    pub(crate) fn current() -> RunLoop {
+    pub(super) fn current() -> RunLoop {
         // SAFETY: Takes nothing; the loop is the thread's.
         RunLoop(unsafe { CFRunLoopGetCurrent() })
     }
+}
 
-    /// Runs the timers of this thread for `time`, or until [`RunLoop::stop`].
-    pub(crate) fn run(time: Duration) {
+impl Rest for RunLoop {
+    /// Runs the timers of this thread.
+    fn rest(&self, time: Duration) -> bool {
+        const STOPPED: i32 = 2;
         // SAFETY: The mode is a constant of the framework's.
-        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, time.as_secs_f64(), 0) };
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, time.as_secs_f64(), 0) != STOPPED }
     }
 
-    pub(crate) fn stop(self) {
+    fn waker(&self) -> Box<dyn Waker> {
+        Box::new(*self)
+    }
+}
+
+impl Waker for RunLoop {
+    fn wake(&self) {
         // SAFETY: See `Send`.
         unsafe { CFRunLoopStop(self.0) };
     }
@@ -127,12 +134,6 @@ unsafe extern "C" fn call_host(
 }
 
 impl Context {
-    /// Much of what was made isn't used any more: it goes when timers run next ([`RunLoop::run`]).
-    pub(super) fn tidy(&self) {
-        // SAFETY: The context is live.
-        unsafe { JSGarbageCollect(self.0.as_ptr()) };
-    }
-
     /// A context whose scripts can call `host`, on this thread.
     pub(super) fn new(host: Host) -> Result<Self> {
         HOST.set(Some(host));
@@ -150,8 +151,21 @@ impl Context {
         Ok(context)
     }
 
-    pub(super) fn eval(&self, name: &str, bundled_source: &str) -> Result<()> {
-        let source = Text::new(bundled_source)?;
+    fn check(&self, value: Value, exception: Value) -> Result<()> {
+        if !exception.is_null() {
+            // SAFETY: This is a live exception from a call using this context.
+            let message = unsafe { JSValueToStringCopy(self.0.as_ptr(), exception, null_mut()) };
+            let message = Text::from_raw(message).and_then(|text| text.to_rust());
+            bail!("{}", message.unwrap_or_else(|_| "JavaScriptCore exception".into()));
+        }
+        ensure!(!value.is_null(), "JavaScriptCore returned no value");
+        Ok(())
+    }
+}
+
+impl ScriptEngine for Context {
+    fn eval(&self, name: &str, source: &str) -> Result<()> {
+        let source = Text::new(source)?;
         let url = Text::new(name)?;
         let mut exception = null();
         // SAFETY: The strings and context are alive; exception points to writable storage.
@@ -161,9 +175,9 @@ impl Context {
         self.check(value, exception).with_context(|| format!("could not evaluate bundled {name}"))
     }
 
-    pub(super) fn call(&self, name: &str, json: &str) -> Result<String> {
+    fn call(&self, name: &str, argument: &str) -> Result<String> {
         let property = Text::new(name)?;
-        let argument = Text::new(json)?;
+        let argument = Text::new(argument)?;
         let mut exception = null();
         let ctx = self.0.as_ptr();
         // SAFETY: All JS values originate in ctx. The function is kept alive by
@@ -182,15 +196,10 @@ impl Context {
         }
     }
 
-    fn check(&self, value: Value, exception: Value) -> Result<()> {
-        if !exception.is_null() {
-            // SAFETY: This is a live exception from a call using this context.
-            let message = unsafe { JSValueToStringCopy(self.0.as_ptr(), exception, null_mut()) };
-            let message = Text::from_raw(message).and_then(|text| text.to_rust());
-            bail!("{}", message.unwrap_or_else(|_| "JavaScriptCore exception".into()));
-        }
-        ensure!(!value.is_null(), "JavaScriptCore returned no value");
-        Ok(())
+    /// The timers that run next let go of it.
+    fn tidy(&self) {
+        // SAFETY: The context is live.
+        unsafe { JSGarbageCollect(self.0.as_ptr()) };
     }
 }
 

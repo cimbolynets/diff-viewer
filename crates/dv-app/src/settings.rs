@@ -3,7 +3,8 @@
 
 use crate::actions::{Dismiss, SETTINGS};
 use crate::backdrop::{self, Background};
-use crate::editor::Editor;
+use crate::editor::{self, Installed};
+use crate::system::editors;
 use crate::fonts::CodeFont;
 use crate::persist::{self, CODE_FONT_SIZES, SCROLL_SPEEDS, Settings, UI_FONT_SIZES};
 use crate::glass;
@@ -12,20 +13,18 @@ use crate::markdown::pictures::AT_ONCE;
 use crate::review::app_icon;
 use crate::theme::*;
 use crate::themes::ColorTheme;
-use crate::ui::{CONTROL_H, TAG_RADIUS, UNAVAILABLE, RowExt, TipExt, icon_button, inner_button, quiet_button, stepper, switch, tag};
+use crate::ui::{CONTROL_H, TAG_RADIUS, UNAVAILABLE, RowExt, TipExt, icon_button, inner_button, later, quiet_button, spinner, stepper, switch, tag};
 use dv_core::highlight::Style;
 use dv_navigation::servers::Known;
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontFeatures, FontWeight, Global, HighlightStyle, Image,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontFeatures, FontWeight, Global, HighlightStyle,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Icon, IconName};
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 impl Global for Settings {}
@@ -42,7 +41,7 @@ fn path() -> std::path::PathBuf {
 pub fn init(cx: &mut App) {
     // The fonts the settings may choose, before they are measured.
     crate::fonts::register(cx.text_system());
-    cx.set_reduce_motion(crate::os::reduce_motion());
+    cx.set_reduce_motion(crate::system::desktop().reduce_motion());
     let s = Settings::load(&path());
     apply(&s, cx);
     cx.set_global(s);
@@ -133,13 +132,29 @@ pub fn appearance_changed(cx: &mut App) {
     }
 }
 
-/// Sizes follow the font settings: measure the code's font and set the metrics, and give Kit
-/// controls (inputs) the interface size.
+/// Applies `s` to all that is drawn: colors, sizes, and how the wheel moves it.
 fn apply(s: &Settings, cx: &mut App) {
     apply_appearance(s, cx);
-    let char_w = crate::fonts::char_width(cx.text_system(), s.code_font, s.code_font_size);
-    set_metrics(Metrics { font: s.code_font, ligatures: s.ligatures, ..Metrics::new(s.code_font_size, s.ui_font_size, char_w) });
+    measure(s, metrics().scale, cx);
     crate::smooth::set_tuning(crate::smooth::Tuning { wheel_speed: s.scroll_speed, glide: s.smooth_scroll });
+}
+
+/// Sizes follow the font settings, on a screen with `scale`: measures the code's font and sets the
+/// metrics.
+fn measure(s: &Settings, scale: f32, cx: &App) {
+    let char_w = crate::fonts::char_width(cx.text_system(), s.code_font, s.code_font_size);
+    let m = Metrics { font: s.code_font, ligatures: s.ligatures, ..Metrics::new(s.code_font_size, s.ui_font_size, char_w) };
+    set_metrics(m.on_screen(scale));
+}
+
+/// The window is on a screen with `scale`: all is laid out for it, as for other sizes of the text.
+pub fn on_screen(scale: f32, cx: &mut App) {
+    if metrics().scale != scale {
+        let s = settings(cx);
+        measure(&s, scale, cx);
+        cx.set_global(s);
+        cx.refresh_windows();
+    }
 }
 
 /// The next value of `steps` above (`up`) or below `v`, within `range`.
@@ -166,12 +181,6 @@ fn sizes(range: &std::ops::RangeInclusive<f32>) -> Vec<f32> {
 }
 
 const SPEEDS: [f32; 9] = [0.5, 0.75, 1., 1.25, 1.5, 2., 2.5, 3., 4.];
-
-/// Icons of apps by bundle identifier, kept once drawn.
-#[derive(Default)]
-struct AppIcons(HashMap<String, Option<Arc<Image>>>);
-
-impl Global for AppIcons {}
 
 /// What opens files.
 #[derive(Clone, Debug, PartialEq)]
@@ -273,13 +282,15 @@ pub struct SettingsView {
     /// Where each section starts in what scrolls, as drawn last.
     tops: Rc<[Cell<f32>; Section::ALL.len()]>,
     glide: Option<Glide>,
+    /// How many rows of editors were drawn last.
+    editor_rows: Cell<usize>,
     wheel_input: crate::smooth::Smooth,
     /// The command that opens files.
     editor: Entity<InputState>,
-    /// The apps to choose from.
-    editors: Vec<Editor>,
     /// The user's own backgrounds, and why the last one couldn't be added.
     images: Vec<String>,
+    /// How many are being added.
+    adding: usize,
     pub image_error: Option<SharedString>,
     /// The look whose background is being chosen (light or not): the one in effect, until the
     /// other is picked.
@@ -313,31 +324,28 @@ impl SettingsView {
                 }
             }),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
+            cx.observe_global::<Installed>(|_, cx| cx.notify()),
         ];
         // One may have been installed since they were looked for.
         servers::look_again(cx);
-        let mut view = SettingsView {
+        editor::look(cx);
+        SettingsView {
             focus: cx.focus_handle(),
             navigation: cx.new(|cx| crate::navigation_settings::Pane::new(workspace, window, cx)),
             scroll: gpui::ScrollHandle::new(),
             tops: Rc::new(std::array::from_fn(|i| Cell::new(if i == 0 { 0. } else { f32::MAX }))),
             glide: None,
+            editor_rows: Cell::new(0),
             wheel_input: Default::default(),
             editor,
-            editors: Editor::installed(),
             images: backdrop::images(),
+            adding: 0,
             image_error: None,
             look: is_light(),
             in_effect: is_light(),
             thumbs: None,
             _subs: subs,
-        };
-        // One picked by hand, if it is still there.
-        if let Some(id) = settings(cx).editor_app {
-            view.add_editor(Editor::find(&id));
         }
-        view.load_icons(cx);
-        view
     }
 
     /// Goes to a section.
@@ -394,36 +402,6 @@ impl SettingsView {
         gpui::canvas(measure, |_, _, _, _| ()).absolute().inset_0()
     }
 
-    fn add_editor(&mut self, e: Option<Editor>) {
-        if let Some(e) = e.filter(|e| self.editors.iter().all(|o| o.id != e.id)) {
-            self.editors.push(e);
-        }
-    }
-
-    /// Draws the icons that weren't yet. AppKit does it on this thread and the first time is
-    /// slow, so one at a time, with room for frames in between. They show together.
-    fn load_icons(&mut self, cx: &mut Context<Self>) {
-        let known = &cx.default_global::<AppIcons>().0;
-        let missing: Vec<Editor> = self.editors.iter().filter(|e| !known.contains_key(&e.id)).cloned().collect();
-        if missing.is_empty() {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            let mut drawn = Vec::new();
-            for e in missing {
-                cx.background_executor().timer(std::time::Duration::from_millis(1)).await;
-                if this.upgrade().is_none() {
-                    break;
-                }
-                let icon = e.icon();
-                drawn.push((e.id, icon));
-            }
-            cx.update(|cx| cx.default_global::<AppIcons>().0.extend(drawn));
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
-    }
-
     /// Opens files with the command typed below, or lets the user type one.
     fn pick_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let v = self.editor.read(cx).value().trim().to_owned();
@@ -435,30 +413,26 @@ impl SettingsView {
     }
 
     /// Asks for an app to open files with.
-    fn pick_other(&mut self, cx: &mut Context<Self>) {
+    fn pick_other(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options = gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) };
-        let asked = cx.prompt_for_paths(options);
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = asked.await else { return };
-            this.update(cx, |this, cx| {
-                let Some(e) = paths.into_iter().next().and_then(Editor::at) else { return };
-                let id = e.id.clone();
-                this.add_editor(Some(e));
-                this.load_icons(cx);
-                update(cx, |s| s.editor_app = Some(id));
-                cx.notify();
-            })
-            .ok();
+        let asked = crate::ui::ask_for_paths(options, window, cx);
+        cx.spawn(async move |_, cx| {
+            let Some(path) = asked.await.and_then(|paths| paths.into_iter().next()) else { return };
+            let Some(app) = cx.background_executor().spawn(async move { editors().at(path) }).await else { return };
+            cx.update(|cx| {
+                update(cx, |s| s.editor_app = Some(app.id));
+                editor::look(cx);
+            });
         })
         .detach();
     }
 
     /// Asks for images to use as backgrounds.
-    fn pick_images(&mut self, cx: &mut Context<Self>) {
+    fn pick_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options = gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Add".into()) };
-        let asked = cx.prompt_for_paths(options);
+        let asked = crate::ui::ask_for_paths(options, window, cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = asked.await else { return };
+            let Some(paths) = asked.await else { return };
             this.update(cx, |this, cx| this.add_images(paths, cx)).ok();
         })
         .detach();
@@ -467,8 +441,11 @@ impl SettingsView {
     /// Keeps copies of images as backgrounds, and shows the last one.
     pub fn add_images(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         self.image_error = None;
-        let light = self.look;
+        let (light, count) = (self.look, paths.len());
+        self.adding += count;
+        cx.notify();
         cx.spawn(async move |this, cx| {
+            crate::pause("images").await;
             let added = cx.background_executor().spawn(async move { paths.iter().map(|p| backdrop::import(p)).collect::<Vec<_>>() }).await;
             let new = added.iter().flatten().flat_map(|name| [true, false].map(|light| (Background::Image(name.clone()), light))).collect();
             cx.update(|cx| backdrop::draw_thumbs(new, AT_ONCE, cx)).await;
@@ -479,6 +456,7 @@ impl SettingsView {
                         Err(e) => this.image_error = Some(e.into()),
                     }
                 }
+                this.adding -= count;
                 this.images = backdrop::images();
                 cx.notify();
             })
@@ -505,6 +483,12 @@ impl SettingsView {
         let blank = || div().w_full().h(px(ux(54.))).flex().items_center().justify_center().rounded(px(TAG_RADIUS)).overflow_hidden();
         let glyph = |icon: Icon| blank().bg(ca(GLASS_TRACK)).text_color(c(FG_MUTED)).child(icon.size(px(20.)));
         let light = self.look;
+        // Over a picture, or where one will be.
+        let turning = |id: String| {
+            let circle = div().p(px(5.)).rounded_full().bg(c(POPOVER_BG)).child(spinner());
+            div().absolute().inset_0().flex().items_center().justify_center().child(later(id, circle))
+        };
+        let coming = backdrop::drawing(cx) && light == is_light();
         let mut tiles: Vec<AnyElement> = Vec::new();
         for b in backdrop::offered(light, &self.images) {
             let (id, name) = match &b {
@@ -514,11 +498,12 @@ impl SettingsView {
             };
             let picture = match (&b, backdrop::thumb(&b, light, cx)) {
                 (Background::Desktop, _) => glyph(app_icon("app-window")),
-                (_, Some(i)) => blank().child(gpui::img(i).size_full().object_fit(gpui::ObjectFit::Cover).rounded(px(TAG_RADIUS))),
-                // An empty space until it is drawn.
-                (_, None) => blank().bg(ca(GLASS_TRACK)),
+                (_, Some(Some(i))) => blank().child(gpui::img(i).size_full().object_fit(gpui::ObjectFit::Cover).rounded(px(TAG_RADIUS))),
+                (_, Some(None)) => blank().bg(ca(GLASS_TRACK)),
+                (_, None) => blank().bg(ca(GLASS_TRACK)).relative().child(turning(format!("background-{id}-loading"))),
             };
             let on = *s.background(light) == b;
+            let picture = picture.when(on && coming, |d| d.relative().child(turning("background-coming".into())));
             let own = match &b {
                 Background::Image(file) => Some(file.clone()),
                 _ => None,
@@ -551,12 +536,17 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
+        tiles.extend((0..self.adding).map(|n| {
+            let picture = blank().bg(ca(GLASS_TRACK)).child(spinner());
+            let tile = cell(format!("background-turning-{n}"), picture, name_label("Adding…", false).w_full().text_center()).px(px(5.)).pt(px(5.)).pb(px(7.));
+            later(format!("background-adding-{n}"), tile).into_any_element()
+        }));
         tiles.push(
             choice("background-add", glyph(Icon::new(IconName::Plus)), "Add image…", false)
                 .px(px(5.))
                 .pt(px(5.))
                 .pb(px(7.))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_images(cx)))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_images(window, cx)))
                 .into_any_element(),
         );
         self::tiles(5).children(tiles)
@@ -570,10 +560,9 @@ impl SettingsView {
             tile("editor-default", glyph("app-window"), "Default app", on == Opener::Default)
                 .on_click(|_: &ClickEvent, _, cx| update(cx, |s| (s.editor_app, s.editor) = (None, None))),
         ];
-        let icons = cx.try_global::<AppIcons>();
-        for e in &self.editors {
-            let icon = icons.and_then(|i| i.0.get(&e.id)).cloned().flatten();
-            // An empty space until it is drawn.
+        let installed = cx.try_global::<Installed>();
+        for e in installed.iter().flat_map(|i| i.editors.iter().flatten()) {
+            let icon = installed.and_then(|i| i.icons.get(&e.id)).cloned().flatten();
             let icon = icon.map_or_else(|| div().into_any_element(), |i| gpui::img(i).size(px(TILE_ICON)).into_any_element());
             let id = e.id.clone();
             tiles.push(
@@ -581,14 +570,25 @@ impl SettingsView {
                     .on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.editor_app = Some(id.clone()))),
             );
         }
+        if installed.is_some_and(|i| i.is_loading(s.editor_app.as_deref())) {
+            let turning = div().size(px(TILE_ICON)).flex().items_center().justify_center().child(spinner());
+            tiles.push(div().id("editors-coming").child(later("editors-loading", cell("editors-turning", turning, name_label("Loading…", false)))));
+        }
         tiles.push(
-            tile("editor-other", glyph("ellipsis"), "Other app…", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_other(cx))),
+            tile("editor-other", glyph("ellipsis"), "Other app…", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_other(window, cx))),
         );
         tiles.push(
             tile("editor-command", glyph("square-terminal"), "Command", on == Opener::Command)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_command(window, cx))),
         );
-        self::tiles(5).children(tiles)
+        let rows = tiles.len().div_ceil(EDITORS_IN_ROW.into());
+        let more = rows as f32 - self.editor_rows.replace(rows) as f32;
+        let at = self.scroll.offset();
+        // What is read below them stays where it is.
+        if more != 0. && self.tops[Section::Navigation as usize].get() <= NEAR - f32::from(at.y) {
+            self.scroll.set_offset(gpui::point(at.x, at.y - px(more * (tile_h() + TILES_GAP))));
+        }
+        self::tiles(EDITORS_IN_ROW).children(tiles)
     }
 
     /// A section, under its heading.
@@ -721,6 +721,17 @@ impl SettingsView {
 const SIDE_W: f32 = 188.;
 
 const TILE_ICON: f32 = 36.;
+const TILE_PAD: f32 = 10.;
+const TILES_GAP: f32 = 4.;
+/// Between a tile's picture and its name.
+const NAME_GAP: f32 = 6.;
+const NAME_H: f32 = 14.;
+const EDITORS_IN_ROW: u16 = 5;
+
+/// How high the tile of an app is.
+fn tile_h() -> f32 {
+    2. * (1. + TILE_PAD) + TILE_ICON + NAME_GAP + f32::from(tx(NAME_H))
+}
 
 /// An app's name, as it fits under its icon.
 fn short_name(name: &str) -> String {
@@ -739,7 +750,7 @@ fn render_themes(s: &Settings) -> impl IntoElement {
 /// The fonts for the code, as tiles: each writes a line of code in its font, as the code would
 /// be (its ligatures on or off); those that join signs say so.
 fn render_code_fonts(s: &Settings) -> impl IntoElement {
-    tiles(3).children(CodeFont::ALL.map(|f| {
+    tiles(3).children(crate::system::fonts().code().iter().map(|&f| {
         let on = s.code_font == f;
         let id = format!("code-font-{}", f.family().to_lowercase().replace(' ', "-"));
         let label = div()
@@ -844,7 +855,7 @@ fn choice(id: impl Into<SharedString>, picture: gpui::Div, name: impl Into<Share
 fn name_label(name: impl Into<SharedString>, on: bool) -> gpui::Div {
     div()
         .text_size(tx(SMALL))
-        .line_height(tx(14.))
+        .line_height(tx(NAME_H))
         .whitespace_nowrap()
         .overflow_hidden()
         .text_ellipsis()
@@ -854,22 +865,24 @@ fn name_label(name: impl Into<SharedString>, on: bool) -> gpui::Div {
 
 /// One of several to choose from: a picture over what it is.
 fn choice_with(id: impl Into<SharedString>, picture: gpui::Div, label: gpui::Div, on: bool) -> gpui::Stateful<gpui::Div> {
+    cell(id, picture, label).rounded(px(glass::ROW_RADIUS)).border_color(if on { c(ACCENT) } else { ca(CLEAR) }).list_row(on)
+}
+
+/// What a tile has in it, where it has it.
+fn cell(id: impl Into<SharedString>, picture: gpui::Div, label: gpui::Div) -> gpui::Stateful<gpui::Div> {
     let id: SharedString = id.into();
     div()
         .id(id.clone())
         .debug_selector(move || id.to_string())
         .min_w_0()
         .px(px(8.))
-        .pt(px(10.))
-        .pb(px(10.))
+        .py(px(TILE_PAD))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(6.))
-        .rounded(px(glass::ROW_RADIUS))
+        .gap(px(NAME_GAP))
         .border_1()
-        .border_color(if on { c(ACCENT) } else { ca(CLEAR) })
-        .list_row(on)
+        .border_color(ca(CLEAR))
         .child(picture)
         .child(label)
 }
@@ -899,7 +912,7 @@ fn block(label: &'static str, control: gpui::Div, choices: impl IntoElement) -> 
 
 /// Tiles, `n` in a row; their pictures are in line with the text over them.
 fn tiles(n: u16) -> gpui::Div {
-    div().mx(px(-6.)).grid().grid_cols(n).gap(px(4.))
+    div().mx(px(-6.)).grid().grid_cols(n).gap(px(TILES_GAP))
 }
 
 /// Between the settings and the window's edges, at least.
@@ -920,7 +933,7 @@ impl Render for SettingsView {
         }
         self.step_glide(window, cx);
         let s = settings(cx);
-        let view = window.viewport_size();
+        let view = crate::ui::inside(window).size;
         let (w, h) = (px(ux(860.)).min(view.width - px(2. * MARGIN)), px(ux(780.)).min(view.height - px(2. * MARGIN)));
         let title = div()
             .h(px(HEAD_H))
@@ -986,7 +999,7 @@ impl Render for SettingsView {
             .items_center()
             .justify_center()
             .child(
-                div()
+                crate::glass::to_corners(div(), window, cx)
                     .id("settings-scrim")
                     .absolute()
                     .inset_0()

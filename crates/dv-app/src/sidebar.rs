@@ -97,8 +97,8 @@ impl Sidebar {
 /// Height of a branch's row: its name, and under it its worktree's path.
 fn feature_h(path: bool) -> f32 {
     // As high as GPUI makes a line of text.
-    let line = |size: f32| f32::from(tx(size)) * std::f32::consts::GOLDEN_RATIO;
-    2. * FEATURE_PAD + line(TEXT) + if path { FEATURE_GAP + line(SMALL) } else { 0. }
+    let line = |size: f32| snap(f32::from(tx(size)) * std::f32::consts::GOLDEN_RATIO);
+    2. * snap(FEATURE_PAD) + line(TEXT) + if path { snap(FEATURE_GAP) + line(SMALL) } else { 0. }
 }
 
 impl Render for Sidebar {
@@ -121,7 +121,7 @@ impl Render for Sidebar {
         let total = listed.layout.total() + LIST_FOOT;
         let view = f32::from(self.scroll.bounds().size.height);
         let y = crate::vlist::scroll_top(f32::from(self.scroll.offset().y), total, view);
-        let h = crate::vlist::drawn_height(&self.scroll, window);
+        let h = crate::vlist::drawn_height(window);
         let rows: Vec<AnyElement> = listed.layout.visible(y, h, 1).map(|ix| {
             let (top, high) = (listed.layout.top(ix) - y, listed.layout.height(ix));
             let slot = |gap: f32| div().absolute().top(px(top + gap)).left_0().right_0().h(px(high - gap));
@@ -259,7 +259,11 @@ fn repo_row(workspace: &WeakEntity<Workspace>, ri: usize, repo: &RepoEntry, coun
                 .text_color(c(if repo.error.is_some() { FG_DEL } else { FG_DIM }))
                 .group_hover(group.clone(), |s| s.opacity(0.))
                 .when_some(repo.error.clone(), |d, e| d.tip(e))
-                .child(if repo.error.is_some() { "error".to_owned() } else if repo.info.is_some() { count.to_string() } else { "…".to_owned() }),
+                .child(match (&repo.error, &repo.info) {
+                    (Some(_), _) => "error".into_any_element(),
+                    (None, Some(_)) => count.to_string().into_any_element(),
+                    (None, None) => crate::ui::later(format!("repo-loading-{ri}"), "…").into_any_element(),
+                }),
         )
         // Shown on hover in place of the count, so nothing moves.
         .child(
@@ -325,7 +329,7 @@ fn feature_row(workspace: &WeakEntity<Workspace>, ws: &Workspace, f: &Feature, f
                 )
                 .when(f.dirty > 0, |d| d.child(uncommitted(f.dirty)))
                 .when(!ab.is_empty(), |d| {
-                    d.child(div().flex_none().font_family(MONO_FONT).text_size(tx(SMALL)).text_color(c(FG_DIM)).child(ab))
+                    d.child(div().flex_none().font_family(mono_font()).text_size(tx(SMALL)).text_color(c(FG_DIM)).child(ab))
                 }),
         )
         .when_some(path, |d, p| {

@@ -65,7 +65,7 @@ const TILE: u32 = 640;
 
 type Key = (Background, bool);
 /// By then the app has started, and what is seen of it is drawn.
-const STARTED: std::time::Duration = std::time::Duration::from_secs(1);
+pub const STARTED: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The background as it is drawn.
 #[derive(Clone)]
@@ -103,7 +103,7 @@ pub struct Backdrop {
     pattern: bool,
     /// The one chosen isn't shown yet.
     drawing: bool,
-    thumbs: HashMap<Key, Arc<RenderImage>>,
+    thumbs: HashMap<Key, Thumb>,
 }
 
 impl Global for Backdrop {}
@@ -124,7 +124,6 @@ pub fn shown(cx: &App) -> Option<&Images> {
 }
 
 /// Whether a background chosen isn't shown yet.
-#[cfg(feature = "dev-tools")]
 pub fn drawing(cx: &App) -> bool {
     cx.try_global::<Backdrop>().is_some_and(|b| b.drawing)
 }
@@ -137,14 +136,15 @@ pub fn is_there(cx: &App) -> bool {
 /// Where an image lies to fill the window: a pattern from the top left, where it is made to
 /// be seen, the user's images around their middle.
 pub fn cover(image: &RenderImage, window: &Window, cx: &App) -> Bounds<Pixels> {
-    let (view, own) = (window.viewport_size(), image.size(0));
+    let (inside, own) = (crate::ui::inside(window), image.size(0));
+    let view = inside.size;
     let (w, h) = (own.width.0.max(1) as f32, own.height.0.max(1) as f32);
     let scale = (f32::from(view.width) / w).max(f32::from(view.height) / h);
     let fit = size(gpui::px(w * scale), gpui::px(h * scale));
     if cx.try_global::<Backdrop>().is_some_and(|b| b.pattern) {
-        return Bounds::new(point(gpui::px(0.), gpui::px(0.)), fit);
+        return Bounds::new(inside.origin, fit);
     }
-    Bounds::new(point((view.width - fit.width) / 2., (view.height - fit.height) / 2.), fit)
+    Bounds::new(inside.origin + point((view.width - fit.width) / 2., (view.height - fit.height) / 2.), fit)
 }
 
 /// How windows are opened: see-through only when the desktop is the background.
@@ -279,15 +279,18 @@ impl Images {
     }
 }
 
-/// A small picture of a background, once [`draw_thumbs`] has drawn it.
-pub fn thumb(b: &Background, light: bool, cx: &App) -> Option<Arc<RenderImage>> {
+/// A small picture of a background, none if it can't be drawn.
+type Thumb = Option<Arc<RenderImage>>;
+
+/// That of `b`, once [`draw_thumbs`] is done with it.
+pub fn thumb(b: &Background, light: bool, cx: &App) -> Option<Thumb> {
     cx.try_global::<Backdrop>()?.thumbs.get(&(b.clone(), light)).cloned()
 }
 
 /// Draws the small pictures of `all` that aren't there yet, so many at a time. They show together.
 pub fn draw_thumbs(all: Vec<Key>, at_once: usize, cx: &mut App) -> Task<()> {
     let have = &cx.default_global::<Backdrop>().thumbs;
-    let missing: Vec<Key> = all.into_iter().filter(|k| k.0 != Background::Desktop && !have.contains_key(k)).collect();
+    let missing: Vec<Key> = all.into_iter().filter(|k| k.0 != Background::Desktop && !matches!(have.get(k), Some(Some(_)))).collect();
     if missing.is_empty() {
         return Task::ready(());
     }
@@ -295,13 +298,17 @@ pub fn draw_thumbs(all: Vec<Key>, at_once: usize, cx: &mut App) -> Task<()> {
         let drawn = cx.background_executor().spawn(async move {
             let dir = images_dir();
             let drawn = pictures::each(&missing, at_once, |(b, light)| Some(Source::load_from(&dir, b)?.thumb(*light)));
-            missing.into_iter().zip(drawn).filter_map(|(k, image)| Some((k, image?))).collect::<Vec<_>>()
+            missing.into_iter().zip(drawn).collect::<Vec<_>>()
         });
         let drawn = drawn.await;
+        crate::pause("thumbs").await;
         cx.update(|cx| {
             let thumbs = &mut cx.default_global::<Backdrop>().thumbs;
             for (k, image) in drawn {
-                thumbs.entry(k).or_insert(image);
+                let known = thumbs.entry(k).or_default();
+                if known.is_none() {
+                    *known = image;
+                }
             }
             cx.refresh_windows();
         });
@@ -319,10 +326,12 @@ pub fn draw_thumbs_ahead(cx: &mut App) {
     .detach();
 }
 
-/// Every background to choose from for a look: `own` are the user's.
+/// Every background to choose from for a look: `own` are the user's. The desktop only where it is
+/// blurred.
 pub fn offered(light: bool, own: &[String]) -> Vec<Background> {
     let patterns = Background::patterns(light).iter().copied().map(Background::Pattern);
-    [Background::Desktop].into_iter().chain(patterns).chain(own.iter().cloned().map(Background::Image)).collect()
+    let desktop = crate::system::desktop().blurs_desktop().then_some(Background::Desktop);
+    desktop.into_iter().chain(patterns).chain(own.iter().cloned().map(Background::Image)).collect()
 }
 
 // ---- the user's images ----------------------------------------------------------------
@@ -355,7 +364,7 @@ pub fn import(from: &Path) -> Result<String, String> {
     }
     let dir = images_dir();
     let kept = || -> Result<String, Box<dyn std::error::Error>> {
-        std::fs::create_dir_all(&dir)?;
+        dv_platform::files().create_private_folders(&dir)?;
         let stem = from.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
         // See-through and small ones as they are; photos are far smaller as JPEG.
         let ext = if image.color().has_alpha() || is_tile(&image) { "png" } else { "jpg" };
@@ -695,11 +704,13 @@ mod tests {
         assert_eq!(kept.dimensions(), (800, 622), "no larger than is shown");
         let Some(Source::Image(kept, true)) = Source::load(&Background::Image("tile.png".into())) else { panic!("a tile") };
         assert_eq!((kept.dimensions(), kept.get_pixel(7, 0).0[3]), ((8, 8), 0));
-        // Read by macOS: an iPhone's photos, and drawings.
-        let heic = dir.path().join("phone.heic");
-        let made = std::process::Command::new("/usr/bin/sips").args(["-s", "format", "heic"]).arg(&photo).arg("--out").arg(&heic).output().unwrap();
-        assert!(made.status.success() && heic.exists());
-        assert_eq!(import(&heic), Ok("phone.jpg".into()));
+        // An iPhone's photos, which only macOS reads.
+        if cfg!(target_os = "macos") {
+            let heic = dir.path().join("phone.heic");
+            let made = std::process::Command::new("/usr/bin/sips").args(["-s", "format", "heic"]).arg(&photo).arg("--out").arg(&heic).output().unwrap();
+            assert!(made.status.success() && heic.exists());
+            assert_eq!(import(&heic), Ok("phone.jpg".into()));
+        }
         let svg = dir.path().join("dots.svg");
         std::fs::write(&svg, r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><circle cx="10" cy="10" r="8" fill="red"/></svg>"#).unwrap();
         assert_eq!(import(&svg), Ok("dots.png".into()));

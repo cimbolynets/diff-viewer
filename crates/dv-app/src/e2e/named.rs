@@ -50,7 +50,7 @@ fn a_commit_an_answer_names_is_gone_to(cx: &mut TestAppContext) {
         assert!(contents(r).contains("temp"));
     });
     assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 1);
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert!(review.read_with(cx, |r, _| r.shown.sel == Selection::All) && explicit(&review, cx) == before);
     // Said while the app is open.
@@ -80,17 +80,17 @@ fn a_commit_not_in_the_list_is_compared(cx: &mut TestAppContext) {
             assert!(r.shown.doc.is_some() && r.comments.thread(1).is_some());
             assert!(contents(r).contains("second"), "{}", contents(r));
         });
-        cx.simulate_keystrokes("cmd-[");
+        cx.press("cmd-[");
         cx.run_until_parked();
         assert_eq!(explicit(&review, cx), Some(spec.clone()));
         // In a tab of its own: one, however often.
         for _ in 0..2 {
-            press(cx, n, gpui::Modifiers::command());
+            press(cx, n, command());
             let tab = active(&ws, cx);
             assert!(tab != review);
             assert_eq!((explicit(&tab, cx), explicit(&review, cx)), (Some(to.clone()), Some(spec.clone())));
             tab.read_with(cx, |r, _| assert!(r.comments.thread(1).is_some() && contents(r).contains("second")));
-            cx.simulate_keystrokes("cmd-[");
+            cx.press("cmd-[");
             cx.run_until_parked();
             assert!(active(&ws, cx) == review);
         }
@@ -126,7 +126,7 @@ fn back_from_a_commit_is_where_it_was(cx: &mut TestAppContext) {
             r.set_explicit(DiffSpec::direct("feature~2", "feature~1"), cx);
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-[");
+        cx.press("cmd-[");
         cx.run_until_parked();
         assert_eq!(review.read_with(cx, |r, _| (r.scroll_y(), r.card_top(CardId::Thread(2)))), before, "{from}");
         // Gone on from there, it isn't held.
@@ -145,7 +145,7 @@ fn what_is_between_two_commits_is_shown_whole(cx: &mut TestAppContext) {
     store(&repo).reply(1, Some("Claude"), &format!("{}..{}", &first[..7], &three[..7])).unwrap();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    for modifiers in [gpui::Modifiers::default(), gpui::Modifiers::command()] {
+    for modifiers in [gpui::Modifiers::default(), command()] {
         press(cx, 0, modifiers);
         let tab = active(&ws, cx);
         tab.update(cx, |r, cx| {
@@ -182,7 +182,7 @@ fn a_commit_of_another_branch_keeps_its_comments(cx: &mut TestAppContext) {
     review.update(cx, |r, cx| r.go_to_revision(&a, false, cx));
     cx.run_until_parked();
     assert_eq!(shown(&review, cx), its);
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert_eq!((shown(&review, cx), explicit(&review, cx)), (its.clone(), Some(DiffSpec::direct(&first[..7], &two[..7]))));
     review.update(cx, |r, cx| r.go_to_revision(&a, true, cx));

@@ -99,8 +99,8 @@ impl Level {
     fn row(self) -> f32 {
         match self {
             Level::Message => ux(ROW),
-            Level::Body => (f32::from(self.size()) * 1.55).round(),
-            Level::Heading(_) => (f32::from(self.size()) * 1.35).round(),
+            Level::Body => snap((f32::from(self.size()) * 1.55).round()),
+            Level::Heading(_) => snap((f32::from(self.size()) * 1.35).round()),
         }
     }
 
@@ -122,7 +122,7 @@ fn code_size(document: bool) -> (Pixels, f32) {
         return (tx(CODE_TEXT), ux(CODE_ROW));
     }
     let size = (metrics().code.min(f32::from(Level::Body.size()) * 0.92) * 2.).round() / 2.;
-    (px(size), (size * 1.5).round())
+    (px(size), snap((size * 1.5).round()))
 }
 
 /// Text in one flow.
@@ -617,7 +617,7 @@ impl Flow {
     fn runs(&self, tone: Tone, leads: Option<&Leads>) -> Vec<TextRun> {
         let place = |at: usize| leads.is_some_and(|l| self.places.iter().any(|p| p.at.contains(&at) && l.files.contains_key(&p.path)));
         let revision = |at: usize| leads.is_some_and(|l| self.revisions.iter().any(|r| r.contains(&at) && l.revisions.contains_key(&self.text[r.clone()])));
-        let (ui, mono) = (font(UI_FONT), code_font());
+        let (ui, mono) = (font(ui_font()), code_font());
         let mut at = 0;
         self.parts
             .iter()
@@ -675,7 +675,7 @@ impl Flow {
     /// How wide it is in one row.
     fn width(&self, text: &WindowTextSystem) -> f32 {
         let lines = text.shape_text(self.text.clone().into(), self.level.size(), &self.runs(FG, None), None, None);
-        lines.map_or(0., |l| l.iter().map(|l| f32::from(l.width())).fold(0., f32::max)).ceil()
+        snap_up(lines.map_or(0., |l| l.iter().map(|l| f32::from(l.width())).fold(0., f32::max)).ceil())
     }
 
     /// It, `w` wide; `id` is its own.
@@ -704,7 +704,7 @@ impl Flow {
             Some((at.clone(), Goal::Revision { name: name.to_owned(), says: leads.revisions.get(name)?.clone(), show: leads.show.clone() }))
         }));
         // Each row of a link is a button over it.
-        let lines = if goals.is_empty() { None } else { text.shape_text(self.text.clone().into(), size, &runs, Some(px(w.max(1.))), None).ok() };
+        let lines = if goals.is_empty() { None } else { text.shape_text(self.text.clone().into(), size, &runs, Some(px(snap(w.max(1.)))), None).ok() };
         let links = lines.into_iter().flat_map(|lines| {
             let link = |(i, (range, goal)): (usize, &(Range<usize>, Goal))| {
                 let rows = boxes(lines.iter().map(|l| &***l), range, px(row));
@@ -784,9 +784,9 @@ fn rows(text: &str, runs: &[TextRun], w: f32, size: gpui::Pixels, system: &Windo
 
 /// How many rows `text` takes at `w`, and how wide it is if none of its lines is wrapped.
 fn rows_and_width(text: &str, runs: &[TextRun], w: f32, size: gpui::Pixels, system: &WindowTextSystem) -> (usize, Option<f32>) {
-    let Ok(lines) = system.shape_text(text.to_owned().into(), size, runs, Some(px(w.max(1.))), None) else { return (1, None) };
+    let Ok(lines) = system.shape_text(text.to_owned().into(), size, runs, Some(px(snap(w.max(1.)))), None) else { return (1, None) };
     let rows = lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum();
-    (rows, (rows == lines.len()).then(|| lines.iter().map(|l| f32::from(l.width())).fold(0., f32::max).ceil()))
+    (rows, (rows == lines.len()).then(|| snap_up(lines.iter().map(|l| f32::from(l.width())).fold(0., f32::max).ceil())))
 }
 
 /// The button over a row of a link, that goes to `goal`: `id` is the text's it is in, which of its
@@ -890,15 +890,15 @@ impl Columns {
 
     /// How wide all of them are, with the lines between and around them.
     fn across(&self) -> f32 {
-        self.widths.iter().sum::<f32>() + self.widths.len() as f32 + 1.
+        self.widths.iter().sum::<f32>() + (self.widths.len() + 1) as f32 * hairline_w()
     }
 
     fn widths(rows: &[&Vec<Flow>], cells: &[Vec<f32>], w: f32, text: &WindowTextSystem) -> (Vec<f32>, f32, bool) {
         let n = rows.first().map_or(0, |row| row.len());
         let wants: Vec<f32> = (0..n).map(|i| cells.iter().map(|r| r[i]).fold(0., f32::max)).collect();
         // Lines are between them, and around them.
-        let room = |pad: f32| (w - n as f32 - 1. - 2. * pad * n as f32).max(0.);
-        let with = |widths: Vec<f32>, pad: f32| (widths.into_iter().map(|w| (w + 2. * pad).floor()).collect(), pad, false);
+        let room = |pad: f32| (w - (n + 1) as f32 * hairline_w() - 2. * pad * n as f32).max(0.);
+        let with = |widths: Vec<f32>, pad: f32| (widths.into_iter().map(|w| snap_down(w + 2. * pad)).collect(), pad, false);
         let (wide, close) = (ux(CELL_PAD.0), ux(CLOSE_PAD));
         let wanted = wants.iter().sum::<f32>();
         if wanted <= room(wide) {
@@ -966,7 +966,7 @@ impl Block {
                 let columns = Columns::new(rows, w, text);
                 Laid {
                     before: Vec::new(),
-                    h: 1. + columns.heights.iter().map(|h| h + 1.).sum::<f32>(),
+                    h: hairline_w() + columns.heights.iter().map(|h| h + hairline_w()).sum::<f32>(),
                     from: columns.whole.then(|| x + columns.across() + 1.),
                     columns: Some(columns),
                 }
@@ -1017,12 +1017,12 @@ impl Block {
                 let last = rows.len() - 1;
                 div().flex().child(div().rounded(px(6.)).border_1().border_color(line()).overflow_hidden().children(rows.iter().enumerate().flat_map(|(r, row)| {
                     let without = alignment::without(laid.before(r)).map(|d| d.border_b_1().border_color(line()));
-                    let row = div().flex().h(px(heights[r] + if r < last { 1. } else { 0. })).when(r < last, |d| d.border_b_1().border_color(line())).when(r == 0, |d| d.bg(ca(CODE_SPAN_BG))).when_some(marks.get(r).filter(|m| **m != Mark::None), |d, m| d.bg(m.ground())).children(
+                    let row = div().flex().h(px(heights[r] + if r < last { hairline_w() } else { 0. })).when(r < last, |d| d.border_b_1().border_color(line())).when(r == 0, |d| d.bg(ca(CODE_SPAN_BG))).when_some(marks.get(r).filter(|m| **m != Mark::None), |d, m| d.bg(m.ground())).children(
                         row.iter().enumerate().map(|(i, cell)| {
                             let w = widths[i] - 2. * pad;
                             div()
                                 .flex_none()
-                                .w(px(widths[i] + if i > 0 { 1. } else { 0. }))
+                                .w(px(widths[i] + if i > 0 { hairline_w() } else { 0. }))
                                 .when(i > 0, |d| d.border_l_1().border_color(line()))
                                 .px(px(pad))
                                 .py(px(ux(CELL_PAD.1)))
@@ -1336,6 +1336,43 @@ mod tests {
             let least = words.iter().sum::<f32>();
             assert!(cut.iter().all(|&w| (w as f32) < least), "the narrowest column keeps its words longest: {cut:?}");
         });
+    }
+
+    /// What a text is laid out for is what is drawn, and one that has a column of its own is in one row.
+    #[cfg(feature = "dev-tools")]
+    #[gpui::test]
+    fn a_text_takes_the_rows_it_was_measured_to_take(cx: &mut gpui::TestAppContext) {
+        let blocks = blocks_of("|Key|Action|\n|-|-|\n|⇧R|Search for the name|\n|⌘[ / ⌘]|Go back / forward|\n|F / ⇧F|Fold|\n|⇧⌘T|Reopen|");
+        let What::Table { rows, .. } = &blocks[0].what else { panic!("no table") };
+        let cx = cx.add_empty_window();
+        let handle = cx.update(|window, _| window.window_handle());
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            cx.simulate_window_scale_factor_change(handle, scale);
+            for size in [11., 12., 13., 14., 15., 16.] {
+                set_metrics(Metrics::new(size, size, size * 0.6).on_screen(scale));
+                let columns = cx.update(|window, _| Columns::new(rows, 600., window.text_system()));
+                assert!(columns.whole);
+                let drawn = |flow: &Flow, w: f32, cx: &mut gpui::VisualTestContext| {
+                    let text = StyledText::new(flow.text.clone()).with_runs(flow.runs(FG, None));
+                    let layout = text.layout().clone();
+                    cx.draw(point(px(0.), px(0.)), size_of(px(900.), px(900.)), |_, _| {
+                        div().flex().child(div().flex_none().w(px(w)).text_size(flow.level.size()).line_height(px(flow.level.row())).child(text))
+                    });
+                    layout.line_layouts().iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>()
+                };
+                for (r, row) in rows.iter().enumerate() {
+                    for (i, cell) in row.iter().enumerate() {
+                        let w = columns.cells[r][i].min(columns.widths[i] - 2. * columns.pad);
+                        assert_eq!(drawn(cell, w, cx), 1, "{:?}, {size} px at {scale}, {w} wide", cell.text);
+                    }
+                }
+                let long = &rows[2][1];
+                for w in (20..200).step_by(7).map(|w| w as f32 + 0.3) {
+                    let measured = cx.update(|window, _| long.rows(w, window.text_system()));
+                    assert_eq!(drawn(long, w, cx), measured, "{size} px at {scale}, {w} wide");
+                }
+            }
+        }
     }
 
     #[test]

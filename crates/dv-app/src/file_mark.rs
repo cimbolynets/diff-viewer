@@ -276,7 +276,7 @@ pub fn letter(status: FileStatus) -> gpui::Div {
         .w(px(12.))
         .flex_none()
         .text_center()
-        .font_family(MONO_FONT)
+        .font_family(mono_font())
         .text_size(tx(SMALL))
         .font_weight(FontWeight::BOLD)
         .text_color(c(status_color(status)))

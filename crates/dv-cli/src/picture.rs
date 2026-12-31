@@ -1,4 +1,4 @@
-//! Reading the image files the user gives: anything macOS can read.
+//! Reading the image files the user gives: anything the system can read.
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, Rgba, RgbaImage, imageops};
 use std::path::Path;
@@ -18,19 +18,15 @@ pub fn read(path: &Path, size: Option<u32>) -> Option<DynamicImage> {
     if let Ok(image) = decode(path) {
         return Some(image);
     }
-    // What macOS reads and we don't: HEIC, above all.
+    // What the system may read and we don't: HEIC, above all.
     static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("dv-image-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok()?;
+    // Ours alone: what others put there could be a link for the picture to be written through.
+    dv_platform::files().create_private_folder(&dir).ok()?;
     let png = dir.join("image.png");
-    let mut sips = std::process::Command::new("/usr/bin/sips");
-    sips.args(["-s", "format", "png"]);
-    if let Some(size) = size {
-        sips.args(["-Z", &size.to_string()]);
-    }
-    let done = sips.arg(path).arg("--out").arg(&png).output();
-    let image = done.ok().filter(|o| o.status.success()).and_then(|_| decode(&png).ok());
+    let done = dv_platform::tools().convert_picture(path, size, &png);
+    let image = done.then(|| decode(&png).ok()).flatten();
     let _ = std::fs::remove_dir_all(dir);
     image
 }

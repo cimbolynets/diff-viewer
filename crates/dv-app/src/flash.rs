@@ -117,9 +117,9 @@ impl Review {
         let (y, h) = (self.scroll_y(), self.viewport_height());
         let (pinned, push) = self.sticky_header();
         let doc = self.shown.doc.as_ref()?;
-        let mut top = self.shown.layout.top(doc.file_rows[file] as usize) + CARD_GAP - y;
+        let mut top = self.shown.layout.top(doc.file_rows[file] as usize) + snap(CARD_GAP) - y;
         if pinned == file {
-            top = top.max(push + CARD_GAP);
+            top = top.max(push + snap(CARD_GAP));
         }
         let bottom = self.shown.layout.top(file_span(doc, file).end) - y;
         if bottom < 0. || top > h {

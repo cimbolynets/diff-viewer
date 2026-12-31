@@ -50,9 +50,6 @@ mod no_file;
 mod keys;
 mod live;
 mod logfile;
-#[cfg(target_os = "macos")]
-#[path = "macos/mod.rs"]
-mod os;
 mod palette;
 mod part;
 mod patterns;
@@ -74,7 +71,10 @@ mod side_panel;
 mod sideways;
 mod sidebar;
 mod smooth;
+mod soft_ends;
 mod switcher;
+mod system;
+mod tabs;
 #[cfg(test)]
 mod test_render;
 mod theme;
@@ -86,8 +86,10 @@ mod workspace;
 mod wrap;
 
 /// Where a test can hold up what was read, to see what happens meanwhile.
-#[cfg(not(all(test, feature = "dev-tools")))]
+#[cfg(not(feature = "dev-tools"))]
 async fn pause(_: &str) {}
+#[cfg(all(not(test), feature = "dev-tools"))]
+use dev::pause;
 #[cfg(all(test, feature = "dev-tools"))]
 use e2e::pause;
 
@@ -97,10 +99,15 @@ fn drawn(_: &review::Review, _: f32) {}
 #[cfg(all(test, feature = "dev-tools"))]
 use e2e::drawn;
 
-use gpui::{App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
+use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::Root;
 use persist::TabSpec;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use workspace::Workspace;
+
+#[global_allocator]
+static ALLOCATOR: dv_platform::Allocator = dv_platform::Allocator;
 
 fn main() {
     let keep_objects = || dv_core::git::keep_objects_in(persist::dir().join("objects"));
@@ -158,10 +165,14 @@ fn main() {
                 // Another app started first: it shows this request instead.
                 if let Some(req) = &request {
                     match dv_cli::ipc::send(&socket, req) {
-                        Ok(true) => std::process::exit(0),
+                        Ok(true) => {
+                            dv_cli::tell_command(Ok(()));
+                            std::process::exit(0)
+                        }
                         Ok(false) => {}
                         Err(e) => {
                             eprintln!("dv: {e}");
+                            dv_cli::tell_command(Err(&e.to_string()));
                             std::process::exit(1);
                         }
                     }
@@ -212,15 +223,27 @@ fn main() {
         let background = background || bench_hook::active();
         if background {
             cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
-            BACKGROUND.store(true, std::sync::atomic::Ordering::Relaxed);
+            BACKGROUND.store(true, Relaxed);
         } else {
-            os::dock_icon_from_bundle();
+            system::desktop().app_starts();
         }
         gpui_component::init(cx);
         // Light or dark (and Kit's theme) before the first window.
         settings::init(cx);
+        cx.set_text_rendering_mode(system::fonts().smoothing());
         actions::bind(cx);
         cx.on_action(|_: &actions::Quit, cx| cx.quit());
+        // What is only written as the app quits is kept when the user logs out.
+        let (ask, asked) = futures::channel::oneshot::channel();
+        if let Err(e) = dv_platform::this_process().when_asked_to_end(Box::new(move || ask.send(()).unwrap_or_default())) {
+            eprintln!("dv: won't quit in order when the system ends it: {e}");
+        }
+        cx.spawn(async move |cx| {
+            if asked.await.is_ok() {
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         // The saved frame, if it is still on a connected display.
         let saved = state.window.map(|w| Bounds::new(point(px(w.x), px(w.y)), size(px(w.w.max(640.)), px(w.h.max(400.)))));
         let on_screen = |b: &Bounds<gpui::Pixels>| cx.displays().iter().any(|d| d.bounds().intersects(b));
@@ -232,13 +255,12 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
             window_min_size: Some(size(px(800.), px(480.))),
-            titlebar: Some(TitlebarOptions {
-                title: None,
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(18.), px(18.))),
-            }),
+            titlebar: Some(system::frame().title_bar()),
             // The title bar is ours: it starts window moves itself.
             app_owns_titlebar_drag: true,
+            window_decorations: Some(gpui::WindowDecorations::Client),
+            // The name of the app's entry on desktops that have those.
+            app_id: Some(dv_platform::app().name.into()),
             focus: !background,
             // Once it has something to show (see `entrance`).
             show: false,
@@ -250,7 +272,7 @@ fn main() {
         };
         #[cfg(feature = "bench")]
         let options = if bench_hook::active() {
-            // Stay above other windows (macOS throttles hidden ones) and never cap frames.
+            // Stay above other windows (hidden ones are throttled) and never cap frames.
             WindowOptions { kind: gpui::WindowKind::PopUp, show: true, inactive_frame_interval: None, low_power_frame_interval: None, ..options }
         } else {
             options
@@ -262,7 +284,8 @@ fn main() {
             // Off every screen, at the normal level: never in the user's way (screenshots
             // render offscreen), and never throttled for not being the active window.
             let right = cx.displays().iter().map(|d| f32::from(d.bounds().right())).fold(0., f32::max);
-            let bounds = Bounds::new(point(px(right + 400.), px(0.)), size(px(1440.), px(900.)));
+            let aside = Bounds::new(point(px(right + 400.), px(0.)), size(px(1440.), px(900.)));
+            let bounds = dev::on_screen().map_or(aside, |size| Bounds::new(point(px(0.), px(0.)), size));
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), inactive_frame_interval: None, ..options }
         } else {
             options
@@ -280,9 +303,10 @@ fn main() {
             cx.background_executor().spawn(async move { stop() })
         })
         .detach();
-        cx.open_window(options, move |window, cx| {
+        let opened = cx.open_window(options, move |window, cx| {
             // Light or dark with the system (when the setting says so).
             window.observe_window_appearance(|_, cx| settings::appearance_changed(cx)).detach();
+            window.observe_button_layout_changed(|window, _| window.refresh()).detach();
             let workspace = cx.new(|cx| Workspace::new(state.clone(), open.clone(), window, cx));
             if !bench {
                 entrance::begin(workspace.clone(), background, window, cx);
@@ -317,16 +341,40 @@ fn main() {
                 }
             }
             cx.new(|cx| Root::new(workspace, window, cx))
+        });
+        cx.spawn(async move |cx| {
+            if let Err(e) = opened.await {
+                // It would go on, and take the requests of `dv`, without a window to show them in.
+                let why = system::desktop().why_no_window(&format!("{e:#}"));
+                eprintln!("dv: can't open a window: {why}");
+                let seen = dv_cli::tell_command(Err(&why)) || foreground;
+                NO_WINDOW.set((!seen).then_some(why)).ok();
+                cx.update(|cx| cx.quit());
+            } else {
+                dv_cli::tell_command(Ok(()));
+            }
         })
-        .detach_and_log_err(cx);
+        .detach();
         if !bench {
             backdrop::draw_thumbs_ahead(cx);
+            editor::look_ahead(cx);
         }
         if !background {
             cx.activate(true);
         }
     });
+    if let Some(unseen) = NO_WINDOW.get() {
+        // An icon was clicked. What there was of the window is gone by now: while it is there, GNOME takes
+        // the notification for one of a running app's, and removes it when the app ends.
+        if let Some(why) = unseen {
+            system::desktop().say_without_window(why);
+        }
+        std::process::exit(1);
+    }
 }
 
+/// Set if no window could be opened: why, unless the user sees that already.
+static NO_WINDOW: OnceLock<Option<String>> = OnceLock::new();
+
 /// Set for scripted and benchmark runs (see `main`): nothing may activate the app.
-pub static BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static BACKGROUND: AtomicBool = AtomicBool::new(false);

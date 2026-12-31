@@ -2,6 +2,7 @@
 
 use crate::Server;
 use anyhow::{Context, Result, bail, ensure};
+use dv_platform::{files, processes, tools};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -18,11 +19,30 @@ pub enum Known {
 /// A published build: where it is, and its SHA-256.
 struct Download {
     version: &'static str,
-    url: &'static str,
+    url: String,
     sha256: &'static str,
     /// Of the download, in MB.
     size: u32,
 }
+
+/// The builds there are of a server, for processors and systems: the SHA-256 of each, and its size.
+type Builds = [(&'static str, &'static str, u32); 4];
+
+const RUST_ANALYZER: &str = "2026-12-14";
+const RUST_ANALYZER_BUILDS: Builds = [
+    ("aarch64-apple-darwin", "ee92f8dc78d46b0e8929d18da8184f40f6e839c009a7bc1b64a3d4ad00ee9e4f", 15),
+    ("x86_64-apple-darwin", "558f50537c3852ca9f911c08fbc9252def05aedfa45f9c0ad641e93b4eab04db", 15),
+    ("aarch64-unknown-linux-gnu", "f09f3e77c07f928b9dc8d56589fb33104f8fe0a4c2a7ea8cf3984d33f3f34058", 15),
+    ("x86_64-unknown-linux-gnu", "44c2436c03cc11c5d937bcb6724f7af28ee82912bc8dfd40d93d552b4f683584", 16),
+];
+
+const TY: &str = "1.5.0";
+const TY_BUILDS: Builds = [
+    ("aarch64-apple-darwin", "96d7d389ffea673a1e5e2c4123a47eb59ea5726af0ffa120f9f7e3925afc2d0b", 15),
+    ("x86_64-apple-darwin", "64919a4531c11e0af258d966fd0f87cb8e9db60d708885be50be695f2dce80ca", 15),
+    ("aarch64-unknown-linux-gnu", "c36bc9968dcc9dd8788bd220eef0b3d988e9e160cb4326ef43fb2796466eddd2", 15),
+    ("x86_64-unknown-linux-gnu", "de0fbbcdecc1de7c6afc6f27719e342786113836ee1dc493c998b5a311e95e2e", 18),
+];
 
 impl Known {
     pub const ALL: [Known; 3] = [Known::RustAnalyzer, Known::Ty, Known::Gopls];
@@ -107,13 +127,13 @@ impl Known {
 
     /// The version `program` says it is, if it runs.
     pub fn version(self, program: &Path) -> Option<String> {
-        use std::os::unix::process::CommandExt;
         use std::time::{Duration, Instant};
 
         let ask = if self == Known::Gopls { "version" } else { "--version" };
         let path = std::env::join_paths(crate::lsp::executable_dirs()).ok()?;
-        let mut child = Command::new(program).arg(ask).current_dir("/").env("PATH", path).process_group(0)
-            .stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
+        let mut command = Command::new(program);
+        command.arg(ask).current_dir("/").env("PATH", path).stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped());
+        let (mut child, tree) = processes().start_tree(&mut command).ok()?;
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut stdout = child.stdout.take()?.take(65536);
         let (send, receive) = std::sync::mpsc::channel();
@@ -131,41 +151,25 @@ impl Known {
                 }
             }
         }
-        crate::worker::kill_group(child.id());
+        tree.end();
         let _ = child.wait();
         None
     }
 
+    /// The build for this machine.
     fn download(self) -> Option<Download> {
-        let arm = cfg!(target_arch = "aarch64");
-        Some(match (self, arm) {
-            (Known::RustAnalyzer, true) => Download {
-                version: "2026-12-14",
-                url: "https://github.com/rust-lang/rust-analyzer/releases/download/2026-12-14/rust-analyzer-aarch64-apple-darwin.gz",
-                sha256: "ee92f8dc78d46b0e8929d18da8184f40f6e839c009a7bc1b64a3d4ad00ee9e4f",
-                size: 15,
-            },
-            (Known::RustAnalyzer, false) => Download {
-                version: "2026-12-14",
-                url: "https://github.com/rust-lang/rust-analyzer/releases/download/2026-12-14/rust-analyzer-x86_64-apple-darwin.gz",
-                sha256: "558f50537c3852ca9f911c08fbc9252def05aedfa45f9c0ad641e93b4eab04db",
-                size: 15,
-            },
-            (Known::Ty, true) => Download {
-                version: "1.5.0",
-                url: "https://github.com/astral-sh/ty/releases/download/1.5.0/ty-aarch64-apple-darwin.tar.gz",
-                sha256: "96d7d389ffea673a1e5e2c4123a47eb59ea5726af0ffa120f9f7e3925afc2d0b",
-                size: 15,
-            },
-            (Known::Ty, false) => Download {
-                version: "1.5.0",
-                url: "https://github.com/astral-sh/ty/releases/download/1.5.0/ty-x86_64-apple-darwin.tar.gz",
-                sha256: "64919a4531c11e0af258d966fd0f87cb8e9db60d708885be50be695f2dce80ca",
-                size: 15,
-            },
+        self.build_for(&format!("{}-{}", std::env::consts::ARCH, tools().builds()))
+    }
+
+    fn build_for(self, machine: &str) -> Option<Download> {
+        let (version, builds, url) = match self {
+            Known::RustAnalyzer => (RUST_ANALYZER, RUST_ANALYZER_BUILDS, format!("https://github.com/rust-lang/rust-analyzer/releases/download/{RUST_ANALYZER}/rust-analyzer-{machine}.gz")),
+            Known::Ty => (TY, TY_BUILDS, format!("https://github.com/astral-sh/ty/releases/download/{TY}/ty-{machine}.tar.gz")),
             // Only published as source, which Go builds.
-            (Known::Gopls, _) => return None,
-        })
+            Known::Gopls => return None,
+        };
+        let (_, sha256, size) = builds.into_iter().find(|(name, ..)| *name == machine)?;
+        Some(Download { version, url, sha256, size })
     }
 
     /// The version that [`Known::install`] gets, if that doesn't depend on what is installed here.
@@ -185,7 +189,7 @@ impl Known {
 
     /// Gets the server into `dir`, whole or not at all. Blocking.
     pub fn install(self, dir: &Path) -> Result<PathBuf> {
-        std::fs::create_dir_all(dir)?;
+        dv_platform::files().create_private_folders(dir)?;
         // Moved to its place when it is complete.
         let work = tempfile::Builder::new().prefix(".installing-").tempdir_in(dir)?;
         let (made, version) = match self.download() {
@@ -194,9 +198,10 @@ impl Known {
                 fetch(&download, &archive)?;
                 (unpack(&archive, work.path(), self.name())?, download.version)
             }
-            None => build_gopls(work.path())?,
+            None if self == Known::Gopls => build_gopls(work.path())?,
+            None => bail!("There is no {} for this computer", self.name()),
         };
-        ensure!(self.version(&made).is_some(), "{} {version} doesn't run on this Mac", self.name());
+        ensure!(self.version(&made).is_some(), "{} {version} doesn't run on this computer", self.name());
         let out = work.path().join("out");
         std::fs::create_dir(&out)?;
         std::fs::rename(made, out.join(self.name()))?;
@@ -219,7 +224,8 @@ impl Known {
     fn settings(self, cache: &Path) -> Value {
         match self {
             Known::RustAnalyzer => json!({
-                "cargo": {"targetDir": cache.join("rust-analyzer")},
+                // What is behind a feature is in the repository all the same.
+                "cargo": {"targetDir": cache.join("rust-analyzer"), "features": "all"},
                 "checkOnSave": false,
                 "cachePriming": {"enable": false},
                 "diagnostics": {"enable": false},
@@ -273,11 +279,11 @@ fn version_in(said: &str) -> String {
 
 /// Downloads with the system's curl, so the app needs no HTTP or TLS of its own.
 fn fetch(download: &Download, to: &Path) -> Result<()> {
-    let out = Command::new("/usr/bin/curl")
+    let out = tools().curl()
         .args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https"])
         .args(["--connect-timeout", "20", "--speed-time", "30", "--speed-limit", "1000", "--max-filesize", "200000000", "--output"])
         .arg(to)
-        .arg(download.url)
+        .arg(&download.url)
         .stdin(Stdio::null())
         .output()
         .context("Can't run curl")?;
@@ -305,7 +311,6 @@ fn verify(file: &Path, sha256: &str) -> Result<()> {
 
 /// The program `name` from a verified `.gz` or `.tar.gz`.
 fn unpack(archive: &Path, work: &Path, name: &str) -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let mut plain = work.join(name);
     let mut from = flate2::read::GzDecoder::new(std::fs::File::open(archive)?);
     std::io::copy(&mut from, &mut std::fs::File::create(&plain)?)?;
@@ -314,12 +319,12 @@ fn unpack(archive: &Path, work: &Path, name: &str) -> Result<PathBuf> {
     if is_tar {
         let dir = work.join("unpacked");
         std::fs::create_dir(&dir)?;
-        let out = Command::new("/usr/bin/tar").arg("-xf").arg(&plain).arg("-C").arg(&dir).output().context("Can't run tar")?;
+        let out = tools().tar().arg("-xf").arg(&plain).arg("-C").arg(&dir).output().context("Can't run tar")?;
         ensure!(out.status.success(), "The download can't be unpacked");
         let inside = std::fs::read_dir(&dir)?.flatten().map(|e| e.path().join(name));
         plain = [dir.join(name)].into_iter().chain(inside).find(|p| p.is_file()).with_context(|| format!("No {name} in the download"))?;
     }
-    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o755))?;
+    files().make_runnable(&plain)?;
     Ok(plain)
 }
 
@@ -362,10 +367,10 @@ fn build_gopls(work: &Path) -> Result<(PathBuf, &'static str)> {
     };
     let made = work.join("gopls");
     build(&[])?;
-    // What older versions of Go link themselves doesn't start on newer versions of macOS. Linked by
-    // the system it does, without symbols: Go breaks the signature when it moves those.
-    if Known::Gopls.version(&made).is_none() {
-        build(&["-ldflags=-linkmode=external -s -w"])?;
+    if Known::Gopls.version(&made).is_none()
+        && let Some(flags) = tools().go_flags()
+    {
+        build(&[flags])?;
     }
     Ok((made, version))
 }
@@ -406,6 +411,20 @@ mod tests {
         let work = at("work-other");
         std::fs::create_dir(&work).unwrap();
         assert!(unpack(&at("a.tar.gz"), &work, "other").is_err());
+    }
+
+    #[test]
+    fn every_machine_the_app_runs_on_gets_its_own_build() {
+        for known in [Known::RustAnalyzer, Known::Ty] {
+            assert!(known.download().is_some(), "{known:?} here");
+            let mut seen = std::collections::HashSet::new();
+            for machine in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"] {
+                let build = known.build_for(machine).unwrap_or_else(|| panic!("{known:?} for {machine}"));
+                assert!(build.url.contains(machine) && build.url.contains(build.version), "{}", build.url);
+                assert!(build.sha256.len() == 64 && seen.insert(build.sha256), "{known:?} for {machine}: a checksum of its own");
+            }
+            assert!(known.build_for("riscv64gc-unknown-linux-gnu").is_none());
+        }
     }
 
     /// Gets every server into `DV_SERVERS`.

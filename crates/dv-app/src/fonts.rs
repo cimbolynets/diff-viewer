@@ -1,13 +1,13 @@
-//! The fonts code can be shown in: macOS's own, and three with ligatures that come with the app.
+//! The fonts code can be shown in: some of the system's own, and three with ligatures that come with
+//! the app.
 
 use gpui::{TextSystem, px};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 /// A font for the code, as `settings.json` names it: by its family.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CodeFont {
-    #[default]
     Menlo,
     Monaco,
     #[serde(rename = "PT Mono")]
@@ -20,11 +20,13 @@ pub enum CodeFont {
     JetBrainsMono,
 }
 
-impl CodeFont {
-    /// macOS's first, then those that come with the app.
-    pub const ALL: [CodeFont; 6] =
-        [CodeFont::Menlo, CodeFont::Monaco, CodeFont::PtMono, CodeFont::CascadiaCode, CodeFont::FiraCode, CodeFont::JetBrainsMono];
+impl Default for CodeFont {
+    fn default() -> CodeFont {
+        crate::system::fonts().code()[0]
+    }
+}
 
+impl CodeFont {
     /// Its family, which is also its name in the settings.
     pub fn family(self) -> &'static str {
         match self {
@@ -52,7 +54,7 @@ const BUNDLED: [&[u8]; 3] = [
 ];
 
 /// Makes the fonts that come with the app known to the text system. They are found before
-/// fonts of the same names installed on the Mac.
+/// fonts of the same names that are installed.
 pub fn register(ts: &TextSystem) {
     if let Err(e) = ts.add_fonts(BUNDLED.iter().map(|&font| Cow::Borrowed(font)).collect()) {
         eprintln!("dv: the fonts that come with the app didn't load: {e}");
@@ -69,12 +71,13 @@ pub fn char_width(ts: &TextSystem, font: CodeFont, size: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system::fonts;
     use crate::theme::{Metrics, code_font, set_metrics};
     use std::sync::Arc;
 
-    /// The Mac's own text system, as the app has it (tests in windows have a stand-in).
+    /// The system's own, as the app has it (tests in windows have a stand-in).
     fn text_system() -> Arc<TextSystem> {
-        let ts = Arc::new(TextSystem::new(Arc::new(gpui_platform_apple::AppleTextSystem::new())));
+        let ts = Arc::new(TextSystem::new(crate::system::text_system()));
         register(&ts);
         ts
     }
@@ -92,7 +95,7 @@ mod tests {
         let ts = text_system();
         let found = |family: &str| ts.get_font_for_id(ts.resolve_font(&gpui::font(family.to_owned()))).map(|f| f.family.to_string());
         assert_ne!(found("No Such Mono").as_deref(), Some("No Such Mono"), "a font that isn't there is told apart");
-        for f in CodeFont::ALL {
+        for &f in fonts().code() {
             assert_eq!(found(f.family()).as_deref(), Some(f.family()));
         }
     }
@@ -100,11 +103,14 @@ mod tests {
     #[test]
     fn the_code_is_measured_in_its_font() {
         let ts = text_system();
-        // Menlo's advance is 1233/2048 em, Cascadia Code's 1200/2048.
-        assert!((char_width(&ts, CodeFont::Menlo, 14.) - 14. * 1233. / 2048.).abs() < 0.01);
-        assert!((char_width(&ts, CodeFont::CascadiaCode, 14.) - 14. * 1200. / 2048.).abs() < 0.01);
+        // Of an em, by the font's own tables.
+        for (f, advance) in [(CodeFont::Menlo, 1233. / 2048.), (CodeFont::CascadiaCode, 1200. / 2048.)] {
+            if fonts().code().contains(&f) {
+                assert!((char_width(&ts, f, 14.) - 14. * advance).abs() < 0.01, "{f:?}");
+            }
+        }
         // What is drawn is as wide as what the layout counts on.
-        for f in CodeFont::ALL {
+        for &f in fonts().code() {
             let (_, width) = shaped(&ts, f, true, "fn main() {}");
             assert!((width - 12. * char_width(&ts, f, 14.)).abs() < 0.01, "{f:?}: {width}");
         }
@@ -113,7 +119,7 @@ mod tests {
     #[test]
     fn ligatures_join_signs_where_the_font_has_them_and_keep_their_width() {
         let ts = text_system();
-        for f in CodeFont::ALL {
+        for &f in fonts().code() {
             let (joined, joined_w) = shaped(&ts, f, true, "=> !==");
             let (plain, plain_w) = shaped(&ts, f, false, "=> !==");
             assert_eq!(joined != plain, f.has_ligatures(), "{f:?}: {joined:?} {plain:?}");
@@ -123,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_font_is_saved_by_its_family() {
-        for font in CodeFont::ALL {
+        for &font in fonts().code() {
             assert_eq!(serde_json::to_string(&font).unwrap(), format!("\"{}\"", font.family()));
             assert_eq!(serde_json::from_str::<CodeFont>(&format!("\"{}\"", font.family())).unwrap(), font);
         }
@@ -131,7 +137,8 @@ mod tests {
 
     #[test]
     fn only_the_fonts_that_come_with_the_app_have_ligatures() {
-        let with: Vec<_> = CodeFont::ALL.into_iter().filter(|f| f.has_ligatures()).map(CodeFont::family).collect();
+        let mut with: Vec<_> = fonts().code().iter().copied().filter(|f| f.has_ligatures()).map(CodeFont::family).collect();
+        with.sort_unstable();
         assert_eq!(with, ["Cascadia Code", "Fira Code", "JetBrains Mono"]);
     }
 }

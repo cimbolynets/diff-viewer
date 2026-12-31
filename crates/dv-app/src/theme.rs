@@ -148,9 +148,15 @@ pub fn ca(x: impl Hex) -> Hsla {
     rgba(x.hex()).into()
 }
 
-pub const UI_FONT: &str = ".SystemUIFont";
+/// The interface's font.
+pub fn ui_font() -> &'static str {
+    crate::system::fonts().text()
+}
+
 /// The interface's monospace font: refs, hashes, counts. Code is in [`code_font`].
-pub const MONO_FONT: &str = "Menlo";
+pub fn mono_font() -> &'static str {
+    crate::system::fonts().mono()
+}
 
 // Surfaces.
 pub const WINDOW_BG: Tone = role(|r| r.base);
@@ -382,6 +388,8 @@ pub struct Metrics {
     pub sign_w: f32,
     /// Interface text scale: 1 at 13 pt.
     pub ui: f32,
+    /// How many pixels of the screen one of the app's is: at 1.25, say, few lengths are whole ones.
+    pub scale: f32,
 }
 
 impl Metrics {
@@ -389,7 +397,7 @@ impl Metrics {
         let line_h = (code * 5. / 3.).round();
         let ui = ui_font / 13.;
         Metrics {
-            font: CodeFont::Menlo,
+            font: CodeFont::default(),
             ligatures: true,
             code,
             char_w,
@@ -399,8 +407,52 @@ impl Metrics {
             gutter_w: (char_w * 5. + 8.).round(),
             sign_w: (char_w * 2. + 5.5).round(),
             ui,
+            scale: 1.,
         }
     }
+
+    /// On a screen with `scale`.
+    pub fn on_screen(self, scale: f32) -> Metrics {
+        let snap = |v| snap_at(v, scale);
+        Metrics {
+            line_h: snap(self.line_h),
+            hunk_h: snap(self.hunk_h),
+            file_h: snap(self.file_h),
+            gutter_w: snap(self.gutter_w),
+            sign_w: snap(self.sign_w),
+            scale,
+            ..self
+        }
+    }
+}
+
+/// `v` in whole pixels of the screen, as GPUI rounds each length that it lays out. What is put together
+/// of others, or measured to fit in one, has to be of such: else rows leave a line between them, and a
+/// text is wrapped that was to fit.
+pub fn snap(v: f32) -> f32 {
+    snap_at(v, metrics().scale)
+}
+
+pub fn snap_at(v: f32, scale: f32) -> f32 {
+    ((v * scale).abs() - 0.5).ceil().copysign(v) / scale
+}
+
+/// The least whole pixels of the screen that `v` fits in.
+pub fn snap_up(v: f32) -> f32 {
+    let scale = metrics().scale;
+    (v * scale).ceil() / scale
+}
+
+/// The most whole pixels of the screen that fit in `v`.
+pub fn snap_down(v: f32) -> f32 {
+    let scale = metrics().scale;
+    // What was whole can be a little less since.
+    (v * scale + 0.01).floor() / scale
+}
+
+/// How thick a line of one pixel is.
+pub fn hairline_w() -> f32 {
+    snap(1.)
 }
 
 impl Default for Metrics {
@@ -445,7 +497,7 @@ impl<T: gpui::Styled> CodeText for T {}
 /// An interface length (designed at 13 pt), such as a list row's height, scaled with the
 /// interface font size.
 pub fn ux(v: f32) -> f32 {
-    (v * metrics().ui).round()
+    snap((v * metrics().ui).round())
 }
 
 /// An interface text size (designed at 13 pt), scaled by the interface font-size setting.
@@ -648,9 +700,9 @@ pub fn set_mode(theme: ColorTheme, light: bool, ui: f32, code: f32, cx: &mut App
         Theme::change(mode, None, cx);
     }
     Theme::update(cx, |t| {
-        t.font_family = UI_FONT.into();
+        t.font_family = ui_font().into();
         t.font_size = px(ui);
-        t.mono_font_family = MONO_FONT.into();
+        t.mono_font_family = mono_font().into();
         t.mono_font_size = px(code);
         let k = &mut t.colors;
         // The window is see-through: the workspace paints its ground, Kit's root nothing.
@@ -672,6 +724,7 @@ pub fn set_mode(theme: ColorTheme, light: bool, ui: f32, code: f32, cx: &mut App
         k.title_bar = c(TITLE_BG);
         k.title_bar_border = c(BORDER);
         t.radius = px(9.);
+        t.window_radius = px(crate::system::frame().radius());
     });
     crate::glass::paint_kit_menus(cx);
 }

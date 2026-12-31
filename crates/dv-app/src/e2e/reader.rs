@@ -75,9 +75,9 @@ fn read_all_over(review: &Entity<Review>, cx: &mut VisualTestContext, one_file: 
     });
     cx.run_until_parked();
     focus_diff(review, cx);
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     cx.simulate_input("const value9");
-    cx.simulate_keystrokes("enter enter enter");
+    cx.press("enter enter enter");
     cx.run_until_parked();
     review.update_in(cx, |r, window, cx| {
         let on = r.search.matches.iter().position(|m| {

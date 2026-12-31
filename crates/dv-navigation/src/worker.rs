@@ -1,17 +1,17 @@
 //! Each provider has a thread of its own and stays warm for a while. The compiler runs in another
 //! process, a copy of `dv`: whatever a project's types do to it, the app goes on.
 
-use crate::{Backend, Preparation, Provider, Request, Results, lsp::Lsp, typescript::TypeScript, typescript::jsc::RunLoop};
+use crate::{Backend, Preparation, Provider, Request, Results, lsp::Lsp, typescript::TypeScript, typescript::engine};
 use anyhow::{Context, Result, bail, ensure};
+use dv_platform::{Tree, processes};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 /// `dv`'s first argument when it is the compiler's process.
@@ -53,10 +53,11 @@ fn slot(backend: &Backend) -> Slot {
     }
 }
 
-/// Runs, as the leader of a process group.
+/// Runs, with all that it started.
 struct Started {
     generation: u64,
     pid: u32,
+    tree: Arc<dyn Tree>,
     what: What,
 }
 
@@ -72,7 +73,7 @@ enum Message<'a> {
 static THREADS: Mutex<Option<HashMap<Slot, mpsc::Sender<Job>>>> = Mutex::new(None);
 static ENDED: Mutex<Ended> = Mutex::new(Ended { now: 1, all: 0, one: BTreeMap::new() });
 static KEPT: AtomicBool = AtomicBool::new(false);
-static GROUPS: Mutex<Vec<Started>> = Mutex::new(Vec::new());
+static STARTED: Mutex<Vec<Started>> = Mutex::new(Vec::new());
 
 /// The generations that have ended: up to one of all providers, and of some up to a later one.
 struct Ended {
@@ -198,10 +199,10 @@ pub fn cancel_one(language: Option<&str>) -> impl FnOnce() + use<> {
 
 /// Kills those of what runs that `gone` is of.
 fn end(gone: impl Fn(&Started) -> bool) {
-    GROUPS.lock().unwrap().retain(|s| {
+    STARTED.lock().unwrap().retain(|s| {
         let gone = gone(s);
         if gone {
-            kill_group(s.pid);
+            s.tree.end();
         }
         !gone
     });
@@ -222,76 +223,55 @@ pub struct Running {
 
 /// What runs now. Blocking: something may be starting.
 pub fn running() -> Vec<Running> {
-    let groups = GROUPS.lock().unwrap();
+    let started = STARTED.lock().unwrap();
     let running = |s: &Started| {
-        let memory = group_memory(s.pid)?;
+        let memory = s.tree.memory()?;
         Some(Running { language: slot(&s.what.backend), root: s.what.root.clone(), memory, busy: crate::lsp::progress_of(s.pid) })
     };
-    groups.iter().filter_map(running).collect()
+    started.iter().filter_map(running).collect()
 }
 
 /// Ends it as [`cancel_one`] does, and starts it where it ran. Blocking.
 pub fn restart(language: Option<&str>) {
     let it = language.map(str::to_owned);
-    let what = GROUPS.lock().unwrap().iter().find(|s| slot(&s.what.backend) == it).map(|s| s.what.clone());
+    let what = STARTED.lock().unwrap().iter().find(|s| slot(&s.what.backend) == it).map(|s| s.what.clone());
     cancel_one(language)();
     if let Some(what) = what {
         let _ = submit(Generation::current(), it, Job::Start(what));
     }
 }
 
-/// The leader is reaped only after its group has been removed and signalled.
+/// The process is waited for only after what it started was ended with it.
 pub(crate) struct Process {
     pub child: Child,
+    tree: Arc<dyn Tree>,
     managed: bool,
 }
 
 impl Process {
     pub fn start(command: &mut Command, what: What, generation: Option<Generation>) -> Result<Self> {
-        let mut groups = GROUPS.lock().unwrap();
+        let mut started = STARTED.lock().unwrap();
         if let Some(g) = generation {
             g.check(&slot(&what.backend))?;
         }
         // A server runs till it is let go.
-        let child = dv_core::process::own_descriptors_only(command).process_group(0).spawn()?;
+        let (child, tree) = processes().start_tree(processes().own_descriptors_only(command))?;
         if let Some(g) = generation {
-            groups.push(Started { generation: g.0, pid: child.id(), what });
+            started.push(Started { generation: g.0, pid: child.id(), tree: tree.clone(), what });
         }
-        Ok(Self { child, managed: generation.is_some() })
+        Ok(Self { child, tree, managed: generation.is_some() })
     }
-}
-
-pub(crate) fn kill_group(pid: u32) {
-    // SAFETY: the unreaped child is the leader of its own process group.
-    unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
-}
-
-/// The memory of a process group in bytes, as Activity Monitor counts it; none once it has ended.
-fn group_memory(leader: u32) -> Option<u64> {
-    let mut pids = [0i32; 256];
-    // SAFETY: it writes at most the size it is given.
-    let n = unsafe { libc::proc_listpgrppids(leader as i32, pids.as_mut_ptr().cast(), size_of_val(&pids) as i32) };
-    let of = |&pid: &i32| {
-        // SAFETY: it only fills the struct it is given, which is that of this version.
-        unsafe {
-            let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
-            let to = (&raw mut usage).cast();
-            (libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, to) == 0).then_some(usage.ri_phys_footprint)
-        }
-    };
-    pids[..usize::try_from(n).unwrap_or(0).min(pids.len())].iter().filter_map(of).reduce(|a, b| a + b)
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let pid = self.child.id();
         {
-            let mut groups = GROUPS.lock().unwrap();
+            let mut started = STARTED.lock().unwrap();
             if !self.managed {
-                kill_group(pid);
-            } else if let Some(i) = groups.iter().position(|s| s.pid == pid) {
-                groups.swap_remove(i);
-                kill_group(pid);
+                self.tree.end();
+            } else if let Some(i) = started.iter().position(|s| Arc::ptr_eq(&s.tree, &self.tree)) {
+                started.swap_remove(i);
+                self.tree.end();
             }
         }
         let _ = self.child.wait();
@@ -387,7 +367,7 @@ struct Compiler {
 
 impl Compiler {
     fn start(root: &Path, generation: Generation) -> Result<Self> {
-        let mut command = Command::new(std::env::current_exe()?);
+        let mut command = Command::new(dv_platform::this_process().program()?);
         command.arg(WORKER_ARG).stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut process = Process::start(&mut command, What { backend: Backend::TypeScript, root: root.to_owned(), project: root.to_owned() }, Some(generation)).context("Can't start the compiler")?;
         let input = process.child.stdin.take().unwrap();
@@ -444,16 +424,17 @@ pub fn run_worker() -> Result<()> {
     let mut compiler = TypeScript::default();
     let mut out = io::stdout().lock();
     let (send, lines) = mpsc::channel();
-    let here = RunLoop::current();
+    let rest = engine::rest();
+    let waker = rest.waker();
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines() {
             if send.send(line).is_err() {
                 return;
             }
-            here.stop();
+            waker.wake();
         }
         drop(send);
-        here.stop();
+        waker.wake();
     });
     let mut tidied = 0;
     loop {
@@ -462,8 +443,7 @@ pub fn run_worker() -> Result<()> {
                 if tidied % (TIDYING / 2) == 1 {
                     compiler.tidy();
                 }
-                RunLoop::run(STEP);
-                tidied += 1;
+                tidied += u32::from(rest.rest(STEP));
                 continue;
             }
             Err(mpsc::TryRecvError::Empty) => lines.recv().ok(),
@@ -491,7 +471,8 @@ mod tests {
     #[test]
     fn a_server_holds_no_pipe_it_was_not_given() {
         let mut server = None;
-        let alone = dv_core::process::leaves_pipes_alone(|| server = Some(Process::start(Command::new("/bin/sleep").arg("10"), What { backend: Backend::TypeScript, root: "/".into(), project: "/".into() }, None).unwrap()));
+        let what = What { backend: Backend::TypeScript, root: "/".into(), project: "/".into() };
+        let alone = dv_platform::testing::leaves_pipes_alone(|| server = Some(Process::start(Command::new("/bin/sleep").arg("10"), what, None).unwrap()));
         drop(server);
         assert!(alone);
     }

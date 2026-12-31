@@ -1,6 +1,6 @@
 //! Command line of the diff viewer: queries for agents (`dv info/files/diff/search`),
 //! answering the user's review comments (`dv comments/reply/resolve/agents`) and opening the app
-//! (`dv [PATH]`, `dv open`), which hands an [`OpenRequest`] to the running app over a Unix
+//! (`dv [PATH]`, `dv open`), which hands an [`OpenRequest`] to the running app over a
 //! socket ([`ipc`]) or starts it. Nothing here writes to a repository: comments are in the
 //! app's own folder.
 //!
@@ -19,9 +19,10 @@ pub mod ipc;
 pub mod json;
 pub mod picture;
 pub mod request;
-mod update;
+mod start;
 
 pub use request::{Compare, OpenRequest};
+pub use start::{start, tell_command};
 
 use args::Command;
 use commands::Failure;
@@ -53,8 +54,8 @@ pub struct Env {
     /// The colours of the output, and those of errors.
     pub ink: Ink,
     pub err_ink: Ink,
-    /// The parent is launchd: started by Finder, the Dock or `open`.
-    pub parent_is_launchd: bool,
+    /// An icon was clicked, or the like: no shell started it.
+    pub started_by_desktop: bool,
     pub cwd: PathBuf,
     /// Where the running app listens.
     pub socket: PathBuf,
@@ -64,6 +65,8 @@ pub struct Env {
     pub agent: Option<String>,
     /// The program itself, without links to it.
     pub exe: PathBuf,
+    /// What it is called in a shell ([`dv_platform::App`]).
+    pub command: &'static str,
 }
 
 impl Env {
@@ -74,12 +77,13 @@ impl Env {
             stdout_is_terminal: io::stdout().is_terminal(),
             ink: Ink::of(io::stdout().is_terminal()),
             err_ink: Ink::of(io::stderr().is_terminal()),
-            parent_is_launchd: std::os::unix::process::parent_id() == 1,
+            started_by_desktop: dv_platform::this_process().started_by_desktop(),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             socket: ipc::socket_path(),
             state_dir: ipc::state_dir(),
             agent: std::env::var_os("CLAUDECODE").filter(|v| !v.is_empty()).map(|_| "Claude".to_owned()),
             exe: std::env::current_exe().and_then(|p| p.canonicalize()).unwrap_or_default(),
+            command: dv_platform::app().command,
         }
     }
 }
@@ -93,7 +97,7 @@ pub enum Outcome {
     Exit(i32),
     /// No app is running: start one, detached, with this request ([`gui_command`]).
     Spawn(OpenRequest),
-    /// Become the script that updates the app ([`update::run`]).
+    /// Become what updates the app ([`dv_platform::Updates`]).
     Update,
 }
 
@@ -108,24 +112,31 @@ pub fn dispatch(args: Vec<OsString>) -> Invocation {
         // SAFETY: `dispatch` runs first in `main`, before any other thread exists (see above),
         // so nothing reads the environment concurrently.
         unsafe { std::env::remove_var(GUI_REQUEST_ENV) };
+        start::BY_COMMAND.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let mut err = io::stderr().lock();
     let outcome = {
         let mut out = io::BufWriter::new(io::stdout().lock());
         run(args, &env, &mut out, &mut err)
     };
+    if matches!(outcome, Outcome::Gui(_) | Outcome::Spawn(_))
+        && let Err(why) = dv_platform::this_process().check_display()
+    {
+        let _ = writeln!(err, "{}: cannot start the app: {why}", env.command);
+        return Invocation::Exit(1);
+    }
     match outcome {
         Outcome::Gui(req) => Invocation::Gui(req),
         Outcome::Exit(code) => Invocation::Exit(code),
         Outcome::Spawn(req) => match spawn_gui(&req) {
             Ok(()) => Invocation::Exit(0),
             Err(e) => {
-                let _ = writeln!(err, "dv: cannot start the app: {e}");
+                let _ = writeln!(err, "{}: cannot start the app: {e}", env.command);
                 Invocation::Exit(1)
             }
         },
         Outcome::Update => {
-            let _ = writeln!(err, "dv: not updated: {}", update::run());
+            let _ = writeln!(err, "{}: not updated: {}", env.command, dv_platform::updates().run());
             Invocation::Exit(1)
         }
     }
@@ -148,8 +159,8 @@ pub fn run(args: Vec<OsString>, env: &Env, out: &mut dyn Write, err: &mut dyn Wr
     let done = match cmd {
         Command::Gui(req) => return Outcome::Gui(req),
         Command::Open(a) => return open(&a, env, err),
-        Command::Help(of) => out.write_all(help::text(of, env.ink).as_bytes()).map_err(Failure::Io),
-        Command::Version => writeln!(out, "dv {}", env!("CARGO_PKG_VERSION")).map_err(Failure::Io),
+        Command::Help(of) => out.write_all(help::text(of, env.command, env.ink).as_bytes()).map_err(Failure::Io),
+        Command::Version => writeln!(out, "{} {}", env.command, env!("CARGO_PKG_VERSION")).map_err(Failure::Io),
         Command::Info(a) => commands::info(&a, env, out),
         Command::Files(a) => commands::files(&a, env, out),
         Command::Diff(a) => commands::diff(&a, env, out),
@@ -160,9 +171,9 @@ pub fn run(args: Vec<OsString>, env: &Env, out: &mut dyn Write, err: &mut dyn Wr
         Command::Reply(a) => comments::reply(&a, env, out),
         Command::Resolve(a) => comments::resolve(&a, env, out),
         Command::Agents(a) => agents::run(&a, env, out),
-        Command::Update => match update::check(env) {
+        Command::Update => match dv_platform::updates().check(&env.exe) {
             Ok(()) => return Outcome::Update,
-            Err(f) => Err(f),
+            Err(why) => Err(Failure::Error(why)),
         },
     };
     match done.and_then(|()| out.flush().map_err(Failure::Io)) {
@@ -189,7 +200,7 @@ fn open(a: &args::OpenArgs, env: &Env, err: &mut dyn Write) -> Outcome {
 
 /// Reports `f` on `err`; the exit code for it.
 fn fail(err: &mut dyn Write, env: &Env, f: Failure) -> Outcome {
-    let dv = env.err_ink.red("dv:");
+    let dv = env.err_ink.red(format!("{}:", env.command));
     // Write errors on stderr have nowhere to go.
     let code = match f {
         // The reader went away (`dv diff | head`): nothing more to do.
@@ -203,8 +214,8 @@ fn fail(err: &mut dyn Write, env: &Env, f: Failure) -> Outcome {
             1
         }
         Failure::Usage(msg, command) => {
-            let help = env.err_ink.dim(format!("dv {} --help says more", command.name()));
-            let _ = writeln!(err, "{dv} {msg}\nusage: {}\n{help}", command.usage());
+            let help = env.err_ink.dim(format!("{} {} --help says more", env.command, command.name()));
+            let _ = writeln!(err, "{dv} {msg}\nusage: {}\n{help}", command.usage(env.command));
             2
         }
     };
@@ -212,22 +223,20 @@ fn fail(err: &mut dyn Write, env: &Env, f: Failure) -> Outcome {
 }
 
 /// The command that starts the app detached from this process: `exe` with no arguments,
-/// the request in `DV_GUI_REQUEST`, stdio on /dev/null, its own process group, in `/`.
+/// the request in `DV_GUI_REQUEST`, no input or output but for [`start`], on its own, in `/`.
 pub fn gui_command(exe: &Path, req: &OpenRequest) -> io::Result<std::process::Command> {
-    use std::os::unix::process::CommandExt;
     let mut cmd = std::process::Command::new(exe);
     cmd.env(GUI_REQUEST_ENV, serde_json::to_string(req)?)
         .current_dir("/")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
+        .stdout(if dv_platform::this_process().window_may_fail() { Stdio::piped() } else { Stdio::null() })
+        .stderr(Stdio::null());
+    dv_platform::processes().detach(&mut cmd);
     Ok(cmd)
 }
 
-/// Starts the app detached, without waiting for it.
+/// Starts the app detached, without waiting for its end.
 fn spawn_gui(req: &OpenRequest) -> io::Result<()> {
     let exe = std::env::current_exe()?;
-    gui_command(&exe, req)?.spawn()?;
-    Ok(())
+    start(&mut gui_command(&exe, req)?).map(drop)
 }

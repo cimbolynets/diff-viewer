@@ -53,7 +53,7 @@ fn show_since(review: &Entity<Review>, cx: &mut VisualTestContext) {
 /// Writes `text` in the composer that is open, and sends it.
 fn send(cx: &mut VisualTestContext, text: &str) {
     cx.simulate_input(text);
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
 }
 
@@ -70,7 +70,7 @@ fn what_an_agent_changed_after_the_comments_is_one_entry(cx: &mut TestAppContext
     change(&repo, "src/b.ts", 6, "fixed more", Some("fix more"));
     refresh(&review, cx);
     review.read_with(cx, |r, _| assert_eq!(rows(r), [Selection::All, Selection::Since, nth(r, 2), nth(r, 1), nth(r, 0)]));
-    cx.simulate_keystrokes("alt-down");
+    cx.press("alt-down");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         assert_eq!(r.shown.sel, Selection::Since);
@@ -79,10 +79,10 @@ fn what_an_agent_changed_after_the_comments_is_one_entry(cx: &mut TestAppContext
         assert_eq!(r.version(false).unwrap().rev.as_deref(), Some("feature"));
     });
     assert!(cx.debug_bounds("commit-bar").is_some());
-    cx.simulate_keystrokes("alt-down");
+    cx.press("alt-down");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(r.shown.sel, nth(r, 2)));
-    cx.simulate_keystrokes("alt-up alt-up");
+    cx.press("alt-up alt-up");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(r.shown.sel, Selection::All));
 }
@@ -230,7 +230,7 @@ fn a_rebased_round_leaves_out_what_the_base_changed(cx: &mut TestAppContext) {
     refresh(&review, cx);
     show_since(&review, cx);
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("v");
+    cx.press("v");
     for again in [false, true] {
         if again {
             on_main(37);
@@ -278,7 +278,7 @@ fn a_round_from_another_commit_has_marks_of_its_own_at_once(cx: &mut TestAppCont
     let review = active(&ws, cx);
     show_since(&review, cx);
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("v");
+    cx.press("v");
     let old = review.read_with(cx, |r, _| {
         assert_eq!(r.view(0), View::Yes);
         r.shown.source.as_ref().unwrap().old.clone()
@@ -318,7 +318,7 @@ fn a_file_of_the_older_side_of_a_round_is_that_of_the_commit_reviewed(cx: &mut T
     assert_eq!(said(cx), (format!("{} reviewed", &reviewed[..7]), true, true));
     let steps = active(&ws, cx).read_with(cx, |r, cx| r.placed(cx).map(|p| p.steps.map(|s| s.is_some())));
     assert_eq!(steps, Some([true, true]));
-    cx.simulate_keystrokes("alt-down");
+    cx.press("alt-down");
     cx.run_until_parked();
     assert!(!said(cx).2, "the one before");
     // Gone by now.
@@ -338,7 +338,7 @@ fn a_round_has_viewed_marks_of_its_own(cx: &mut TestAppContext) {
     show_since(&review, cx);
     focus_diff(&review, cx);
     let views = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (0..r.shown.doc.as_ref().unwrap().diff.files.len()).map(|f| r.view(f)).collect::<Vec<_>>());
-    cx.simulate_keystrokes("v");
+    cx.press("v");
     cx.run_until_parked();
     assert_eq!(views(cx), [View::Yes]);
     review.update(cx, |r, cx| r.select(Selection::All, cx));
@@ -366,12 +366,12 @@ fn an_answer_without_a_change_is_in_the_round_too(cx: &mut TestAppContext) {
     focus_diff(&review, cx);
     store(&repo).reply(id, Some("Claude"), "Because").unwrap();
     tell(&ws, cx, &repo);
-    cx.simulate_keystrokes("u");
+    cx.press("u");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), r.is_opened_here(id)), (Selection::Since, true)));
     click(cx, &format!("comment-way-{id}"));
     review.read_with(cx, |r, cx| assert_eq!((r.shown.sel.clone(), r.comment_in_view(id, cx), r.is_opened_here(id)), (Selection::All, true, false)));
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!((r.shown.sel.clone(), added(r)), (Selection::Since, one("src/b.ts", "fixed"))));
 }

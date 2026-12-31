@@ -8,7 +8,7 @@ use crate::theme::*;
 use crate::ui::RowExt;
 use crate::vlist::Layout;
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, FontWeight, InteractiveElement, ParentElement, ScrollHandle,
+    AnyElement, Context, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputState};
@@ -34,13 +34,13 @@ pub fn frame(id: &'static str, width: f32) -> Stateful<Div> {
 
 /// The field, with room for a control of its own after the text.
 pub fn search(input: &Entity<InputState>, mono: bool, control: Option<AnyElement>) -> Div {
-    let field = Input::new(input).appearance(false).text_size(tx(if mono { TEXT } else { TITLE })).when(mono, |i| i.font_family(MONO_FONT));
+    let field = Input::new(input).appearance(false).text_size(tx(if mono { TEXT } else { TITLE })).when(mono, |i| i.font_family(mono_font()));
     head(42., 15., input, field, control)
 }
 
 /// That of a menu over the side panel, as the panel's own field says things.
 pub fn menu_search(input: &Entity<InputState>, control: Option<AnyElement>) -> Div {
-    head(36., 13., input, Input::new(input).appearance(false).text_size(tx(SECONDARY)).font_family(MONO_FONT), control)
+    head(36., 13., input, Input::new(input).appearance(false).text_size(tx(SECONDARY)).font_family(mono_font()), control)
 }
 
 /// A field `h` high, its magnifier `icon` wide.
@@ -99,9 +99,23 @@ pub fn aside(text: impl Into<SharedString>) -> Div {
     div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(text.into())
 }
 
+/// What is going on, at the end of the field.
+pub fn busy(id: &'static str, says: &'static str) -> AnyElement {
+    div().flex_none().text_size(tx(SECONDARY)).child(crate::ui::busy(id, says)).into_any_element()
+}
+
 /// In place of the rows.
 pub fn note(text: impl Into<SharedString>) -> Div {
-    div().px(px(PAD + 10.)).py(px(10.)).text_color(c(FG_DIM)).child(text.into())
+    in_place().text_color(c(FG_DIM)).child(text.into())
+}
+
+/// What is going on, there.
+pub fn busy_note(id: &'static str, says: &'static str) -> Div {
+    in_place().child(crate::ui::busy(id, says))
+}
+
+fn in_place() -> Div {
+    div().px(px(PAD + 10.)).py(px(10.))
 }
 
 /// The rows that are in view of those that `layout` places, `height` of them at a time.
@@ -121,7 +135,7 @@ pub fn rows<V: 'static>(
     div()
         .relative()
         .flex_none()
-        .h(px(height + 2. * PAD))
+        .h(px(height + 2. * snap(PAD)))
         .child(
             div()
                 .id(id)
@@ -136,7 +150,7 @@ pub fn rows<V: 'static>(
 
 /// Scrolls as far as it takes to see rows `from` to `to` whole.
 pub fn reveal(scroll: &ScrollHandle, layout: &Layout, from: usize, to: usize) {
-    let (top, bottom) = (layout.top(from), layout.top(to) + layout.height(to) + 2. * PAD);
+    let (top, bottom) = (layout.top(from), layout.top(to) + layout.height(to) + 2. * snap(PAD));
     let (y, h) = (f32::from(-scroll.offset().y), f32::from(scroll.bounds().size.height));
     if top < y {
         scroll.set_offset(point(px(0.), px(-top)));

@@ -50,7 +50,7 @@ impl Review {
         let line = || div().h(px(COMPARE_BAR_H)).pt(px(crate::glass::GAP)).flex().items_center().gap(px(10.));
         let Some(subject) = &self.subject else { return bar.child(line()) };
         let p = crate::ui::panels(cx);
-        let room = f32::from(window.viewport_size().width) - if p.sidebar_open { p.sidebar_w } else { 0. } - if p.side_open { p.side_w } else { 0. };
+        let room = f32::from(crate::ui::inside(window).size.width) - if p.sidebar_open { p.sidebar_w } else { 0. } - if p.side_open { p.side_w } else { 0. };
         let ctx = subject.ref_context();
         let cmp = self.cmp;
         let explicit = self.explicit.is_some();
@@ -72,13 +72,13 @@ impl Review {
         let presets_least = ux(110.);
         // How many files are uncommitted, of the branch itself: not of what is checked out instead.
         let uncommitted_files = if subject.is_available(Preset::Uncommitted) { self.dirty } else { 0 };
-        // And for all of them.
-        let presets_full = crate::ui::segments_width(Preset::ALL.iter().chain([&Preset::Custom]).map(|p| p.label()), window) + 1.
+        // And for all of them, each with its padding rounded to whole pixels.
+        let presets_full = crate::ui::segments_width(Preset::ALL.iter().chain([&Preset::Custom]).map(|p| p.label()), window) + 5.
             + if uncommitted_files > 0 { 16. + uncommitted_files.to_string().len() as f32 * MONO_CH * metrics().ui } else { 0. };
         // Short of a little room in a line of their own, they move closer together.
         let own_line = room - edges - CONTROL_H - 2. - 2. * 10.;
         let pad = crate::ui::SEGMENT_PAD - ((presets_full - own_line) / (2. * (Preset::ALL.len() + 1) as f32)).clamp(0., 4.);
-        let presets = segments().id("presets").debug_selector(|| "presets".into()).min_w(px(presets_least)).overflow_x_scroll().track_scroll(&self.preset_scroll);
+        let presets = div().id("presets").flex().gap(px(crate::ui::SEGMENTS_GAP)).min_w_0().overflow_x_scroll().track_scroll(&self.preset_scroll);
         let presets = presets.on_scroll(cx.listener(move |this, _, _, _| this.presets_scrolled.set(Some(used)))).children(Preset::ALL.iter().map(|&p| {
             let on = !explicit && cmp.preset == p;
             let enabled = subject.is_available(p);
@@ -178,7 +178,7 @@ impl Review {
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .font_family(MONO_FONT)
+                                .font_family(mono_font())
                                 .text_size(tx(SECONDARY))
                                 .text_color(c(FG))
                                 .child(label),
@@ -219,7 +219,8 @@ impl Review {
             cmp.merge_base && cmp.has_mode()
         };
         let can_swap = self.can_swap();
-        let presets = glass::capsule(presets);
+        let presets = crate::soft_ends::soft_ends(&self.preset_scroll, false, presets).clear_of(used);
+        let presets = glass::capsule(segments().debug_selector(|| "presets".into()).min_w(px(presets_least)).child(presets));
         let wip = wip.then(|| uncommitted(self.dirty).text_color(c(WIP_ON_CLEAR)).into_any_element());
         let behind = behind.map(|b| {
             let shown = plural(b.commits, "commit", "commits") + &if b.files > 0 { format!(" and {}", plural(b.files, "file", "files")) } else { String::new() };
@@ -228,7 +229,7 @@ impl Review {
                 .id("base-behind")
                 .debug_selector(|| "base-behind".into())
                 .flex_none()
-                .font_family(MONO_FONT)
+                .font_family(mono_font())
                 .text_size(tx(SECONDARY))
                 .text_color(c(WIP_ON_CLEAR))
                 .child(format!("↓{}", b.commits))
@@ -246,7 +247,7 @@ impl Review {
                     .flex_none()
                     .whitespace_nowrap()
                     .text_center()
-                    .font_family(MONO_FONT)
+                    .font_family(mono_font())
                     .text_size(tx(TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(FG))
@@ -296,7 +297,7 @@ impl Review {
             picker_button(id, false)
                 .w_full()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_ref_picker(side, window, cx)))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(MONO_FONT).text_size(tx(SECONDARY)).child(text))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(mono_font()).text_size(tx(SECONDARY)).child(text))
                 .child(arrow())
         };
         // Custom refs have no local/remote spelling, but do have a mode.
@@ -348,7 +349,7 @@ impl Review {
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .font_family(MONO_FONT)
+                        .font_family(mono_font())
                         .text_size(tx(SECONDARY))
                         .text_color(c(FG_RANGE))
                         .child(Comparison::new(p).range_label(&ctx)),

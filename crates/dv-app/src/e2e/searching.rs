@@ -20,7 +20,7 @@ fn found(review: &Entity<Review>, cx: &mut VisualTestContext) -> (usize, Option<
 /// The search field, for regexes, with the keys.
 fn search_by_regex(review: &Entity<Review>, cx: &mut VisualTestContext) {
     review.update(cx, |r, cx| r.toggle_search_opt(|o| o.regex = true, cx));
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.press("cmd-shift-f");
 }
 
 #[gpui::test]
@@ -34,7 +34,7 @@ fn a_search_that_takes_long_holds_nothing_up(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!((summary(&review, cx), found(&review, cx)), ("…".into(), (0, None)));
     // Enter goes to the first once it is known.
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     assert_eq!(found(&review, cx), (0, None));
     release(held, cx);
@@ -51,7 +51,7 @@ fn a_newer_search_takes_the_place_of_one_that_goes_on(cx: &mut TestAppContext) {
     let held = hold("search");
     cx.simulate_input("5");
     cx.run_until_parked();
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.simulate_input("9");
     cx.run_until_parked();
     assert_eq!((summary(&review, cx), found(&review, cx)), ("2 in 2 files".into(), (2, None)));
@@ -63,11 +63,11 @@ fn finding_in_a_file_holds_nothing_up_either(cx: &mut TestAppContext) {
     let repo = totals();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.simulate_keystrokes("cmd-f");
+    cx.press("cmd-f");
     review.update(cx, |r, _| r.find.as_mut().unwrap().opts.regex = true);
     let held = hold("search");
     cx.simulate_input("5");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     let state = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.find.as_ref().map(|f| (f.result.matches.len(), f.current, f.searching.is_some())));
     assert_eq!(state(cx), Some((0, None, true)));
@@ -84,7 +84,7 @@ fn the_current_match_stays_when_the_search_is_done_after_a_refresh(cx: &mut Test
     let review = active(&ws, cx);
     search_by_regex(&review, cx);
     cx.simulate_input("5");
-    cx.simulate_keystrokes("enter enter enter");
+    cx.press("enter enter enter");
     cx.run_until_parked();
     assert_eq!(found(&review, cx), (32, Some(2)));
     write(&repo, "a.ts", &format!("5\n{}", lines(60, |i| format!("total {i}"))));

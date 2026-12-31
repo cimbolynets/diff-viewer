@@ -14,7 +14,7 @@ use crate::review::{MenuTarget, Review, app_icon, kbd};
 use crate::side_panel::{clear_button, search_field};
 use crate::theme::*;
 use crate::vlist::Layout;
-use crate::ui::{PANEL_INSET, note, tag};
+use crate::ui::{PANEL_GAP, PANEL_INSET, note, tag};
 use dv_core::comments::{Message, Side};
 use dv_core::follow::Place;
 use dv_core::search::{SearchOptions, matcher};
@@ -30,6 +30,8 @@ use std::ops::Range;
 
 // Heights, at an interface font of 13 px.
 const H_SECTION: f32 = 32.;
+/// Under the field that searches them: a section has some room over its text.
+const UNDER_SEARCH: f32 = 4.;
 pub(crate) const H_HEAD: f32 = 18.;
 const H_TEXT: f32 = 18.;
 const H_REPLY: f32 = 18.;
@@ -117,11 +119,11 @@ impl Card<'_> {
 
     fn height(&self) -> f32 {
         let line = match &self.fold {
-            Some(_) => PART_GAP + ux(H_FOLD),
+            Some(_) => snap(PART_GAP) + ux(H_FOLD),
             None if self.replies.is_empty() => 0.,
-            None => H_LINE,
+            None => snap(H_LINE),
         };
-        2. + 2. * PAD_Y + ux(H_HEAD) + PART_GAP + self.rows as f32 * ux(H_TEXT) + line + self.replies.len() as f32 * (ux(H_REPLY) + PART_GAP)
+        2. * (hairline_w() + snap(PAD_Y)) + ux(H_HEAD) + snap(PART_GAP) + self.rows as f32 * ux(H_TEXT) + line + self.replies.len() as f32 * (ux(H_REPLY) + snap(PART_GAP))
     }
 }
 
@@ -162,7 +164,7 @@ fn clip(runs: &[TextRun], range: Range<usize>, marks: &[Range<usize>]) -> Vec<Te
 /// than `room` chars in.
 fn preview(message: &str, color: Hsla, hits: Hits, room: usize) -> Text {
     let (text, code) = read(message).line();
-    let run = |len: usize, code: bool| TextRun { len, font: font(UI_FONT), color, background_color: code.then(|| ca(CODE_SPAN_BG)), underline: None, strikethrough: None };
+    let run = |len: usize, code: bool| TextRun { len, font: font(ui_font()), color, background_color: code.then(|| ca(CODE_SPAN_BG)), underline: None, strikethrough: None };
     // Code is told by its background alone: text is cut to its space as if it were all in one font.
     let mut runs = Vec::new();
     let mut at = 0;
@@ -215,7 +217,7 @@ fn card<'a>(s: &'a Shown, whole: bool, new: Option<u32>, hits: Option<Hits>, wid
     };
     let run = |len: usize, weight: FontWeight, color: Tone| TextRun {
         len,
-        font: gpui::Font { weight, ..font(UI_FONT) },
+        font: gpui::Font { weight, ..font(ui_font()) },
         color: c(color),
         background_color: None,
         underline: None,
@@ -230,7 +232,7 @@ fn card<'a>(s: &'a Shown, whole: bool, new: Option<u32>, hits: Option<Hits>, wid
         s,
         name: part(name..path.len()),
         lines: part(path.len()..place.len()),
-        number: (number.clone().into(), clip(&[TextRun { font: gpui::Font { weight: FontWeight::SEMIBOLD, ..font(MONO_FONT) }, ..run(number.len(), FontWeight::SEMIBOLD, if open { FG_MUTED } else { FG_DIM }) }], 0..number.len(), &number_hits)),
+        number: (number.clone().into(), clip(&[TextRun { font: gpui::Font { weight: FontWeight::SEMIBOLD, ..font(mono_font()) }, ..run(number.len(), FontWeight::SEMIBOLD, if open { FG_MUTED } else { FG_DIM }) }], 0..number.len(), &number_hits)),
         rows: if open { text_rows(text.0.clone(), &text.1, width, tx(TEXT), window).clamp(1, MAX_ROWS) } else { 1 },
         text,
         replies: if whole { answers } else { one.map_or(&[][..], std::slice::from_ref) }
@@ -310,7 +312,7 @@ impl Review {
     pub(crate) fn listed_at(&self, id: u32) -> Option<(f32, f32)> {
         let Listed { rows, layout, .. } = self.comments.listed.as_ref()?;
         let ix = rows.iter().position(|r| matches!(*r, Row::Card { at, .. } if self.comments.shown.get(at).is_some_and(|s| s.thread.id == id)))?;
-        Some((layout.top(ix), layout.height(ix) - CARD_GAP))
+        Some((layout.top(ix), layout.height(ix) - snap(CARD_GAP)))
     }
 
     /// Where the list is scrolled to, and how much of it is in view.
@@ -344,7 +346,7 @@ impl Review {
                     let whole = self.comments.is_listed_whole(id) && !self.comments.away.contains(&id);
                     let card = card(&shown[at], whole, self.first_unseen(id), hits, width, window)?;
                     let h = if self.is_opened_here(id) { self.opened_h(&shown[at], window, cx) } else { card.height() };
-                    Some((Row::Card { at, whole, to: card.to }, h + CARD_GAP))
+                    Some((Row::Card { at, whole, to: card.to }, h + snap(CARD_GAP)))
                 }).collect()
             } else {
                 Vec::new()
@@ -397,13 +399,15 @@ impl Review {
         }
         let Some(Listed { rows, layout, .. }) = self.comments.listed.as_ref() else { return div().into_any_element() };
         let list: AnyElement = if rows.is_empty() {
-            // Nothing is said before they are read.
             let none = match (self.comments.placed, self.comments.shown.is_empty()) {
-                (false, _) => "",
-                (_, true) => "No comments",
-                _ => "No matches",
+                (false, _) if self.comments_are_coming() => crate::ui::busy_note("comments-loading", "Loading…"),
+                (false, _) => note(""),
+                (_, true) => note("No comments"),
+                _ => note("No matches"),
             };
-            note(none).flex_1().min_h_0().into_any_element()
+            // As far under what is over it as in the other lists.
+            let over = if self.comments.shown.is_empty() { self.under_head() } else { PANEL_GAP - UNDER_SEARCH };
+            none.mt(px(over)).flex_1().min_h_0().into_any_element()
         } else {
             let shown = &self.comments.shown;
             let current = rows.iter().position(|r| matches!(*r, Row::Card { at, .. } if self.comments.current == Some(shown[at].thread.id)));
@@ -420,7 +424,7 @@ impl Review {
             let row = |ix: usize| match rows[ix] {
                 Row::Section { open, n, unfolded } => self.comment_section(open, n, unfolded, cx),
                 Row::Card { at, whole, .. } => match card(&shown[at], whole, self.first_unseen(shown[at].thread.id), hits, width, window) {
-                    Some(card) if self.is_opened_here(card.s.thread.id) => self.opened_row(&card, layout.height(ix) - CARD_GAP, y - layout.top(ix) - 1., window, cx),
+                    Some(card) if self.is_opened_here(card.s.thread.id) => self.opened_row(&card, layout.height(ix) - snap(CARD_GAP), y - layout.top(ix) - hairline_w(), window, cx),
                     Some(card) => self.comment_row(&card, cx),
                     None => div().into_any_element(),
                 },
@@ -444,7 +448,7 @@ impl Review {
             div()
                 .px(px(PANEL_INSET))
                 .pt(px(self.under_head()))
-                .pb(px(4.))
+                .pb(px(UNDER_SEARCH))
                 .flex()
                 .gap(px(PANEL_INSET))
                 .child(search_field(&self.comments_input, window, cx).debug_selector(|| "comment-search".into()).children(clear).flex_1().min_w_0())

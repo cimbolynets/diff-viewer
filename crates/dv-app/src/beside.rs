@@ -5,17 +5,16 @@ use crate::sideways::{CodeBar, CodeOf, sideways_first};
 use crate::glass;
 use crate::language_servers::State;
 use crate::navigation::{Beside, Need, Peek, PeekPos, Shows, selected_in, spot_of};
-use crate::review::{Review, app_icon, kbd};
+use crate::review::{Review, kbd};
 use crate::theme::*;
-use crate::ui::{TAG_RADIUS, main_button, quiet_button};
+use crate::ui::{TAG_RADIUS, main_button, quiet_button, spinner};
 use dv_core::model::LineKind;
 use dv_navigation::Hit;
 use dv_navigation::servers::Known;
 use gpui::{
-    AnimationExt, AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, StyledText, TextRun, div, prelude::FluentBuilder, px,
 };
-use std::time::Duration;
 
 /// From the edges of the diff, at least.
 const MARGIN: f32 = 10.;
@@ -40,12 +39,6 @@ struct Card {
     code: CodeBar,
 }
 
-/// Something is going on.
-pub fn spinner() -> impl IntoElement {
-    let turns = gpui::Animation::new(Duration::from_millis(900)).repeat();
-    app_icon("loader-circle").size(px(14.)).text_color(c(ICON_ACTIVE)).with_animation("spinner", turns, |icon, done| icon.rotate(gpui::percentage(done)))
-}
-
 /// A path with its folder dimmed, and a line.
 fn place(path: &str, line: u32) -> gpui::Div {
     let (dir, name) = path.rsplit_once('/').map_or(("", path), |(d, n)| (d, n));
@@ -57,7 +50,7 @@ fn place(path: &str, line: u32) -> gpui::Div {
         .whitespace_nowrap()
         .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_DIM)).child(dir))
         .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
-        .child(div().flex_none().font_family(MONO_FONT).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(format!(":{line}")))
+        .child(div().flex_none().font_family(mono_font()).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(format!(":{line}")))
 }
 
 impl Review {
@@ -240,7 +233,7 @@ impl Review {
                         .items_center()
                         .gap(px(9.))
                         .child(div().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).child(need.title.clone()))
-                        .child(div().flex_1().font_family(MONO_FONT).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(need.server.clone()))
+                        .child(div().flex_1().font_family(mono_font()).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(need.server.clone()))
                         .child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(size)),
                 )
                 .child(

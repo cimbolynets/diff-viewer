@@ -124,11 +124,11 @@ fn an_opened_comment_leads_to_the_diff_that_has_it(cx: &mut TestAppContext) {
     });
     assert!(bounds(cx, "comment-row-1").is_some() && bounds(cx, "comment-opened-1").is_none());
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!((r.cmp.preset, r.panel), (Preset::Uncommitted, Panel::Comments)));
     assert!(bounds(cx, "comment-opened-1").is_some());
-    cx.simulate_keystrokes("cmd-]");
+    cx.press("cmd-]");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert!(r.cmp.preset == Preset::LocalBase && in_view(r)));
 }
@@ -176,7 +176,7 @@ fn a_comment_on_a_deleted_file_leads_to_its_commit(cx: &mut TestAppContext) {
         assert!(r.comment_in_view(id, cx));
     });
     assert!(bounds(cx, "comment-1").is_some());
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!((r.explicit.clone(), r.scroll_y()), (Some(DiffSpec::merge_base("main", "feature")), y)));
     assert!(bounds(cx, "comment-opened-1").is_some());
@@ -193,7 +193,7 @@ fn only_a_deleted_file_is_called_that(cx: &mut TestAppContext) {
     pick(&review, cx, Preset::Uncommitted);
     comment_on(&review, cx, "src/new.ts", Side::New, (2, 2));
     cx.simulate_input("new here");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     let id = threads(&repo)[0].id;
     let deleted = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.comments.away.contains(&id), r.comments.thread(id).unwrap().deleted));
@@ -248,28 +248,28 @@ fn the_keys_are_about_the_comment_opened_in_the_list(cx: &mut TestAppContext) {
     focus_diff(&review, cx);
     click(cx, "panel-comments");
     click(cx, "comment-row-1");
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     cx.simulate_input("half an answer");
     let field = bounds(cx, "draft-field").expect("its field");
     let card = bounds(cx, "comment-opened-1").unwrap();
     assert!(card.contains(&field.origin) && field.right() < card.right() && bounds(cx, "comment-way-1").is_none());
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     assert!(texts(&review, cx).is_empty() && bounds(cx, "comment-way-1").is_some());
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     cx.run_until_parked();
     assert_eq!(texts(&review, cx), ["half an answer"]);
     click(cx, "comment-close-1");
     assert!(texts(&review, cx).is_empty() && bounds(cx, "comment-row-1").is_some());
     click(cx, "comment-row-1");
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     cx.run_until_parked();
     assert_eq!(texts(&review, cx), ["half an answer"]);
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert_eq!(threads(&repo)[0].messages[1].text, "half an answer");
     assert!(bounds(cx, "message-1-2").is_some(), "opened still");
-    cx.simulate_keystrokes("shift-c");
+    cx.press("shift-c");
     cx.run_until_parked();
     assert!(!threads(&repo)[0].is_open());
     assert!(bounds(cx, "comment-opened-1").is_none() && bounds(cx, "comment-row-1").is_some());
@@ -279,7 +279,7 @@ fn the_keys_are_about_the_comment_opened_in_the_list(cx: &mut TestAppContext) {
     // Out of sight, it is gone back to first.
     review.update(cx, |r, cx| r.set_panel(Panel::Files, cx));
     cx.run_until_parked();
-    cx.simulate_keystrokes("shift-c");
+    cx.press("shift-c");
     cx.run_until_parked();
     assert!(threads(&repo)[0].is_open() && bounds(cx, "comment-opened-1").is_some());
     review.read_with(cx, |r, _| assert!(r.comments.away.contains(&id) && r.explicit == Some(DiffSpec::merge_base("main", "feature"))));
@@ -319,7 +319,7 @@ fn new_answers_outside_the_diff_are_read_in_the_list(cx: &mut TestAppContext) {
     let (ws, cx) = open_active(cx, &repo.path);
     let review = active(&ws, cx);
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("m");
+    cx.press("m");
     review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("No open comments in this diff")));
     let seen_after = SEEN_AFTER.as_millis() as u64 + 50;
     review.update(cx, |r, cx| {
@@ -335,7 +335,7 @@ fn new_answers_outside_the_diff_are_read_in_the_list(cx: &mut TestAppContext) {
     });
     cx.update(|_, cx| crate::ui::set_panels(cx, |p| p.side_open = false));
     cx.run_until_parked();
-    cx.simulate_keystrokes("u");
+    cx.press("u");
     cx.run_until_parked();
     assert!(bounds(cx, "message-1-2").is_some(), "the answer");
     review.read_with(cx, |r, _| assert_eq!((r.panel, r.comments.query.as_str(), r.comments.current_message), (Panel::Comments, "", Some(2))));
@@ -397,7 +397,7 @@ fn an_answer_written_in_the_list_stays_in_view(cx: &mut TestAppContext) {
     assert!(seen(cx));
     for _ in 0..8 {
         cx.simulate_input("a line of it");
-        cx.simulate_keystrokes("enter");
+        cx.press("enter");
         cx.run_until_parked();
         assert!(seen(cx));
     }
@@ -518,10 +518,10 @@ fn the_search_opens_what_it_finds_in_the_list(cx: &mut TestAppContext) {
     click(cx, "comment-search");
     cx.simulate_input("used");
     let current = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.comments.current, r.is_opened_here(gone)));
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     assert_eq!(current(cx), (Some(2), false));
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     assert_eq!(current(cx), (Some(gone), true));
     cx.simulate_input("!");
@@ -595,15 +595,15 @@ fn an_answer_in_the_list_stays_there_until_it_is_done(cx: &mut TestAppContext) {
     assert_eq!(bounds(cx, "draft-field"), Some(field), "where it was");
     cx.update(|window, cx| review.update(cx, |r, cx| r.reply_to_comment(id, window, cx)));
     cx.run_until_parked();
-    cx.simulate_keystrokes("escape");
+    cx.press("escape");
     cx.run_until_parked();
     assert!(away(&review, cx).is_empty() && bounds(cx, "comment-row-1").is_some());
     click(cx, "comment-row-1");
-    cx.simulate_keystrokes("c");
+    cx.press("c");
     cx.run_until_parked();
     assert_eq!(texts(&review, cx), ["this came back"]);
     assert!(bounds(cx, "comment-1").is_some() && bounds(cx, "draft-field").is_some());
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert_eq!(threads(&repo)[0].messages[1].text, "this came back");
 }
@@ -708,7 +708,7 @@ fn an_answered_comment_is_followed_to_the_open_ones(cx: &mut TestAppContext) {
         cx.run_until_parked();
         review.update(cx, |r, _| r.comments.fold_section(true, fold));
         answer(&review, cx, id, "it is back");
-        cx.simulate_keystrokes("cmd-enter");
+        cx.press("cmd-enter");
         cx.run_until_parked();
         assert!(threads(&repo)[0].is_open() && in_list(&review, cx, "comment-opened-1"), "{fold}");
         click(cx, "comment-toggle-1");
@@ -728,10 +728,10 @@ fn the_keys_leave_a_field_that_goes_out_of_sight(cx: &mut TestAppContext) {
         review.update(cx, |r, cx| r.open_here(id, crate::comments::Reveal::Nearest, cx));
         cx.run_until_parked();
         answer(&review, cx, id, "a");
-        cx.simulate_keystrokes(keys);
+        cx.press(keys);
         cx.run_until_parked();
         assert!(bounds(cx, "draft-field").is_none(), "{keys}");
-        cx.simulate_keystrokes("ctrl-3");
+        cx.press("ctrl-3");
         cx.run_until_parked();
         assert!(bounds(cx, "draft-field").is_some(), "{keys}");
     }
@@ -789,10 +789,10 @@ fn the_comment_answered_is_the_one_the_keys_are_about(cx: &mut TestAppContext) {
     click(cx, "comment-row-2");
     click(cx, "comment-reply-1");
     cx.simulate_input("no");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert_eq!(r.comments.current, Some(first)));
-    cx.simulate_keystrokes("shift-c");
+    cx.press("shift-c");
     cx.run_until_parked();
     assert_eq!(threads(&repo).iter().map(|t| t.is_open()).collect::<Vec<_>>(), [false, true]);
 }
@@ -811,7 +811,7 @@ fn a_comment_is_answered_where_nothing_can_be_compared(cx: &mut TestAppContext) 
     cx.run_until_parked();
     review.read_with(cx, |r, _| assert!(matches!(r.state, crate::review::LoadState::Failed(_))));
     answer(&review, cx, id, "no");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert!(bounds(cx, "message-1-2").is_some());
     click(cx, "comment-toggle-1");
@@ -832,12 +832,12 @@ fn a_message_far_down_an_opened_comment_is_gone_to(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     click(cx, "panel-comments");
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("u");
+    cx.press("u");
     cx.run_until_parked();
     assert!(in_list(&review, cx, "message-1-2"));
     click(cx, "comment-search");
     cx.simulate_input("needle");
-    cx.simulate_keystrokes("enter");
+    cx.press("enter");
     cx.run_until_parked();
     assert!(in_list(&review, cx, "message-1-2"));
 }
@@ -934,7 +934,7 @@ fn an_empty_diff_doesnt_keep_the_list_from_working(cx: &mut TestAppContext) {
     let review = active(&ws, cx);
     review.read_with(cx, |r, _| assert!(r.shown.doc.as_ref().unwrap().diff.files.is_empty()));
     focus_diff(&review, cx);
-    cx.simulate_keystrokes("u");
+    cx.press("u");
     cx.run_until_parked();
     review.read_with(cx, |r, _| {
         assert_eq!(r.mentioned("src/a.ts").as_deref(), Some("src/a.ts"));
@@ -974,7 +974,7 @@ fn a_comment_over_uncommitted_changes_leads_to_the_commit_with_its_lines(cx: &mu
     let review = active(&ws, cx);
     comment_on(&review, cx, "src/b.ts", Side::New, (20, 20));
     cx.simulate_input("is this used?");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.press("cmd-enter");
     cx.run_until_parked();
     assert!(threads(&repo)[0].uncommitted);
     let written = short(&repo, "feature");
@@ -1111,14 +1111,14 @@ fn back_twice(cx: &mut TestAppContext, preset: bool) {
     focus_diff(&review, cx);
     assert_eq!(shown(cx), (true, Selection::All));
     let held = hold("diff");
-    cx.simulate_keystrokes("cmd-[");
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
+    cx.press("cmd-[");
     release(held, cx);
     assert_eq!(shown(cx), (false, nth_of(&review, cx, 1)));
-    cx.simulate_keystrokes("cmd-]");
+    cx.press("cmd-]");
     cx.run_until_parked();
     assert_eq!(shown(cx), (false, nth_of(&review, cx, 0)));
-    cx.simulate_keystrokes("cmd-]");
+    cx.press("cmd-]");
     cx.run_until_parked();
     assert_eq!(shown(cx), (true, Selection::All));
 }
@@ -1156,18 +1156,18 @@ fn the_keys_come_back_to_the_file_beside_the_list(cx: &mut TestAppContext) {
         cx.simulate_input("no");
         cx.run_until_parked();
         assert!(bounds(cx, "draft-field").is_some());
-        if end.starts_with("draft") { click(cx, end) } else { cx.simulate_keystrokes(end) }
+        if end.starts_with("draft") { click(cx, end) } else { cx.press(end) }
         cx.run_until_parked();
         assert!(cx.update(|window, cx| file.read(cx).diff_focus.is_focused(window)), "{end}");
         if end == "cmd-b" {
             assert!(!side_open(cx));
-            cx.simulate_keystrokes("cmd-b");
+            cx.press("cmd-b");
             cx.run_until_parked();
         }
     }
     // The file's own explorer in its place.
     click(cx, "draft-field");
-    cx.simulate_keystrokes("ctrl-1");
+    cx.press("ctrl-1");
     cx.run_until_parked();
     assert!(bounds(cx, "draft-field").is_none() && cx.update(|window, cx| file.read(cx).diff_focus.is_focused(window)));
 }
@@ -1213,7 +1213,7 @@ fn back_to_a_file_leaves_a_diff_that_isnt_beside_it(cx: &mut TestAppContext) {
     to_file(cx);
     diff.update(cx, |r, cx| cx.emit(crate::review::ReviewEvent::Jump(r.look())));
     pick(&diff, cx, Preset::Uncommitted);
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert_eq!((active(&ws, cx) == file, preset(cx)), (true, Preset::LocalBase), "as it was when it was last left");
     // The search given up, there is no list of it beside the file.
@@ -1224,7 +1224,7 @@ fn back_to_a_file_leaves_a_diff_that_isnt_beside_it(cx: &mut TestAppContext) {
     diff.update_in(cx, |r, window, cx| r.clear_search(window, cx));
     pick(&diff, cx, Preset::Uncommitted);
     focus_diff(&diff, cx);
-    cx.simulate_keystrokes("cmd-[");
+    cx.press("cmd-[");
     cx.run_until_parked();
     assert_eq!((active(&ws, cx) == file, preset(cx)), (true, Preset::Uncommitted));
     let _ = first;
@@ -1244,12 +1244,12 @@ fn back_from_a_diff_gone_to_beside_a_file(cx: &mut TestAppContext) {
     diff.read_with(cx, |r, cx| assert!(r.cmp.preset == Preset::LocalBase && r.comment_in_view(1, cx)));
     focus_diff(&diff, cx);
     for _ in 0..2 {
-        cx.simulate_keystrokes("cmd-[");
+        cx.press("cmd-[");
         cx.run_until_parked();
         assert!(active(&ws, cx) == file);
         diff.read_with(cx, |r, _| assert_eq!(r.cmp.preset, Preset::Uncommitted));
         assert!(bounds(cx, "comment-opened-1").is_some());
-        cx.simulate_keystrokes("cmd-]");
+        cx.press("cmd-]");
         cx.run_until_parked();
         assert!(active(&ws, cx) == diff);
         diff.read_with(cx, |r, _| assert_eq!(r.cmp.preset, Preset::LocalBase));
@@ -1268,12 +1268,12 @@ fn answers_beside_a_file_are_seen_while_they_are_there(cx: &mut TestAppContext) 
     click(cx, "comment-row-1");
     assert!(bounds(cx, "message-1-2").is_some());
     diff.read_with(cx, |r, _| assert!(r.shown.flash.as_ref().is_none_or(|f| f.has_begun())));
-    cx.simulate_keystrokes("ctrl-1");
+    cx.press("ctrl-1");
     cx.run_until_parked();
     assert!(bounds(cx, "message-1-2").is_none());
     wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
     assert_eq!(unseen(&diff, cx), [id]);
-    cx.simulate_keystrokes("ctrl-3");
+    cx.press("ctrl-3");
     cx.run_until_parked();
     assert!(bounds(cx, "message-1-2").is_some());
     wait(cx, SEEN_AFTER.as_millis() as u64 + 50);
