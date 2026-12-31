@@ -106,13 +106,13 @@ impl Fonts for System {
 
 /// How many instructions this process has run.
 #[cfg(test)]
-pub fn instructions() -> u64 {
+pub fn instructions() -> Option<u64> {
     // SAFETY: it only fills the struct it is given, which is that of this version.
     unsafe {
         let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
         let to = (&raw mut usage).cast();
         assert_eq!(libc::proc_pid_rusage(std::process::id().cast_signed(), libc::RUSAGE_INFO_V4, to), 0);
-        usage.ri_instructions
+        Some(usage.ri_instructions)
     }
 }
 

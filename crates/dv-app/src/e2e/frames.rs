@@ -1,6 +1,6 @@
 //! What a frame draws: only what is in view, and of the panels only those that changed.
 //!
-//! [`frames`] says what a frame costs with a lot to show. It fails on nothing: run it before and
+//! [`frames`] says what a frame costs with a lot to show. No time is too long for it: run it before and
 //! after changing what is drawn, with nothing else running, and compare:
 //!
 //! `cargo test --release -p dv-app --features dev-tools e2e::frames::frames -- --ignored --nocapture`
@@ -17,8 +17,8 @@ use gpui::point;
 
 const FRAMES: usize = 200;
 
-/// Milliseconds per frame, the median and the 95th percentile, and millions of instructions, with
-/// `step` before each.
+/// Milliseconds per frame, the median and the 95th percentile, and millions of instructions where the
+/// system counts them, with `step` before each.
 fn time(what: &str, cx: &mut VisualTestContext, mut step: impl FnMut(usize, &mut VisualTestContext)) {
     for i in 0..20 {
         step(i, cx);
@@ -31,15 +31,21 @@ fn time(what: &str, cx: &mut VisualTestContext, mut step: impl FnMut(usize, &mut
             start.elapsed()
         })
         .collect();
-    let done = (crate::system::instructions() - before) as f64 / FRAMES as f64 / 1e6;
+    let done = done_since(before).map_or("-".into(), |n| format!("{:.2}", n as f64 / FRAMES as f64 / 1e6));
     took.sort();
     let ms = |d: Duration| d.as_secs_f64() * 1000.;
-    println!("{what:<52} {:>7.2} {:>7.2} {done:>7.2}", ms(took[FRAMES / 2]), ms(took[FRAMES * 95 / 100]));
+    println!("{what:<52} {:>7.2} {:>7.2} {done:>7}", ms(took[FRAMES / 2]), ms(took[FRAMES * 95 / 100]));
+}
+
+/// The instructions run since there were `before`.
+fn done_since(before: Option<u64>) -> Option<u64> {
+    Some(crate::system::instructions()? - before?)
 }
 
 /// A click of the wheel over the diff before each frame.
 fn scroll_diff(i: usize, cx: &mut VisualTestContext) {
-    let lines = if (i / 110).is_multiple_of(2) { -1. } else { 1. };
+    let click = crate::system::desktop().wheel_clicks(point(0., 1.)).map_or(1., |clicks| 1. / clicks.y);
+    let lines = if (i / 110).is_multiple_of(2) { -click } else { click };
     cx.simulate_event(gpui::ScrollEvent { position: point(px(900.), px(500.)), delta: gpui::ScrollDelta::Lines(point(0., lines)), ..Default::default() });
     cx.run_until_parked();
 }
@@ -87,8 +93,13 @@ fn frames(cx: &mut TestAppContext) {
         review.update(cx, |r, cx| r.set_panel(p, cx));
         cx.run_until_parked();
     };
-    println!("\n{:<52} {:>7} {:>7} {:>7}", "ms per frame, and millions of instructions", "median", "95%", "instr.");
     panels(cx, false, false);
+    let top = |cx: &mut VisualTestContext| f32::from(-review.read_with(cx, |r, _| r.diff_scroll.offset().y));
+    let from = top(cx);
+    scroll_diff(0, cx);
+    let click = crate::smooth::WHEEL_LINE * cx.update(|_, cx| crate::settings::settings(cx).scroll_speed);
+    assert_eq!(top(cx) - from, click, "what is measured is a whole click");
+    println!("\n{:<52} {:>7} {:>7} {:>7}", "ms per frame, and millions of instructions", "median", "95%", "instr.");
     time("scrolling the diff alone", cx, scroll_diff);
     panels(cx, false, true);
     time("… with the file tree", cx, scroll_diff);
@@ -150,19 +161,21 @@ fn frames(cx: &mut TestAppContext) {
 }
 
 /// How long `what` takes, the median and the longest of ten times, and the instructions of the app
-/// itself, which are the same however busy the computer is; `ready` comes before each.
+/// itself, which are the same however busy the computer is, where the system counts them; `ready` comes
+/// before each.
 fn time_each<T>(what: &str, cx: &mut VisualTestContext, mut ready: impl FnMut(usize, &mut VisualTestContext) -> T, mut then: impl FnMut(T, &mut VisualTestContext)) {
-    let (mut took, mut done): (Vec<f64>, Vec<u64>) = (0..10)
+    let (mut took, mut done): (Vec<f64>, Vec<Option<u64>>) = (0..10)
         .map(|i| {
             let ready = ready(i, cx);
             let (start, before) = (Instant::now(), crate::system::instructions());
             then(ready, cx);
-            (start.elapsed().as_secs_f64() * 1000., crate::system::instructions() - before)
+            (start.elapsed().as_secs_f64() * 1000., done_since(before))
         })
         .unzip();
     took.sort_by(f64::total_cmp);
     done.sort_unstable();
-    println!("{what:<62} {:>8.1} {:>8.1} {:>8.1}", took[5], took[9], done[5] as f64 / 1e6);
+    let done = done[5].map_or("-".into(), |n| format!("{:.1}", n as f64 / 1e6));
+    println!("{what:<62} {:>8.1} {:>8.1} {done:>8}", took[5], took[9]);
 }
 
 #[gpui::test]

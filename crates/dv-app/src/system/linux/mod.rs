@@ -182,10 +182,10 @@ impl Fonts for System {
     }
 }
 
-/// None: Linux counts instructions only for administrators.
+/// Linux counts instructions only for administrators.
 #[cfg(test)]
-pub fn instructions() -> u64 {
-    0
+pub fn instructions() -> Option<u64> {
+    None
 }
 
 /// The text system, without a window.
