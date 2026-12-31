@@ -114,8 +114,6 @@ const PLUS_IS_ONE: &str = "Workspace && ShiftedDigits";
 const PLUS_IS_PLUS: &str = "Workspace && !ShiftedDigits";
 /// A review in the window, with a keyboard that has the digits under shift.
 pub const SHIFTED_REVIEW: &str = "ShiftedDigits > Review";
-/// A review in the window, with a keyboard that has letters on the keys of [ and ].
-pub const LETTERS_REVIEW: &str = "LetterBrackets > Review";
 /// Keys that type, outside the diff too.
 const WORKSPACE_KEYS: &str = "Workspace && !Input";
 pub const REVIEW_KEYS: &str = "Review && !Input";

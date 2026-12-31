@@ -18,6 +18,9 @@ pub trait Keys: Sync {
 
 /// The window, with a keyboard that has the digits under shift.
 const SHIFTED: &str = "Workspace && ShiftedDigits";
+/// A review in the window, with a keyboard that has letters on the keys of [ and ].
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const LETTERS_REVIEW: &str = "LetterBrackets > Review";
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub struct Mac;
