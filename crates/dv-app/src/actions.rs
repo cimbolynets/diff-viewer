@@ -107,11 +107,15 @@ pub struct GoToTab(pub usize);
 pub const WORKSPACE: &str = "Workspace";
 /// The same, with a keyboard that has the digits under shift.
 pub const WORKSPACE_SHIFTED: &str = "Workspace ShiftedDigits";
+/// The same, with a keyboard that has letters on the keys of [ and ].
+const WORKSPACE_LETTERS: &str = "Workspace LetterBrackets";
 /// What ⌘ and + is: the key of 1 there, else one of its own.
 const PLUS_IS_ONE: &str = "Workspace && ShiftedDigits";
 const PLUS_IS_PLUS: &str = "Workspace && !ShiftedDigits";
 /// A review in the window, with a keyboard that has the digits under shift.
 pub const SHIFTED_REVIEW: &str = "ShiftedDigits > Review";
+/// A review in the window, with a keyboard that has letters on the keys of [ and ].
+pub const LETTERS_REVIEW: &str = "LetterBrackets > Review";
 /// Keys that type, outside the diff too.
 const WORKSPACE_KEYS: &str = "Workspace && !Input";
 pub const REVIEW_KEYS: &str = "Review && !Input";
@@ -134,7 +138,19 @@ pub fn bind(cx: &mut App) {
 /// The key context of the window for the keyboard layout in use.
 pub fn workspace_context(cx: &App) -> &'static str {
     let layout = cx.keyboard_layout();
-    if [layout.id(), layout.name()].iter().any(|name| name.contains("Slovak")) { WORKSPACE_SHIFTED } else { WORKSPACE }
+    layout_context(&[layout.id(), layout.name()])
+}
+
+/// By what the layout is called.
+fn layout_context(names: &[&str]) -> &'static str {
+    let is = |layout| names.iter().any(|name| name.contains(layout));
+    if is("Slovak") {
+        WORKSPACE_SHIFTED
+    } else if ["Ukrainian", "Russian", "Belarusian"].into_iter().any(is) {
+        WORKSPACE_LETTERS
+    } else {
+        WORKSPACE
+    }
 }
 
 /// Binds keys that are the same on every system, but for the key of commands: `cmd` here.
@@ -280,7 +296,10 @@ mod tests {
         let depth = |b: &KeyBinding| (b.keystrokes().len() == 1 && k.should_match(&b.keystrokes()[0])).then(|| b.predicate().map_or(Some(usize::MAX), |p| p.depth_of(&stack)))?;
         let all = bindings(system);
         let innermost = all.iter().filter_map(depth).max();
-        all.iter().filter(|b| innermost.is_some() && depth(b) == innermost).map(|b| b.action().name()).collect()
+        let mut names: Vec<_> = all.iter().filter(|b| innermost.is_some() && depth(b) == innermost).map(|b| b.action().name()).collect();
+        // A key can be bound by its name and by what it types.
+        names.dedup();
+        names
     }
 
     #[test]
@@ -388,5 +407,32 @@ mod tests {
             assert_eq!(does(key, types, WORKSPACE_SHIFTED), [action], "{key}");
         }
         assert_eq!(does("ctrl-+", "", WORKSPACE), ["dv::TextBigger"]);
+    }
+
+    /// GNOME has the U.S. layout beside every other. A key that types no ASCII comes with Ctrl as the
+    /// control character of the U.S. one, and without shift.
+    #[test]
+    fn keys_work_as_gnome_sends_them() {
+        // The innermost one counts, and the last of those.
+        fn does(key: &str, layout: &'static str) -> Option<Box<dyn Action>> {
+            let (k, stack) = (arrives(key, ""), [layout, REVIEW, DIFF].map(|n| KeyContext::parse(n).unwrap()));
+            let fits = |b: &KeyBinding| k.should_match(&b.keystrokes()[0]).then(|| b.predicate().and_then(|p| p.depth_of(&stack))).flatten();
+            let of = bindings(&Pc).into_iter().filter_map(|b| Some((fits(&b)?, b)));
+            of.max_by_key(|(depth, _)| *depth).map(|(_, b)| b.action().boxed_clone())
+        }
+        let is = |key: &str, layout: &'static str, action: &dyn Action| {
+            let found = does(key, layout);
+            assert!(found.as_ref().is_some_and(|a| a.partial_eq(action)), "{layout}: {key} is {found:?}");
+        };
+        let slovak = ["+", "@", "[", "\\", "]", "^", "_", "aacute", "9"];
+        for (i, key) in slovak.into_iter().enumerate() {
+            is(&format!("ctrl-{key}"), layout_context(&["Slovak"]), &GoToTab(i));
+        }
+        is("ctrl-2", layout_context(&["Slovak"]), &ShowCommits);
+        is("ctrl-[", layout_context(&["Ukrainian"]), &CollapseAllFiles);
+        is("ctrl-]", layout_context(&["Ukrainian"]), &ExpandAllFiles);
+        is("ctrl-@", layout_context(&["English (US)"]), &ShowCommits);
+        // On a Mac these are back and forward: nothing of another kind happens by habit.
+        assert!(does("ctrl-[", layout_context(&["English (US)"])).is_none());
     }
 }

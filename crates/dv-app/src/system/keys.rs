@@ -16,6 +16,9 @@ pub trait Keys: Sync {
     fn own(&self) -> Vec<KeyBinding>;
 }
 
+/// The window, with a keyboard that has the digits under shift.
+const SHIFTED: &str = "Workspace && ShiftedDigits";
+
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub struct Mac;
 
@@ -31,7 +34,6 @@ impl Keys for Mac {
     fn own(&self) -> Vec<KeyBinding> {
         // Where digits are under shift, the keys of [ and ] are ú and ä (/ and ( with shift), and [ ]
         // need ⌥.
-        const SHIFTED: &str = "Workspace && ShiftedDigits";
         vec![
             KeyBinding::new("cmd-}", NextTab, Some(WORKSPACE)),
             KeyBinding::new("cmd-{", PrevTab, Some(WORKSPACE)),
@@ -98,6 +100,10 @@ impl Keys for Pc {
             // The keys of [ and ] with shift: Slovak, Ukrainian on Windows, and U.S.
             KeyBinding::new("ctrl-/", CollapseAllFiles, Some(SHIFTED_REVIEW)),
             KeyBinding::new("ctrl-(", ExpandAllFiles, Some(SHIFTED_REVIEW)),
+            // GNOME has the U.S. layout beside every other: a key that types no ASCII comes with Ctrl as
+            // the control character of the U.S. one, and never with shift.
+            KeyBinding::new("ctrl-[", CollapseAllFiles, Some(LETTERS_REVIEW)),
+            KeyBinding::new("ctrl-]", ExpandAllFiles, Some(LETTERS_REVIEW)),
             KeyBinding::new("ctrl-Х", CollapseAllFiles, Some(REVIEW)),
             KeyBinding::new("ctrl-Ї", ExpandAllFiles, Some(REVIEW)),
             KeyBinding::new("ctrl-{", CollapseAllFiles, Some(REVIEW)),
@@ -114,6 +120,11 @@ impl Keys for Pc {
         keys.push(KeyBinding::new("ctrl-!", ShowFiles, Some(REVIEW)));
         keys.extend(["ctrl-\"", "ctrl-@"].map(|k| KeyBinding::new(k, ShowCommits, Some(REVIEW))));
         keys.extend(["ctrl-£", "ctrl-§", "ctrl-№", "ctrl-#"].map(|k| KeyBinding::new(k, ShowComments, Some(REVIEW))));
+        // The digits 2 to 8 on Slovak, as GNOME sends them (see above); the keys of [ and ] are the same
+        // as 3 and 5 then. The first is also ⇧2 elsewhere: of two that fit, the last one counts.
+        let digits = ["ctrl-@", "ctrl-[", "ctrl-\\", "ctrl-]", "ctrl-^", "ctrl-_", "ctrl-aacute"];
+        keys.extend(digits.into_iter().zip(1..).map(|(k, tab)| KeyBinding::new(k, GoToTab(tab), Some(SHIFTED))));
+        keys.push(KeyBinding::new("ctrl-@", GoToTab(1), Some(SHIFTED_REVIEW)));
         keys
     }
 }
