@@ -232,17 +232,13 @@ impl Review {
                             if b == 0 {
                                 continue;
                             }
-                            // Join solid runs only where the snapped rectangles meet.
-                            // Overlap darkens translucent marks, so keep it, along
-                            // with the order of every note and search hit.
-                            let high = px(bh.max(2.));
-                            let mut bottom = window.pixel_snap(y + high);
-                            if b & (NOTE | HIT) == 0 {
-                                while buckets.get(i) == Some(&b) && window.pixel_snap(at(i)) == bottom {
-                                    bottom = window.pixel_snap(at(i) + high);
-                                    i += 1;
-                                }
+                            // One that notes and search hits are drawn over is by itself: they go over each other in order.
+                            while b & (NOTE | HIT) == 0 && buckets.get(i) == Some(&b) {
+                                i += 1;
                             }
+                            // It ends where the next one starts: translucent, they are darker where they overlap.
+                            let next = buckets.get(i).is_some_and(|&b| b & (ADD | DEL) != 0);
+                            let bottom = window.pixel_snap(if next { at(i) } else { at(i - 1) + px(bh.max(2.)) });
                             let mark_y = window.pixel_snap(y);
                             let h = bottom - mark_y;
                             match (b & ADD != 0, b & DEL != 0) {
