@@ -8,6 +8,9 @@ on:
     paths:
       - .github/workflows/packages.yml
       - scripts/**
+      - crates/**
+      - vendor/**
+      - Cargo.*
 
 permissions:
   contents: read
