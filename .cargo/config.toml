@@ -1,0 +1,5 @@
+# For jemalloc, the allocator on Linux (crates/dv-platform/src/linux.rs): a thread of its own gives memory
+# back to the system two seconds after it was freed. Eight pools are as fast for the app as its usual four
+# for each processor, and hold less.
+[env]
+JEMALLOC_SYS_WITH_MALLOC_CONF = "background_thread:true,dirty_decay_ms:2000,narenas:8"

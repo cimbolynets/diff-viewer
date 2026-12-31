@@ -62,3 +62,40 @@ fn this_process_knows_the_time_and_what_it_used() {
     assert!((1 << 20..1 << 34).contains(&used.peak_memory), "{used:?}");
     assert!(used.user >= 0. && used.system >= 0.);
 }
+
+/// Each thread that reads a diff allocates much for it, and a small part of that stays.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_many_threads_free_goes_back_to_the_system() {
+    const PIECES: usize = 1 << 14;
+    let memory = || {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find_map(|l| l.strip_prefix("RssAnon:")).unwrap();
+        line.trim().trim_end_matches(" kB").parse::<usize>().unwrap() << 10
+    };
+    let all = std::sync::Barrier::new(33);
+    std::thread::scope(|s| {
+        for _ in 0..32 {
+            s.spawn(|| {
+                let pieces: Vec<Box<[u8; 512]>> = (0..PIECES).map(|i| Box::new([i as u8; 512])).collect();
+                all.wait();
+                all.wait();
+                let kept: Vec<_> = pieces.into_iter().step_by(1024).collect();
+                all.wait();
+                all.wait();
+                drop(kept);
+            });
+        }
+        all.wait();
+        let most = memory();
+        all.wait();
+        all.wait();
+        let begun = std::time::Instant::now();
+        while memory() > most / 2 && begun.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let left = memory();
+        all.wait();
+        assert!(most > 32 * PIECES * 512 && left <= most / 2, "{} MB of {} MB are left", left >> 20, most >> 20);
+    });
+}

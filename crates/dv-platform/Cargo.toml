@@ -15,8 +15,10 @@ libc = "0.2"
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 resvg = "0.49"
 
-# Whether a display answers (the version GPUI has).
 [target.'cfg(target_os = "linux")'.dependencies]
+# The allocator.
+tikv-jemallocator = "0.8"
+# Whether a display answers (the version GPUI has).
 x11rb = { version = "0.13", default-features = false }
 
 [dev-dependencies]

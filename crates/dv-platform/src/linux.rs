@@ -13,6 +13,12 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// glibc has a pool of memory for every thread, and gives back little of what is freed in one while
+/// anything around it is in use: with many processors, some large diffs leave several hundred megabytes.
+/// How this one gives it back is set in `.cargo/config.toml`.
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 pub(crate) struct System;
 
 pub(crate) static FOLDERS: Xdg = Xdg(app());
