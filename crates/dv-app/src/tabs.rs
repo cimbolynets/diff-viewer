@@ -121,9 +121,11 @@ pub(crate) fn project(tab: &Review) -> SharedString {
     if tab.project.is_empty() { tab.spec_name().into() } else { tab.project.clone() }
 }
 
-/// Two letters for a name: the first ones of its last part's first two words, or of its only one.
-fn letters(name: &str) -> String {
+/// Two letters for a name: the first ones of its last part's first two words, or of its only one. A
+/// `file`'s extension is none of them, as most would have the same.
+fn letters(name: &str, file: bool) -> String {
     let last = name.rsplit('/').find(|part| !part.is_empty()).unwrap_or(name);
+    let last = last.rsplit_once('.').map(|(stem, _)| stem).filter(|stem| file && !stem.is_empty()).unwrap_or(last);
     let mut words = last.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
     match (words.next(), words.next()) {
         (Some(one), Some(two)) => one.chars().take(1).chain(two.chars().take(1)).collect(),
@@ -322,7 +324,8 @@ impl Workspace {
             .on_drop(cx.listener(move |this, t: &DraggedTab, _, cx| this.move_tab(t.ix, i, cx)))
             .map(|d| {
                 if folded {
-                    return d.justify_center().child(folded_label(&name, color, temporary)).children(count.map(|count| div().absolute().top(px(-3.)).right(px(-3.)).child(count)));
+                    let count = count.map(|count| div().absolute().top(px(-4.)).right(px(-5.)).child(count.bg(c(ACCENT)).text_color(c(ON_ACCENT))));
+                    return d.justify_center().child(folded_label(letters(&name, file.is_some()), color, temporary)).children(count);
                 }
                 let repo_text = if on { TAB_REPO_ON } else { FG_MUTED };
                 d.gap(px(INNER_GAP)).pl(px(START)).pr(px(if bare_now { BARE_END } else { END })).overflow_hidden()
@@ -333,7 +336,7 @@ impl Workspace {
                     })).child(
                         inner_button(crate::diff_pane::eid("tab-close", i), Icon::new(IconName::Close))
                             .debug_selector(move || format!("tab-close-{i}"))
-                            .text_color(if on { c(FG_MUTED) } else { ca(CLEAR) })
+                            .text_color(if on || bare { c(FG_MUTED) } else { ca(CLEAR) })
                             .group_hover(group, |s| s.text_color(c(FG_MUTED)))
                             .tip_keys("Close tab", Some("⌘W"))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -347,7 +350,7 @@ impl Workspace {
 }
 
 /// What a folded tab says: two letters of its name, over the repository's colour.
-fn folded_label(name: &str, color: u32, temporary: bool) -> Div {
+fn folded_label(letters: String, color: u32, temporary: bool) -> Div {
     div()
         .flex()
         .flex_col()
@@ -362,7 +365,7 @@ fn folded_label(name: &str, color: u32, temporary: bool) -> Div {
                 .whitespace_nowrap()
                 .when(temporary, |d| d.italic())
                 .text_color(c(if temporary { FG_MUTED } else { FG }))
-                .child(letters(name)),
+                .child(letters),
         )
         .child(div().w(px(12.)).h(px(3.)).rounded_full().bg(c(repo_display(color))))
 }
@@ -481,7 +484,9 @@ mod tests {
 
     #[test]
     fn letters_of_names() {
-        let names = ["feature/retry-sensors", "main", "release/1.5", "a", "feature/", "fix/JIRA-12-crash", "errors.ts", "šírka/čas_dňa", "-", ""];
-        assert_eq!(names.map(letters), ["rs", "ma", "15", "a", "fe", "J1", "et", "čd", "-", ""]);
+        let names = ["feature/retry-sensors", "main", "release/1.5", "a", "feature/", "fix/JIRA-12-crash", "šírka/čas_dňa", "-", ""];
+        assert_eq!(names.map(|n| letters(n, false)), ["rs", "ma", "15", "a", "fe", "J1", "čd", "-", ""]);
+        let files = ["sensors.ts", "station.ts", "file_mark.rs", ".gitignore", "Makefile", "a.test.ts", "References · read"];
+        assert_eq!(files.map(|n| letters(n, true)), ["se", "st", "fm", "gi", "Ma", "at", "Rr"]);
     }
 }
