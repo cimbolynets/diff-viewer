@@ -223,7 +223,7 @@ is held, or not at all.
 TypeScript and JavaScript are supported out of the box, in any commit. Other languages use a language
 server and work in the working tree, and in a commit that is checked out without local changes.
 rust-analyzer (Rust), ty (Python) and gopls (Go) are used if they are installed, and downloaded on
-first use if not.
+first use if not. rust-analyzer also needs Rust itself (`cargo`) to read a project.
 
 > [!NOTE]
 > Language servers can run a project's build scripts and macros, so the app asks for permission once
@@ -237,8 +237,9 @@ first use if not.
 - **Program** chooses between the version installed by the app and your own. The app's version can be
   updated or uninstalled here.
 - **Arguments** are added to the ones the app uses.
-- **Settings** is a JSON object in the server's own format, for example `{"cargo": {"features": "all"}}`
-  for rust-analyzer. It is merged into the settings the app uses.
+- **Settings** is a JSON object in the server's own format. It is merged into the settings the app
+  uses. For example, rust-analyzer reads a project with all its features, and with
+  `{"cargo": {"features": ["server"]}}` only with that one.
 - **Status** shows which project the server is running in and how much memory it uses. A stopped server
   starts again when you next look something up.
 - **Build output** is what the server has built in the app's [cache folder](#files-on-disk). Clearing it

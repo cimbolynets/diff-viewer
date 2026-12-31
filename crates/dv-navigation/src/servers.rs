@@ -224,7 +224,8 @@ impl Known {
     fn settings(self, cache: &Path) -> Value {
         match self {
             Known::RustAnalyzer => json!({
-                "cargo": {"targetDir": cache.join("rust-analyzer")},
+                // What is behind a feature is in the repository all the same.
+                "cargo": {"targetDir": cache.join("rust-analyzer"), "features": "all"},
                 "checkOnSave": false,
                 "cachePriming": {"enable": false},
                 "diagnostics": {"enable": false},

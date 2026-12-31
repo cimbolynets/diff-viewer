@@ -129,6 +129,17 @@ fn questions_are_answered_and_nothing_is_written() {
     assert_eq!(git(&f.root, &["status", "--short"]), "?? a.py");
 }
 
+/// It finds nothing then, wherever a name is defined.
+#[test]
+fn a_server_that_cant_read_the_project_is_why_nothing_is_found() {
+    let mut f = Fake::new("rust-analyzer", "utf-8", &[("a.py", "a\n")]);
+    for (health, why) in [("error", "The language server can't read this project"), ("warning", "No definition found")] {
+        f.answers(json!({"health": health, "textDocument/definition": []}));
+        f.lsp = Lsp::new(f.lsp.server.clone(), None);
+        assert_eq!(f.ask("a.py", "‸a", Action::Definition).unwrap().note, Some(Note::Because(why.into())), "{health}");
+    }
+}
+
 #[test]
 fn a_project_is_read_before_it_is_asked_about() {
     let mut f = Fake::new("rust-analyzer", "utf-8", &[("a.py", "a\n")]);
@@ -348,16 +359,18 @@ fn real_python() {
 #[ignore = "needs rust-analyzer"]
 fn real_rust() {
     let (_s, root, mut lsp) = real(Known::RustAnalyzer, &[
-        ("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+        ("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\nslow = []\n"),
         ("tool/Cargo.lock", "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n"),
         ("tool/src/jobs.rs", "pub struct Job;\nimpl Job { pub fn run(&self) {} }\npub struct Timer;\nimpl Timer { pub fn run(&self) {} }\n"),
-        ("tool/src/main.rs", "mod jobs;\nfn main() {\n    let job = jobs::Job;\n    job.run();\n    jobs::Timer.run();\n    String::new();\n}\n"),
+        ("tool/src/main.rs", "mod jobs;\nfn main() {\n    let job = jobs::Job;\n    job.run();\n    jobs::Timer.run();\n    String::new();\n}\n#[cfg(all(test, feature = \"slow\"))]\nmod slow {\n    fn wait() {}\n    fn all() { wait() }\n}\n"),
     ])
     .unwrap();
     let r = look(&mut lsp, &root, "tool/src/main.rs", "job.‸run()");
     assert_eq!((places(&r.definitions), places(&r.references)), (vec!["tool/src/jobs.rs:2 run".into()], vec!["tool/src/main.rs:4 run".to_owned()]));
     let outside = look(&mut lsp, &root, "tool/src/main.rs", "‸String::new");
     assert_eq!(outside.note, Some(Note::Outside("alloc".into())));
+    let slow = look(&mut lsp, &root, "tool/src/main.rs", "fn all() { ‸wait()");
+    assert_eq!(places(&slow.definitions), ["tool/src/main.rs:10 wait"], "what is built only with a feature");
     write(&root, "tool/src/jobs.rs", b"\n\npub struct Job;\nimpl Job { pub fn run(&self) {} }\npub struct Timer;\nimpl Timer { pub fn run(&self) {} }\n");
     let r = look(&mut lsp, &root, "tool/src/main.rs", "job.‸run()");
     assert_eq!(places(&r.definitions), ["tool/src/jobs.rs:4 run"]);

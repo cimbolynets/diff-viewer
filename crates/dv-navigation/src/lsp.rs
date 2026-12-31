@@ -144,12 +144,20 @@ impl Provider for Lsp {
             results.references = places.read(&session.navigate(req, Action::References, &source, deadline)?)?;
         }
         results.more = places.more;
-        self.session = Some(session);
+        let failed = session.failed;
+        // A Rust project is read with cargo. Once that is installed, a server started since finds it.
+        let needs_rust = failed && self.server.language == "rust" && executable("cargo").is_none();
+        self.session = (!needs_rust).then_some(session);
         if tree.document(Path::new(&req.path))?.text != source.text {
             return Ok(Results::changed());
         }
         if results.definitions.is_empty() && results.note.is_none() {
-            results.note = Results::none("No definition found").note;
+            let why = match failed {
+                _ if needs_rust => "Needs Rust installed (cargo)",
+                true => "The language server can't read this project",
+                false => "No definition found",
+            };
+            results.note = Results::none(why).note;
         }
         Ok(results)
     }
@@ -172,6 +180,8 @@ struct Session {
     files: Files,
     /// It says when it has read the project, and hasn't yet.
     reading: bool,
+    /// It says that it couldn't read the project: then it finds nothing.
+    failed: bool,
     /// It answers from an index of the project, and says when that is complete if it is asked. With
     /// no project there is none, and what it says of a name's uses isn't true.
     indexes: bool,
@@ -210,6 +220,7 @@ impl Session {
             project: project.to_owned(),
             files: Files::new(),
             reading: false,
+            failed: false,
             indexes: is("sourcekit-lsp"),
             lags: is("lua-language-server"),
             folder: json!({ "uri": uri.as_str(), "name": name }),
@@ -379,8 +390,9 @@ impl Session {
     fn handle(&mut self, message: &Value) -> Result<()> {
         let (method, id, params) = (message["method"].as_str().unwrap_or_default(), &message["id"], &message["params"]);
         if id.is_null() {
-            if method == "experimental/serverStatus" && params["quiescent"] == true {
-                self.reading = false;
+            if method == "experimental/serverStatus" {
+                self.failed = params["health"] == "error";
+                self.reading &= params["quiescent"] != true;
             }
             return Ok(());
         }

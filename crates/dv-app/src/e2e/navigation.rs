@@ -932,6 +932,24 @@ fn resting_on_a_name_offers_to_allow_its_server_as_a_click_does(cx: &mut TestApp
     assert!(active(&ws, cx) == diff);
 }
 
+/// Passing by a name, nothing is said of one that isn't found. Who allows the server waits for it.
+#[gpui::test]
+fn a_server_allowed_while_resting_on_a_name_says_that_it_found_nothing(cx: &mut TestAppContext) {
+    let (repo, server) = python();
+    std::fs::write(repo.path.join(".git/fake/table"), r#"{"textDocument/definition": null}"#).unwrap();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
+    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    hover(cx, call, Modifiers::default());
+    click(cx, "need-allow");
+    assert!(has(cx, "note") && !has(cx, "need"));
+    cx.press("escape");
+    cx.run_until_parked();
+    hover(cx, call, Modifiers::default());
+    assert!(!has(cx, "note"), "allowed already");
+}
+
 #[gpui::test]
 fn a_language_server_isnt_asked_about_another_version(cx: &mut TestAppContext) {
     let (repo, server) = python();
