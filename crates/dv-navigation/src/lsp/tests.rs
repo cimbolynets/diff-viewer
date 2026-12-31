@@ -1,7 +1,8 @@
-use super::{Lsp, executable};
+use super::{Lsp, executable, transport::Wire};
 use crate::servers::Known;
 use crate::testing::{Sandbox, ask, git, places, write};
-use crate::{Action, Note, Provider, Results, Server};
+use crate::worker::What;
+use crate::{Action, Backend, Note, Provider, Results, Server};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -159,6 +160,23 @@ fn one_that_stops_is_started_again() {
     f.answers(json!({"textDocument/definition": {"uri": f.uri("a.py"), "range": range(0, 0, 1)}}));
     assert_eq!(places(&f.ask("a.py", "‸a", Action::Definition).unwrap().definitions), ["a.py:1 a"]);
     assert_eq!(f.told("initialize").len(), 2);
+}
+
+/// Also when that shows only as it is written to.
+#[test]
+fn one_that_stops_is_said_to_have_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let what = What { backend: Backend::TypeScript, root: dir.path().into(), project: dir.path().into() };
+    let wire = Wire::start(&executable("true").unwrap(), &[], what, &std::env::var_os("PATH").unwrap(), None).unwrap();
+    let begun = std::time::Instant::now();
+    let error = loop {
+        match wire.notify("initialized", json!({})) {
+            Err(e) => break e,
+            Ok(()) => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+        assert!(begun.elapsed().as_secs() < 10);
+    };
+    assert_eq!(error.to_string(), "The language server stopped");
 }
 
 #[test]
