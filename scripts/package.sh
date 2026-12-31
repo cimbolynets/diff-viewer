@@ -75,7 +75,7 @@ on_linux() {
     printf 'Source: %s\n\nPackage: %s\nArchitecture: any\n' "$name" "$name" > "$tree/debian/control"
     libraries=$(cd "$tree" && dpkg-shlibdeps -O "usr/lib/$name/$name" | sed -n 's/^shlibs:Depends=//p')
     rm -r "$tree/debian"
-    # libegl1 and libvulkan1 are loaded once it runs. A pre-release, 1.2.0-alpha.1, is 1.2.0~alpha.1 here:
+    # Those named here are loaded once it runs. A pre-release, 1.2.0-alpha.1, is 1.2.0~alpha.1 here:
     # that comes before 1.2.0.
     cat > "$tree/DEBIAN/control" <<CONTROL
 Package: $name
@@ -83,7 +83,7 @@ Version: $(echo "$version" | tr - '~')
 Architecture: $(dpkg --print-architecture)
 Maintainer: cimbolynets <cimbolynets@users.noreply.github.com>
 Installed-Size: $(du -sk "$tree/usr" | cut -f 1)
-Depends: $libraries, curl, git (>= 1:2.43), libegl1, libvulkan1
+Depends: $libraries, curl, git (>= 1:2.43), libegl1, libvulkan1, libwayland-client0, libwayland-egl1
 Recommends: mesa-vulkan-drivers | vulkan-icd, xdg-desktop-portal, xdg-utils
 Section: vcs
 Priority: optional
