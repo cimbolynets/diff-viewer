@@ -724,8 +724,7 @@ impl Review {
                             .text_color(c(FG_DIM))
                             .child(dir.to_owned())
                             .child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned())),
-                    )
-;
+                    );
                 Some(
                     div()
                         .h(px(h - snap(CARD_GAP)))
