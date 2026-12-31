@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::commits_view::Selection;
-use crate::watch::{News, Places, Watch};
+use crate::watch::{News, Places, System, Watch};
 use dv_core::Repo;
 use gpui::WindowVisibility;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -357,7 +357,7 @@ fn what_the_system_does_not_watch_is_looked_at_regularly() {
     let refused = Arc::new(AtomicBool::new(true));
     let (tell, told) = mpsc::channel();
     let tell = std::sync::Mutex::new(tell);
-    let watch = Watch::refused_while(refused.clone(), move |n| tell.lock().unwrap().send(n).unwrap());
+    let watch = Watch::with(System { refuses: refused.clone(), ..System::default() }, move |n| tell.lock().unwrap().send(n).unwrap());
     let next = || told.recv_timeout(Duration::from_secs(10)).expect("no news");
     let rests = |ms: u64| told.recv_timeout(Duration::from_millis(ms)) == Err(mpsc::RecvTimeoutError::Timeout);
     assert!(rests(700), "nothing is to be watched yet");
@@ -371,6 +371,115 @@ fn what_the_system_does_not_watch_is_looked_at_regularly() {
     assert!(rests(1_000), "it is watched now");
     write(&repo, "a.ts", 1);
     assert_eq!(next(), News::Changed);
+}
+
+/// Another computer's changes to a disk that both have aren't told, but this one's are.
+#[test]
+fn a_disk_that_others_write_to_is_looked_at_and_watched() {
+    let repo = at_work();
+    let (tell, told) = mpsc::channel();
+    let tell = std::sync::Mutex::new(tell);
+    let watch = Watch::with(System { tells_all: |_| false, ..System::default() }, move |n| tell.lock().unwrap().send(n).unwrap());
+    watch.follow(Places { asked: true, ..Places::at(&repo.path).unwrap() }, true);
+    let news = |wanted: News| (0..100).map(|_| told.recv_timeout(Duration::from_secs(10)).expect("no news")).any(|n| n == wanted);
+    assert!(news(News::Unwatched) && news(News::Unwatched));
+    write(&repo, "a.ts", 1);
+    assert!(news(News::Changed));
+}
+
+/// In a large repository, or over a slow network, a look takes long.
+#[gpui::test]
+fn looks_are_the_further_apart_the_longer_they_take(cx: &mut TestAppContext) {
+    let repo = at_work();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    let look = |cx: &mut VisualTestContext| {
+        ws.update_in(cx, |w, window, cx| w.on_disk(News::Unwatched, window, cx));
+        cx.run_until_parked();
+    };
+    let before = reads(&review, cx);
+    look(cx);
+    after(cx, 2_100);
+    look(cx);
+    assert_eq!(reads(&review, cx), before + 2, "quick ones each time");
+    after(cx, 2_100);
+    let held = hold("info");
+    look(cx);
+    after(cx, 3_000);
+    release(held, cx);
+    write(&repo, "a.ts", 1);
+    for _ in 0..27 {
+        after(cx, 2_000);
+        look(cx);
+    }
+    assert_eq!(reads(&review, cx), before + 3, "57 s after one of 3 s began");
+    after(cx, 4_000);
+    assert_eq!(reads(&review, cx), before + 4);
+    assert!(shows(&review, cx, 1));
+    // What is told is read as ever.
+    let held = hold("info");
+    after(cx, 2_100);
+    look(cx);
+    after(cx, 3_000);
+    release(held, cx);
+    let from = reads(&review, cx);
+    look(cx);
+    write(&repo, "a.ts", 2);
+    changed(&ws, cx);
+    after(cx, 6_000);
+    assert_eq!(reads(&review, cx), from + 1);
+    assert!(shows(&review, cx, 2));
+    // How long ago it was read is not how long that took.
+    after(cx, 100_000);
+    look(cx);
+    after(cx, 100_000);
+    let spec = TabSpec { path: repo.path.clone(), explicit: Some(DiffSpec::working_tree("main", false)), ..TabSpec::default() };
+    ws.update_in(cx, |w, window, cx| w.open(spec, None, true, false, window, cx));
+    cx.run_until_parked();
+    let other = active(&ws, cx);
+    let from = reads(&other, cx);
+    assert!(other != review && from > 0);
+    look(cx);
+    after(cx, 2_100);
+    look(cx);
+    assert_eq!(reads(&other, cx), from + 2);
+}
+
+/// Not all that changes is told, as on a disk that others write to.
+#[gpui::test]
+fn once_the_window_is_seen_again_it_is_looked_at(cx: &mut TestAppContext) {
+    let repo = at_work();
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("HEAD", false));
+    let review = active(&ws, cx);
+    cx.deactivate_window();
+    after(cx, 5_000);
+    let before = reads(&review, cx);
+    let come_and_go = |cx: &mut VisualTestContext| {
+        cx.simulate_visibility_change(WindowVisibility::Hidden);
+        after(cx, 5_000);
+        cx.simulate_visibility_change(WindowVisibility::Visible);
+        cx.run_until_parked();
+    };
+    write(&repo, "a.ts", 1);
+    come_and_go(cx);
+    after(cx, 1_000);
+    assert_eq!(reads(&review, cx), before + 1);
+    assert!(shows(&review, cx, 1));
+    after(cx, 60_000);
+    assert_eq!(reads(&review, cx), before + 1, "once");
+    // Coming back to the app reads all: not twice then, whichever comes first.
+    come_and_go(cx);
+    cx.update(|window, _| window.activate_window());
+    after(cx, 6_000);
+    assert_eq!(reads(&review, cx), before + 2);
+    cx.deactivate_window();
+    cx.simulate_visibility_change(WindowVisibility::Hidden);
+    after(cx, 5_000);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_visibility_change(WindowVisibility::Visible);
+    after(cx, 6_000);
+    assert_eq!(reads(&review, cx), before + 3);
 }
 
 /// What may have changed is read, but not while nobody can see it.
@@ -463,7 +572,7 @@ fn tells_what_changes(all_below: bool) {
     };
     let (tell, told) = mpsc::channel();
     let tell = std::sync::Mutex::new(tell);
-    let watch = Watch::with(all_below, move |n| tell.lock().unwrap().send(n).unwrap());
+    let watch = Watch::with(System { all_below, ..System::default() }, move |n| tell.lock().unwrap().send(n).unwrap());
     let next = || told.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("no news, with all below: {all_below}"));
     // Until none came for a while.
     let quiet = |ms: u64| while told.recv_timeout(Duration::from_millis(ms)).is_ok() {};

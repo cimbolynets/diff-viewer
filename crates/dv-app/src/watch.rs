@@ -14,17 +14,19 @@ use std::time::{Duration, Instant};
 
 /// Changes are told together with those that follow within this.
 const LATENCY: Duration = Duration::from_millis(300);
-/// How often what isn't watched is to be looked at.
-const LOOK: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5_000 });
-/// But no more often than this many times what it takes to begin watching, which is tried again each time.
-const LOOK_AFTER: u32 = 20;
+/// How often to look where not all changes are told.
+const LOOK: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 2_000 });
+/// But no more often than this many times what a look takes, or what it takes to begin watching, which
+/// is tried again each time.
+pub(crate) const LOOK_AFTER: u32 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum News {
     /// Other places are watched from now on: what changed in them before isn't known.
     Began,
     Changed,
-    /// Not all is watched, as the system allows no more: something may have changed.
+    /// Something may have changed: not all is watched, as the system allows no more, or others write to
+    /// the disk as well.
     Unwatched,
 }
 
@@ -243,8 +245,21 @@ enum Ask {
     Folder(PathBuf),
 }
 
-/// Whether the system is to refuse, in tests.
-type Refused = Arc<AtomicBool>;
+/// The system, as far as it isn't `notify` that knows it. Tests have others.
+pub(crate) struct System {
+    /// Whether it watches a folder with all that is in it, or each by itself.
+    pub all_below: bool,
+    /// Whether it allows no watcher.
+    pub refuses: Arc<AtomicBool>,
+    /// Whether it tells of all that changes at a path.
+    pub tells_all: fn(&Path) -> bool,
+}
+
+impl Default for System {
+    fn default() -> System {
+        System { all_below: dv_platform::files().watches_all_below(), refuses: Arc::default(), tells_all: |path| dv_platform::files().tells_of_all_changes(path) }
+    }
+}
 
 /// Watches until it is dropped, on its own thread: beginning can take a while.
 pub struct Watch {
@@ -255,24 +270,13 @@ pub struct Watch {
 
 impl Watch {
     pub fn new(news: impl Fn(News) + Send + Sync + 'static) -> Watch {
-        Watch::with(dv_platform::files().watches_all_below(), news)
+        Watch::with(System::default(), news)
     }
 
-    /// `all_below`: whether the system watches a folder with all that is in it, or each by itself.
-    pub(crate) fn with(all_below: bool, news: impl Fn(News) + Send + Sync + 'static) -> Watch {
-        Watch::begin(all_below, Refused::default(), news)
-    }
-
-    /// One that the system refuses to watch anything while `refused`.
-    #[cfg(test)]
-    pub(crate) fn refused_while(refused: Refused, news: impl Fn(News) + Send + Sync + 'static) -> Watch {
-        Watch::begin(dv_platform::files().watches_all_below(), refused, news)
-    }
-
-    fn begin(all_below: bool, refused: Refused, news: impl Fn(News) + Send + Sync + 'static) -> Watch {
+    pub(crate) fn with(system: System, news: impl Fn(News) + Send + Sync + 'static) -> Watch {
         let (to, asked) = mpsc::channel();
         let (to, watched) = (Arc::new(to), Shared::default());
-        let thread = Thread { watched: watched.clone(), news: Arc::new(news), folders: (!all_below).then(|| Arc::downgrade(&to)), watching: None, refused, unwatched: None, took: Duration::ZERO };
+        let thread = Thread { watched: watched.clone(), news: Arc::new(news), folders: (!system.all_below).then(|| Arc::downgrade(&to)), watching: None, system, unwatched: None, shared: false, took: Duration::ZERO };
         if let Err(e) = std::thread::Builder::new().name("watch".into()).spawn(move || thread.run(&asked)) {
             log::warn!("can't watch files: {e}");
         }
@@ -305,9 +309,11 @@ struct Thread<F> {
     /// Where folders that come are told, if each is watched by itself.
     folders: Option<Weak<mpsc::Sender<Ask>>>,
     watching: Option<Watching>,
-    refused: Refused,
+    system: System,
     /// Why not all is watched that is to be.
     unwatched: Option<String>,
+    /// Whether not all is told of what is.
+    shared: bool,
     /// How long it took to begin the last time.
     took: Duration,
 }
@@ -358,7 +364,7 @@ impl<F: Fn(News) + Send + Sync + 'static> Thread<F> {
         loop {
             let ask = match next.take() {
                 Some(ask) => Ok(ask),
-                None if self.unwatched.is_some() => asked.recv_timeout(LOOK.max(self.took * LOOK_AFTER)),
+                None if self.unwatched.is_some() || self.shared => asked.recv_timeout(LOOK.max(self.took * LOOK_AFTER)),
                 None => asked.recv().map_err(Into::into),
             };
             let ask = match ask {
@@ -415,12 +421,13 @@ impl<F: Fn(News) + Send + Sync + 'static> Thread<F> {
             log::error!("{why}; looking every few seconds instead");
         }
         self.unwatched = why;
+        self.shared = !to.roots().into_iter().all(self.system.tells_all);
     }
 
     /// Watches `places` and nothing else. `whole`: that is what is watched, with the folders that have
     /// come since. Whether anything else was watched.
     fn watch(&mut self, places: &Places, whole: bool) -> notify::Result<bool> {
-        if self.refused.load(Relaxed) {
+        if self.system.refuses.load(Relaxed) {
             return Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch));
         }
         let whole = whole && self.watching.is_some();

@@ -37,6 +37,10 @@ impl<S: Differs> Files for S {
         S::WATCHES_ALL_BELOW
     }
 
+    fn tells_of_all_changes(&self, path: &Path) -> bool {
+        !disk(path).is_some_and(|disk| S::is_shared(&disk))
+    }
+
     fn facts(&self, m: &Metadata) -> Facts {
         Facts { number: m.ino(), modified: (m.mtime(), m.mtime_nsec()), changed: (m.ctime(), m.ctime_nsec()) }
     }
@@ -69,6 +73,14 @@ impl<S: Differs> Files for S {
     fn os_string(&self, bytes: &[u8]) -> OsString {
         OsStr::from_bytes(bytes).to_owned()
     }
+}
+
+/// The disk that `path` is on.
+fn disk(path: &Path) -> Option<libc::statfs> {
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut disk = std::mem::MaybeUninit::uninit();
+    // SAFETY: the path ends with a zero, and the struct is read only once it is filled in.
+    unsafe { (libc::statfs(path.as_ptr(), disk.as_mut_ptr()) == 0).then(|| disk.assume_init()) }
 }
 
 pub(crate) fn link_id(path: &Path) -> Option<FileId> {

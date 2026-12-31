@@ -271,8 +271,7 @@ impl Workspace {
                 });
             }
         });
-        // What changed while it couldn't be seen.
-        let visible = cx.observe_window_visibility(window, |this, _, window, cx| this.read_when_due(window, cx));
+        let visible = cx.observe_window_visibility(window, |this, _, window, cx| this.seen_or_not(window, cx));
         // The digits are elsewhere on some (see `workspace_context`).
         let layout = cx.on_keyboard_layout_change(|cx| cx.refresh_windows());
         // The app quits with its window: nothing would bring one back.
@@ -848,6 +847,7 @@ impl Workspace {
                 };
                 if is_active {
                     self.active_key = key;
+                    self.repository_read(review, cx);
                     self.follow_disk(*read, cx);
                 }
                 if let Some(info) = info {

@@ -46,6 +46,10 @@ impl Differs for System {
 
     const WATCHES_ALL_BELOW: bool = true;
 
+    fn is_shared(disk: &libc::statfs) -> bool {
+        disk.f_flags & libc::MNT_LOCAL as u32 == 0
+    }
+
     /// As Activity Monitor counts it.
     fn memory_of_group(leader: u32) -> Option<u64> {
         let mut pids = [0i32; 256];

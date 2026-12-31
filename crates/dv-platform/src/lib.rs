@@ -88,6 +88,10 @@ pub trait Files: Sync {
     /// itself.
     fn watches_all_below(&self) -> bool;
 
+    /// Whether the system tells of every change at `path`. On a disk that others write to as well, as over
+    /// the network, it knows only of those made here.
+    fn tells_of_all_changes(&self, path: &Path) -> bool;
+
     /// What changes in a file's metadata when the file does.
     fn facts(&self, meta: &Metadata) -> Facts;
 

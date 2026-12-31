@@ -176,3 +176,12 @@ fn text_in_bytes_stays_as_it_is() {
     #[cfg(unix)]
     assert_eq!(files().os_string(b"\xff.txt").as_encoded_bytes(), b"\xff.txt");
 }
+
+#[test]
+fn of_what_is_on_this_computer_all_changes_are_told() {
+    let d = dir();
+    fs::write(d.path.join("f"), "").unwrap();
+    for path in [d.path.clone(), d.path.join("f"), d.path.join("none")] {
+        assert!(files().tells_of_all_changes(&path), "{path:?}");
+    }
+}

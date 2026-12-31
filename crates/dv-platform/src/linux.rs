@@ -22,6 +22,11 @@ pub(crate) struct System;
 
 pub(crate) static FOLDERS: Xdg = Xdg(app());
 
+/// The file systems of other computers, and of those that a virtual machine or a container runs on, as
+/// the kernel numbers them: NFS, the three of Windows shares, AFS, Ceph, Coda, 9P, those of VMware and
+/// VirtualBox, Lustre, and FUSE, which has many of them (and some that are only here).
+const SHARED: [u32; 12] = [0x6969, 0x517b, 0xff53_4d42, 0xfe53_4d42, 0x5346_414f, 0x00c3_6400, 0x7375_7245, 0x0102_1997, 0xbacb_acbc, 0x786f_4256, 0x0bd0_0bd0, 0x6573_5546];
+
 /// How many files are looked at for a folder that was moved.
 const LOOKED_AT: usize = 50_000;
 
@@ -49,6 +54,10 @@ impl Differs for System {
     const WINDOW_MAY_FAIL: bool = true;
 
     const WATCHES_ALL_BELOW: bool = false;
+
+    fn is_shared(disk: &libc::statfs) -> bool {
+        SHARED.contains(&(disk.f_type as u32))
+    }
 
     /// Its path is no more than what the program was called when it was replaced. The link to it
     /// that every process has still leads to it.

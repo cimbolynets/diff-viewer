@@ -29,6 +29,9 @@ pub(crate) trait Differs: Sync + 'static {
     /// [`Files::watches_all_below`](crate::Files::watches_all_below).
     const WATCHES_ALL_BELOW: bool;
 
+    /// Whether others may write to `disk` too: see [`Files::tells_of_all_changes`](crate::Files::tells_of_all_changes).
+    fn is_shared(disk: &libc::statfs) -> bool;
+
     /// [`ThisProcess::started_by_desktop`](crate::ThisProcess::started_by_desktop).
     fn started_by_desktop(&self) -> bool;
 
