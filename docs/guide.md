@@ -82,8 +82,8 @@ A number next to a local base branch, such as ↓4, means that it is behind its 
 the missing commits are already in the compared branch. Their changes show up in the diff as if they
 belonged to that branch. Click **LOCAL** to compare with the remote base branch instead.
 
-The diff refreshes automatically when files change. The scroll position, folded files and selected
-text are kept.
+The diff refreshes automatically when files change. On a network drive, changes made on other computers
+can take a few seconds longer. The scroll position, folded files and selected text are kept.
 
 ## Reading a diff
 
@@ -261,6 +261,9 @@ to jump to it: `queue.ts:104`, or `:104` for the current file.
 
 Files open in a temporary tab with a slanted title, which the next file replaces. Double-click the tab
 to keep it.
+
+In a narrow window, all tabs but the current one shrink to two letters. Point at one to see its full
+name.
 
 Tabs are kept when you quit the app. The next time, each one opens at the same place in the code and in
 the file tree.
