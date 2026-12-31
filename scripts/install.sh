@@ -35,7 +35,7 @@ call_it() {
 #   program         the program in it
 #   quit            the keys that quit it
 #   check_system    fails if the app can't run here, or can't be installed
-#   is_ours         whether what is in the app's place is the app
+#   is_ours APP     whether it is the app
 #   own             finds out how the app there can be replaced
 #   version_of APP  its version; nothing if there is no such app
 #   download V      gets version V, and leaves the path of the app in $unpacked
@@ -70,7 +70,7 @@ on_macos() {
   }
 
   is_ours() {
-    [ "$(info "$app" CFBundleIdentifier)" = "app.diff-viewer${alpha:+.alpha}" ]
+    [ "$(info "$1" CFBundleIdentifier)" = "app.diff-viewer${alpha:+.alpha}" ]
   }
 
   # It can belong to root, or to another user.
@@ -142,7 +142,7 @@ on_linux() {
   }
 
   is_ours() {
-    [ -f "$program" ]
+    [ -f "$1/$name" ]
   }
 
   own() {
@@ -232,7 +232,7 @@ begin() {
   trap clean_up EXIT
   trap 'exit 1' HUP INT TERM
   put_back
-  if { [ -e "$app" ] || [ -L "$app" ]; } && ! is_ours; then
+  if { [ -e "$app" ] || [ -L "$app" ]; } && ! is_ours "$app"; then
     fail "$app is something else"
   fi
 }
@@ -334,7 +334,9 @@ main() {
     alpha=yes
     shift
   fi
-  case ${1:-} in
+  given=${1:-}
+  given=${given%/}
+  case $given in
     *" Alpha.app" | *-alpha) alpha=yes ;;
   esac
   call_it
@@ -352,7 +354,8 @@ main() {
   begin
 
   if [ $# -gt 0 ]; then
-    replace_by "$1"
+    is_ours "$given" || fail "$given isn't $title"
+    replace_by "$given"
     echo "$title $(version_of "$app") is installed in $place."
     link_command || true
     tell_running
