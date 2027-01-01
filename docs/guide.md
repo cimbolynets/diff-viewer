@@ -336,6 +336,6 @@ On Linux, `XDG_DATA_HOME` and `XDG_CACHE_HOME` are respected.
 To uninstall the app, delete these folders and the app itself:
 
 - **macOS:** `/Applications/Diff Viewer.app`, and `dv` in `/opt/homebrew/bin` or `/usr/local/bin`
-- **Linux:** `~/.local/lib/diff-viewer`, `~/.local/bin/dv` and
+- **Linux:** `~/.local/lib/diff-viewer`, `dv` in `/usr/local/bin` or `~/.local/bin`, and
   `~/.local/share/applications/diff-viewer.desktop`, or `sudo apt remove diff-viewer` if you installed
   the `.deb` file

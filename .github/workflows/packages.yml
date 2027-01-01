@@ -61,7 +61,9 @@ jobs:
           mkdir "$RUNNER_TEMP/app"
           tar -xzf target/bundle/Diff-Viewer-*.tar.gz -C "$RUNNER_TEMP/app"
           HOME="$RUNNER_TEMP" scripts/install.sh "$RUNNER_TEMP/app/$name"
-          "$RUNNER_TEMP/.local/bin/$command" files --base HEAD --json
+          # In the same shell, whose PATH doesn't have the .local/bin of that home folder.
+          "$command" files --base HEAD --json
+          sudo rm "/usr/local/bin/$command"
 
       - name: Install the .deb
         run: |

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the latest release of Diff Viewer, or updates to it, and adds the `dv` command. On macOS,
-# the app goes into /Applications, and a password is asked for only where macOS needs one. On Linux, it
-# goes into the home folder. `dv update` runs this too.
+# the app goes into /Applications, and on Linux into the home folder. A password is asked for only where
+# the system needs one. `dv update` runs this too.
 #
 #   curl -fsSL https://raw.githubusercontent.com/cimbolynets/diff-viewer/main/scripts/install.sh | sh
 #
@@ -170,19 +170,54 @@ on_linux() {
     fi
   }
 
+  in_path() {
+    case ":$PATH:" in
+      *":$1:"*) ;;
+      *) return 1 ;;
+    esac
+  }
+
+  # Whether the command can be added to folder $1, outside the home folder. Sets $as_owner for it.
+  can_add_to() {
+    in_path "$1" || return 1
+    # Another program, or the command of another user, whose app is in their home folder.
+    if [ -e "$1/$command" ] || [ -L "$1/$command" ]; then
+      return 1
+    fi
+    if [ -w "$1" ]; then
+      return 0
+    fi
+    as_owner=sudo
+    command -v sudo >/dev/null || return 1
+    if sudo -n true 2>/dev/null; then
+      return 0
+    fi
+    # Without a terminal, sudo can't ask.
+    (: </dev/tty) 2>/dev/null || return 1
+    echo "Adding the $command command to $1 needs an administrator's password."
+    sudo true
+  }
+
+  # Many systems have ~/.local/bin in the PATH only from the next login after it was made. Until then,
+  # only a folder like /usr/local/bin gives the command to the terminals that are open.
   link_command() {
     dir="$HOME/.local/bin"
+    shared=/usr/local/bin
+    if in_path "$shared" && [ "$(readlink "$shared/$command" || true)" = "$program" ]; then
+      return 0
+    fi
+    if ! in_path "$dir" && can_add_to "$shared"; then
+      link_in "$shared"
+      return
+    fi
+    as_owner=
     link_in "$dir" || return 1
-    case ":$PATH:" in
-      *":$dir:"*) ;;
-      *)
-        # Many systems have the folder in the PATH only from the next login after it was made.
-        echo "To use the $command command in this terminal, run:"
-        echo "  export PATH=\"\$HOME/.local/bin:\$PATH\""
-        echo "Others find it once you log out and in again. If they don't, add that line to your shell's profile."
-        return 1
-        ;;
-    esac
+    if ! in_path "$dir"; then
+      echo "To use the $command command in this terminal, run:"
+      echo "  export PATH=\"\$HOME/.local/bin:\$PATH\""
+      echo "Others find it once you log out and in again. If they don't, add that line to your shell's profile."
+      return 1
+    fi
   }
 
   # The entry in the desktop's list of apps.

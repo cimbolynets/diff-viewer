@@ -155,7 +155,8 @@ impl Review {
         let base_least = if two_lines && refs_w(with_badge) > room - edges { base_least } else { with_badge };
         let (base_w, target_w) = (ref_w(&base_label, base_loc, 190., behind_w), ref_w(&target_label, target_loc, 210., wip_w));
         let chip = |id: &'static str, side: PickSide, title: &'static str, label: String, loc: Option<AnyElement>, width: f32, max_w: f32, badge: Option<AnyElement>| {
-            let open = self.ref_picker.as_ref().is_some_and(|p| p.side == side);
+            // The compare window has its own buttons for its lists.
+            let open = !self.compare_open && self.ref_picker.as_ref().is_some_and(|p| p.side == side);
             let after = if loc.is_some() { LOC_W + LOC_GAPS } else { 0. };
             picker_button(id, open)
                 .on_clear(open)

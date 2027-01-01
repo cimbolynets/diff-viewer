@@ -366,6 +366,41 @@ fn refs_are_picked_in_the_compare_window(cx: &mut TestAppContext) {
     }
 }
 
+/// The bar's button for the same side is lit only by a list of its own.
+#[gpui::test]
+fn a_list_in_the_compare_window_leaves_the_bar_alone(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let drawn = |cx: &mut VisualTestContext, button: &'static str| -> Vec<String> {
+        // Nothing is painted of what hasn't begun to fade in.
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let at = cx.debug_bounds(button).unwrap();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let at = at.scale(window.scale_factor());
+            let near = |a: gpui::ScaledPixels, b: gpui::ScaledPixels| (a.0 - b.0).abs() <= 1.;
+            let is_it = |q: &gpui::Bounds<gpui::ScaledPixels>| near(q.left(), at.left()) && near(q.right(), at.right()) && near(q.top(), at.top()) && near(q.bottom(), at.bottom());
+            window.painted_quads().iter().filter(|q| is_it(&q.bounds)).map(|q| format!("{:?} {:?}", q.background, q.border_color)).collect()
+        })
+    };
+    for (in_bar, in_window) in [("base-side", "compare-base"), ("target-side", "compare-target")] {
+        click(cx, "compare-options");
+        let unlit = drawn(cx, in_bar);
+        assert!(!unlit.is_empty(), "{in_bar} is found");
+        click(cx, in_window);
+        assert!(cx.debug_bounds("ref-field").is_some());
+        assert_eq!(drawn(cx, in_bar), unlit, "{in_bar}");
+        cx.press("escape");
+        cx.press("escape");
+        click(cx, in_bar);
+        assert_ne!(drawn(cx, in_bar), unlit, "{in_bar} with its own list");
+        click(cx, in_bar);
+    }
+}
+
 /// Also where branches have it in their names.
 #[gpui::test]
 fn head_is_typed_in_any_case(cx: &mut TestAppContext) {
