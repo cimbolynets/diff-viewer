@@ -1132,13 +1132,13 @@ impl Review {
                 {
                     return this.go_to_definition(name, window, cx);
                 }
-                this.dismiss_beside(cx);
+                this.press_code(cx);
                 this.nav.landed = None;
                 this.select_press(ev, cx)
             }))
             .on_hover(cx.listener(|this, over: &bool, window, cx| {
                 if !over {
-                    this.left_code(window.mouse_position(), cx);
+                    this.left_code(window.mouse_position(), window, cx);
                 }
             }))
             // Over the diff; past its edges the listeners in `follow` take over.

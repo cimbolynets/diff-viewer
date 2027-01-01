@@ -23,8 +23,12 @@ use std::rc::Rc;
 pub const RULER_W: f32 = 20.;
 /// On both sides of the marks, where the thumb shows whatever they are.
 const MARKS_INSET: f32 = 5.;
-/// The thumb is never shorter, so it can be seen and grabbed.
-const THUMB_MIN: f32 = 36.;
+/// Over and under them, where the ruler is round.
+const ENDS: f32 = 7.;
+/// Around the thumb, whose own round ends are over and under what is in view.
+const THUMB_INSET: f32 = 1.;
+/// The thumb is never shorter between its ends, so it can be seen and grabbed.
+const THUMB_MIN: f32 = 24.;
 /// Between the ruler and the window's edge.
 pub const RULER_INSET: f32 = 4.;
 /// Pixels per bucket.
@@ -45,6 +49,7 @@ pub struct Ruler {
     buckets: Rc<Vec<u8>>,
     /// The buckets of the comments with answers not seen yet, in order.
     pins: Rc<Vec<usize>>,
+    /// Where the marks are, from one side of the ruler to the other.
     pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// While dragging: where in the thumb it was grabbed (pixels from its top).
     pub grab: Option<f32>,
@@ -153,7 +158,19 @@ fn pin_span(first: f32, last: f32, height: f32) -> (f32, f32) {
     ((first - reach / 2.).clamp(0., (height - h).max(0.)), h)
 }
 
-/// The thumb's top and height in a ruler `height` tall, for content `content` tall of
+/// What of `ruler` has the marks, as wide as it.
+fn between_ends(ruler: Bounds<Pixels>) -> Bounds<Pixels> {
+    let ends = px(ENDS).min(ruler.size.height / 2.);
+    Bounds::new(point(ruler.origin.x, ruler.origin.y + ends), size(ruler.size.width, ruler.size.height - ends * 2.))
+}
+
+/// The thumb with its ends, `h` tall between them and `top` under the first of the `marks`.
+fn whole_thumb(marks: Bounds<Pixels>, top: f32, h: f32) -> Bounds<Pixels> {
+    let (x, ends) = (px(THUMB_INSET), px(ENDS - THUMB_INSET));
+    Bounds::new(marks.origin + point(x, px(top) - ends), size(marks.size.width - x * 2., px(h) + ends * 2.))
+}
+
+/// The thumb's top and height between its ends, in a ruler with marks `height` tall, for content `content` tall of
 /// which `viewport` is in view from `y`: as tall as the share in view, but at least
 /// [`THUMB_MIN`], and at the bottom when the view is at the end.
 fn thumb(height: f32, content: f32, viewport: f32, y: f32) -> (f32, f32) {
@@ -181,21 +198,21 @@ impl Review {
         let mut ruler = std::mem::take(&mut self.ruler);
         if let Some(doc) = &self.shown.doc {
             let results = (self.results_serial << 1) | u64::from(self.finding());
-            ruler.update(doc, &self.shown.layout, &self.shown.previews, self.end_height(), height, self.highlights().0, results, &self.comments, (self.unseen_serial, || self.pins()));
+            ruler.update(doc, &self.shown.layout, &self.shown.previews, self.end_height(), height - 2. * ENDS, self.highlights().0, results, &self.comments, (self.unseen_serial, || self.pins()));
         }
         self.ruler = ruler;
         let (buckets, pins) = (self.ruler.buckets.clone(), self.ruler.pins.clone());
         let bounds_cell = self.ruler.bounds.clone();
         let (content, y) = (self.content_height(), self.scroll_y());
         let strong = self.ruler.hovered || self.ruler.grab.is_some();
-        div()
+        let ruler = div()
             .id("ruler")
             .w(px(RULER_W))
             .flex_none()
             .mt(px(glass::GAP))
             .mb(px(PANEL_FOOT))
             .mr(px(RULER_INSET))
-            .rounded(px(5.))
+            .rounded(px(RULER_W / 2.))
             .bg(ca(GLASS_TRACK))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.ruler.hovered = *hovered;
@@ -215,10 +232,14 @@ impl Review {
             .on_drag(RulerDrag, |_, _, _, cx| cx.new(|_| crate::ui::Nothing))
             .child(
                 canvas(
-                    move |bounds, _, _| bounds_cell.set(Some(bounds)),
+                    move |bounds, _, _| {
+                        let marks = between_ends(bounds);
+                        bounds_cell.set(Some(marks));
+                        marks
+                    },
                     // Only quads, in paint order. They can share one position in
                     // the scene instead of ordering every mark against the window.
-                    move |bounds, _, window, _| window.paint_layer(|window| {
+                    move |_, bounds, window, _| window.paint_layer(|window| {
                         let n = buckets.len().max(1) as f32;
                         let bh = f32::from(bounds.size.height) / n;
                         let x = bounds.origin.x + px(MARKS_INSET);
@@ -285,21 +306,20 @@ impl Review {
                         }
                         // The viewport: the thumb.
                         let (top, vh) = thumb(f32::from(bounds.size.height), content, height, y);
-                        let band = Bounds::new(point(bounds.origin.x + px(1.), bounds.origin.y + px(top)), size(bounds.size.width - px(2.), px(vh)));
                         window.paint_quad(
-                            fill(band, ca(if strong { RULER_THUMB_HOVER } else { RULER_THUMB }))
-                                .corner_radii(px(5.))
+                            fill(whole_thumb(bounds, top, vh), ca(if strong { RULER_THUMB_HOVER } else { RULER_THUMB }))
+                                .corner_radii(px(RULER_W / 2. - THUMB_INSET))
                                 .border_widths(px(1.))
                                 .border_color(ca(if strong { RULER_EDGE_HOVER } else { RULER_EDGE })),
                         );
                     }),
                 )
                 .size_full(),
-            )
-            .into_any_element()
+            );
+        glass::capsule(ruler).into_any_element()
     }
 
-    /// The thumb's top and height in the ruler, as now.
+    /// Where the marks are, and the thumb's top and height among them, as now.
     fn ruler_thumb(&self) -> Option<(Bounds<Pixels>, f32, f32)> {
         let b = self.ruler.bounds.get()?;
         let (top, h) = thumb(f32::from(b.size.height), self.content_height(), self.viewport_height(), self.scroll_y());
@@ -311,7 +331,8 @@ impl Review {
     pub fn ruler_press(&mut self, y: Pixels, cx: &mut Context<Self>) {
         let Some((b, top, h)) = self.ruler_thumb() else { return };
         let at = f32::from(y - b.origin.y);
-        let grab = if (top..=top + h).contains(&at) { at - top } else { h / 2. };
+        let whole = whole_thumb(b, top, h);
+        let grab = if (whole.top()..=whole.bottom()).contains(&y) { at - top } else { h / 2. };
         self.ruler.grab = Some(grab);
         self.ruler_drag_to(y, cx);
     }
@@ -327,7 +348,7 @@ impl Review {
 
 #[cfg(test)]
 mod tests {
-    use super::{PIN_H, PIN_RING, pin_span, scroll_for, thumb};
+    use super::*;
 
     #[test]
     fn a_pin_stays_on_the_ruler() {
@@ -349,8 +370,22 @@ mod tests {
         assert_eq!(thumb(1000., 10_000., 1_000., 4_500.), (450., 100.));
         assert_eq!(thumb(1000., 10_000., 1_000., 9_000.), (900., 100.), "at the end, at the bottom");
         let (top, h) = thumb(1000., 1_000_000., 1_000., 999_000.);
-        assert_eq!((top, h), (964., 36.), "never shorter than it can be, and still at the bottom");
+        assert_eq!((top, h), (1000. - THUMB_MIN, THUMB_MIN), "never shorter than it can be, and still at the bottom");
         assert_eq!(thumb(1000., 500., 1_000., 0.), (0., 1000.), "all of it in view");
+    }
+
+    #[test]
+    fn the_thumb_is_around_the_marks_in_view_and_inside_the_ruler() {
+        let ruler = Bounds::new(point(px(50.), px(100.)), size(px(RULER_W), px(800.)));
+        let marks = between_ends(ruler);
+        let height = f32::from(marks.size.height);
+        for (content, y) in [(2_000., 0.), (2_000., 1_200.), (9_000., 4_000.), (500., 0.), (1_000_000., 0.), (1_000_000., 999_200.)] {
+            let (top, h) = thumb(height, content, 800., y);
+            let whole = whole_thumb(marks, top, h);
+            assert!(whole.top() >= ruler.top() + px(THUMB_INSET - 0.01) && whole.bottom() <= ruler.bottom() - px(THUMB_INSET - 0.01), "{whole:?} of {content} at {y}");
+            let at = |y: f32| marks.top() + px(height * (y / content).min(1.));
+            assert!(whole.top() < at(y) && at(y + 800.) < whole.bottom(), "{whole:?} of {content} at {y}");
+        }
     }
 
     #[test]

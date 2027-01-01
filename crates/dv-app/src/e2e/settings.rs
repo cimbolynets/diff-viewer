@@ -93,6 +93,20 @@ fn the_settings_open_over_the_tabs_and_close_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_version_is_beside_the_title_of_the_settings(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_, cx) = open(cx, &repo.path);
+    cx.press("cmd-,");
+    for w in [1440., 640.] {
+        cx.simulate_resize(size(px(w), px(900.)));
+        cx.run_until_parked();
+        let (version, close) = (cx.debug_bounds("settings-version").unwrap(), cx.debug_bounds("settings-close").unwrap());
+        assert!(version.size.width > px(60.) && version.right() < close.left(), "{version:?} beside {close:?}");
+        assert!((version.center().y - close.center().y).abs() < px(2.), "{version:?} beside {close:?}");
+    }
+}
+
+#[gpui::test]
 fn each_look_has_its_own_background_behind_the_glass(cx: &mut TestAppContext) {
     use crate::persist::Appearance;
     let repo = search_repo();
@@ -169,10 +183,15 @@ fn the_users_own_images_are_backgrounds_until_removed(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |v, _| v.image_error.clone()), Some("Can't read notes.txt".into()));
     // The app has its own copy.
     std::fs::remove_file(&photo).unwrap();
+    scroll_to(&ws, cx, "background-alpine");
     click(cx, "background-alpine");
+    assert_eq!(backgrounds(cx).1, Background::Pattern(Pattern::Alpine));
+    scroll_to(&ws, cx, "background-Lake.jpg");
     click(cx, "background-Lake.jpg");
     // The same one in both looks.
+    scroll_to(&ws, cx, "background-for-light");
     click(cx, "background-for-light");
+    scroll_to(&ws, cx, "background-Lake.jpg");
     click(cx, "background-Lake.jpg");
     assert_eq!(backgrounds(cx), (own.clone(), own.clone()));
     cx.update(|_, cx| {
@@ -690,6 +709,35 @@ fn the_backgrounds_pictures_are_drawn_before_the_settings_open(cx: &mut TestAppC
     cx.executor().advance_clock(std::time::Duration::from_secs(2));
     cx.run_until_parked();
     assert_eq!(missing(cx), [0, 0]);
+}
+
+/// They are drawn once, and read at every later start.
+#[gpui::test]
+fn the_backgrounds_small_pictures_are_kept(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let start = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            backdrop::forget_thumbs(cx);
+            backdrop::draw_thumbs_ahead(cx);
+        });
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        cx.update(|_, cx| [true, false].map(|light| backdrop::offered(light, &[]).iter().filter_map(|b| backdrop::thumb(b, light, cx)?).map(|i| i.as_bytes(0).unwrap().to_vec()).collect::<Vec<_>>()))
+    };
+    let drawn = start(cx);
+    let file = crate::persist::caches().join("backgrounds/small");
+    let mut kept = std::fs::read(&file).expect("kept");
+    // What is in the file is what shows.
+    let last = kept.len() - 4;
+    kept[last] ^= 0xff;
+    std::fs::write(&file, &kept).unwrap();
+    let read = start(cx);
+    let differ = drawn.iter().flatten().zip(read.iter().flatten()).filter(|(a, b)| a != b).count();
+    assert_eq!((read.each_ref().map(Vec::len), differ), (drawn.each_ref().map(Vec::len), 1));
+    // Cut short, the rest is drawn again and all is kept.
+    std::fs::write(&file, &kept[..kept.len() / 2]).unwrap();
+    assert!(start(cx) == drawn && std::fs::read(&file).unwrap().len() == kept.len());
 }
 
 /// The sections are one under the other: the side goes to them, and follows the scrolling.

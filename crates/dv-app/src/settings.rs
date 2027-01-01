@@ -925,7 +925,21 @@ impl Render for SettingsView {
             .pr(px(12.))
             .border_b_1()
             .border_color(ca(HAIRLINE))
-            .child(div().flex_1().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
+            .gap(px(12.))
+            .child(div().flex_none().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
+            .child(
+                div().flex_1().min_w_0().flex().child(
+                    div()
+                        .debug_selector(|| "settings-version".into())
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_size(tx(TEXT))
+                        .text_color(c(FG_MUTED))
+                        .child(format!("{} {}", dv_platform::app().title, env!("CARGO_PKG_VERSION"))),
+                ),
+            )
             .child(
                 icon_button("settings-close", Icon::new(IconName::Close))
                     .debug_selector(|| "settings-close".into())

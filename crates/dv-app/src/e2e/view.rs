@@ -126,6 +126,31 @@ fn a_menu_acts_on_its_line_wherever_that_is_by_now(cx: &mut TestAppContext) {
     });
 }
 
+/// The thumb of the diff's scrollbar is round: its ends are over and under the marks of what is in view.
+#[gpui::test]
+fn the_diffs_scrollbar_is_dragged_by_either_end_of_its_thumb(cx: &mut TestAppContext) {
+    let repo = three();
+    write(&repo, "b.txt", &"b\n".repeat(900));
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let review = active(&ws, cx);
+    let y = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.scroll_y());
+    let (marks, max) = review.read_with(cx, |r, _| (r.ruler.bounds.get().unwrap(), r.max_scroll()));
+    let at = |y: Pixels| point(marks.center().x, y);
+    let (over, under) = (at(marks.top() - px(4.)), at(marks.bottom() + px(4.)));
+    for (from, to, before, after) in [(over, under + point(px(0.), px(200.)), 0., max), (under, over - point(px(0.), px(200.)), max, 0.)] {
+        cx.simulate_mouse_move(from, None, Modifiers::default());
+        cx.simulate_event(MouseDownEvent { position: from, click_count: 1, button: MouseButton::Left, ..Default::default() });
+        cx.run_until_parked();
+        assert_eq!(y(cx), before, "a press alone moves nothing");
+        for part in [0.1, 0.5, 1.] {
+            cx.simulate_mouse_move(from + (to - from) * part, Some(MouseButton::Left), Modifiers::default());
+        }
+        cx.simulate_event(MouseUpEvent { position: to, button: MouseButton::Left, ..Default::default() });
+        cx.run_until_parked();
+        assert_eq!(y(cx), after);
+    }
+}
+
 #[gpui::test]
 fn a_scrollbar_dragged_while_its_file_goes_away(cx: &mut TestAppContext) {
     let repo = three();

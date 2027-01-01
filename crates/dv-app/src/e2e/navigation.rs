@@ -291,6 +291,51 @@ fn the_card_beside_a_name_holds_its_definition_and_the_pointer_can_go_in(cx: &mu
     assert_eq!(cx.debug_bounds("peek-code").unwrap().size.height, line_h * 3.);
 }
 
+/// A pointer that misses the card by a little has time to get to it, whatever it crosses.
+#[gpui::test]
+fn the_card_waits_for_a_pointer_that_strays(cx: &mut TestAppContext) {
+    let repo = clients();
+    let (ws, cx) = open(cx, &repo.path);
+    let diff = active(&ws, cx);
+    let other = find(&diff, cx, ("src/main.ts", false), "const queue = new Queue()", "Queue");
+    let name = find(&diff, cx, ("src/main.ts", false), "queue.drop('a')", "drop");
+    let other = point(other.x, name.y - px(crate::theme::metrics().line_h));
+    let stray = |cx: &mut VisualTestContext, at: Point<Pixels>, ms: u64| {
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+        wait(cx, ms);
+    };
+    hover(cx, name, Modifiers::default());
+    let card = cx.debug_bounds("peek").unwrap().center();
+    let outside = point(px(3.), px(3.));
+    // Over another name or outside the code, from the name as from the card.
+    for from in [name, card] {
+        for at in [other, outside] {
+            stray(cx, from, 1000);
+            stray(cx, at, 150);
+            assert_eq!(peeked(&diff, cx).as_deref(), Some("drop"), "{from:?} to {at:?}");
+            // Back in time, it has all of its time again.
+            stray(cx, card, 50);
+            stray(cx, at, 150);
+            assert_eq!(peeked(&diff, cx).as_deref(), Some("drop"), "{from:?} to {at:?} again");
+        }
+    }
+    wait(cx, 100);
+    assert_eq!(peeked(&diff, cx), None);
+    // Another name that is rested on shows its own card, as soon as from anywhere else.
+    hover(cx, name, Modifiers::default());
+    stray(cx, other, 400);
+    assert_eq!(peeked(&diff, cx), None);
+    wait(cx, 100);
+    assert_eq!(peeked(&diff, cx).as_deref(), Some("Queue"));
+    // A press in the code is about the code.
+    stray(cx, name, 100);
+    assert_eq!(peeked(&diff, cx).as_deref(), Some("Queue"));
+    cx.simulate_mouse_down(name, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(peeked(&diff, cx), None);
+}
+
 #[gpui::test]
 fn a_long_line_in_the_card_scrolls_sideways(cx: &mut TestAppContext) {
     let repo = definitions();

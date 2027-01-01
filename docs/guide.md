@@ -290,7 +290,7 @@ other branch, tag or commit.
 
 Press ⌘, to open the settings. They cover the theme, light and dark appearance, background, fonts, word
 wrap, Markdown preview, scrolling, the external editor (⌘E) and code navigation. **Reset** next to a
-section's title restores its defaults.
+section's title restores its defaults. The version of the app is at the top.
 
 Code can be shown in any monospaced font that is installed, or in Cascadia Code, Fira Code or JetBrains
 Mono, which come with the app. **Add font file…** at the end of the list adds a `.ttf`, `.otf` or `.ttc`

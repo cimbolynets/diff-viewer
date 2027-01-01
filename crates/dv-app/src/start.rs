@@ -1,5 +1,5 @@
-//! What a window without tabs shows: the branches that were reviewed last, each growing out of one trunk
-//! in the colour of its repository; before there are any, how to get to the first one.
+//! What a window without tabs shows: the branches that were reviewed last, growing out of their
+//! repositories in the colour of each; before there are any, how to get to the first one.
 
 use crate::glass::{self, Glass};
 use crate::persist::Recent;
@@ -9,7 +9,7 @@ use crate::ui::{TipExt, button, main_button};
 use crate::workspace::Workspace;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, PathBuilder, Pixels, Point, Styled, StyledImage,
-    StatefulInteractiveElement, Window, canvas, div, fill, img, linear_color_stop, linear_gradient, point, px, size,
+    StatefulInteractiveElement, Window, canvas, div, fill, img, point, px, size,
 };
 use gpui_component::{Icon, IconName};
 
@@ -21,60 +21,82 @@ const PICTURE_H: f32 = 316.;
 /// No more branches than these, however high the window is.
 const MOST: usize = 6;
 /// From the middle of a branch to that of the next one, and how high it is.
-const STEP: f32 = 78.;
-const HIGH: f32 = 52.;
-/// How wide a branch is at least, and at most.
-const NARROW: f32 = 230.;
-const WIDE: f32 = 400.;
-/// From the trunk to the end of a line, where there is room, and at least.
-const LINE_W: f32 = 300.;
-const SHORT_LINE_W: f32 = 90.;
-/// From the end of a line to its branch.
-const TO_BRANCH: f32 = 26.;
+const STEP: f32 = 48.;
+const HIGH: f32 = 40.;
+/// The same of a repository's name, over its branches.
+const NAME_STEP: f32 = 36.;
+const NAME_HIGH: f32 = 28.;
+/// Between two repositories.
+const APART: f32 = 18.;
+/// How wide the branches are at least, and at most: all as wide as the longest name needs.
+const NARROW: f32 = 300.;
+const WIDE: f32 = 600.;
+/// The text in them, from their ends.
+const INSET: f32 = 20.;
+/// The lines to the left of the branches, and how far from them they end.
+const LINES_W: f32 = 64.;
+const TO_BRANCH: f32 = 18.;
+/// How round a line turns to its branch.
+const TURN: f32 = 18.;
+/// From the lines to the edge of the window.
+const EDGE: f32 = 16.;
 /// What is around the branches: the actions under them, and the space over and under it all.
 const AROUND: f32 = 130.;
 
-/// The latest of what was reviewed on each branch.
-fn latest(recents: &[Recent], most: usize) -> Vec<&Recent> {
-    let mut out: Vec<&Recent> = Vec::new();
+/// The latest of what was reviewed on each branch, by repository, the one reviewed last first: as many
+/// of them as fit into `room`.
+fn latest(recents: &[Recent], room: f32) -> Vec<Vec<&Recent>> {
+    let mut out: Vec<Vec<&Recent>> = Vec::new();
+    let mut high = -ux(APART);
     for r in recents {
-        if out.len() < most && !out.iter().any(|o| (&o.repo, &o.label) == (&r.repo, &r.label)) {
-            out.push(r);
+        let n = out.iter().map(Vec::len).sum::<usize>();
+        let own = out.iter().position(|of| of[0].repo == r.repo);
+        if own.is_some_and(|i| out[i].iter().any(|o| o.label == r.label)) {
+            continue;
+        }
+        high += ux(STEP) + if own.is_none() { ux(NAME_STEP) + ux(APART) } else { 0. };
+        if n == MOST || n > 0 && high > room {
+            break;
+        }
+        match own {
+            Some(i) => out[i].push(r),
+            None => out.push(vec![r]),
         }
     }
     out
 }
 
-/// Paints the lines from the trunk, at the middle of the left edge of `at`, to each branch, at the right
-/// one: `step` from one to the next, the first half of one from the top.
-fn paint_lines(at: Bounds<Pixels>, step: f32, colors: &[u32], window: &mut Window) {
-    let (w, middle) = (at.size.width, at.center().y);
-    for (i, &color) in colors.iter().enumerate() {
-        let y = at.top() + px(step * (i as f32 + 0.5));
-        let along = |x: f32, y: Pixels| point(at.left() + w * x, y);
-        let (from, to) = (along(0., middle), along(0.87, y));
-        let (a, b) = (along(0.5, middle), along(0.37, y));
-        // It comes out of nothing, and its light is around it.
-        for (width, light) in [(9., if is_light() { 0.13 } else { 0.18 }), (2.6, 1.)] {
-            let mut line = PathBuilder::stroke(px(width));
-            line.move_to(from);
-            line.cubic_bezier_to(to, a, b);
-            line.line_to(along(1., y));
-            if let Ok(line) = line.build() {
-                let shade = |light: f32| gpui::rgb(color).alpha(light);
-                window.paint_path(line, linear_gradient(90., linear_color_stop(shade(0.), 0.), linear_color_stop(shade(light), 0.5)));
-            }
+/// Paints a repository, at the top left of `at`, and the line from it to each of its `n` branches, which
+/// end at the right edge.
+fn paint_lines(at: Bounds<Pixels>, n: usize, color: u32, window: &mut Window) {
+    let (x, top, turn) = (at.left() + px(14.), at.top() + px(ux(NAME_STEP) / 2.), px(TURN));
+    let y = |i: usize| at.top() + px(ux(NAME_STEP) + ux(STEP) * (i as f32 + 0.5));
+    let shade = |light: f32| gpui::rgb(color).alpha(light);
+    // Their light is around them.
+    for (width, light) in [(8., if is_light() { 0.13 } else { 0.18 }), (2.4, 1.)] {
+        let mut lines = PathBuilder::stroke(px(width));
+        for i in 0..n {
+            lines.move_to(point(x, if i == 0 { top } else { y(i - 1) - turn }));
+            lines.line_to(point(x, y(i) - turn));
+            lines.cubic_bezier_to(point(x + turn, y(i)), point(x, y(i) - turn * 0.35), point(x + turn * 0.35, y(i)));
+            lines.line_to(point(at.right(), y(i)));
         }
-        let dot = |at: Point<Pixels>, r: f32, light: f32| fill(Bounds::centered_at(at, size(px(2. * r), px(2. * r))), gpui::rgb(color).alpha(light)).corner_radii(px(r));
-        // Its commits, not in line with those of the others.
-        for t in [0.62, 0.8].map(|t| t + 0.03 * (i % 3) as f32) {
-            let u = 1. - t;
-            let on = |p: fn(&Point<Pixels>) -> Pixels| p(&from) * (u * u * u) + p(&a) * (3. * u * u * t) + p(&b) * (3. * u * t * t) + p(&to) * (t * t * t);
-            window.paint_quad(dot(point(on(|p| p.x), on(|p| p.y)), 4., 1.));
+        if let Ok(lines) = lines.build() {
+            window.paint_path(lines, shade(light));
         }
-        window.paint_quad(dot(along(1., y), 12., 0.22));
-        window.paint_quad(dot(along(1., y), 6.5, 1.));
     }
+    let mut dot = |at: Point<Pixels>, r: f32| {
+        for (r, light) in [(r + 5., 0.22), (r, 1.)] {
+            window.paint_quad(fill(Bounds::centered_at(at, size(px(2. * r), px(2. * r))), shade(light)).corner_radii(px(r)));
+        }
+    };
+    dot(point(x, top), 7.5);
+    (0..n).for_each(|i| dot(point(at.right(), y(i)), 5.5));
+}
+
+/// A line of text, cut where there is no room for it.
+fn cut(text: &str) -> Div {
+    div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c(FG)).child(text.to_owned())
 }
 
 impl Workspace {
@@ -84,7 +106,7 @@ impl Workspace {
         let w = f32::from(room.width) - if panels.sidebar_open { panels.sidebar_w } else { 0. };
         let h = f32::from(room.height) - TITLE_BAR_H - AROUND;
         let whole = div().flex_1().min_w_0().overflow_hidden().flex().flex_col().items_center().justify_center().text_size(tx(TEXT)).text_color(c(FG_MUTED));
-        let all = latest(&self.recents, ((h / ux(STEP)) as usize).clamp(1, MOST));
+        let all = latest(&self.recents, h);
         if self.repos.is_empty() || all.is_empty() {
             let says = if self.repos.is_empty() { "Add a repository" } else { "Open a branch" };
             return whole
@@ -95,55 +117,56 @@ impl Workspace {
                 .child(self.ways_to_start(cx))
                 .into_any_element();
         }
-        // Narrow, the lines are shorter first, and then the branches.
-        let branch_w = ux(WIDE).min(w - SHORT_LINE_W - TO_BRANCH - 40.).max(120.);
-        let line_w = (w - branch_w - TO_BRANCH - 40.).clamp(SHORT_LINE_W, LINE_W);
-        let step = ux(STEP);
-        let colors: Vec<u32> = all.iter().map(|r| repo_display(self.repo_color(&r.repo)) & 0xffffff).collect();
-        let high = step * all.len() as f32;
-        let branches: Vec<_> = all.iter().enumerate().map(|(i, r)| self.render_branch(i, r, branch_w, cx)).collect();
+        // The branches are in the middle, so there is as much room on their right as the lines take.
+        let wide = ux(WIDE).min(w - 2. * (LINES_W + TO_BRANCH + EDGE)).max(120.);
+        let mut first = 0;
+        let repos: Vec<_> = all
+            .iter()
+            .enumerate()
+            .map(|(i, of)| {
+                first += of.len();
+                self.render_repo(i, of, first - of.len(), cx)
+            })
+            .collect();
         whole
             .pb(px(20.))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .gap(px(TO_BRANCH))
-                    .child(div().flex_none().w(px(line_w)).h(px(high)).child(canvas(|_, _, _| (), move |at, _, window, _| paint_lines(at, step, &colors, window)).size_full()))
-                    .child(div().flex_none().flex().flex_col().children(branches)),
-            )
+            .child(div().flex_none().min_w(px(ux(NARROW).min(wide))).max_w(px(wide)).flex().flex_col().gap(px(ux(APART))).children(repos))
             .child(div().flex_none().mt(px(26.)).child(self.ways_to_start(cx)))
             .into_any_element()
     }
 
-    /// One that was reviewed: its repository over it, and how long ago. A click opens it as it was
-    /// compared.
-    fn render_branch(&self, ix: usize, recent: &Recent, w: f32, cx: &mut Context<Self>) -> Div {
-        let (repo, branch) = recent.named();
-        let (repo, branch) = (repo.to_owned(), branch.to_owned());
+    /// A repository's name over its branches, the lines to their left. `first` is the number of the first
+    /// branch among all.
+    fn render_repo(&self, ix: usize, branches: &[&Recent], first: usize, cx: &mut Context<Self>) -> Div {
+        let color = repo_display(self.repo_color(&branches[0].repo)) & 0xffffff;
+        let n = branches.len();
+        let lines = canvas(|_, _, _| (), move |at, _, window, _| paint_lines(at, n, color, window)).size_full();
+        let name = div().debug_selector(move || format!("start-repo-{ix}")).h(px(ux(NAME_HIGH))).px(px(INSET)).border_1().border_color(ca(CLEAR)).flex().items_center();
+        let name = name.child(cut(branches[0].named().0).text_size(tx(TEXT)).font_weight(FontWeight::SEMIBOLD));
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(div().absolute().left(px(-LINES_W - TO_BRANCH)).top_0().bottom_0().w(px(LINES_W)).child(lines))
+            .child(div().h(px(ux(NAME_STEP))).flex().items_center().child(glass::capsule(name)))
+            .children(branches.iter().enumerate().map(|(i, r)| self.render_branch(first + i, r, cx)))
+    }
+
+    /// One that was reviewed, and how long ago. A click opens it as it was compared.
+    fn render_branch(&self, ix: usize, recent: &Recent, cx: &mut Context<Self>) -> Div {
         let spec = self.spec_of(recent);
-        let cut = |d: Div| d.min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap();
         let el = button(("start-branch", ix))
             .on_clear(false)
             .debug_selector(move || format!("start-branch-{ix}"))
             .h(px(ux(HIGH)))
-            .min_w(px(ux(NARROW).min(w)))
-            .max_w(px(w))
-            .px(px(22.))
-            .gap(px(24.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(cut(div()).text_size(tx(SMALL)).text_color(c(FG_MUTED)).child(repo))
-                    .child(cut(div()).text_size(tx(TITLE)).text_color(c(FG)).child(branch)),
-            )
+            .w_full()
+            .px(px(INSET))
+            .gap(px(36.))
+            .child(div().flex_1().min_w_0().flex().child(cut(recent.named().1).text_size(tx(TITLE))))
             .child(div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_MUTED)).child(dv_core::when::short(recent.at as i64)))
             .tip(crate::switcher::compared(recent))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open(spec.clone(), None, false, true, window, cx)));
-        div().h(px(ux(STEP))).flex().items_center().child(glass::capsule(el))
+        div().h(px(ux(STEP))).flex().flex_col().justify_center().child(glass::capsule(el))
     }
 
     /// To a branch that isn't there, or to a repository.
@@ -165,21 +188,30 @@ mod tests {
     use super::*;
     use dv_core::compare::Preset;
 
+    fn one(repo: &str, branch: &str, preset: Preset, at: u64) -> Recent {
+        let label = format!("{repo} › {branch}");
+        Recent { repo: repo.into(), path: repo.into(), branch: None, label, preset, comparison: None, explicit: None, at }
+    }
+
+    fn at(recents: &[Recent], room: f32) -> Vec<Vec<u64>> {
+        latest(recents, room).iter().map(|of| of.iter().map(|r| r.at).collect()).collect()
+    }
+
     #[test]
     fn a_branch_is_there_once_as_it_was_reviewed_last() {
-        let one = |repo: &str, branch: &str, preset, at| Recent {
-            repo: repo.into(),
-            path: repo.into(),
-            branch: None,
-            label: format!("{repo} › {branch}"),
-            preset,
-            comparison: None,
-            explicit: None,
-            at,
-        };
         let recents = [one("a", "x", Preset::Uncommitted, 4), one("a", "x", Preset::LocalBase, 3), one("b", "x", Preset::LocalBase, 2), one("a", "y", Preset::LocalBase, 1)];
-        let at = |most| latest(&recents, most).iter().map(|r| r.at).collect::<Vec<_>>();
-        assert_eq!((at(6), at(2)), (vec![4, 2, 1], vec![4, 2]));
+        assert_eq!(at(&recents, 800.), [vec![4, 1], vec![2]]);
         assert_eq!(recents[2].named(), ("b", "x"));
+    }
+
+    #[test]
+    fn the_latest_branches_are_shown_while_there_is_room() {
+        let recents = ["a", "b", "a", "a", "a", "a", "a", "a"].iter().enumerate().map(|(i, repo)| one(repo, &i.to_string(), Preset::LocalBase, 9 - i as u64)).collect::<Vec<_>>();
+        let (repo, branch, apart) = (ux(NAME_STEP) + ux(STEP), ux(STEP), ux(APART));
+        assert_eq!(at(&recents, 0.), [[9]], "one is always there");
+        assert_eq!(at(&recents, 2. * repo + apart - 1.), [[9]], "no older one instead of one without room");
+        assert_eq!(at(&recents, 2. * repo + apart), [[9], [8]]);
+        assert_eq!(at(&recents, 2. * repo + apart + branch), [vec![9, 7], vec![8]]);
+        assert_eq!(at(&recents, 4000.), [vec![9, 7, 6, 5, 4], vec![8]]);
     }
 }

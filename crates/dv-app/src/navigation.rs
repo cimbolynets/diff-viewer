@@ -17,7 +17,7 @@ use gpui::{Context, Pixels, Point, SharedString, Window, px};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long the pointer rests on a name before it is looked up: on its way it passes over others.
 const REST: Duration = Duration::from_millis(150);
@@ -25,9 +25,9 @@ const REST: Duration = Duration::from_millis(150);
 const PEEK: Duration = Duration::from_millis(450);
 /// A lookup that is over by then shows nothing while it runs.
 const SOON: Duration = Duration::from_millis(250);
-/// How long what shows beside a name waits for the pointer that left it for no other name: it
-/// may be on its way there.
-const GRACE: Duration = Duration::from_millis(300);
+/// How long what shows beside a name waits for the pointer that left it: it may be on its way
+/// there, and cross other names, or have missed it by a little.
+const GRACE: Duration = Duration::from_millis(200);
 /// How often what a lookup is busy with is drawn again.
 const TICK: Duration = Duration::from_millis(100);
 /// Lines of a definition shown beside a name, with the comment over it: all of them, up to this
@@ -210,8 +210,21 @@ pub struct Navigation {
     early: std::cell::Cell<bool>,
     /// It is drawn again and again meanwhile.
     ticks: bool,
-    /// The card that shows waits for the pointer that left its name (asked as then).
-    leaving: Option<u64>,
+    leaving: Option<Leaving>,
+}
+
+/// The pointer left the card that shows, and its name.
+struct Leaving {
+    /// Which card it is: `asked` as it was then.
+    asked: u64,
+    /// The other name the pointer is over, whether as a link, and since when.
+    over: Option<(Name, bool, Instant)>,
+    _hides: gpui::Task<()>,
+}
+
+/// When the definition of a name shows beside it.
+fn shown_how(cx: &gpui::App) -> Definitions {
+    cx.try_global::<crate::persist::Settings>().map_or_else(Definitions::default, |s| s.navigation.definitions)
 }
 
 /// The name at `offset` of `text`: not a number. `dollar`: in names, as in JavaScript.
@@ -652,8 +665,7 @@ impl Review {
         if self.nav.beside.as_ref().is_some_and(|b| b.stays || b.view.held) {
             return;
         }
-        let shows = cx.try_global::<crate::persist::Settings>().map_or_else(Definitions::default, |s| s.navigation.definitions);
-        let name = self.link_at(p, cx).filter(|_| link || shows == Definitions::Hover);
+        let name = self.link_at(p, cx).filter(|_| link || shown_how(cx) == Definitions::Hover);
         if self.nav.beside.as_ref().map(|b| &b.name) == name.as_ref() {
             self.nav.leaving = None;
             if let Some(b) = self.nav.beside.as_mut().filter(|b| b.link != link) {
@@ -662,19 +674,25 @@ impl Review {
             }
             return;
         }
-        // On the way from the name to its card, and on that, the card stays.
-        if self.on_way_to_card(p) {
+        if self.card_drawn() {
             if let Some(b) = self.nav.beside.as_mut().filter(|b| b.link) {
                 b.link = false;
                 cx.notify();
             }
+            // On the way from the name to its card, and on that, the card stays.
+            if self.on_way_to_card(p) {
+                self.nav.leaving = None;
+            } else {
+                self.hide_soon(name.map(|name| (name, link)), window, cx);
+            }
             return;
         }
-        // Over no other name, it waits a moment: the pointer may be on its way there.
-        if name.is_none() && self.card_drawn() {
-            return self.hide_soon(cx);
-        }
-        // Each name is rested on: passing over names shows nothing.
+        self.rest_on(name, link, Duration::ZERO, window, cx);
+    }
+
+    /// The pointer is over `name`, and has been for `rested`. Each name is rested on: passing over
+    /// names shows nothing.
+    fn rest_on(&mut self, name: Option<Name>, link: bool, rested: Duration, window: &mut Window, cx: &mut Context<Self>) {
         // A pending hover has nothing on screen yet. Replace the lookup and its
         // timers, repainting only for a link or to remove something already drawn.
         let redraw = self.nav.beside.as_ref().is_some_and(|b| b.visible || b.link) || (link && name.is_some());
@@ -687,12 +705,12 @@ impl Review {
             return;
         }
         // It is a link all the same, and looked up for a click.
-        if shows != Definitions::Never {
-            self.show_after(PEEK, cx);
+        if shown_how(cx) != Definitions::Never {
+            self.show_after(PEEK.saturating_sub(rested), cx);
         }
         let asked = self.nav.asked;
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(REST).await;
+            cx.background_executor().timer(REST.saturating_sub(rested)).await;
             this.update_in(cx, |this, window, cx| this.look_at_pointed(asked, window, cx)).ok();
         })
         .detach();
@@ -730,43 +748,49 @@ impl Review {
     }
 
     /// Takes the card that shows away in a moment, unless the pointer is back on its name, on
-    /// its way there, or on the card by then.
-    fn hide_soon(&mut self, cx: &mut Context<Self>) {
+    /// its way there, or on the card by then. If not, the name it is `over` is next.
+    fn hide_soon(&mut self, over: Option<(Name, bool)>, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
         let asked = self.nav.asked;
-        if self.nav.leaving.replace(asked) == Some(asked) {
+        if let Some(leaving) = self.nav.leaving.as_mut().filter(|l| l.asked == asked) {
+            let since = leaving.over.take();
+            leaving.over = over.map(|(name, link)| {
+                let since = since.filter(|(was, ..)| *was == name).map_or(now, |(.., since)| since);
+                (name, link, since)
+            });
             return;
         }
-        cx.spawn(async move |this, cx| {
+        let hides = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(GRACE).await;
-            this.update(cx, |this, cx| {
-                if this.nav.leaving != Some(asked) || this.nav.asked != asked {
+            this.update_in(cx, |this, window, cx| {
+                let Some(leaving) = this.nav.leaving.take_if(|l| l.asked == asked) else { return };
+                if this.nav.asked != asked || this.nav.beside.as_ref().is_some_and(|b| b.stays || b.view.held) {
                     return;
                 }
-                this.nav.leaving = None;
-                let on_card = this.nav.beside.as_ref().is_some_and(|b| b.view.on_card);
-                let back = on_card
-                    || this.nav.pointer.is_some_and(|p| this.on_way_to_card(p) || this.link_at(p, cx).as_ref() == this.nav.beside.as_ref().map(|b| &b.name));
-                if !back {
-                    this.nav.beside = None;
-                    this.nav.asked += 1;
-                    cx.notify();
-                }
+                let over = leaving.over.filter(|(name, ..)| this.row_of_spot(&name.spot).is_some());
+                let rested = over.as_ref().map_or(Duration::ZERO, |&(.., since)| cx.background_executor().now().saturating_duration_since(since));
+                let (name, link) = over.map_or((None, false), |(name, link, _)| (Some(name), link));
+                this.rest_on(name, link, rested, window, cx);
             })
             .ok();
-        })
-        .detach();
+        });
+        self.nav.leaving = Some(Leaving { asked, over: over.map(|(name, link)| (name, link, now)), _hides: hides });
     }
 
     /// The pointer left the code for `p`: onto the card beside a name, which takes it, or away.
-    pub fn left_code(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
+    pub fn left_code(&mut self, p: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.nav.beside.as_ref().is_some_and(|b| b.view.held || b.view.card_at.get().is_some_and(|c| c.contains(&p))) {
             return;
         }
-        self.point_away(cx);
+        if !self.card_drawn() || self.nav.beside.as_ref().is_some_and(|b| b.stays) {
+            return self.point_away(cx);
+        }
+        self.nav.pointer = None;
+        self.hide_soon(None, window, cx);
     }
 
     /// The pointer is on the card beside a name, or left it for `p`: back over the code it is
-    /// followed again; anywhere else the card goes.
+    /// followed again; anywhere else the card goes in a moment.
     pub fn on_card(&mut self, over: bool, p: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(b) = self.nav.beside.as_mut() {
             b.view.on_card = over;
@@ -779,7 +803,16 @@ impl Review {
         } else if self.diff_scroll.bounds().contains(&p) {
             self.point(p, false, window, cx);
         } else {
-            self.point_away(cx);
+            self.left_code(p, window, cx);
+        }
+    }
+
+    /// A press in the code: what stayed beside a name goes, and so does a card that the pointer
+    /// has left.
+    pub fn press_code(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_beside(cx);
+        if self.nav.leaving.take().is_some() {
+            self.drop_peek(cx);
         }
     }
 

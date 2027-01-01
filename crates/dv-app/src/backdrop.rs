@@ -6,7 +6,7 @@
 //! they are in, so that text on the glass stays readable.
 
 use crate::markdown::pictures;
-use crate::patterns::{self, ASPECT, Painter, Pattern, Tone};
+use crate::patterns::{self, ASPECT, Pattern, Tone};
 use gpui::{App, Bounds, Global, Pixels, RenderImage, Task, Window, WindowBackgroundAppearance, point, size};
 use dv_cli::picture;
 use image::{DynamicImage, RgbaImage};
@@ -228,10 +228,14 @@ fn kept_dir() -> PathBuf {
 
 /// What the images of `key` are made of: made of anything else, they are others.
 fn stamp((background, light): &Key) -> u64 {
-    let mut h = DefaultHasher::new();
     // The code that draws them.
-    (include_bytes!("patterns.rs"), include_bytes!("backdrop.rs"), WIDTH).hash(&mut h);
-    (background, light).hash(&mut h);
+    static CODE: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        let mut h = DefaultHasher::new();
+        (patterns::SOURCES, include_bytes!("backdrop.rs"), WIDTH).hash(&mut h);
+        h.finish()
+    });
+    let mut h = DefaultHasher::new();
+    (*CODE, background, light).hash(&mut h);
     if let Background::Image(name) = background {
         let file = std::fs::metadata(images_dir().join(name));
         file.ok().map(|m| (m.len(), m.modified().ok())).hash(&mut h);
@@ -244,39 +248,64 @@ impl Images {
         std::iter::once(&self.sharp).chain(&self.blurred)
     }
 
-    /// Keeps them in `file`: the stamp, then each image's size and its pixels, as they are drawn.
+    /// Keeps them in `file`, after the stamp.
     fn write(&self, file: &Path, stamp: u64) -> std::io::Result<()> {
         let mut out = stamp.to_le_bytes().to_vec();
-        for image in self.all() {
-            let size = image.size(0);
-            for side in [size.width.0, size.height.0] {
-                out.extend((side as u32).to_le_bytes());
-            }
-            out.extend(image.as_bytes(0).unwrap_or_default());
-        }
+        self.all().for_each(|image| put(&mut out, image));
         crate::persist::write_atomic(file, &out)
     }
 
     /// Those kept in `file`, if they are whole and of this stamp.
     fn read(file: &Path, stamp: u64) -> Option<Images> {
         let mut file = std::fs::File::open(file).ok()?;
-        let mut head = [0; 8];
-        file.read_exact(&mut head).ok()?;
-        if u64::from_le_bytes(head) != stamp {
+        if number(&mut file)? != stamp {
             return None;
         }
-        let mut next = || {
-            file.read_exact(&mut head).ok()?;
-            let [w, h] = [0, 4].map(|i| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]));
-            let len = w as u64 * h as u64 * 4;
-            let mut pixels = Vec::with_capacity(len.min(1 << 26) as usize);
-            (&mut file).take(len).read_to_end(&mut pixels).ok()?;
-            Some(render(RgbaImage::from_raw(w, h, pixels).filter(|i| i.width() > 0)?))
-        };
-        let sharp = next()?;
-        let blurred: Vec<_> = WINDOWS.iter().map_while(|_| next()).collect();
+        let sharp = next(&mut file)?;
+        let blurred: Vec<_> = WINDOWS.iter().map_while(|_| next(&mut file)).collect();
         Some(Images { sharp, blurred: blurred.try_into().ok()? })
     }
+}
+
+/// Adds an image to what is kept: its size and its pixels, as they are drawn.
+fn put(out: &mut Vec<u8>, image: &RenderImage) {
+    let size = image.size(0);
+    for side in [size.width.0, size.height.0] {
+        out.extend((side as u32).to_le_bytes());
+    }
+    out.extend(image.as_bytes(0).unwrap_or_default());
+}
+
+/// The next image of a file, if it is whole.
+fn next(file: &mut impl Read) -> Option<Arc<RenderImage>> {
+    let head = number(file)?;
+    let (w, h) = (head as u32, (head >> 32) as u32);
+    let len = w as u64 * h as u64 * 4;
+    let mut pixels = Vec::with_capacity(len.min(1 << 26) as usize);
+    file.take(len).read_to_end(&mut pixels).ok()?;
+    Some(render(RgbaImage::from_raw(w, h, pixels).filter(|i| i.width() > 0)?))
+}
+
+fn number(file: &mut impl Read) -> Option<u64> {
+    let mut bytes = [0; 8];
+    file.read_exact(&mut bytes).ok()?;
+    Some(u64::from_le_bytes(bytes))
+}
+
+/// The small pictures kept in `file`, by their stamps.
+fn read_small(file: &Path) -> HashMap<u64, Arc<RenderImage>> {
+    let Ok(file) = std::fs::File::open(file) else { return HashMap::new() };
+    let mut file = std::io::BufReader::new(file);
+    std::iter::from_fn(|| Some((number(&mut file)?, next(&mut file)?))).collect()
+}
+
+fn write_small(file: &Path, all: &[(Key, Arc<RenderImage>)]) -> std::io::Result<()> {
+    let mut out = Vec::new();
+    for (key, image) in all {
+        out.extend(stamp(key).to_le_bytes());
+        put(&mut out, image);
+    }
+    crate::persist::write_atomic(file, &out)
 }
 
 /// A small picture of a background, none if it can't be drawn.
@@ -315,15 +344,44 @@ pub fn draw_thumbs(all: Vec<Key>, at_once: usize, cx: &mut App) -> Task<()> {
     })
 }
 
-/// Draws the small pictures for both looks once the app has started, so that the settings open with
-/// them. One at a time: nobody waits for them yet.
+/// Gets the small pictures for both looks once the app has started, so that the settings open with
+/// them: those kept from before, and the others drawn. One at a time: nobody waits for them yet.
 pub fn draw_thumbs_ahead(cx: &mut App) {
     cx.spawn(async move |cx| {
         cx.background_executor().timer(STARTED).await;
-        let all = [true, false].into_iter().flat_map(|light| offered(light, &images()).into_iter().map(move |b| (b, light))).collect();
-        cx.update(|cx| draw_thumbs(all, 1, cx)).await;
+        let all: Vec<Key> = [true, false].into_iter().flat_map(|light| offered(light, &images()).into_iter().map(move |b| (b, light))).collect();
+        let (file, keys) = (kept_dir().join("small"), all.clone());
+        let from = file.clone();
+        let kept = cx.background_executor().spawn(async move {
+            let mut kept = read_small(&from);
+            keys.into_iter().filter_map(|k| kept.remove(&stamp(&k)).map(|image| (k, image))).collect::<Vec<_>>()
+        });
+        let kept = kept.await;
+        let had = kept.len();
+        let drawn = cx.update(|cx| {
+            let thumbs = &mut cx.default_global::<Backdrop>().thumbs;
+            for (k, image) in kept {
+                thumbs.entry(k).or_insert(Some(image));
+            }
+            draw_thumbs(all.clone(), 1, cx)
+        });
+        drawn.await;
+        let now: Vec<_> = cx.update(|cx| all.into_iter().filter_map(|k| thumb(&k.0, k.1, cx)?.map(|image| (k, image))).collect());
+        if now.len() == had {
+            return;
+        }
+        let written = cx.background_executor().spawn(async move { write_small(&file, &now) });
+        if let Err(e) = written.await {
+            eprintln!("dv: can't keep the small pictures of the backgrounds: {e}");
+        }
     })
     .detach();
+}
+
+/// As when the app starts.
+#[cfg(test)]
+pub fn forget_thumbs(cx: &mut App) {
+    cx.default_global::<Backdrop>().thumbs.clear();
 }
 
 /// Every background to choose from for a look: `own` are the user's. The desktop only where it is
@@ -403,7 +461,7 @@ fn is_tile(image: &DynamicImage) -> bool {
 
 /// What a background is drawn from.
 enum Source {
-    Pattern(Painter),
+    Pattern(Pattern),
     /// An image, and whether it is repeated.
     Image(RgbaImage, bool),
 }
@@ -417,7 +475,7 @@ impl Source {
     fn load_from(images: &Path, b: &Background) -> Option<Source> {
         match b {
             Background::Desktop => None,
-            Background::Pattern(p) => Some(Source::Pattern(p.painter())),
+            Background::Pattern(p) => Some(Source::Pattern(*p)),
             Background::Image(name) => {
                 let path = images.join(Path::new(name).file_name()?);
                 let image = picture::read(&path, None)?;
@@ -431,9 +489,7 @@ impl Source {
     fn paint<T>(&self, w: usize, light: bool, make: impl FnOnce(usize, usize, &(dyn Fn(usize, usize) -> [f32; 3] + Sync)) -> T) -> T {
         match self {
             Source::Pattern(p) => {
-                let h = (w as f32 / ASPECT) as usize;
-                let e = 1. / h as f32;
-                make(w, h, &|x, y| patterns::linear(p.at((x as f32 + 0.5) * e, (y as f32 + 0.5) * e, e)))
+                make(w, (w as f32 / ASPECT) as usize, &pixels(*p, 0., ASPECT, w))
             }
             Source::Image(image, tile) => {
                 let tone = Tone::image(light);
@@ -479,9 +535,8 @@ impl Source {
     fn thumb(&self, light: bool) -> Arc<RenderImage> {
         match self {
             Source::Pattern(p) => {
-                let (left, wide) = p.pattern.sample();
-                let e = wide / THUMB_WIDTH as f32;
-                image_of(THUMB_WIDTH, THUMB_WIDTH * 4 / 7, |x, y| patterns::linear(p.at(left + (x as f32 + 0.5) * e, (y as f32 + 0.5) * e, e)))
+                let (left, wide) = p.sample();
+                image_of(THUMB_WIDTH, THUMB_WIDTH * 4 / 7, pixels(*p, left, wide, THUMB_WIDTH))
             }
             Source::Image(..) => self.paint(THUMB_WIDTH, light, |w, h, at| image_of(w, h, at)),
         }
@@ -492,6 +547,12 @@ impl Source {
         let drawn = self.draw(BLURRED_WIDTH, light).encoded();
         WINDOWS.map(|wide| drawn.behind_glass(wide, light).image())
     }
+}
+
+/// The pixels of what lies from `left` on in a pattern and is `wide`, `w` of them across, in linear RGB.
+fn pixels(p: Pattern, left: f32, wide: f32, w: usize) -> impl Fn(usize, usize) -> [f32; 3] + Sync {
+    let (painter, e) = (p.painter(), wide / w as f32);
+    move |x, y| patterns::linear(painter.at(left + (x as f32 + 0.5) * e, (y as f32 + 0.5) * e, e))
 }
 
 /// Pixels in linear RGB.
@@ -587,7 +648,7 @@ fn render(image: RgbaImage) -> Arc<RenderImage> {
 #[cfg(test)]
 pub fn behind_glass(p: Option<Pattern>, light: bool) -> [u32; 2] {
     let drawn = match p {
-        Some(p) => Source::Pattern(p.painter()).draw(BLURRED_FULL, light),
+        Some(p) => Source::Pattern(p).draw(BLURRED_FULL, light),
         // Two plain halves, wide enough for the blur to leave some of each.
         None => Picture::new(64, 1, |x, _| patterns::linear(Tone::image(light).fit([(x / 32) as f32, 0., 0.]))),
     };
@@ -631,6 +692,24 @@ mod tests {
             let here = Background::Pattern(p);
             assert_eq!((here.clone().fitting(light), here.fitting(!light)), (Background::Pattern(p), Background::default_for(!light)));
         }
+    }
+
+    /// The rays go all the way round the sun, also where angles start anew.
+    #[test]
+    fn no_line_crosses_the_sky_of_the_canopy() {
+        let painter = Pattern::Canopy.painter();
+        let lightness = |y: f32| (0..400).map(|i| painter.at(0.17 + 0.00026 * i as f32, y, 0.0004)[0]).sum::<f32>() / 400.;
+        let (above, below) = (lightness(0.0255), lightness(0.0265));
+        assert!((above - below).abs() < 0.003, "{above} over the height of the sun, {below} under it");
+    }
+
+    /// Or a picture drawn by other code than before would be read from the disk.
+    #[test]
+    fn a_change_in_any_file_that_draws_is_noticed() {
+        let files = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/patterns")).unwrap();
+        let all: Vec<Vec<u8>> = files.map(|f| std::fs::read(f.unwrap().path()).unwrap()).collect();
+        assert!(all.iter().all(|f| patterns::SOURCES.contains(&f.as_slice())));
+        assert_eq!(patterns::SOURCES.len(), all.len() + 1, "and patterns.rs");
     }
 
     #[test]
