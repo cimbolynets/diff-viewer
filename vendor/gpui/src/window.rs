@@ -5929,6 +5929,9 @@ impl Window {
 
     /// Like [`Self::paint_svg`], with an `animation` the window applies before every
     /// present, so the view isn't re-rendered to advance it.
+    ///
+    /// The SVG may start in the middle of a device pixel: it is rendered at twice its size, so it
+    /// is as sharp there.
     pub(crate) fn paint_animated_svg(
         &mut self,
         bounds: Bounds<Pixels>,
@@ -5942,13 +5945,22 @@ impl Window {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
-        let bounds = self.snap_bounds(bounds);
+        let exact_center = bounds.center().scale(self.scale_factor());
+        let size = self.snap_bounds(bounds).size;
+        let origin = (exact_center - Point::new(size.width / 2., size.height / 2.))
+            .map(|value| ScaledPixels((value.0 * 2.).round() / 2.));
+        let halved = origin.map(|value| value.0.fract() != 0.);
+        let bounds = Bounds {
+            origin: origin.map(|value| value.floor()),
+            size,
+        };
 
         let params = RenderSvgParams {
             path,
             size: bounds.size.map(|pixels| {
                 DevicePixels::from((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32)
             }),
+            halved,
         };
 
         let Some(tile) =
@@ -5964,20 +5976,24 @@ impl Window {
             return Ok(());
         };
         let content_mask = self.snapped_content_mask();
-        let svg_bounds = Bounds {
-            origin: bounds.center()
+        // The pixel more that the tile has where the SVG starts in the middle of one.
+        let more = Size::new(f32::from(halved.x), f32::from(halved.y));
+        let svg_size = Size::new(
+            tile.bounds.size.width.0 as f32 / SMOOTH_SVG_SCALE_FACTOR - more.width,
+            tile.bounds.size.height.0 as f32 / SMOOTH_SVG_SCALE_FACTOR - more.height,
+        );
+        let final_bounds = Bounds {
+            origin: (bounds.center()
                 - Point::new(
-                    ScaledPixels(tile.bounds.size.width.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
-                    ScaledPixels(tile.bounds.size.height.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
-                ),
-            size: tile
-                .bounds
-                .size
-                .map(|value| ScaledPixels(value.0 as f32 / SMOOTH_SVG_SCALE_FACTOR)),
+                    ScaledPixels(svg_size.width / 2.),
+                    ScaledPixels(svg_size.height / 2.),
+                ))
+            .map(|value| ScaledPixels(round_half_toward_zero(value.0))),
+            size: Size::new(
+                ScaledPixels(svg_size.width.ceil() + more.width),
+                ScaledPixels(svg_size.height.ceil() + more.height),
+            ),
         };
-        let final_bounds = svg_bounds
-            .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))
-            .map_size(|size| size.ceil());
 
         let sprite = MonochromeSprite {
             order: 0,
@@ -6367,6 +6383,16 @@ impl Window {
         let snapped_offset = self.pixel_snap_point(self.element_offset());
         bounds.origin += snapped_offset;
         bounds
+    }
+
+    /// How far from its [`Self::layout_bounds`], which are in whole device pixels, an element
+    /// without children is exactly in the box around it. To be called during `prepaint`.
+    pub(crate) fn exact_offset(&mut self, layout_id: LayoutId) -> Point<Pixels> {
+        let scale_factor = self.scale_factor();
+        self.layout_engine
+            .as_mut()
+            .unwrap()
+            .exact_offset(layout_id, scale_factor)
     }
 
     /// This method should be called during `prepaint`. You can use
@@ -12144,6 +12170,7 @@ mod tests {
         let stale_svg = AtlasKey::Svg(RenderSvgParams {
             path: SharedString::from("icons/test.svg"),
             size: size(DevicePixels(32), DevicePixels(32)),
+            halved: Point::default(),
         });
 
         cx.update(|window, cx| {

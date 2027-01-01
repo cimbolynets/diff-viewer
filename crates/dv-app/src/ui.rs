@@ -495,19 +495,20 @@ pub fn radio(on: bool) -> Div {
 /// Turns something on and off; does nothing unless it is `enabled`.
 pub fn switch(id: impl Into<SharedString>, on: bool, enabled: bool, turn: impl Fn(&mut App) + 'static) -> Stateful<Div> {
     let id: SharedString = id.into();
+    let (high, around) = (snap(20.), snap(2.));
     div()
         .id(id.clone())
         .debug_selector(move || id.to_string())
         .w(px(34.))
-        .h(px(20.))
+        .h(px(high))
         .flex_none()
         .rounded_full()
-        .p(px(2.))
+        .p(px(around))
         .flex()
         .when(on, |d| d.justify_end())
         .bg(c(if on { ACCENT } else { SWITCH_OFF }))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(POINTED)).on_click(move |_: &gpui::ClickEvent, _, cx| turn(cx)))
-        .child(div().size(px(16.)).rounded_full().bg(c(ON_ACCENT)))
+        .child(div().size(px(high - 2. * around)).rounded_full().bg(c(ON_ACCENT)))
 }
 
 /// `[−] value [+]`: the value has a width of its own, so stepping never shifts the row. `can` it go
@@ -540,8 +541,18 @@ pub fn text_field(input: &gpui::Entity<InputState>, window: &Window, cx: &App) -
 
 /// The text of a field that has a look of its own.
 pub fn typed_in(input: &gpui::Entity<InputState>) -> Div {
-    let text = Input::new(input).appearance(false).px(px(0.)).font_family(mono_font()).text_size(tx(SECONDARY));
+    let text = bare_input(input, CONTROL_H - 2. * hairline_w()).px(px(0.)).font_family(mono_font()).text_size(tx(SECONDARY));
     div().flex_1().min_w_0().child(faint_placeholder(input)).child(text)
+}
+
+/// Kit's input without a look of its own, `high`, its line in the middle.
+pub fn bare_input(input: &gpui::Entity<InputState>, high: f32) -> Input {
+    // Whole points, as Kit rounds it, near to what it takes by itself, and with as many pixels of the
+    // screen over it as under it.
+    let (own, pixels) = ((1.25 * 13. * metrics().ui).round(), |v: f32| (snap(v) * metrics().scale).round());
+    let even = |line: &f32| (pixels(high) - pixels(*line)) % 2. == 0.;
+    let line = [0., 1., -1., 2., -2.].map(|more| own + more).into_iter().find(even).unwrap_or(own);
+    Input::new(input).appearance(false).h(px(high)).py(px(0.)).line_height(px(line))
 }
 
 /// A repository's colour.

@@ -78,6 +78,8 @@ mod switcher;
 mod system;
 mod tabs;
 #[cfg(test)]
+mod test_middle;
+#[cfg(test)]
 mod test_render;
 mod theme;
 mod themes;

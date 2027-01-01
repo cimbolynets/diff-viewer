@@ -34,17 +34,18 @@ pub fn frame(id: &'static str, width: f32) -> Stateful<Div> {
 
 /// The field, with room for a control of its own after the text.
 pub fn search(input: &Entity<InputState>, mono: bool, control: Option<AnyElement>) -> Div {
-    let field = Input::new(input).appearance(false).text_size(tx(if mono { TEXT } else { TITLE })).when(mono, |i| i.font_family(mono_font()));
-    head(42., 15., input, field, control)
+    let text = |field: Input| field.text_size(tx(if mono { TEXT } else { TITLE })).when(mono, |i| i.font_family(mono_font()));
+    head(42., 15., input, text, control)
 }
 
 /// That of a menu over the side panel, as the panel's own field says things.
 pub fn menu_search(input: &Entity<InputState>, control: Option<AnyElement>) -> Div {
-    head(36., 13., input, Input::new(input).appearance(false).text_size(tx(SECONDARY)).font_family(mono_font()), control)
+    head(36., 13., input, |field| field.text_size(tx(SECONDARY)).font_family(mono_font()), control)
 }
 
-/// A field `h` high, its magnifier `icon` wide.
-fn head(h: f32, icon: f32, input: &Entity<InputState>, field: Input, control: Option<AnyElement>) -> Div {
+/// A field `h` high, its magnifier `icon` wide, and its `text`.
+fn head(h: f32, icon: f32, input: &Entity<InputState>, text: impl FnOnce(Input) -> Input, control: Option<AnyElement>) -> Div {
+    let field = text(crate::ui::bare_input(input, ux(h) - hairline_w()));
     div()
         .h(px(ux(h)))
         .flex_none()

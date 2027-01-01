@@ -14,7 +14,7 @@ use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
     Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Icon, IconName};
 
 pub struct Find {
@@ -256,7 +256,7 @@ impl Review {
                 // It steps through the matches: passed on, it could be typed over the selected text.
                 .on_action(|_: &gpui_component::input::Enter, _, _| {})
                 .child(crate::ui::faint_placeholder(&f.input))
-                .child(div().w(px(ux(230.))).child(Input::new(&f.input).appearance(false)))
+                .child(div().w(px(ux(230.))).child(crate::ui::bare_input(&f.input, crate::ui::CONTROL_H)))
                 .child(
                     div()
                         .w(px(ux(84.)))

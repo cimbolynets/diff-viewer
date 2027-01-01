@@ -671,6 +671,35 @@ impl TaffyLayoutEngine {
         self.absolute_layout_bounds.insert(id, bounds);
         bounds
     }
+
+    /// How far from its snapped bounds an element without children, such as an icon or a line of
+    /// text, is exactly where the box around it has it: an icon of 20 device pixels in the middle
+    /// of a box of 35 is half a pixel off in whole ones. Boxes that only hold the element, and are
+    /// as large, don't count as the one around it.
+    pub fn exact_offset(&mut self, id: LayoutId, scale_factor: f32) -> Point<Pixels> {
+        let snapped = self.layout_bounds(id, scale_factor).origin;
+        let layout = self.taffy.layout(id.into()).expect(EXPECT_MESSAGE);
+        let (size, mut exact) = (layout.size, layout.location);
+        let (mut x_done, mut y_done) = (false, false);
+        let mut node = id.0;
+        while !(x_done && y_done)
+            && let Some(parent) = self.taffy.parent(node)
+        {
+            let around = self.taffy.layout(parent).expect(EXPECT_MESSAGE);
+            let (at, around) = (around.location, around.size);
+            let origin = self.layout_bounds(LayoutId::from(parent), scale_factor).origin;
+            if !x_done {
+                x_done = (around.width - size.width).abs() > 0.01;
+                exact.x += if x_done { origin.x.0 * scale_factor } else { at.x };
+            }
+            if !y_done {
+                y_done = (around.height - size.height).abs() > 0.01;
+                exact.y += if y_done { origin.y.0 * scale_factor } else { at.y };
+            }
+            node = parent;
+        }
+        Point::new(Pixels(exact.x / scale_factor), Pixels(exact.y / scale_factor)) - snapped
+    }
 }
 
 impl LayoutCache {

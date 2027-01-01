@@ -1,5 +1,5 @@
 use crate::{
-    AssetSource, DevicePixels, IsZero, RenderImage, Result, SharedString, Size,
+    AssetSource, DevicePixels, IsZero, Point, RenderImage, Result, SharedString, Size,
     swap_rgba_pa_to_bgra,
 };
 use gpui_util::collections::FxHashMap;
@@ -88,6 +88,8 @@ pub const SMOOTH_SVG_SCALE_FACTOR: f32 = 2.;
 pub struct RenderSvgParams {
     pub path: SharedString,
     pub size: Size<DevicePixels>,
+    /// Starts half a device pixel further right, and down: there is one more across, and down.
+    pub halved: Point<bool>,
 }
 
 #[derive(Clone)]
@@ -313,7 +315,9 @@ impl SvgRenderer {
         anyhow::ensure!(!params.size.is_zero(), "can't render at a zero size");
 
         let render_pixmap = |bytes| {
-            let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
+            let half = SMOOTH_SVG_SCALE_FACTOR / 2.;
+            let start = params.halved.map(|halved| if halved { half } else { 0. });
+            let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size), start)?;
 
             // Convert the pixmap's pixels into an alpha mask.
             let size = Size::new(
@@ -338,9 +342,14 @@ impl SvgRenderer {
         }
     }
 
-    fn render_pixmap(&self, bytes: &[u8], size: SvgSize) -> Result<Pixmap, usvg::Error> {
+    fn render_pixmap(
+        &self,
+        bytes: &[u8],
+        size: SvgSize,
+        start: Point<f32>,
+    ) -> Result<Pixmap, usvg::Error> {
         let tree = usvg::Tree::from_data(bytes, &self.usvg_options)?;
-        rasterize_tree(&tree, size)
+        rasterize_tree_from(&tree, size, start)
     }
 }
 
@@ -349,6 +358,15 @@ impl SvgRenderer {
 const MAX_SIZE: f32 = 8192.0;
 
 fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Error> {
+    rasterize_tree_from(tree, size, Point::default())
+}
+
+/// With `start` left free before and after it, across and down.
+fn rasterize_tree_from(
+    tree: &usvg::Tree,
+    size: SvgSize,
+    start: Point<f32>,
+) -> Result<Pixmap, usvg::Error> {
     let svg_size = tree.size();
     let (mut width, mut height) = match size {
         SvgSize::Size(size) => {
@@ -370,13 +388,17 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
     height *= scale;
 
     // Render the SVG to a pixmap with the specified width and height.
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(width as u32, height as u32)
-        .ok_or(usvg::Error::InvalidSize)?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(
+        width as u32 + (2. * start.x) as u32,
+        height as u32 + (2. * start.y) as u32,
+    )
+    .ok_or(usvg::Error::InvalidSize)?;
 
     let transform = resvg::tiny_skia::Transform::from_scale(
         width / svg_size.width(),
         height / svg_size.height(),
-    );
+    )
+    .post_translate(start.x, start.y);
 
     resvg::render(tree, transform, &mut pixmap.as_mut());
 

@@ -87,8 +87,8 @@ impl Svg {
 }
 
 impl Element for Svg {
-    type RequestLayoutState = ();
-    type PrepaintState = Option<Hitbox>;
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = (Option<Hitbox>, Point<Pixels>);
 
     fn id(&self) -> Option<crate::ElementId> {
         self.interactivity.element_id.clone()
@@ -112,7 +112,7 @@ impl Element for Svg {
             cx,
             |style, window, cx| window.request_layout(style, None, cx),
         );
-        (layout_id, ())
+        (layout_id, layout_id)
     }
 
     fn prepaint(
@@ -120,11 +120,12 @@ impl Element for Svg {
         global_id: Option<&GlobalElementId>,
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        layout_id: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<Hitbox> {
-        self.interactivity.prepaint(
+    ) -> Self::PrepaintState {
+        let offset = window.exact_offset(*layout_id);
+        let hitbox = self.interactivity.prepaint(
             global_id,
             inspector_id,
             bounds,
@@ -132,7 +133,8 @@ impl Element for Svg {
             window,
             cx,
             |_, _, hitbox, _, _| hitbox,
-        )
+        );
+        (hitbox, offset)
     }
 
     fn paint(
@@ -141,7 +143,7 @@ impl Element for Svg {
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
-        hitbox: &mut Option<Hitbox>,
+        (hitbox, offset): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) where
@@ -155,6 +157,7 @@ impl Element for Svg {
             window,
             cx,
             |style, window, cx| {
+                let bounds = bounds + *offset;
                 let center = bounds.center();
                 let scale_factor = window.scale_factor();
                 let animation = self
