@@ -6,7 +6,7 @@ members = ["crates/dv-platform", "crates/dv-core", "crates/dv-bench", "crates/dv
 edition = "2024"
 # GPUI 0.3 needs it.
 rust-version = "1.100"
-version = "1.4.0-alpha.4"
+version = "1.4.0-alpha.5"
 license = "MIT"
 repository = "https://github.com/cimbolynets/diff-viewer"
 publish = false
