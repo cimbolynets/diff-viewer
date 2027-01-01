@@ -289,3 +289,17 @@ fn answer(line: &[u8], handler: &Handler) -> Reply {
         Err(_) => fail("the app failed to handle the request".into()),
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn an_answer_is_read_after_the_other_end_closed() {
+        let (mut here, mut there) = UnixStream::pair().unwrap();
+        there.write_all(b"{\"ok\":true}\n").unwrap();
+        drop(there);
+        assert_eq!(read_line_until(&mut here, Instant::now() + Duration::from_secs(5)).unwrap(), b"{\"ok\":true}");
+    }
+}

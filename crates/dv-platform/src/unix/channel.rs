@@ -106,7 +106,12 @@ impl Drop for Socket {
 
 impl Connection for UnixStream {
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        UnixStream::set_read_timeout(self, timeout)
+        match UnixStream::set_read_timeout(self, timeout) {
+            // macOS has no timeout for a connection that the other end has closed. What came before that
+            // is read all the same, and nothing is waited for.
+            Err(e) if cfg!(target_os = "macos") && e.kind() == io::ErrorKind::InvalidInput && timeout != Some(Duration::ZERO) => Ok(()),
+            set => set,
+        }
     }
 
     fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
