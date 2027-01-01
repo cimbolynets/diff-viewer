@@ -395,7 +395,7 @@ pub const KEPT_RING: std::time::Duration = std::time::Duration::from_millis(700)
 /// Around a tab that was just kept, for a moment.
 fn kept_ring() -> impl IntoElement {
     let fade = gpui::Animation::new(KEPT_RING).with_easing(gpui::ease_in_out);
-    gpui::AnimationExt::with_animation(div().debug_selector(|| "kept-ring".into()).absolute().inset_0().rounded_full().border_2().border_color(c(ACCENT)), "kept", fade, |d, t| d.opacity(1. - t))
+    gpui::AnimationExt::with_animation(div().debug_selector(|| "kept-ring".into()).absolute().inset_0().rounded_control().border_2().border_color(c(ACCENT)), "kept", fade, |d, t| d.opacity(1. - t))
 }
 
 /// What a tab says: the branch (or the file), and over it the repository, small. Beside them

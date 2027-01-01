@@ -140,7 +140,7 @@ impl Review {
                         .h(px(bottom - top))
                         .left(px(CARD_INSET - thick))
                         .right(px(CARD_INSET - thick))
-                        .rounded(px(CARD_RADIUS + thick))
+                        .rounded(radius(CARD_RADIUS + thick))
                         .border(px(thick + OVER))
                         .border_color(c(ACCENT)),
                 )

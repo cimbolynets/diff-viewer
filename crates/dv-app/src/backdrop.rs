@@ -7,6 +7,7 @@
 
 use crate::markdown::pictures;
 use crate::patterns::{self, ASPECT, Pattern, Tone};
+use crate::themes::Behind;
 use gpui::{App, Bounds, Global, Pixels, RenderImage, Task, Window, WindowBackgroundAppearance, point, size};
 use dv_cli::picture;
 use image::{DynamicImage, RgbaImage};
@@ -57,13 +58,21 @@ pub const BLUR: f32 = 6.;
 const BLURRED_WIDTH: usize = if cfg!(test) { 48 } else { BLURRED_FULL };
 const BLURRED_FULL: usize = 640;
 const WINDOWS: [f32; 4] = [960., 1360., 1920., 2720.];
-const THUMB_WIDTH: usize = if cfg!(test) { 16 } else { 224 };
+const THUMB_WIDTH: usize = if cfg!(test) { 16 } else { 360 };
 /// The most pixels kept of an image, either way.
 const LARGEST: u32 = if cfg!(test) { 800 } else { WIDTH as u32 };
 /// An image no larger than this is a tile, repeated.
 const TILE: u32 = 640;
 
 type Key = (Background, bool);
+
+/// Of a picture behind code: its darkest, its lightest (in OKLab) and the most colour.
+pub const MURAL_LIGHT: (f32, f32, f32) = (0.875, 0.995, 0.05);
+pub const MURAL_DARK: (f32, f32, f32) = (0.12, 0.3, 0.055);
+/// How uneven one may be ([`Picture::uneven`]) in the dark and in the light look.
+const CALM: [f32; 2] = [0.011, 0.0095];
+/// How many lines of code there are in the width of a window of 1920 points, in which that is measured.
+const LINES_ACROSS: usize = 91;
 /// By then the app has started, and what is seen of it is drawn.
 pub const STARTED: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -73,6 +82,8 @@ pub struct Images {
     pub sharp: Arc<RenderImage>,
     /// As it shows through glass, for each of [`WINDOWS`].
     blurred: [Arc<RenderImage>; WINDOWS.len()],
+    /// As it goes on behind code, in a theme where it does.
+    pub mural: Option<Arc<RenderImage>>,
 }
 
 impl Images {
@@ -98,6 +109,8 @@ fn nearest(wide: f32) -> usize {
 pub struct Backdrop {
     /// What is shown or on its way, and whether in the light look.
     key: Option<Key>,
+    /// What the theme makes of it.
+    behind: Behind,
     images: Option<Images>,
     /// They are a pattern, not an image of the user's.
     pattern: bool,
@@ -133,15 +146,20 @@ pub fn is_there(cx: &App) -> bool {
     cx.try_global::<Backdrop>().is_none_or(|b| b.images.is_some() || !b.drawing)
 }
 
-/// Where an image lies to fill the window: a pattern from the top left, where it is made to
-/// be seen, the user's images around their middle.
+/// Where an image lies to fill the window.
 pub fn cover(image: &RenderImage, window: &Window, cx: &App) -> Bounds<Pixels> {
-    let (inside, own) = (crate::ui::inside(window), image.size(0));
-    let view = inside.size;
+    let pattern = cx.try_global::<Backdrop>().is_some_and(|b| b.pattern);
+    cover_in(crate::ui::inside(window), image, pattern)
+}
+
+/// The same for a window that lies `inside`: a `pattern` goes from the top left, where it is made to be
+/// seen, the user's images around their middle.
+pub fn cover_in(inside: Bounds<Pixels>, image: &RenderImage, pattern: bool) -> Bounds<Pixels> {
+    let (view, own) = (inside.size, image.size(0));
     let (w, h) = (own.width.0.max(1) as f32, own.height.0.max(1) as f32);
     let scale = (f32::from(view.width) / w).max(f32::from(view.height) / h);
     let fit = size(gpui::px(w * scale), gpui::px(h * scale));
-    if cx.try_global::<Backdrop>().is_some_and(|b| b.pattern) {
+    if pattern {
         return Bounds::new(inside.origin, fit);
     }
     Bounds::new(inside.origin + point((view.width - fit.width) / 2., (view.height - fit.height) / 2.), fit)
@@ -156,10 +174,12 @@ pub fn window_background(b: &Background) -> WindowBackgroundAppearance {
 /// until then. With nothing shown, its blurred copy comes first, which is there soon.
 pub fn follow(background: &Background, light: bool, cx: &mut App) {
     let key = (background.clone(), light);
+    let behind = crate::theme::look().behind;
     let b = cx.default_global::<Backdrop>();
-    if b.key.as_ref() == Some(&key) {
+    if b.key.as_ref() == Some(&key) && b.behind == behind {
         return;
     }
+    b.behind = behind;
     b.key = Some(key.clone());
     let appearance = window_background(background);
     cx.defer(move |cx| {
@@ -171,26 +191,26 @@ pub fn follow(background: &Background, light: bool, cx: &mut App) {
         return show(&key, None, cx);
     }
     cx.global_mut::<Backdrop>().drawing = true;
-    let file = kept_dir().join(if light { "light" } else { "dark" });
+    let file = kept_dir().join(file_name(light, behind));
     cx.spawn(async move |cx| {
         let (wanted, at) = (key.clone(), file.clone());
-        let kept = cx.background_executor().spawn(async move { Images::read(&at, stamp(&wanted)) });
+        let kept = cx.background_executor().spawn(async move { Images::read(&at, stamp(&wanted), behind == Behind::Mural) });
         if let Some(images) = kept.await {
             return cx.update(|cx| show(&key, Some(images), cx));
         }
         let wanted = key.0.clone();
         // None if its file is gone: plain ground.
-        let source = cx.background_executor().spawn(async move { Source::load(&wanted).map(|s| (s.blurred(light), s)) });
+        let source = cx.background_executor().spawn(async move { Source::load(&wanted).map(|s| (s.blurred(light, behind), s)) });
         let Some((blurred, source)) = source.await else {
             return cx.update(|cx| show(&key, None, cx));
         };
         cx.update(|cx| {
             if shown(cx).is_none() {
-                show(&key, Some(Images { sharp: blurred[0].clone(), blurred: blurred.clone() }), cx);
+                show(&key, Some(Images { sharp: blurred[0].clone(), blurred: blurred.clone(), mural: None }), cx);
                 cx.global_mut::<Backdrop>().drawing = true;
             }
         });
-        let images = cx.background_executor().spawn(async move { Images { blurred, sharp: source.sharp(light) } }).await;
+        let images = cx.background_executor().spawn(async move { Images { blurred, sharp: source.sharp(light, behind), mural: (behind == Behind::Mural).then(|| source.mural(light)) } }).await;
         crate::pause("backdrop").await;
         cx.update(|cx| show(&key, Some(images.clone()), cx));
         let written = cx.background_executor().spawn(async move { images.write(&file, stamp(&key)) });
@@ -245,7 +265,7 @@ fn stamp((background, light): &Key) -> u64 {
 
 impl Images {
     fn all(&self) -> impl Iterator<Item = &Arc<RenderImage>> {
-        std::iter::once(&self.sharp).chain(&self.blurred)
+        std::iter::once(&self.sharp).chain(&self.blurred).chain(&self.mural)
     }
 
     /// Keeps them in `file`, after the stamp.
@@ -256,14 +276,15 @@ impl Images {
     }
 
     /// Those kept in `file`, if they are whole and of this stamp.
-    fn read(file: &Path, stamp: u64) -> Option<Images> {
+    fn read(file: &Path, stamp: u64, mural: bool) -> Option<Images> {
         let mut file = std::fs::File::open(file).ok()?;
         if number(&mut file)? != stamp {
             return None;
         }
         let sharp = next(&mut file)?;
         let blurred: Vec<_> = WINDOWS.iter().map_while(|_| next(&mut file)).collect();
-        Some(Images { sharp, blurred: blurred.try_into().ok()? })
+        let mural = if mural { Some(next(&mut file)?) } else { None };
+        Some(Images { sharp, blurred: blurred.try_into().ok()?, mural })
     }
 }
 
@@ -314,6 +335,21 @@ type Thumb = Option<Arc<RenderImage>>;
 /// That of `b`, once [`draw_thumbs`] is done with it.
 pub fn thumb(b: &Background, light: bool, cx: &App) -> Option<Thumb> {
     cx.try_global::<Backdrop>()?.thumbs.get(&(b.clone(), light)).cloned()
+}
+
+/// The name of the file the images are kept in.
+fn file_name(light: bool, behind: Behind) -> String {
+    let of = match behind {
+        Behind::Picture => "",
+        Behind::Grey => "-grey",
+        Behind::Mural => "-mural",
+    };
+    format!("{}{of}", if light { "light" } else { "dark" })
+}
+
+/// A colour of the picture, as the theme shows it.
+fn seen(behind: Behind, color: [f32; 3]) -> [f32; 3] {
+    if behind == Behind::Grey { [patterns::luminance(color); 3] } else { color }
 }
 
 /// Draws the small pictures of `all` that aren't there yet, so many at a time. They show together.
@@ -489,7 +525,7 @@ impl Source {
     fn paint<T>(&self, w: usize, light: bool, make: impl FnOnce(usize, usize, &(dyn Fn(usize, usize) -> [f32; 3] + Sync)) -> T) -> T {
         match self {
             Source::Pattern(p) => {
-                make(w, (w as f32 / ASPECT) as usize, &pixels(*p, 0., ASPECT, w))
+                make(w, (w as f32 / ASPECT) as usize, &pixels(*p, w))
             }
             Source::Image(image, tile) => {
                 let tone = Tone::image(light);
@@ -527,32 +563,58 @@ impl Source {
     }
 
     /// The background as it is shown, drawn straight to its image.
-    fn sharp(&self, light: bool) -> Arc<RenderImage> {
-        self.paint(WIDTH, light, |w, h, at| image_of(w, h, at))
+    fn sharp(&self, light: bool, behind: Behind) -> Arc<RenderImage> {
+        self.paint(WIDTH, light, |w, h, at| image_of(w, h, |x, y| seen(behind, at(x, y))))
+    }
+
+    /// As it is behind code.
+    fn mural(&self, light: bool) -> Arc<RenderImage> {
+        self.behind_code(WIDTH / 2, light).image()
+    }
+
+    /// That `w` pixels wide: a little soft, and its lightness in a band so narrow that text on any of it
+    /// can be read as on plain ground. What is uneven within a line of code draws the eye from the text,
+    /// so the more of that there is, the nearer all of it is to the plain ground.
+    fn behind_code(&self, w: usize, light: bool) -> Picture {
+        let drawn = self.draw(w, light).encoded().blurred(1.6 * w as f32 / 1280.);
+        let (from, to, chroma) = if light { MURAL_LIGHT } else { MURAL_DARK };
+        // Its own darkest and lightest, but for a few odd points.
+        let mut all: Vec<f32> = drawn.rgb.iter().step_by(97).map(|c| patterns::to_lab(c.map(patterns::to_linear))[0]).collect();
+        all.sort_unstable_by(f32::total_cmp);
+        let end = |share: f32| all[((all.len() - 1) as f32 * share) as usize];
+        let (low, high) = (end(0.03), end(0.97).max(end(0.03) + 0.05));
+        let mut lab = drawn;
+        rows(&mut lab.rgb, lab.w, |_, row| {
+            for c in row {
+                let [l, a, b] = patterns::to_lab(c.map(patterns::to_linear));
+                let held = (chroma / a.hypot(b).max(1e-4)).min(1.);
+                *c = [from + (to - from) * ((l - low) / (high - low)).clamp(0., 1.), a * held, b * held];
+            }
+        });
+        let strength = (CALM[light as usize] / lab.uneven().max(1e-4)).min(1.);
+        let (ground, color) = (if light { to } else { from }, strength.sqrt());
+        Picture::new(lab.w, lab.h, |x, y| {
+            let [l, a, b] = lab.rgb[y * lab.w + x];
+            patterns::linear([ground + (l - ground) * strength, a * color, b * color])
+        })
     }
 
     /// A small picture of it.
     fn thumb(&self, light: bool) -> Arc<RenderImage> {
-        match self {
-            Source::Pattern(p) => {
-                let (left, wide) = p.sample();
-                image_of(THUMB_WIDTH, THUMB_WIDTH * 4 / 7, pixels(*p, left, wide, THUMB_WIDTH))
-            }
-            Source::Image(..) => self.paint(THUMB_WIDTH, light, |w, h, at| image_of(w, h, at)),
-        }
+        self.paint(THUMB_WIDTH, light, |w, h, at| image_of(w, h, at))
     }
 
     /// The copies glass shows.
-    fn blurred(&self, light: bool) -> [Arc<RenderImage>; WINDOWS.len()] {
-        let drawn = self.draw(BLURRED_WIDTH, light).encoded();
+    fn blurred(&self, light: bool, behind: Behind) -> [Arc<RenderImage>; WINDOWS.len()] {
+        let drawn = self.paint(BLURRED_WIDTH, light, |w, h, at| Picture::new(w, h, |x, y| seen(behind, at(x, y)))).encoded();
         WINDOWS.map(|wide| drawn.behind_glass(wide, light).image())
     }
 }
 
-/// The pixels of what lies from `left` on in a pattern and is `wide`, `w` of them across, in linear RGB.
-fn pixels(p: Pattern, left: f32, wide: f32, w: usize) -> impl Fn(usize, usize) -> [f32; 3] + Sync {
-    let (painter, e) = (p.painter(), wide / w as f32);
-    move |x, y| patterns::linear(painter.at(left + (x as f32 + 0.5) * e, (y as f32 + 0.5) * e, e))
+/// The pixels of a pattern, `w` of them across, in linear RGB.
+fn pixels(p: Pattern, w: usize) -> impl Fn(usize, usize) -> [f32; 3] + Sync {
+    let (painter, e) = (p.painter(), ASPECT / w as f32);
+    move |x, y| patterns::linear(painter.at((x as f32 + 0.5) * e, (y as f32 + 0.5) * e, e))
 }
 
 /// Pixels in linear RGB.
@@ -595,6 +657,24 @@ impl Picture {
         let hold = patterns::Hold::clear(light);
         p.rgb.iter_mut().for_each(|c| *c = hold.of(c.map(patterns::to_linear), light));
         p
+    }
+
+    /// How much the lightness of a picture in OKLab varies within squares as high as a line of code.
+    fn uneven(&self) -> f32 {
+        let n = (self.w / LINES_ACROSS).max(2);
+        let squares = (0..self.h / n).flat_map(|y| (0..self.w / n).map(move |x| (x * n, y * n)));
+        let (mut all, mut count) = (0., 0);
+        for (x, y) in squares {
+            let (mut sum, mut of_squares) = (0., 0.);
+            for l in (0..n * n).map(|i| self.rgb[(y + i / n) * self.w + x + i % n][0]) {
+                sum += l;
+                of_squares += l * l;
+            }
+            let many = (n * n) as f32;
+            all += (of_squares / many - (sum / many).powi(2)).max(0.);
+            count += 1;
+        }
+        (all / count.max(1) as f32).sqrt()
     }
 
     /// Blurred by a Gaussian of deviation `sigma`, in pixels.
@@ -663,7 +743,7 @@ pub fn show_test(at: impl Fn(f32, f32) -> [f32; 3] + Sync, light: bool, cx: &mut
     let drawn = Picture::new(WINDOWS[0] as usize, 540, |x, y| at((x as f32 + 0.5) / WINDOWS[0], (y as f32 + 0.5) / 540.));
     let sharp = drawn.image();
     let drawn = drawn.encoded();
-    let images = Images { sharp, blurred: WINDOWS.map(|wide| drawn.behind_glass(wide, light).image()) };
+    let images = Images { sharp, blurred: WINDOWS.map(|wide| drawn.behind_glass(wide, light).image()), mural: None };
     cx.set_global(Backdrop { images: Some(images), ..Default::default() });
 }
 
@@ -685,12 +765,45 @@ mod tests {
             assert!(drawn.rgb.iter().any(|c| c != &drawn.rgb[0]), "{p:?} isn't plain");
             let small = source.thumb(light);
             assert!(bytes(&small).chunks(4).any(|c| c != &bytes(&small)[..4]), "{p:?} can be told in small");
-            for blurred in source.blurred(light) {
+            for blurred in source.blurred(light, Behind::Picture) {
                 assert_eq!(blurred.size(0).width.0, BLURRED_WIDTH as i32, "upright after blurring");
                 assert!(bytes(&blurred).chunks(4).all(|c| c[3] == 255));
             }
             let here = Background::Pattern(p);
             assert_eq!((here.clone().fitting(light), here.fitting(!light)), (Background::Pattern(p), Background::default_for(!light)));
+        }
+    }
+
+    /// The lightness of a picture, as far as it goes but for a few odd points, and how uneven it is.
+    fn behind_code(source: &Source, light: bool) -> (f32, f32) {
+        let mut p = source.behind_code(640, light);
+        p.rgb.iter_mut().for_each(|c| *c = patterns::to_lab(*c));
+        let mut all: Vec<f32> = p.rgb.iter().map(|c| c[0]).collect();
+        all.sort_unstable_by(f32::total_cmp);
+        (all[all.len() * 97 / 100] - all[all.len() * 3 / 100], p.uneven())
+    }
+
+    /// And still to be seen there.
+    #[test]
+    fn code_is_on_an_even_ground_over_every_pattern() {
+        for (p, light) in Pattern::DARK.map(|p| (p, false)).into_iter().chain(Pattern::LIGHT.map(|p| (p, true))) {
+            let (band, most) = (if light { MURAL_LIGHT } else { MURAL_DARK }, CALM[light as usize]);
+            let (range, uneven) = behind_code(&Source::Pattern(p), light);
+            // Colors a screen doesn't have are off a little.
+            assert!(uneven < most * 1.03, "{p:?}: {uneven}");
+            assert!(range > 0.35 * (band.1 - band.0), "{p:?}: {range}");
+        }
+    }
+
+    /// Of the same lightest and darkest, the one with lines as high as the code's is the fainter.
+    #[test]
+    fn an_image_is_fainter_behind_code_the_busier_it_is() {
+        let image = |at: fn(u32) -> u32| Source::Image(RgbaImage::from_fn(640, 400, |_, y| image::Rgba([at(y) as u8, at(y) as u8, at(y) as u8, 255])), false);
+        for light in [false, true] {
+            let band = if light { MURAL_LIGHT } else { MURAL_DARK };
+            let (calm, busy) = (behind_code(&image(|y| y * 255 / 399), light), behind_code(&image(|y| if y / 4 % 2 == 0 { 0 } else { 255 }), light));
+            assert!((calm.0 - 0.94 * (band.1 - band.0)).abs() < 0.03, "{light}: {calm:?} is as it was");
+            assert!(busy.0 < 0.5 * calm.0 && busy.1 < CALM[light as usize] * 1.01, "{light}: {busy:?} of {calm:?}");
         }
     }
 
@@ -717,23 +830,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         crate::persist::TEST_DIR.set(Some(dir.path().to_owned()));
         let source = Source::load(&Background::Pattern(Pattern::Koi)).unwrap();
-        let drawn = Images { sharp: source.sharp(true), blurred: source.blurred(true) };
+        let drawn = Images { sharp: source.sharp(true, Behind::Picture), blurred: source.blurred(true, Behind::Picture), mural: None };
         let key = |p, light| stamp(&(Background::Pattern(p), light));
         let (file, koi) = (kept_dir().join("light"), key(Pattern::Koi, true));
-        assert!(Images::read(&file, koi).is_none());
+        assert!(Images::read(&file, koi, false).is_none());
         drawn.write(&file, koi).unwrap();
-        let read = Images::read(&file, koi).expect("kept");
+        let read = Images::read(&file, koi, false).expect("kept");
         assert_eq!(drawn.all().count(), read.all().count());
         for (a, b) in drawn.all().zip(read.all()) {
             assert_eq!((a.size(0), bytes(a)), (b.size(0), bytes(b)));
         }
         for other in [key(Pattern::Koi, false), key(Pattern::Mist, true)] {
-            assert!(Images::read(&file, other).is_none(), "another's");
+            assert!(Images::read(&file, other, false).is_none(), "another's");
         }
         // One cut short, as by a full disk.
         let all = std::fs::read(&file).unwrap();
         std::fs::write(&file, &all[..all.len() - 1]).unwrap();
-        assert!(Images::read(&file, koi).is_none());
+        assert!(Images::read(&file, koi, false).is_none());
         // An image of the user's by the same name, but another.
         let own = (Background::Image("a.png".into()), true);
         std::fs::create_dir_all(images_dir()).unwrap();

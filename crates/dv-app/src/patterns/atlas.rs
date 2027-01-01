@@ -1,8 +1,6 @@
 use super::{Lab, TAU, fbm, glow, grain, mix, noise, scene::Scene, smooth};
 
 pub const PALETTE: &[u32] = &[0xf9efd6, 0x9fcecf, 0x618e98, 0x28485b, 0xb77846, 0xc14c39, 0x8ba47d, 0xfffbe8];
-pub const SAMPLE: (f32, f32) = (0.39, 0.35);
-
 const ROSE: (f32, f32) = (1130., 42.);
 
 /// A square-rigger under sail, with pennants streaming towards the bow.

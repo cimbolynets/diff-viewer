@@ -1,8 +1,6 @@
 use super::{Lab, fbm, glow, mix, scene::Scene, smooth, stars, wash};
 
 pub const PALETTE: &[u32] = &[0x04050b, 0x171129, 0x493051, 0xd7623b, 0xffd99a, 0xb2c4fa, 0x0b1120];
-pub const SAMPLE: (f32, f32) = (0.36, 0.39);
-
 pub fn draw(_: &[Lab]) -> Scene {
     Scene::default()
 }

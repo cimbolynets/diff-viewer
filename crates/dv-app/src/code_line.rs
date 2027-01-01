@@ -35,6 +35,8 @@ pub struct LineCell {
     /// Nothing is on this side: what it is filled with.
     pub empty: Option<Hsla>,
     pub bg: Option<Hsla>,
+    /// A line along its left edge, under [`Self::edges`].
+    pub bar: Option<Hsla>,
     /// 0 is none.
     pub numbers: SmallVec<[u32; 2]>,
     pub number_color: Hsla,
@@ -185,7 +187,7 @@ impl Element for CodeLine {
         let side = |x: Pixels| Bounds::new(point(x, bounds.top()), size(px(1.), bounds.size.height));
         let card = matches!(self.place, Place::By { card: true, .. });
         if card {
-            window.paint_quad(fill(bounds, c(WINDOW_BG)));
+            window.paint_quad(fill(bounds, ca(PAGE)));
         }
         let line_h = drawn.iter().flatten().find_map(|d| d.pieces.first()).map_or(px(0.), |p| p.at.size.height);
         let inner = if card { Bounds::new(bounds.origin + point(px(1.), px(0.)), bounds.size - size(px(2.), px(0.))) } else { bounds };
@@ -215,7 +217,7 @@ impl Element for CodeLine {
                     }
                 });
                 window.set_cursor_style(CursorStyle::IBeam, &drawn.over_code);
-                for &color in &cell.edges {
+                for &color in cell.bar.iter().chain(&cell.edges) {
                     window.paint_quad(fill(Bounds::new(drawn.cell.origin, size(px(3.), drawn.cell.size.height)), color));
                 }
             });

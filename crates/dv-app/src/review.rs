@@ -112,7 +112,7 @@ pub enum LoadState {
 pub enum FetchState {
     Idle,
     /// Fetching that remote.
-    Running(SharedString),
+    Running,
     /// Why, and when.
     Failed(SharedString, SystemTime),
 }
@@ -260,6 +260,8 @@ pub struct Review {
     /// Trackpad input for the diff and the side list, shown in step with frames.
     pub wheel_input: crate::smooth::Smooth,
     pub side_wheel_input: crate::smooth::Smooth,
+    pub(crate) compare_wheel_input: crate::smooth::Smooth,
+    pub(crate) compare_scroll: gpui::ScrollHandle,
     /// Word wrap and sizes the layouts were last made for (from settings).
     laid_out_for: Option<(bool, crate::theme::Metrics)>,
     /// Another tab is shown: what changes the layout of every tab waits for this one to be
@@ -281,8 +283,11 @@ pub struct Review {
     pub(crate) revision_chip: crate::ui::Bounds,
     /// Where the comparison's options are, for what they open to be under them.
     pub(crate) compare_options_at: crate::ui::Bounds,
+    /// Where that was as the compare window opened, in a window so wide.
+    pub(crate) compare_at: std::cell::Cell<Option<(gpui::Pixels, gpui::Bounds<gpui::Pixels>)>>,
     /// Those of the buttons that pick the base and the target.
     pub(crate) ref_chips: [crate::ui::Bounds; 2],
+    pub(crate) ref_fields: [crate::ui::Bounds; 2],
     /// Settings that shape scrolling and the layout (copied from the global on change).
     pub wrap: bool,
     pub smooth: bool,
@@ -714,6 +719,8 @@ impl Review {
             presets_scrolled: Default::default(),
             wheel_input: Default::default(),
             side_wheel_input: Default::default(),
+            compare_wheel_input: Default::default(),
+            compare_scroll: Default::default(),
             laid_out_for: None,
             hidden: false,
             listed_aside: false,
@@ -725,7 +732,9 @@ impl Review {
             revision_picker: None,
             revision_chip: Default::default(),
             compare_options_at: Default::default(),
+            compare_at: Default::default(),
             ref_chips: Default::default(),
+            ref_fields: Default::default(),
             wrap: crate::settings::settings(cx).word_wrap,
             smooth: crate::settings::settings(cx).smooth_scroll,
             hgrab: 0.,
@@ -2109,14 +2118,13 @@ impl Review {
         }
     }
 
-    /// What the fetch control says.
+    /// What is said of the remote that Fetch fetches.
     pub(crate) fn fetch_note(&self) -> String {
         match (&self.fetch, self.fetch_remote(), self.fetched()) {
-            (FetchState::Running(remote), ..) => format!("Fetching {remote}…"),
+            (FetchState::Running, ..) => "Fetching…".to_owned(),
             (FetchState::Failed(e, _), ..) => format!("Fetch failed: {e}"),
-            (FetchState::Idle, Some(remote), Some(t)) => format!("{remote} fetched {}", dv_core::when::ago(t)),
-            (FetchState::Idle, Some(remote), None) => format!("{remote} never fetched"),
-            (FetchState::Idle, None, _) => "Never fetched".to_owned(),
+            (FetchState::Idle, Some(_), Some(t)) => format!("Fetched {}", dv_core::when::ago(t)),
+            (FetchState::Idle, ..) => "Never fetched".to_owned(),
         }
     }
 
@@ -2127,10 +2135,10 @@ impl Review {
             return;
         }
         let Some(remote) = self.fetch_remote() else { return };
-        if matches!(self.fetch, FetchState::Running(_)) {
+        if matches!(self.fetch, FetchState::Running) {
             return;
         }
-        self.fetch = FetchState::Running(remote.clone().into());
+        self.fetch = FetchState::Running;
         let repo = self.repo.clone();
         cx.spawn(async move |this, cx| {
             let done = {
@@ -3600,8 +3608,8 @@ impl Render for Review {
                     )
                 },
             )
-            .children(self.render_compare_popover(cx))
-            .children(self.render_ref_picker(cx))
+            .children(self.render_compare_window(window, cx))
+            .children(self.render_ref_picker(window, cx))
             .children(self.render_filter_menu(cx))
             .children(self.render_revisions(window, cx))
             .when_some(self.palette.clone(), |el, p| el.child(p))

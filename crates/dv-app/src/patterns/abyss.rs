@@ -1,8 +1,6 @@
 use super::{Lab, TAU, chip, fbm, glow, grain, hash, lift, mix, noise, scene::{Point, Scene, rounded}, smooth, wash};
 
 pub const PALETTE: &[u32] = &[0x01080f, 0x053040, 0x1b7f8c, 0x9ef0e2, 0x0b2a3a, 0x174a5c, 0x5fa9b4, 0x030f18, 0x7a5ad0, 0xf08ad0, 0x8fd0ff, 0x02060b];
-pub const SAMPLE: (f32, f32) = (0.38, 0.91);
-
 /// A humpback from its nose, `long` from there to where its tail begins.
 fn whale(s: &mut Scene, nose: Point, angle: f32, long: f32, c: &[Lab], far: f32) {
     let (sin, cos) = angle.sin_cos();

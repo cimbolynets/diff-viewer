@@ -15,6 +15,7 @@ mod comments_panel;
 mod commit_search;
 mod commits_view;
 mod compare_bar;
+mod compare_window;
 mod context;
 #[cfg(feature = "dev-tools")]
 mod dev;
@@ -45,6 +46,7 @@ mod unseen;
 mod viewed;
 mod mentions;
 mod menus;
+mod miniature;
 mod navigation;
 mod navigation_settings;
 mod no_file;

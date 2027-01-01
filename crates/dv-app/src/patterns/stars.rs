@@ -2,8 +2,6 @@ use super::{Lab, TAU, fbm, glow, grain, hash, mix, noise, scene::Scene, smooth, 
 use super::land::{firs, ripple};
 
 pub const PALETTE: &[u32] = &[0x03050e, 0x0d1630, 0x3b3478, 0x96608e, 0xf2c9a8, 0xdfe7ff, 0xffd7a8, 0x070b16, 0x131c33, 0xff9b45, 0xffdf98, 0x030508, 0xb5542c, 0x3a5a8c];
-pub const SAMPLE: (f32, f32) = (0.55, 0.80);
-
 /// The far shore, and where the camp is on it.
 const SHORE: f32 = 79.;
 const CAMP: f32 = 1146.;

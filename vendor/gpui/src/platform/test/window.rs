@@ -2,7 +2,7 @@ use crate::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, DispatchEventResult, DisplayId, GpuSpecs,
     HeadlessAtlas, KeyDownEvent, NativeViewId, Pixels, Platform, PlatformAtlas, PlatformDisplay,
     PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
-    PromptButton, RequestFrameOptions, Scene, Size, TestDisplay, TestPlatform,
+    PromptButton, RequestFrameOptions, ResizeEdge, Scene, Size, TestDisplay, TestPlatform,
     TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance,
     WindowBounds, WindowControlArea, WindowInsets, WindowParams, WindowVisibility,
 };
@@ -66,6 +66,7 @@ pub(crate) struct TestWindowState {
     appearance: WindowAppearance,
     decorations: Decorations,
     external_drag_files: Vec<(PathBuf, bool)>,
+    drags: Vec<Option<ResizeEdge>>,
     start_external_drag_result: bool,
 }
 
@@ -167,6 +168,7 @@ impl TestWindow {
             appearance: WindowAppearance::Light,
             decorations: Decorations::default(),
             external_drag_files: Vec::new(),
+            drags: Vec::new(),
             start_external_drag_result: false,
         })))
     }
@@ -388,6 +390,10 @@ impl TestWindow {
         let result = callback(event);
         self.0.lock().input_callback = Some(callback);
         !result.propagate
+    }
+
+    pub fn drags(&self) -> Vec<Option<ResizeEdge>> {
+        self.0.lock().drags.clone()
     }
 
     pub fn external_drag_files(&self) -> Vec<(PathBuf, bool)> {
@@ -750,7 +756,11 @@ impl PlatformWindow for TestWindow {
     }
 
     fn start_window_move(&self) {
-        unimplemented!()
+        self.0.lock().drags.push(None);
+    }
+
+    fn start_window_resize(&self, edge: ResizeEdge) {
+        self.0.lock().drags.push(Some(edge));
     }
 
     fn can_start_external_drag(&self) -> bool {

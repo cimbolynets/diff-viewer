@@ -1,8 +1,6 @@
 use super::{Lab, TAU, fbm, flora, glow, grain, hash, lift, mix, noise, scene::{Point, Scene}, smooth, wash};
 
 pub const PALETTE: &[u32] = &[0xdfe9ee, 0xfff3dc, 0xfffdf7, 0xd5cfca, 0x4b4246, 0xf3b640, 0xe08a2e, 0xc2592c, 0xfbdc86, 0xa9b7ae, 0xd9b27c, 0x9a7f63, 0xb9c98a, 0x8f5b3c];
-pub const SAMPLE: (f32, f32) = (0.36, 0.41);
-
 const LAYERS: i32 = 5;
 
 fn ground(x: f32, near: f32) -> f32 {

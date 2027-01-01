@@ -1,8 +1,6 @@
 use super::{Lab, fbm, glow, grain, mix, noise, scene::Scene, smooth, stars, wash};
 
 pub const PALETTE: &[u32] = &[0x050816, 0x26335b, 0x59486d, 0x141c34, 0x080e1a, 0x03060c, 0x99badd, 0xe9e6d8];
-pub const SAMPLE: (f32, f32) = (0.62, 0.80);
-
 const MOON: (f32, f32, f32) = (1168., 28., 24.);
 
 /// The ranges, the farthest first: how large one is drawn, where in its rock it begins, and how

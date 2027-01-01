@@ -77,7 +77,8 @@ The bar above the diff has presets for common comparisons (⌥1–⌥5): uncommi
 base branch, the remote base branch, the upstream branch and the remote pull request.
 
 To compare something else, click **Base** or **Target** and pick a branch, tag or commit. ⌘L opens
-more options: comparing from the merge base or directly, and including uncommitted changes.
+the Compare window. It shows what each preset compares, and also sets whether to compare from the merge
+base or directly, and whether to include uncommitted files.
 
 A number next to a local base branch, such as ↓4, means that it is behind its upstream and that 4 of
 the missing commits are already in the compared branch. Their changes show up in the diff as if they
@@ -292,6 +293,13 @@ Press ⌘, to open the settings. They cover the theme, light and dark appearance
 wrap, Markdown preview, scrolling, the external editor (⌘E) and code navigation. **Reset** next to a
 section's title restores its defaults. The version of the app is at the top.
 
+There are three themes, each with a light and a dark look, and any background goes with each of them:
+
+- **Default** shows code on a plain page.
+- **Mural** shows the background behind the code too, fainter the busier it is, for the code to stay
+  readable.
+- **Spotlight** is gray, the background included, except for what changed.
+
 Code can be shown in any monospaced font that is installed, or in Cascadia Code, Fira Code or JetBrains
 Mono, which come with the app. **Add font file…** at the end of the list adds a `.ttf`, `.otf` or `.ttc`
 file without installing it: the app keeps a copy in its data folder.
@@ -300,7 +308,7 @@ The settings are stored in `settings.json` in the app's [data folder](#files-on-
 
 ```json
 {
-  "theme": "github",
+  "theme": "default",
   "appearance": "system",
   "editor": "zed {file}:{line}",
   "code_font": "Fira Code",

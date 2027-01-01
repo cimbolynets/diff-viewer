@@ -1,8 +1,6 @@
 use super::{Lab, grain, hash, mix, scene::Scene, smooth};
 
 pub const PALETTE: &[u32] = &[0xb6cfec, 0xfff3e1, 0xf7fbff, 0xa2bcd5, 0x567793, 0x2f4862, 0xb25647, 0xffd889];
-pub const SAMPLE: (f32, f32) = (0.92, 0.39);
-
 fn hill(x: f32) -> f32 {
     70. + 25. * (x * 0.009).cos() - 12. * (x * 0.014).sin()
         - 27. * super::glow(x, 0., 548., 0., 138.) + 17. * super::glow(x, 0., 1118., 0., 146.) - 20. * super::glow(x, 0., 1227., 0., 62.)

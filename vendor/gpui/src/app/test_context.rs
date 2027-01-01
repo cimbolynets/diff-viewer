@@ -506,6 +506,12 @@ impl TestAppContext {
             .simulate_decorations_change(decorations);
     }
 
+    /// What the system was asked to do with the window while the pointer is held, in order: to
+    /// resize it by an edge, or to move it, which is `None`.
+    pub fn window_drags(&self, window_handle: AnyWindowHandle) -> Vec<Option<crate::ResizeEdge>> {
+        self.test_window(window_handle).drags()
+    }
+
     /// Simulates connecting a display.
     pub fn simulate_display_added(
         &self,

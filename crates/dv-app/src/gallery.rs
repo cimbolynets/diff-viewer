@@ -61,7 +61,6 @@ impl Gallery {
             ("segments, off", segs("g-segs-off", false, false).into_any_element()),
             ("equal segments", div().w(px(200.)).child(segments().child(equal(segment("g-eq-1", "One", true, true))).child(equal(segment("g-eq-2", "The other", false, true)))).into_any_element()),
             ("check_box", line().child(check_box(false)).child(check_box(true)).into_any_element()),
-            ("radio", line().child(radio(false)).child(radio(true)).into_any_element()),
             ("switch", switch("g-switch", false, true, |_| ()).into_any_element()),
             ("switch, on", switch("g-switch-on", true, true, |_| ()).into_any_element()),
             ("switch, off", switch("g-switch-off", true, false, |_| ()).opacity(UNAVAILABLE).into_any_element()),

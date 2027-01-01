@@ -129,7 +129,7 @@ impl Review {
                 .border_color(ca(HAIRLINE))
                 .bg(c(WINDOW_BG))
                 // Inside the popover's edge.
-                .rounded_b(px(glass::SURFACE_RADIUS - 1.))
+                .rounded_b(radius(glass::SURFACE_RADIUS - 1.))
                 .in_code_font()
                 .text_size(px(m.code))
                 .overflow_hidden()

@@ -1,22 +1,19 @@
-//! The comparison bar (presets, base and target with LOCAL/REMOTE, swap) and the
-//! compare options popover (⌘L).
+//! The comparison bar: presets, base and target with LOCAL/REMOTE, swap.
 
 use crate::commits_view::plural;
 use crate::diff_pane::eid;
 use crate::ref_picker::PickSide;
-use crate::review::{Review, app_icon, kbd};
+use crate::review::{Review, app_icon};
 use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::ui::{
-    CONTROL_H, UNAVAILABLE, RowExt, TipExt, arrow, button, check_box, heading, icon_button, icon_button_if, lit, picker_button, pill, radio, segment,
-    segments, text_button, uncommitted,
+    CONTROL_H, TipExt, arrow, heading, icon_button, icon_button_if, lit, picker_button, pill, segment, segments, uncommitted,
 };
-use dv_core::compare::{Comparison, Loc, Preset, Side};
+use dv_core::compare::{Loc, Preset, Side};
 use gpui::{
-    Anchor, AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::{Icon, IconName};
 
 /// Advance of the mono font at 12 px, for widths reserved in characters.
 const MONO_CH: f32 = 7.25;
@@ -243,7 +240,7 @@ impl Review {
                     .child(glass::capsule(chip("base-chip", PickSide::Base, "Base", base_label, loc_toggle("base-loc", base_loc, true), base_w, 190., behind)));
         let range = glass::capsule(div()
                     .w(px(ux(34.)))
-                    .rounded_full()
+                    .rounded_control()
                     .flex_none()
                     .whitespace_nowrap()
                     .text_center()
@@ -285,194 +282,5 @@ impl Review {
                 .child(swap)
                 .child(options),
         )
-    }
-
-    pub fn render_compare_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (subject, at) = (self.subject.as_ref().filter(|_| self.compare_open)?, self.compare_options_at.get()?);
-        let ctx = subject.ref_context();
-        let cmp = self.cmp;
-        let sides = cmp.sides(&ctx);
-        let label = |t: &'static str| div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(t);
-        let ref_box = |id: &'static str, side: PickSide, text: String| {
-            picker_button(id, false)
-                .w_full()
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_ref_picker(side, window, cx)))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(mono_font()).text_size(tx(SECONDARY)).child(text))
-                .child(arrow())
-        };
-        // Custom refs have no local/remote spelling, but do have a mode.
-        let explicit = self.explicit.as_ref();
-        let has_locs = self.has_locs();
-        // Explicit refs show as they are; the presets' sides otherwise.
-        let (base_text, target_text) = match self.spec().filter(|_| self.explicit.is_some()) {
-            Some(s) => (s.base.clone(), match s.target {
-                dv_core::Target::Rev(r) => r,
-                dv_core::Target::WorkingTree => "working tree".to_owned(),
-            }),
-            None => (sides.base.label().to_owned(), sides.target.label().to_owned()),
-        };
-        let loc_seg = |base: bool, current: Option<Loc>| {
-            let on = |l: Loc| current == Some(l);
-            segments()
-                .child(
-                    segment(eid(if base { "base-local" } else { "target-local" }, 0), "Local", on(Loc::Local), self.has_loc(base, Loc::Local))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_loc(base, Loc::Local, cx))),
-                )
-                .child(
-                    segment(eid(if base { "base-remote" } else { "target-remote" }, 0), "Remote", on(Loc::Remote), self.has_loc(base, Loc::Remote))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_loc(base, Loc::Remote, cx))),
-                )
-        };
-        let row = |l: &'static str| div().flex().items_center().gap(px(12.)).child(div().w(px(84.)).flex_none().child(label(l)));
-
-        let preset_rows = div().flex().flex_col().gap(px(2.)).child(
-            heading("Presets").px(px(10.)).pb(px(4.)),
-        );
-        let preset_rows = preset_rows.children(Preset::ALL.iter().map(|&p| {
-            let on = self.explicit.is_none() && cmp.preset == p;
-            let enabled = subject.is_available(p);
-            div()
-                .id(eid("preset-row", p as usize))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .px(px(10.))
-                .py(px(6.))
-                .map(|d| if enabled { d.list_row(on) } else { d.glass_row(on).opacity(UNAVAILABLE) })
-                .text_size(tx(TEXT))
-                .child(radio(on))
-                .child(div().w(px(96.)).flex_none().font_weight(FontWeight::SEMIBOLD).child(p.label()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .font_family(mono_font())
-                        .text_size(tx(SECONDARY))
-                        .text_color(c(FG_RANGE))
-                        .child(Comparison::new(p).range_label(&ctx)),
-                )
-                .child(kbd(preset_key(p)))
-                .when(enabled, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_preset(p, cx))))
-        }));
-
-        let has_mode = explicit.is_some() || cmp.has_mode();
-        let merge_base = explicit.map_or(cmp.merge_base, |e| e.merge_base);
-        let can_wip = cmp.can_include_wip(&ctx);
-        let wip_label = include_label(can_wip, self.dirty);
-        let fetch_note = self.fetch_note();
-        let base_note = if self.info.as_ref().is_some_and(|i| i.base.is_some()) {
-            format!("Base: {} (detected)", subject.base)
-        } else {
-            format!("Base: {}", subject.base)
-        };
-        let mode_seg = |id: &'static str, label: &'static str, from_merge_base: bool| {
-            segment(id, label, has_mode && merge_base == from_merge_base, has_mode)
-                .debug_selector(move || id.into())
-                .when(has_mode, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_merge_base(from_merge_base, cx))))
-        };
-        let mode = segments().child(mode_seg("mode-mb", "Merge-base a...b", true)).child(mode_seg("mode-direct", "Direct a..b", false));
-        let panel = glass::popover(div()
-            .id("compare-popover")
-            .occlude()
-            .w(px(600.))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .px(px(16.))
-            .py(px(14.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(div().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).child("Compare"))
-                    .child(div().flex_1().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(format!("{} › {}", self.project, self.branch)))
-                    .child(
-                        icon_button("compare-close", Icon::new(IconName::Close))
-                            .tip_keys("Close", Some("esc"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_compare(window, cx))),
-                    ),
-            )
-            .child(preset_rows)
-            .child(div().h(px(1.)).bg(ca(HAIRLINE)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(row("Base").child(div().flex_1().min_w_0().child(ref_box("popover-base", PickSide::Base, base_text.clone()))).child(loc_seg(true, sides.base.loc().filter(|_| has_locs))))
-                    .child(row("Target").child(div().flex_1().min_w_0().child(ref_box("popover-target", PickSide::Target, target_text.clone()))).child(loc_seg(false, sides.target.loc().or(if sides.target == Side::WorkingTree && cmp.preset != Preset::Uncommitted { Some(Loc::Local) } else { None }).filter(|_| has_locs))))
-                    .child(
-                        row("Mode").child(mode).child(div().flex_1()).when(self.can_swap(), |d| {
-                            d.child(
-                                button("swap-sides")
-                                    .child(app_icon("arrow-left-right").size(px(14.)))
-                                    .child("Swap sides")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.swap(cx))),
-                            )
-                        }),
-                    )
-                    .when(explicit.is_none() && cmp.preset != Preset::Uncommitted, |d| {
-                        d.child(
-                            row("Working tree").child(
-                                div()
-                                    .id("include-wip")
-                                    .h(px(CONTROL_H))
-                                    .px(px(8.))
-                                    .ml(px(-8.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .rounded_full()
-                                    .text_size(tx(TEXT))
-                                    .when(!can_wip, |d| d.opacity(UNAVAILABLE))
-                                    .when(can_wip, |d| d.cursor_pointer().hover(|s| s.bg(ca(HOVER_STRONG))))
-                                    .child(check_box(cmp.include_wip))
-                                    .child(wip_label)
-                                    .when(can_wip, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_wip(cx)))),
-                            ),
-                        )
-                    }),
-            )
-            .child(div().h(px(1.)).bg(ca(HAIRLINE)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .text_size(tx(SECONDARY))
-                    .text_color(c(FG_MUTED))
-                    .child(div().flex().items_center().gap(px(10.)).child(div().flex_1().child(base_note)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(div().flex_1().child(fetch_note))
-                            .child(text_button("popover-fetch", "Fetch").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fetch(cx)))),
-                    ),
-            ));
-        // As far right as the button is.
-        let backdrop = crate::ui::backdrop("compare-backdrop", cx.listener(|this, _, window, cx| this.toggle_compare(window, cx)));
-        Some(crate::ui::under(at, Anchor::TopRight, backdrop, panel))
-    }
-}
-
-/// What the working tree's checkbox says: with the files it would add, if it can.
-fn include_label(can_wip: bool, dirty: usize) -> String {
-    if can_wip && dirty > 0 { format!("Include ({})", crate::commits_view::plural(dirty, "file", "files")) } else { "Include".to_owned() }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn one_file_of_the_working_tree_is_one_file() {
-        assert_eq!(super::include_label(true, 1), "Include (1 file)");
-        assert_eq!(super::include_label(true, 2), "Include (2 files)");
-        assert_eq!(super::include_label(true, 0), "Include");
-        assert_eq!(super::include_label(false, 3), "Include");
     }
 }

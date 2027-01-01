@@ -20,7 +20,7 @@ macro_rules! pictures {
         impl Pattern {
             const fn picture(self) -> Picture {
                 match self {
-                    $(Pattern::$name => Picture { palette: $module::PALETTE, sample: $module::SAMPLE, draw: $module::draw, at: $module::at }),*
+                    $(Pattern::$name => Picture { palette: $module::PALETTE, draw: $module::draw, at: $module::at }),*
                 }
             }
         }
@@ -31,9 +31,6 @@ macro_rules! pictures {
 struct Picture {
     /// What it is drawn with, `0xRRGGBB`.
     palette: &'static [u32],
-    /// The part of it a small picture shows, from the top: where it starts and how wide it is,
-    /// in heights.
-    sample: (f32, f32),
     /// What lies on it, in units of a thousandth of its height.
     draw: fn(&[Lab]) -> scene::Scene,
     /// The colour at a point, in the same units.
@@ -149,11 +146,6 @@ impl Pattern {
         Pattern::Citrus,
         Pattern::Snowfall,
     ];
-
-    /// The part of it a small picture shows, from the top: where it starts and how wide it is.
-    pub const fn sample(self) -> (f32, f32) {
-        self.picture().sample
-    }
 
     pub fn painter(self) -> Painter {
         let picture = self.picture();

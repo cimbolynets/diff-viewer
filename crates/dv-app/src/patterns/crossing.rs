@@ -1,8 +1,6 @@
 use super::{Lab, glow, grain, hash, mix, scene::Scene, smooth, wash};
 
 pub const PALETTE: &[u32] = &[0x050a14, 0x172345, 0x653545, 0xffb259, 0xce5646, 0x101427, 0x050713, 0xffe7b2];
-pub const SAMPLE: (f32, f32) = (0.85, 0.58);
-
 const TOWERS: [f32; 2] = [500., 1200.];
 const MOON: f32 = 1110.;
 

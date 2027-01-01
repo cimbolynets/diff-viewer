@@ -1,8 +1,6 @@
 use super::{Lab, TAU, glow, grain, hash, mix, scattered, scene::{Point, Scene}, smooth, wash};
 
 pub const PALETTE: &[u32] = &[0x030b12, 0x0e2531, 0x185346, 0x082322, 0x599a77, 0x973c64, 0xfda1aa, 0xffd782, 0xffd9ce, 0x54dbc8, 0xcefff5];
-pub const SAMPLE: (f32, f32) = (0.39, 0.37);
-
 /// A dragonfly hovering above its shadow. The windows in its wings let the water show through.
 fn dragonfly(s: &mut Scene, c: &[Lab], (x, y): Point, a: f32, k: f32) {
     let p = |u: f32, v: f32| (x + k * (u * a.cos() - v * a.sin()), y + k * (u * a.sin() + v * a.cos()));

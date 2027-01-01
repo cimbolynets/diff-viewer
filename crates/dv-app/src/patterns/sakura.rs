@@ -2,8 +2,6 @@ use super::{Lab, TAU, fbm, glow, grain, hash, mix, noise, scene::{Point, Scene},
 use super::{flora::{Bloom, Habit, bud, cherry, grow, leaf, loose, wood}, land::ripple};
 
 pub const PALETTE: &[u32] = &[0x0a0714, 0x23102c, 0x4a1c3f, 0xffe3cf, 0x1a0d18, 0x6b3b4c, 0xb23a62, 0xffc9d2, 0x7c1c3c, 0xffcf7d, 0x5a3040, 0x8b5548];
-pub const SAMPLE: (f32, f32) = (0.80, 0.62);
-
 const MOON: (f32, f32, f32) = (1170., 41., 33.);
 /// Where the lake begins.
 const LAKE: f32 = 668.;

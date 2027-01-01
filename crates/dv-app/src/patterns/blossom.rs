@@ -2,8 +2,6 @@ use super::{Lab, TAU, fbm, grain, hash, lift, mix, noise, scene::{Point, Scene},
 use super::flora::{Habit, Twig, grow};
 
 pub const PALETTE: &[u32] = &[0xf8f0e2, 0xefe2cd, 0xf2a08c, 0x2d2b33, 0x7d7a85, 0xc9405a, 0xf08c9a, 0xffe3df, 0x8e2440, 0xe8b64c, 0xb9b7bd, 0x6f8450, 0xa9b574, 0xfffaf0];
-pub const SAMPLE: (f32, f32) = (0.68, 0.72);
-
 const SUN: (f32, f32, f32) = (1138., 47., 38.);
 
 /// A stroke of a dry brush: dark, with the paper showing between its hairs.

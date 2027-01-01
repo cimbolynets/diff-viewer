@@ -16,6 +16,8 @@
 #   line of text on screens with fewer than two pixels for one, by the middle of its capitals as they
 #   are drawn (`TextSystem::capital_middle`, src/elements/text.rs). Rounded box by box, both can be more
 #   than a pixel off the middle of a control.
+# - A test can read what the system was asked to do with a window under the pointer
+#   (`TestAppContext::window_drags`).
 # The crate's examples, tests, benchmarks and docs are left out.
 
 [package]

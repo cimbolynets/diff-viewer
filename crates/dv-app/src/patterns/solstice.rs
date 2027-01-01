@@ -1,8 +1,6 @@
 use super::{Lab, TAU, chip, fbm, glow, grain, hash, lift, mix, noise, scene::Scene, smooth, stars, wash};
 
 pub const PALETTE: &[u32] = &[0x160a28, 0x5a2050, 0xf06a3e, 0xffdc8e, 0x0f0a20, 0x2c1740, 0xb8405a, 0x07060f, 0x3b2038, 0xc9b2e6];
-pub const SAMPLE: (f32, f32) = (0.38, 0.84);
-
 const SUN: (f32, f32, f32) = (571., 39., 34.);
 const SEA: f32 = 48.;
 

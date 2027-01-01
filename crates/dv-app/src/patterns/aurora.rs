@@ -2,8 +2,6 @@ use super::{Lab, fbm, glow, grain, hash, lift, mix, noise, scene::Scene, smooth,
 use super::land::{Peak, face, firs, first_seen};
 
 pub const PALETTE: &[u32] = &[0x040816, 0x0b1a33, 0x35d08c, 0x1f8f9c, 0x7443bd, 0xd7e6ff, 0x101c36, 0x0a1224, 0x6f8fb8, 0x04080f, 0xff9fb8, 0xffc36e, 0x16263f];
-pub const SAMPLE: (f32, f32) = (0.40, 1.10);
-
 /// The mountain ridge the hut stands on: level on the right, and falling away to the left, where
 /// the sky is open down to the far ranges.
 fn ridge(x: f32) -> f32 {

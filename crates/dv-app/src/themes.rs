@@ -1,47 +1,123 @@
-//! The colour themes: the few colours each is made of, in dark and light. `theme.rs` derives
-//! every colour the interface uses from them.
+//! The themes: what the app is made of in each, in dark and light. Besides its colours a theme says what
+//! is behind the glass and behind the code, how round things are, how code is coloured and how a changed
+//! line is marked. `theme.rs` derives every colour the interface uses from them.
 
+use dv_core::highlight::Style;
 use serde::{Deserialize, Serialize};
 
-/// A colour theme, as `settings.json` names it.
+/// A theme, as `settings.json` names it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ColorTheme {
+    /// Clear glass over a picture, opaque code.
     #[default]
-    GitHub,
-    Graphite,
-    Sand,
-    Dusk,
-    Classic,
+    Default,
+    /// The picture goes on behind the code.
+    Mural,
+    /// Only what changed has colour.
+    Spotlight,
 }
 
 impl ColorTheme {
-    pub const ALL: [ColorTheme; 5] = [ColorTheme::GitHub, ColorTheme::Graphite, ColorTheme::Sand, ColorTheme::Dusk, ColorTheme::Classic];
+    pub const ALL: [ColorTheme; 3] = [ColorTheme::Default, ColorTheme::Mural, ColorTheme::Spotlight];
 
     pub fn name(self) -> &'static str {
         match self {
-            ColorTheme::GitHub => "GitHub",
-            ColorTheme::Graphite => "Graphite",
-            ColorTheme::Sand => "Sand",
-            ColorTheme::Dusk => "Dusk",
-            ColorTheme::Classic => "Classic",
+            ColorTheme::Default => "Default",
+            ColorTheme::Mural => "Mural",
+            ColorTheme::Spotlight => "Spotlight",
+        }
+    }
+
+    /// What sets it apart, under its name.
+    pub fn about(self) -> &'static str {
+        match self {
+            ColorTheme::Default => "Code on a plain page",
+            ColorTheme::Mural => "Code on the background",
+            ColorTheme::Spotlight => "Only changes have color",
         }
     }
 
     pub fn roles(self, light: bool) -> &'static Roles {
         match (self, light) {
-            (ColorTheme::GitHub, false) => &GITHUB_DARK,
-            (ColorTheme::GitHub, true) => &GITHUB_LIGHT,
-            (ColorTheme::Graphite, false) => &GRAPHITE_DARK,
-            (ColorTheme::Graphite, true) => &GRAPHITE_LIGHT,
-            (ColorTheme::Sand, false) => &SAND_DARK,
-            (ColorTheme::Sand, true) => &SAND_LIGHT,
-            (ColorTheme::Dusk, false) => &DUSK_DARK,
-            (ColorTheme::Dusk, true) => &DUSK_LIGHT,
-            (ColorTheme::Classic, false) => &CLASSIC_DARK,
-            (ColorTheme::Classic, true) => &CLASSIC_LIGHT,
+            (ColorTheme::Default, false) => &DEFAULT_DARK,
+            (ColorTheme::Default, true) => &DEFAULT_LIGHT,
+            (ColorTheme::Mural, false) => &MURAL_DARK,
+            (ColorTheme::Mural, true) => &MURAL_LIGHT,
+            (ColorTheme::Spotlight, false) => &SPOTLIGHT_DARK,
+            (ColorTheme::Spotlight, true) => &SPOTLIGHT_LIGHT,
         }
     }
+}
+
+/// What is behind everything.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Behind {
+    /// The user's picture.
+    #[default]
+    Picture,
+    /// The same without its colours.
+    Grey,
+    /// The same, and it goes on behind the code.
+    Mural,
+}
+
+/// The colours of code (`0xRRGGBB`).
+#[derive(Clone, Copy, Debug)]
+pub struct Code {
+    pub fg: u32,
+    pub keyword: u32,
+    pub string: u32,
+    pub comment: u32,
+    pub constant: u32,
+    pub variable: u32,
+    pub function: u32,
+    pub tag: u32,
+    pub quote: u32,
+}
+
+impl Code {
+    pub fn of(&self, style: Style) -> u32 {
+        match style {
+            Style::Keyword => self.keyword,
+            Style::String => self.string,
+            Style::Comment => self.comment,
+            Style::Constant => self.constant,
+            Style::Variable => self.variable,
+            Style::Function => self.function,
+            Style::Tag => self.tag,
+            Style::Quote => self.quote,
+        }
+    }
+}
+
+/// How changed lines are told from the others, besides their tint.
+#[derive(Clone, Copy, Debug)]
+pub struct Marks {
+    /// The text of lines that didn't change, and of their comments, if not in the colours of code.
+    pub unchanged: Option<[u32; 2]>,
+    /// A line along their left edge.
+    pub bar: bool,
+}
+
+const TINTED: Marks = Marks { unchanged: None, bar: false };
+
+/// What a theme is made of besides its colours.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub behind: Behind,
+    /// The most that a control and a surface are rounded by. None: as they are drawn.
+    pub round: Option<[f32; 2]>,
+    pub code: Code,
+    pub marks: Marks,
+}
+
+/// The colors GitHub has for code (`--prettylights-syntax-*` of @primer/primitives 11).
+const DEFAULT_CODE_DARK: Code = Code { fg: 0xf0f6fc, keyword: 0xff7b72, string: 0xa5d6ff, comment: 0x9198a1, constant: 0x79c0ff, variable: 0xffa657, function: 0xd2a8ff, tag: 0x7ee787, quote: 0x7ee787 };
+const DEFAULT_CODE_LIGHT: Code = Code { fg: 0x1f2328, keyword: 0xcf222e, string: 0x0a3069, comment: 0x59636e, constant: 0x0550ae, variable: 0x953800, function: 0x6639ba, tag: 0x0550ae, quote: 0x116329 };
+
+const fn glass(behind: Behind, code: Code) -> Look {
+    Look { behind, round: None, code, marks: TINTED }
 }
 
 /// What a theme is made of, in one mode: `0xRRGGBB`, and `0xRRGGBBAA` where noted.
@@ -87,9 +163,10 @@ pub struct Roles {
     pub add_line: [u32; 3],
     /// The same for a removed line.
     pub del_line: [u32; 3],
+    pub look: Look,
 }
 
-const GITHUB_DARK: Roles = Roles {
+const DEFAULT_DARK: Roles = Roles {
     light: false,
     chrome: 0x010409,
     ground: 0x010409,
@@ -116,9 +193,10 @@ const GITHUB_DARK: Roles = Roles {
     selection: 0x1f6feb42,
     add_line: [0x2ea04326, 0x2ea0433d, 0x2ea04366],
     del_line: [0xf851491c, 0xf8514938, 0xf8514966],
+    look: glass(Behind::Picture, DEFAULT_CODE_DARK),
 };
 
-const GITHUB_LIGHT: Roles = Roles {
+const DEFAULT_LIGHT: Roles = Roles {
     light: true,
     chrome: 0xf6f8fa,
     ground: 0xf6f8fa,
@@ -145,236 +223,82 @@ const GITHUB_LIGHT: Roles = Roles {
     selection: 0x0969da1a,
     add_line: [0xdafbe1ff, 0xaceebbff, 0xaceebbff],
     del_line: [0xffebe9ff, 0xffcecbff, 0xffcecbff],
+    look: glass(Behind::Picture, DEFAULT_CODE_LIGHT),
 };
 
-const GRAPHITE_DARK: Roles = Roles {
+/// The same of its high contrast themes, comments a little nearer to the rest: for code on a picture.
+const CONTRAST_CODE_DARK: Code = Code { fg: 0xf6f9fd, keyword: 0xff9d97, string: 0xb4dbff, comment: 0xb7bec8, constant: 0x91cbff, variable: 0xffbf6b, function: 0xdfc0ff, tag: 0x8cf0a0, quote: 0x8cf0a0 };
+const CONTRAST_CODE_LIGHT: Code = Code { fg: 0x0e1116, keyword: 0x9a0e1d, string: 0x032563, comment: 0x3f4650, constant: 0x023b95, variable: 0x6a2900, function: 0x5622b0, tag: 0x023b95, quote: 0x024c1a };
+
+const MURAL_DARK: Roles = Roles { faint: 0xb0b7c0, fg_dim: 0xb0b7c0, add: 0x5fd873, del: 0xff8f86, accent: 0x78b4ff, look: glass(Behind::Mural, CONTRAST_CODE_DARK), ..DEFAULT_DARK };
+const MURAL_LIGHT: Roles = Roles { faint: 0x424a54, fg_dim: 0x424a54, add: 0x0a5a22, del: 0xa01421, accent: 0x0550ae, look: glass(Behind::Mural, CONTRAST_CODE_LIGHT), ..DEFAULT_LIGHT };
+
+const SPOTLIGHT_DARK: Roles = Roles {
     light: false,
-    chrome: 0x18181b,
-    ground: 0x151518,
-    base: 0x202023,
-    panel: 0x1c1c1f,
-    raised: 0x28282b,
-    popover: 0x29292c,
-    border: 0x333337,
-    edge: 0x47474a,
-    fg: 0xf0f0f1,
-    fg_soft: 0xd1d1d3,
-    fg_dim: 0xa9a9ac,
-    faint: 0x98989c,
-    disabled: 0x69696d,
-    accent: 0xaab4fe,
-    fill: 0x5f60e0,
-    violet: 0xc9a3f5,
-    add: 0x5dd68f,
-    del: 0xf88684,
-    amber: 0xf4b85b,
-    info: 0x7cb9f8,
-    green: 0x22c373,
-    red: 0xf45058,
-    selection: 0x5f60e04c,
-    add_line: [0x22c3731f, 0x22c37330, 0x22c37342],
-    del_line: [0xf4505821, 0xf4505833, 0xf450584a],
+    chrome: 0x0a0a0b,
+    ground: 0x0a0a0b,
+    base: 0x0e0e10,
+    panel: 0x121214,
+    raised: 0x18181b,
+    popover: 0x1a1a1d,
+    border: 0x2a2a2e,
+    edge: 0x3c3c42,
+    fg: 0xededf0,
+    fg_soft: 0xd2d2d8,
+    fg_dim: 0xa2a2aa,
+    faint: 0x80808a,
+    disabled: 0x5c5c64,
+    accent: 0xdcdce2,
+    fill: 0x7c7c86,
+    violet: 0xb9b9c4,
+    add: 0x4fd07a,
+    del: 0xff7a70,
+    amber: 0xd6b36a,
+    info: 0xb4b4bf,
+    green: 0x36c26b,
+    red: 0xf85149,
+    selection: 0xffffff1f,
+    add_line: [0x17402aff, 0x1e5c37ff, 0x246a40ff],
+    del_line: [0x461c22ff, 0x6b252cff, 0x7a2d35ff],
+    look: Look {
+        behind: Behind::Grey,
+        round: Some([8., 10.]),
+        code: CONTRAST_CODE_DARK,
+        marks: Marks { unchanged: Some([0x8b8b94, 0x7c7c85]), bar: true },
+    },
 };
 
-const GRAPHITE_LIGHT: Roles = Roles {
+const SPOTLIGHT_LIGHT: Roles = Roles {
     light: true,
-    chrome: 0xf3f3f6,
-    ground: 0xeeeef1,
-    base: 0xffffff,
-    panel: 0xfafafc,
-    raised: 0xf7f7f9,
-    popover: 0xffffff,
-    border: 0xdfdfe3,
-    edge: 0xccccd0,
-    fg: 0x212125,
-    fg_soft: 0x3f3f43,
-    fg_dim: 0x5e5e63,
-    faint: 0x67676c,
-    disabled: 0x9b9b9f,
-    accent: 0x4d4bd1,
-    fill: 0x524fdd,
-    violet: 0x733ab9,
-    add: 0x086a37,
-    del: 0xac2536,
-    amber: 0x855412,
-    info: 0x175fa4,
-    green: 0x35c26d,
-    red: 0xf44f62,
-    selection: 0x524fdd24,
-    add_line: [0x35c26d21, 0x35c26d2b, 0x35c26d45],
-    del_line: [0xf44f621c, 0xf44f6226, 0xf44f6238],
-};
-
-const SAND_DARK: Roles = Roles {
-    light: false,
-    chrome: 0x171311,
-    ground: 0x13100e,
-    base: 0x1f1b19,
-    panel: 0x1b1715,
-    raised: 0x272220,
-    popover: 0x282322,
-    border: 0x322d2b,
-    edge: 0x45403e,
-    fg: 0xf1f0ef,
-    fg_soft: 0xd3d0cf,
-    fg_dim: 0xada8a6,
-    faint: 0x908b89,
-    disabled: 0x686360,
-    accent: 0x68ccd7,
-    fill: 0x10798c,
-    violet: 0xc9a3f5,
-    add: 0x5dd68f,
-    del: 0xf88684,
-    amber: 0xf4b85b,
-    info: 0x7cb9f8,
-    green: 0x22c373,
-    red: 0xf45058,
-    selection: 0x10798c52,
-    add_line: [0x22c3731f, 0x22c37330, 0x22c37342],
-    del_line: [0xf4505821, 0xf4505833, 0xf450584a],
-};
-
-const SAND_LIGHT: Roles = Roles {
-    light: true,
-    chrome: 0xf7f3ec,
-    ground: 0xf2eee7,
-    base: 0xfffefc,
-    panel: 0xfcfaf6,
-    raised: 0xfaf7f2,
-    popover: 0xfffefc,
-    border: 0xe4dfd7,
-    edge: 0xd1cbc2,
-    fg: 0x252119,
-    fg_soft: 0x453f35,
-    fg_dim: 0x655e52,
-    faint: 0x6d675b,
-    disabled: 0xa09b90,
-    accent: 0x00667a,
-    fill: 0x076c81,
-    violet: 0x733ab9,
-    add: 0x086a37,
-    del: 0xac2536,
-    amber: 0x855412,
-    info: 0x175fa4,
-    green: 0x35c26d,
-    red: 0xf44f62,
-    selection: 0x076c8124,
-    add_line: [0x35c26d21, 0x35c26d2b, 0x35c26d45],
-    del_line: [0xf44f621c, 0xf44f6226, 0xf44f6238],
-};
-
-const DUSK_DARK: Roles = Roles {
-    light: false,
-    chrome: 0x120f1c,
-    ground: 0x0e0c18,
-    base: 0x1a1724,
-    panel: 0x151320,
-    raised: 0x211e2c,
-    popover: 0x221f2d,
-    border: 0x2c2937,
-    edge: 0x3f3c4b,
-    fg: 0xf0eff5,
-    fg_soft: 0xd1cfd9,
-    fg_dim: 0xaaa7b5,
-    faint: 0x8d8a99,
-    disabled: 0x615e6e,
-    accent: 0xc9a7fd,
-    fill: 0x8250da,
-    violet: 0xc9a3f5,
-    add: 0x5dd68f,
-    del: 0xf88684,
-    amber: 0xf4b85b,
-    info: 0x7cb9f8,
-    green: 0x22c373,
-    red: 0xf45058,
-    selection: 0x8250da4c,
-    add_line: [0x22c3731f, 0x22c37330, 0x22c37342],
-    del_line: [0xf4505821, 0xf4505833, 0xf450584a],
-};
-
-const DUSK_LIGHT: Roles = Roles {
-    light: true,
-    chrome: 0xf4f2fb,
-    ground: 0xefedf6,
-    base: 0xffffff,
-    panel: 0xfaf9fe,
-    raised: 0xf8f6fd,
-    popover: 0xffffff,
-    border: 0xe0dee8,
-    edge: 0xcdcad6,
-    fg: 0x23202a,
-    fg_soft: 0x413d4a,
-    fg_dim: 0x605c6b,
-    faint: 0x696574,
-    disabled: 0x9c99a6,
-    accent: 0x6f3acc,
-    fill: 0x7841db,
-    violet: 0x733ab9,
-    add: 0x086a37,
-    del: 0xac2536,
-    amber: 0x855412,
-    info: 0x175fa4,
-    green: 0x35c26d,
-    red: 0xf44f62,
-    selection: 0x7841db24,
-    add_line: [0x35c26d21, 0x35c26d2b, 0x35c26d45],
-    del_line: [0xf44f621c, 0xf44f6226, 0xf44f6238],
-};
-
-const CLASSIC_DARK: Roles = Roles {
-    light: false,
-    chrome: 0x28282b,
-    ground: 0x141416,
-    base: 0x1e1e20,
-    panel: 0x222225,
-    raised: 0x2a2a2e,
-    popover: 0x2d2d31,
-    border: 0x3a3a3f,
-    edge: 0x46464c,
-    fg: 0xececf0,
-    fg_soft: 0xd0d0d6,
-    fg_dim: 0xa8a8b0,
-    faint: 0x8e8e98,
-    disabled: 0x6a6a72,
-    accent: 0x6cb2ff,
-    fill: 0x0a84ff,
-    violet: 0xb48cff,
-    add: 0x5fd17a,
-    del: 0xff8a80,
-    amber: 0xffb340,
-    info: 0x6cb4ff,
-    green: 0x34c759,
-    red: 0xff453a,
-    selection: 0x0a84ff42,
-    add_line: [0x34c7591f, 0x34c75929, 0x34c75945],
-    del_line: [0xff453a1f, 0xff453a29, 0xff453a52],
-};
-
-const CLASSIC_LIGHT: Roles = Roles {
-    light: true,
-    chrome: 0xeef1f5,
-    ground: 0xe7ebf0,
-    base: 0xffffff,
-    panel: 0xf8f9fb,
-    raised: 0xf3f5f8,
-    popover: 0xffffff,
-    border: 0xd1d6de,
-    edge: 0xbdc5cf,
-    fg: 0x20242a,
-    fg_soft: 0x3a4452,
-    fg_dim: 0x515d6f,
-    faint: 0x5b6677,
-    disabled: 0x959eab,
-    accent: 0x005bb5,
-    fill: 0x0066cc,
-    violet: 0x7141bd,
-    add: 0x116332,
-    del: 0xa32132,
-    amber: 0x835000,
-    info: 0x14569f,
-    green: 0x27b75a,
-    red: 0xf2485b,
-    selection: 0x0066cc24,
-    add_line: [0x27b75a1c, 0x27b75a21, 0x27b75a40],
-    del_line: [0xf2485b1c, 0xf2485b1f, 0xf2485b2e],
+    chrome: 0xd6d6d9,
+    ground: 0xd6d6d9,
+    base: 0xe6e6e8,
+    panel: 0xefeff1,
+    raised: 0xdfdfe2,
+    popover: 0xf4f4f6,
+    border: 0xc6c6ca,
+    edge: 0xa9a9b0,
+    fg: 0x1b1b1e,
+    fg_soft: 0x37373c,
+    fg_dim: 0x4e4e55,
+    faint: 0x57575f,
+    disabled: 0x8a8a92,
+    accent: 0x2a2a2f,
+    fill: 0x5f5f69,
+    violet: 0x4a4a55,
+    add: 0x0a5a22,
+    del: 0xa01320,
+    amber: 0x6e4600,
+    info: 0x4a4a55,
+    green: 0x22a04a,
+    red: 0xe0454f,
+    selection: 0x00000014,
+    add_line: [0xf6fff8ff, 0xa6ecb9ff, 0x9fe9b4ff],
+    del_line: [0xfff6f5ff, 0xffc4c0ff, 0xffc2beff],
+    look: Look {
+        behind: Behind::Grey,
+        round: Some([8., 10.]),
+        code: CONTRAST_CODE_LIGHT,
+        marks: Marks { unchanged: Some([0x5c5c65, 0x63636c]), bar: true },
+    },
 };

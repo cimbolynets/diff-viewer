@@ -2,8 +2,6 @@ use super::{Lab, fbm, glow, grain, mix, noise, scene::Scene, smooth};
 use super::land::{firs, first_seen};
 
 pub const PALETTE: &[u32] = &[0xffe2c6, 0xf6b9a6, 0xc3b0d2, 0x8d90bd, 0x5f6c9c, 0xfff6e2, 0xff8e68, 0x43527f, 0xfbd3c2, 0xffffff];
-pub const SAMPLE: (f32, f32) = (0.80, 0.60);
-
 const SUN: (f32, f32, f32) = (1168., 37., 29.);
 
 /// The rows of firs, the farthest first: where they stand, how large they are, and how far

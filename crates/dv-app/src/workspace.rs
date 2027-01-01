@@ -1365,7 +1365,7 @@ impl Workspace {
     /// that, and stay put. In a narrow window it is an icon, and its tooltip says the rest.
     fn render_fetch_button(&self, fetch: &FetchState, at: Option<std::time::SystemTime>, enabled: bool, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (label, note): (&str, String) = match (fetch, at) {
-            (FetchState::Running(_), _) => ("Fetching", String::new()),
+            (FetchState::Running, _) => ("Fetching", String::new()),
             (FetchState::Failed(..), _) => ("Fetch", "failed".to_owned()),
             (FetchState::Idle, Some(t)) => ("Fetch", dv_core::when::age(t)),
             (FetchState::Idle, None) => ("Fetch", String::new()),
@@ -1374,7 +1374,7 @@ impl Workspace {
         if crate::ui::inside(window).size.width < px(FETCH_WIDE_FROM) {
             let icon = app_icon("download");
             let button = match fetch {
-                FetchState::Running(_) => icon_button_busy("fetch", icon, "fetching"),
+                FetchState::Running => icon_button_busy("fetch", icon, "fetching"),
                 _ => icon_button_if("fetch", icon, enabled).when(failed, |d| d.text_color(c(DEL_ON_CLEAR))),
             };
             let says = if note.is_empty() { label.to_owned() } else { format!("{label} · {note}") };
@@ -1533,6 +1533,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &LayoutScroll, _, cx| if this.shows_comparison(cx) { this.set_one_file(false, cx) }))
             .on_action(cx.listener(|this, _: &ViewUnified, _, cx| if this.shows_comparison(cx) { this.set_split(false, cx) }))
             .on_action(cx.listener(|this, _: &ViewSplit, _, cx| if this.shows_comparison(cx) { this.set_split(true, cx) }))
+            .child(crate::ui::window_edges())
             .child(glass::ground(window, cx))
             .child(
                 // A click nothing focusable takes (search fields and palettes do) returns

@@ -247,10 +247,10 @@ pub fn file_card<E: Styled>(el: E) -> E {
     el.mx(px(CARD_INSET))
         .mt(px(CARD_GAP))
         .mb(px(PANEL_FOOT))
-        .rounded(px(CARD_RADIUS))
+        .rounded(radius(CARD_RADIUS))
         .border_1()
         .border_color(ca(HAIRLINE))
-        .bg(c(WINDOW_BG))
+        .bg(ca(PAGE))
         .shadow(glass::card_shadow())
 }
 
@@ -570,10 +570,10 @@ pub(crate) fn expand_button(id: ElementId, loading: bool, on_click: impl Fn(&Cli
         .flex()
         .items_center()
         .justify_center()
-        .bg(c(HUNK_GUTTER_BG))
+        .bg(ca(HUNK_GUTTER_BG))
         .text_color(c(HUNK_FG))
         .cursor_pointer()
-        .hover(|s| s.bg(c(HUNK_HOVER)))
+        .hover(|s| s.bg(ca(HUNK_HOVER)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .map(|d| {
             let icon = app_icon("unfold-vertical").size(px(14.));
@@ -668,6 +668,8 @@ impl Review {
     fn file_tab_card(&self, body: impl IntoElement, selector: &'static str, shows: f32, cx: &mut Context<Self>) -> gpui::Div {
         file_card(div().flex_1().min_w_0().flex().flex_col())
             .debug_selector(move || selector.into())
+            .relative()
+            .children(glass::page())
             .child(self.render_file_head(cx))
             .child(div().flex_1().min_h_0().flex().flex_col().opacity(shows).child(body))
     }
@@ -907,7 +909,7 @@ impl Review {
             .collect();
         // A row is a slice of its file's card: the card's sides, and under its last row the
         // card's rounded bottom.
-        let card_side = |d: gpui::Div| d.flex_none().border_l_1().border_r_1().border_color(ca(HAIRLINE)).bg(c(WINDOW_BG));
+        let card_side = |d: gpui::Div| d.flex_none().border_l_1().border_r_1().border_color(ca(HAIRLINE)).bg(ca(PAGE));
         let whole = self.file.is_some();
         // Rows start under the pinned header: what is above shows the glass, and the next
         // file's card, which pushes the header up.
@@ -930,8 +932,9 @@ impl Review {
                     .left(px(CARD_INSET))
                     .right(px(CARD_INSET))
                     .h(px((bottom - top).max(0.)))
-                    .rounded(px(CARD_RADIUS))
+                    .rounded(radius(CARD_RADIUS))
                     .shadow(glass::card_shadow())
+                    .children(glass::page())
                     .into_any_element()
             })
             .collect();
@@ -941,7 +944,7 @@ impl Review {
             .filter(|&&f| !whole && doc.diff.files[f].since_viewed.is_some())
             .map(|&f| {
                 let (top, bottom) = card_part(f);
-                new_frame().debug_selector(move || format!("new-frame-{f}")).top(px(top - clip - 1.)).left(px(CARD_INSET - 1.)).right(px(CARD_INSET - 1.)).h(px((bottom - top + 2.).max(0.))).border_2().rounded(px(CARD_RADIUS + 1.)).into_any_element()
+                new_frame().debug_selector(move || format!("new-frame-{f}")).top(px(top - clip - 1.)).left(px(CARD_INSET - 1.)).right(px(CARD_INSET - 1.)).h(px((bottom - top + 2.).max(0.))).border_2().rounded(radius(CARD_RADIUS + 1.)).into_any_element()
             })
             .collect();
         // The row with the field typed in is there wherever the view is: else the keys would go nowhere.
@@ -1015,9 +1018,9 @@ impl Review {
                                 div()
                                     .size_full()
                                     .flex()
-                                    .bg(c(HUNK_BG))
+                                    .bg(ca(HUNK_BG))
                                     .border_t_1()
-                                    .border_color(c(HUNK_BORDER))
+                                    .border_color(ca(HUNK_BORDER))
                                     .child(expand_button(eid("expand-end", file), self.is_revealing(file, gap), cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                         this.expand(file, gap, ev.modifiers().alt, cx)
                                     }))),
@@ -1033,8 +1036,8 @@ impl Review {
                                 .border_r_1()
                                 .border_b_1()
                                 .border_color(ca(HAIRLINE))
-                                .rounded_b(px(CARD_RADIUS))
-                                .bg(c(WINDOW_BG)),
+                                .rounded_b(radius(CARD_RADIUS))
+                                .bg(ca(PAGE)),
                         )
                     })
                     .into_any_element()
@@ -1065,10 +1068,10 @@ impl Review {
                 div()
                     .relative()
                     .size_full()
-                    .rounded_t(px(CARD_RADIUS))
+                    .rounded_t(radius(CARD_RADIUS))
                     // Over its card's rows; pushed up, it is all that shows of the card.
                     .map(|d| if push < 0. {
-                        d.rounded_b(px(CARD_RADIUS)).shadow(glass::card_shadow())
+                        d.rounded_b(radius(CARD_RADIUS)).shadow(glass::card_shadow())
                     } else {
                         d.shadow(vec![gpui::BoxShadow {
                             color: ca(HEADER_SHADOW),
@@ -1080,9 +1083,9 @@ impl Review {
                     })
                     .child(self.file_header(doc, sticky_file, Some(push), cx))
                     .when(doc.diff.files[sticky_file].since_viewed.is_some(), |d| {
-                        let frame = new_frame().top(px(-1.)).left(px(-1.)).right(px(-1.)).rounded_t(px(CARD_RADIUS + 1.));
+                        let frame = new_frame().top(px(-1.)).left(px(-1.)).right(px(-1.)).rounded_t(radius(CARD_RADIUS + 1.));
                         d.child(match push < 0. || self.ends_at_header(sticky_file) {
-                            true => frame.bottom(px(-1.)).border_2().rounded_b(px(CARD_RADIUS + 1.)),
+                            true => frame.bottom(px(-1.)).border_2().rounded_b(radius(CARD_RADIUS + 1.)),
                             false => frame.bottom_0().border_t_2().border_l_2().border_r_2(),
                         })
                     }),
@@ -1271,10 +1274,10 @@ impl Review {
                     .size_full()
                     .flex()
                     .items_center()
-                    .bg(c(HUNK_BG))
+                    .bg(ca(HUNK_BG))
                     .border_t_1()
                     .border_b_1()
-                    .border_color(c(HUNK_BORDER))
+                    .border_color(ca(HUNK_BORDER))
                     .in_code_font()
                     .text_size(px(metrics().code - 0.5))
                     .text_color(c(HUNK_FG))
@@ -1285,7 +1288,7 @@ impl Review {
                         expand_button(eid("expand", ix), self.is_revealing(file, gap), cx.listener(move |this, ev: &ClickEvent, _, cx| this.expand(file, gap, ev.modifiers().alt, cx)))
                             .into_any_element()
                     } else {
-                        div().w(px(metrics().gutter_w * 2.)).h_full().flex_none().bg(c(HUNK_GUTTER_BG)).into_any_element()
+                        div().w(px(metrics().gutter_w * 2.)).h_full().flex_none().bg(ca(HUNK_GUTTER_BG)).into_any_element()
                     })
                     .child(div().pl(px(12.)).child(label))
                     .into_any_element()
@@ -1301,7 +1304,7 @@ impl Review {
                     .gap(px(12.))
                     .pl(px(46.))
                     .pr(px(16.))
-                    .bg(c(CARD_BG))
+                    .bg(ca(PAGE))
                     .text_size(tx(TEXT))
                     .text_color(c(FG_DIM))
                     .child(match self.picture_on_its_way(file) {
@@ -1392,7 +1395,8 @@ impl Review {
             .map(|r| TextRun {
                 len: at(r.end) - at(r.start),
                 font: mono.clone(),
-                color: ca(r.fg),
+                // A file by itself has no changes to tell from the rest.
+                color: ca(if self.file.is_some() { r.fg } else { ink(line.kind, r) }),
                 background_color: r.bg.map(ca),
                 underline: None,
                 strikethrough: None,
@@ -1458,6 +1462,7 @@ impl Review {
         LineCell {
             empty: None,
             bg: colors.bg.map(ca),
+            bar: change_bar(line.kind).filter(|_| self.file.is_none()).map(ca),
             numbers: match side {
                 Side::Both if self.file.is_none() => [line.old_no, line.new_no].into_iter().collect(),
                 Side::Old if self.file.is_none() => std::iter::once(line.old_no).collect(),
@@ -1534,8 +1539,8 @@ impl Review {
             .pr(px(12.))
             .border_1()
             .border_color(ca(HAIRLINE))
-            .rounded_t(px(CARD_RADIUS))
-            .when(alone, |d| d.rounded_b(px(CARD_RADIUS)))
+            .rounded_t(radius(CARD_RADIUS))
+            .when(alone, |d| d.rounded_b(radius(CARD_RADIUS)))
             .text_size(tx(TEXT))
             .whitespace_nowrap()
             .cursor_pointer()
@@ -1640,7 +1645,7 @@ impl Review {
                         .items_center()
                         .gap(px(6.))
                         .px(px(8.))
-                        .rounded_full()
+                        .rounded_control()
                         .border_1()
                         .border_color(ca(CLEAR))
                         .cursor_pointer()

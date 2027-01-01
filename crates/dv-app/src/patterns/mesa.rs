@@ -1,8 +1,6 @@
 use super::{Lab, TAU, fbm, glow, grain, hash, lift, mix, noise, scene::{Point, Scene}, smooth, wash};
 
 pub const PALETTE: &[u32] = &[0xffcc97, 0xffe9bc, 0xeba16d, 0xc45d3f, 0x8f3841, 0xfff8dd, 0x6a2c3c, 0xf6b787, 0x5d6b4c, 0x3c2733];
-pub const SAMPLE: (f32, f32) = (0.80, 0.56);
-
 const SUN: (f32, f32, f32) = (1146., 38., 28.);
 /// The sandstone towers: where each stands, half its width, and its top.
 const TOWERS: &[(f32, f32, f32)] = &[(420., 58., 21.), (604., 25., 13.), (641., 6., 27.), (812., 46., 11.), (1014., 29., 16.), (1049., 6., 30.), (1246., 34., 17.), (1420., 66., 41.), (1556., 30., 46.)];

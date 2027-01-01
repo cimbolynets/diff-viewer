@@ -2,8 +2,6 @@ use super::{Lab, fbm, glow, grain, mix, noise, scene::Scene, smooth};
 use super::land::{Peak, face, firs, first_seen};
 
 pub const PALETTE: &[u32] = &[0x18292b, 0x828d6f, 0x3d594f, 0x0a1b17, 0xffe3b4, 0x04100d, 0x203735, 0xc9c8a4, 0x3c6a55];
-pub const SAMPLE: (f32, f32) = (0.80, 0.60);
-
 const PEAKS: &[Peak] = &[
     Peak { at: (1166., 9.), left: 0.70, right: 0.72 }, Peak { at: (640., 15.), left: 0.62, right: 0.66 }, Peak { at: (1434., 47.), left: 0.56, right: 0.60 }, Peak { at: (462., 30.), left: 0.60, right: 0.58 },
     Peak { at: (1262., 44.), left: 0.70, right: 0.50 }, Peak { at: (1052., 42.), left: 0.58, right: 0.66 }, Peak { at: (806., 33.), left: 0.56, right: 0.50 }, Peak { at: (1560., 52.), left: 0.6, right: 0.5 },

@@ -913,7 +913,7 @@ fn the_remote_fetched_is_that_of_what_is_compared(cx: &mut TestAppContext) {
         let review = active(&ws, cx);
         review.read_with(cx, |r, _| {
             assert_eq!(r.fetch_remote().as_deref(), Some("fork"), "{target}");
-            assert_eq!(r.fetch_note(), "fork fetched 2 days ago");
+            assert_eq!(r.fetch_note(), "Fetched 2 days ago");
         });
     }
 }
@@ -934,7 +934,7 @@ fn a_fetch_says_what_it_changed(cx: &mut TestAppContext) {
         cx.run_until_parked();
         review.read_with(cx, |r, _| (r.notice.clone().unwrap_or_default().to_string(), r.fetch_note()))
     };
-    assert_eq!(fetch(cx), ("Fetched origin: nothing new".to_owned(), "origin fetched just now".to_owned()));
+    assert_eq!(fetch(cx), ("Fetched origin: nothing new".to_owned(), "Fetched just now".to_owned()));
     git(&repo.path, &["branch", "-D", "gone"]);
     git(&repo.path, &["branch", "-f", "moved", "feature"]);
     git(&repo.path, &["branch", "new", "main"]);
@@ -967,7 +967,7 @@ fn a_fetch_made_since_one_failed_ends_its_note(cx: &mut TestAppContext) {
     git(&repo.path, &["remote", "set-url", "origin", &repo.path.display().to_string()]);
     git(&repo.path, &["fetch", "-q", "origin"]);
     refresh(&review, cx);
-    review.read_with(cx, |r, _| assert_eq!(r.fetch_note(), "origin fetched just now"));
+    review.read_with(cx, |r, _| assert_eq!(r.fetch_note(), "Fetched just now"));
 }
 
 /// A fetch in one tab: the others of its repository have it once they are shown.
@@ -984,13 +984,13 @@ fn a_fetch_in_one_tab_is_known_in_the_others(cx: &mut TestAppContext) {
         tab
     });
     cx.run_until_parked();
-    second.read_with(cx, |r, _| assert_eq!(r.fetch_note(), "origin never fetched"));
+    second.read_with(cx, |r, _| assert_eq!(r.fetch_note(), "Never fetched"));
     ws.update_in(cx, |w, window, cx| w.activate(0, window, cx));
     first.update(cx, |r, cx| r.fetch(cx));
     cx.run_until_parked();
     ws.update_in(cx, |w, window, cx| w.activate(1, window, cx));
     cx.run_until_parked();
-    second.read_with(cx, |r, _| assert_eq!(r.fetch_note(), "origin fetched just now"));
+    second.read_with(cx, |r, _| assert_eq!(r.fetch_note(), "Fetched just now"));
 }
 
 /// A remote's branch compared with a local one, or the working tree: Fetch fetches that remote.

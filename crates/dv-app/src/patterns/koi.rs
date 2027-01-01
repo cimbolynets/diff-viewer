@@ -1,8 +1,6 @@
 use super::{Lab, TAU, chip, fbm, glow, grain, hash, lift, mix, noise, scene::{Point, Scene, rounded}, smooth, wash};
 
 pub const PALETTE: &[u32] = &[0xd6efe6, 0xa6d9d2, 0x6fb7b8, 0xffffff, 0xfff7ea, 0xf0532b, 0xf7a23b, 0x2f3b52, 0x5fa777, 0x3c8067, 0xa9d08f, 0xf6a9bd, 0xfde6ea, 0xf6cf62, 0xb9c7b0, 0x2f7f88];
-pub const SAMPLE: (f32, f32) = (0.35, 0.48);
-
 /// A fish from its nose on, seen from above. `bend` is how it swings its tail, and `kind` which
 /// of its patches it has.
 fn koi(s: &mut Scene, nose: Point, angle: f32, long: f32, bend: f32, kind: i32, c: &[Lab]) {

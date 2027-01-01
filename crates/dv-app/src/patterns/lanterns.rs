@@ -1,8 +1,6 @@
 use super::{Lab, fbm, glow, grain, hash, land, lift, mix, noise, scene::{Point, Scene, rounded}, smooth, stars, wash};
 
 pub const PALETTE: &[u32] = &[0x090a1c, 0x1f1a3c, 0x4a2746, 0xff8b3a, 0xffd07a, 0xfff1c9, 0xd8502e, 0x0b0c1a, 0x191832, 0x8fa0d8, 0x2c1a24, 0x05060d];
-pub const SAMPLE: (f32, f32) = (0.35, 0.40);
-
 const WATER: f32 = 598.;
 
 /// A paper lantern in the air, its flame showing through. `turn` is how it tips in the wind.

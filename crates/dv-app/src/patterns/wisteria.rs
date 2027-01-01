@@ -1,8 +1,6 @@
 use super::{Lab, flora, grain, glow, hash, lift, mix, scene::{Point, Scene, rounded}, smooth};
 
 pub const PALETTE: &[u32] = &[0xfdf5ec, 0xd6e9fa, 0xccbde6, 0x54428d, 0xa688dc, 0xffeeff, 0x507570, 0x91b782, 0xffdc83, 0x352d55, 0xee9041];
-pub const SAMPLE: (f32, f32) = (0.37, 0.34);
-
 /// Silky lemon wings, with a second pair showing behind the first.
 fn butterfly(s: &mut Scene, c: &[Lab], (x, y): Point, k: f32, face: f32, tilt: f32) {
     let p = |u: f32, v: f32| (x + k * face * (u * tilt.cos() - v * tilt.sin()), y + k * (v * tilt.cos() + u * tilt.sin()));

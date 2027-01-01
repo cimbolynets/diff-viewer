@@ -1,8 +1,6 @@
 use super::{Lab, TAU, glow, grain, hash, lift, mix, scene::Scene, smooth, wash};
 
 pub const PALETTE: &[u32] = &[0xffe4ae, 0xfff1cf, 0xf8d588, 0xd49047, 0xb8b669, 0x788657, 0x385951, 0x975038, 0xfff7dc, 0xef8752];
-pub const SAMPLE: (f32, f32) = (0.90, 0.48);
-
 fn hill(x: f32, k: f32) -> f32 {
     if k < 1. {
         return 78. + 7. * (0.0058 * x).sin() + 4. * (x * 0.012).sin();

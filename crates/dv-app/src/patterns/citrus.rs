@@ -1,8 +1,6 @@
 use super::{Lab, TAU, flora, grain, hash, lift, mix, scene::{Point, Scene}, smooth, wash};
 
 pub const PALETTE: &[u32] = &[0xfff5da, 0xfffdf2, 0xfece2b, 0xe79123, 0x285d54, 0x498970, 0x95af62, 0xffffff, 0x916135, 0x463126, 0xb5ddd9];
-pub const SAMPLE: (f32, f32) = (1.01, 0.36);
-
 fn bee(s: &mut Scene, c: &[Lab], (x, y): Point, a: f32, k: f32) {
     let p = |u: f32, v: f32| (x + (u * a.cos() - v * a.sin()) * k, y + (u * a.sin() + v * a.cos()) * k);
     s.oval(p(-2., 0.), (9. * k, 5.2 * k), a, false, c[9], 1.);

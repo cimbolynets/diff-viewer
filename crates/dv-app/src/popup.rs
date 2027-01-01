@@ -29,7 +29,12 @@ const PAD: f32 = 6.;
 
 /// The box, to be given its keys and its parts. Its field keeps the keys, wherever it is clicked.
 pub fn frame(id: &'static str, width: f32) -> Stateful<Div> {
-    div().on_any_mouse_down(|_, window, _| window.prevent_default()).id(id).debug_selector(move || id.into()).occlude().w(px(width)).flex().flex_col().overflow_hidden().key_context(PALETTE).text_size(tx(TEXT))
+    list_frame(id, width).key_context(PALETTE)
+}
+
+/// That of the rows alone, with the field elsewhere.
+pub fn list_frame(id: &'static str, width: f32) -> Stateful<Div> {
+    div().on_any_mouse_down(|_, window, _| window.prevent_default()).id(id).debug_selector(move || id.into()).occlude().w(px(width)).flex().flex_col().overflow_hidden().text_size(tx(TEXT))
 }
 
 /// The field, with room for a control of its own after the text.

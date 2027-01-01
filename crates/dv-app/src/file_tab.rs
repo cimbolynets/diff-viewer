@@ -319,7 +319,7 @@ impl Review {
             .pr(px(12.))
             .border_b_1()
             .border_color(ca(HAIRLINE))
-            .rounded_t(px(crate::diff_pane::CARD_RADIUS - 1.))
+            .rounded_t(radius(crate::diff_pane::CARD_RADIUS - 1.))
             .text_size(tx(TEXT))
             .whitespace_nowrap()
             .child(tab_glyph(&file.path))

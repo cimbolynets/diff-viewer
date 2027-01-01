@@ -1,8 +1,6 @@
 use super::{Lab, TAU, fbm, glow, grain, hash, mix, noise, scene::{Point, Scene}, smooth, stars, wash};
 
 pub const PALETTE: &[u32] = &[0x9caee0, 0xe3d8f0, 0xffe6d6, 0xfff8ec, 0xf0c49a, 0xd99a78, 0xa9a0d8, 0x547ac3, 0xe88f86, 0x554687, 0xf7dcae, 0x55a9bb, 0xffffff];
-pub const SAMPLE: (f32, f32) = (0.94, 0.47);
-
 struct Planet {
     at: Point,
     r: f32,

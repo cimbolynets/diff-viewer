@@ -1,19 +1,24 @@
 //! Colors, fonts and sizes. Colours are made from the theme in effect (`themes.rs`).
 
 use crate::fonts::CodeFont;
-use crate::themes::{ColorTheme, Roles};
+use crate::themes::{Behind, ColorTheme, Look, Roles};
 use dv_core::highlight::Style;
 use dv_core::model::{FileStatus, LineKind};
 use gpui::{App, Hsla, px, rgb, rgba};
 use gpui_component::{Theme, ThemeMode};
 
 thread_local! {
-    static ROLES: std::cell::Cell<&'static Roles> = std::cell::Cell::new(ColorTheme::GitHub.roles(false));
+    static ROLES: std::cell::Cell<&'static Roles> = std::cell::Cell::new(ColorTheme::Default.roles(false));
 }
 
 /// The colours in effect (set with Kit's theme by [`set_mode`]).
 fn roles() -> &'static Roles {
     ROLES.get()
+}
+
+/// What the theme in effect is made of besides its colours.
+pub fn look() -> &'static Look {
+    &roles().look
 }
 
 /// Whether light mode is in effect.
@@ -77,6 +82,11 @@ fn tint(r: &Roles, dark: f32, light: f32) -> u32 {
 /// The accent, see-through.
 fn wash(r: &Roles, dark: f32, light: f32) -> u32 {
     alpha(r.fill, if r.light { light } else { dark })
+}
+
+/// The accent washed over what code lies on (RGBA).
+fn band(r: &Roles, dark: f32, light: f32) -> u32 {
+    if r.look.behind == Behind::Mural { alpha(if r.light { r.base } else { r.fg }, if r.light { light * 3.6 } else { dark * 0.55 }) } else { alpha(tint(r, dark, light), 1.) }
 }
 
 /// The accent as text on its own wash.
@@ -222,8 +232,8 @@ pub const SHADOW_POPOVER: Tone = t(0x000000bf, 0x1b29374d);
 
 // Text.
 pub const FG: Tone = role(|r| r.fg);
-/// Plain code: GitHub's foreground, as its themes' syntax colours are made for it.
-pub const FG_CODE: Tone = t(0xf0f6fc, 0x1f2328);
+/// Plain code.
+pub const FG_CODE: Tone = role(|r| r.look.code.fg);
 pub const FG_MUTED: Tone = role(|r| r.fg_soft);
 pub const FG_DIM: Tone = role(|r| r.fg_dim);
 pub const FG_LINE_NO: Tone = role(|r| r.faint);
@@ -247,9 +257,12 @@ pub const RENAMED_ON_HEAD: Tone = role(|r| on_head(r, r.info));
 pub const CARD_HOVER: Tone = role(hovered);
 /// Selected text.
 pub const SELECT_BG: Tone = role(|r| alpha(tint(r, 0.45, 0.22), 1.));
-pub const HUNK_BG: Tone = role(|r| tint(r, 0.13, 0.07));
-pub const HUNK_BORDER: Tone = role(|r| tint(r, 0.22, 0.16));
-pub const HUNK_GUTTER_BG: Tone = role(|r| tint(r, 0.21, 0.13));
+/// What code lies on, in a card (RGBA). None where a picture is behind it: `glass::page`.
+pub const PAGE: Tone = role(|r| if r.look.behind == Behind::Mural { 0 } else { alpha(r.base, 1.) });
+/// The head of a hunk (RGBA).
+pub const HUNK_BG: Tone = role(|r| band(r, 0.13, 0.07));
+pub const HUNK_BORDER: Tone = role(|r| band(r, 0.22, 0.16));
+pub const HUNK_GUTTER_BG: Tone = role(|r| band(r, 0.21, 0.13));
 /// The empty side of a split row (RGBA).
 pub const SPLIT_EMPTY_BG: Tone = t(0xffffff06, 0x1729420b);
 pub const HUNK_FG: Tone = role(|r| mix(r.fg_dim, r.accent, 0.5));
@@ -359,7 +372,7 @@ pub const RULER_DEL: Tone = role(|r| if r.light { alpha(r.red, 0.8) } else { alp
 pub const FUZZY_HIT: Tone = role(|r| if r.light { r.accent } else { 0xffffff });
 /// The current search match's edge stripe and its ruler mark.
 pub const MATCH_EDGE: Tone = t(0xff9f0a, 0xc06300);
-pub const HUNK_HOVER: Tone = role(|r| tint(r, 0.34, 0.22));
+pub const HUNK_HOVER: Tone = role(|r| band(r, 0.34, 0.22));
 
 /// In the outline of the name gone to.
 pub const LANDED_BG: Tone = t(0xffb3401f, 0xffbc0028);
@@ -508,6 +521,25 @@ pub trait CodeText: gpui::Styled + Sized {
 
 impl<T: gpui::Styled> CodeText for T {}
 
+/// The corners of a surface, or of a row or a card on one, that are `r` as they are drawn.
+pub fn radius(r: f32) -> gpui::Pixels {
+    px(look().round.map_or(r, |[_, most]| r.min(most)))
+}
+
+/// Those of a control, which is round unless the theme says otherwise.
+pub fn control_radius() -> gpui::Pixels {
+    px(look().round.map_or(9999., |[most, _]| most))
+}
+
+pub trait Shaped: gpui::Styled + Sized {
+    /// With a control's corners.
+    fn rounded_control(self) -> Self {
+        self.rounded(control_radius())
+    }
+}
+
+impl<T: gpui::Styled> Shaped for T {}
+
 /// An interface length (designed at 13 pt), such as a list row's height, scaled with the
 /// interface font size.
 pub fn ux(v: f32) -> f32 {
@@ -556,20 +588,9 @@ pub fn status_color(s: FileStatus) -> u32 {
     .get()
 }
 
-/// `0xRRGGBB`, in the mode in effect: GitHub's light and dark themes
-/// (`--prettylights-syntax-*` of @primer/primitives 11).
+/// `0xRRGGBB`, in the theme in effect.
 pub fn syntax(style: Style) -> u32 {
-    match style {
-        Style::Keyword => t(0xff7b72, 0xcf222e),
-        Style::String => t(0xa5d6ff, 0x0a3069),
-        Style::Comment => t(0x9198a1, 0x59636e),
-        Style::Constant => t(0x79c0ff, 0x0550ae),
-        Style::Variable => t(0xffa657, 0x953800),
-        Style::Function => t(0xd2a8ff, 0x6639ba),
-        Style::Tag => t(0x7ee787, 0x0550ae),
-        Style::Quote => t(0x7ee787, 0x116329),
-    }
-    .get()
+    look().code.of(style)
 }
 
 /// The colours of a picture drawn on the code's background, by the names it has for them.
@@ -609,6 +630,24 @@ pub struct LineColors {
     pub sign: &'static str,
     /// Background of the changed words.
     pub emphasis: u32,
+}
+
+/// The colour of a stretch of a diff's line (RGBA): what didn't change may have one of its own.
+pub fn ink(kind: LineKind, run: &Run) -> u32 {
+    let [text, comment] = match look().marks.unchanged {
+        Some(inks) if !is_change(kind) && run.fg != MATCH_CURRENT_FG.get() << 8 | 0xff => inks,
+        _ => return run.fg,
+    };
+    (if run.fg == syntax(Style::Comment) << 8 | 0xff { comment } else { text }) << 8 | 0xff
+}
+
+/// The line along a diff's line's left edge, in a theme that has one there (RGBA).
+pub fn change_bar(kind: LineKind) -> Option<u32> {
+    (look().marks.bar && is_change(kind)).then(|| line_colors(kind).sign_color << 8 | 0xff)
+}
+
+fn is_change(kind: LineKind) -> bool {
+    matches!(kind, LineKind::Added | LineKind::Removed)
 }
 
 /// A line's colours, in the theme in effect.
@@ -750,7 +789,7 @@ pub fn set_mode(theme: ColorTheme, light: bool, ui: f32, code: f32, cx: &mut App
         k.caret = c(FG);
         k.title_bar = c(TITLE_BG);
         k.title_bar_border = c(BORDER);
-        t.radius = px(9.);
+        t.radius = radius(9.);
         t.window_radius = px(crate::system::frame().radius());
     });
     crate::glass::paint_kit_menus(cx);
@@ -786,22 +825,21 @@ mod tests {
 
     #[test]
     fn colours_follow_the_theme_and_the_mode() {
-        set_roles(ColorTheme::GitHub, false);
+        set_roles(ColorTheme::Default, false);
         assert_eq!((WINDOW_BG.get(), FG.get(), status_color(FileStatus::Added)), (0x0d1117, 0xf0f6fc, 0x3fb950));
         assert_eq!(syntax(Style::Keyword), 0xff7b72);
         assert_eq!(line_colors(LineKind::Added).bg, Some(0x2ea04326));
         assert_eq!(c(FG), c(0xf0f6fc_u32));
         let colours = || -> Vec<u32> { STYLES.iter().map(|&s| syntax(s)).chain(STATUSES.iter().map(|&s| status_color(s))).collect() };
         let dark = colours();
-        set_roles(ColorTheme::GitHub, true);
+        set_roles(ColorTheme::Default, true);
         for (d, l) in dark.iter().zip(&colours()) {
             assert_ne!(d, l);
         }
         assert_eq!((WINDOW_BG.get(), FG.get()), (0xffffff, 0x1f2328));
         assert_eq!(runs("x", &[], &[], 0, &[], None, None)[0].fg, 0x1f2328ff);
-        set_roles(ColorTheme::Sand, true);
-        assert_eq!(WINDOW_BG.get(), 0xfffefc);
-        assert_eq!(syntax(Style::Keyword), 0xcf222e, "code keeps GitHub's colours in every theme");
+        set_roles(ColorTheme::Spotlight, true);
+        assert_eq!((WINDOW_BG.get(), syntax(Style::Keyword)), (0xe6e6e8, 0x9a0e1d));
     }
 
     #[test]
@@ -829,31 +867,48 @@ mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
+    /// What code may lie on in the theme in effect: its page, or the darkest and the lightest of any
+    /// picture that goes on behind it, in any hue.
+    fn pages() -> Vec<u32> {
+        if look().behind != Behind::Mural {
+            return vec![WINDOW_BG.get()];
+        }
+        let (from, to, chroma) = if is_light() { crate::backdrop::MURAL_LIGHT } else { crate::backdrop::MURAL_DARK };
+        let hues = (0..24).map(|i| i as f64 * 15.);
+        hues.flat_map(|h| [from, to].map(|l| oklch(l.into(), chroma.into(), h))).collect()
+    }
+
     #[test]
     fn code_is_readable_on_every_line_background() {
+        let mut weak = Vec::new();
         for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
             set_roles(theme, light);
-            let base = WINDOW_BG.get();
-            let (add, del) = (line_colors(LineKind::Added), line_colors(LineKind::Removed));
-            let (added, removed) = (over(add.bg.unwrap(), base), over(del.bg.unwrap(), base));
-            // On its own changed words GitHub's red is at 3.8 in light mode, its comments at
-            // 2.9 in dark.
-            let marked = [over(add.emphasis, added), over(del.emphasis, removed)];
-            let grounds = [base, added, removed].map(|g| (g, 4.5)).into_iter().chain(marked.map(|g| (g, if light { 3.6 } else { 2.7 })));
-            let texts: Vec<u32> = STYLES.iter().map(|&s| syntax(s)).chain([FG_CODE.get()]).collect();
-            for (g, least) in grounds {
-                for &t in &texts {
-                    assert!(contrast(t, g) >= least, "{theme:?} light={light}: {t:06x} on {g:06x}: {:.2}", contrast(t, g));
+            let mut check = |what: &str, text: u32, ground: u32, least: f32| {
+                let got = contrast(text, ground);
+                if got < least {
+                    weak.push(format!("{theme:?} light={light}: {what} {text:06x} on {ground:06x}: {got:.2}"));
                 }
-            }
-            for g in [base, added, removed] {
-                assert!(contrast(FG_DIM.get(), g) >= 4., "{theme:?} light={light}: a cut line's note {:.2}", contrast(FG_DIM.get(), g));
-            }
-            for (l, ground) in [(&add, base), (&del, base)] {
-                let g = over(l.gutter_bg.unwrap(), ground);
-                assert!(contrast(l.number, g) >= 4.5, "{theme:?} light={light}: number {:.2}", contrast(l.number, g));
+            };
+            for base in pages() {
+                for kind in [LineKind::Context, LineKind::Added, LineKind::Removed] {
+                    let l = line_colors(kind);
+                    let ground = over(l.bg.unwrap_or(0), base);
+                    for fg in STYLES.iter().map(|&s| syntax(s)).chain([FG_CODE.get()]) {
+                        let run = Run { start: 0, end: 1, fg: fg << 8 | 0xff, bg: None };
+                        check("code", ink(kind, &run) >> 8, ground, 4.5);
+                        if kind != LineKind::Context {
+                            // On its own changed words the default red is at 3.8 in light mode, the comments
+                            // at 2.9 in dark.
+                            check("a changed word", ink(kind, &run) >> 8, over(l.emphasis, ground), if light { 3.6 } else { 2.7 });
+                        }
+                    }
+                    check("a cut line's note", FG_DIM.get(), ground, 4.);
+                    check("a number", l.number, over(l.gutter_bg.unwrap_or(0), base), 4.5);
+                }
+                check("a hunk's head", HUNK_FG.get(), over(HUNK_BG.get(), base), 4.5);
             }
         }
+        assert!(weak.is_empty(), "{weak:#?}");
     }
 
     #[test]
@@ -884,7 +939,6 @@ mod tests {
                 check("active icon", ICON_ACTIVE, g, 3.);
             }
             check("line number", FG_LINE_NO, WINDOW_BG.get(), 4.5);
-            check("hunk header", HUNK_FG, HUNK_BG.get(), 4.5);
             check("white on the accent", ON_ACCENT, ACCENT.get(), 3.);
             check("error", ERROR_FG, TOAST_BG.get(), 4.5);
             check("done", FG_ADD, POPOVER_BG.get(), 3.);
@@ -1061,9 +1115,9 @@ mod tests {
 
     #[test]
     fn repositories_keep_their_colour_and_light_shows_a_darker_shade() {
-        set_roles(ColorTheme::GitHub, false);
+        set_roles(ColorTheme::Default, false);
         assert_eq!(repo_display(0x5aa9ff), 0x5aa9ff);
-        set_roles(ColorTheme::GitHub, true);
+        set_roles(ColorTheme::Default, true);
         assert_eq!(repo_display(0x5aa9ff), 0x266bc0);
         assert_eq!(repo_display(0xd9c97c), 0x867109);
         assert_eq!(repo_display(0x123456), 0x123456);

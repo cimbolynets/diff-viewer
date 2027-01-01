@@ -93,6 +93,28 @@ fn the_settings_open_over_the_tabs_and_close_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_settings_open_where_they_were_left(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let y = |cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| w.settings().unwrap().read(cx).scroll.offset().y);
+    cx.press("cmd-,");
+    cx.run_until_parked();
+    assert_eq!(y(cx), px(0.));
+    for section in [Section::Reading, Section::Navigation, Section::Appearance] {
+        go_to(cx, section);
+        let left = y(cx);
+        assert_eq!(left == px(0.), section == Section::Appearance);
+        for close in ["escape", "cmd-,"] {
+            cx.press(close);
+            cx.run_until_parked();
+            cx.press("cmd-,");
+            cx.run_until_parked();
+            assert_eq!(y(cx), left, "{section:?}, closed by {close}");
+        }
+    }
+}
+
+#[gpui::test]
 fn the_version_is_beside_the_title_of_the_settings(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (_, cx) = open(cx, &repo.path);
@@ -403,8 +425,8 @@ fn the_theme_is_picked_in_settings_and_kept(cx: &mut TestAppContext) {
     cx.press("cmd-,");
     cx.run_until_parked();
     let theme = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::settings::settings(cx).theme);
-    assert_eq!(theme(cx), ColorTheme::GitHub);
-    for t in [ColorTheme::Sand, ColorTheme::Classic, ColorTheme::GitHub] {
+    assert_eq!(theme(cx), ColorTheme::Default);
+    for t in [ColorTheme::Mural, ColorTheme::Spotlight, ColorTheme::Default] {
         click(cx, &format!("theme-{}", t.name().to_lowercase()));
         assert_eq!(theme(cx), t);
         assert_eq!(WINDOW_BG.get(), t.roles(is_light()).base, "shown at once");
@@ -815,7 +837,7 @@ fn a_section_is_reset_alone(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let d = Settings::default();
     cx.update(|_, cx| crate::settings::update(cx, |s| {
-        (s.theme, s.code_font_size, s.word_wrap) = (crate::themes::ColorTheme::Sand, 17., !d.word_wrap);
+        (s.theme, s.code_font_size, s.word_wrap) = (crate::themes::ColorTheme::Spotlight, 17., !d.word_wrap);
         s.editor = Some("my-editor {file}".into());
         s.navigation.turn("go", false);
     }));

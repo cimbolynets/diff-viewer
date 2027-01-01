@@ -1,8 +1,6 @@
 use super::{Lab, fbm, glow, grain, hash, land, mix, scene::Scene, smooth, stars, wash};
 
 pub const PALETTE: &[u32] = &[0x080a1c, 0x2c1f46, 0x7c3b5c, 0xe5875f, 0x1b2040, 0x10142c, 0x090c1c, 0xffc873, 0xffe7b8, 0x9cc8ff, 0xf0588a, 0x4ad6d8, 0x04060e, 0x39406c];
-pub const SAMPLE: (f32, f32) = (0.52, 0.72);
-
 const RIVER: f32 = 585.;
 
 /// The towers of one row: how wide their plots are, how high they begin and how much that

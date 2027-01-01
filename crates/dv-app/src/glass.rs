@@ -17,6 +17,7 @@
 use crate::backdrop::{self, BLUR, Images};
 use crate::patterns::Hold;
 use crate::theme::*;
+use crate::themes::Behind;
 use gpui::{
     AnyElement, App, BackdropGlass, BackdropLight, Background, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, Element, ElementId, GlobalElementId,
     Hsla, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, ScrollHandle, SeeThroughSurfaces, Styled, Window, canvas, div, fill,
@@ -76,6 +77,25 @@ pub fn ground(window: &Window, cx: &App) -> impl IntoElement {
         )
         .size_full(),
     )
+}
+
+/// What lies behind the code of a card, as large as the card, in a theme where the picture goes on there.
+pub fn page() -> Option<impl IntoElement> {
+    (look().behind == Behind::Mural).then(|| {
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let corners = Corners::all(radius(SURFACE_RADIUS));
+                let Some(image) = backdrop::shown(cx).and_then(|i| i.mural.clone()) else {
+                    return window.paint_quad(fill(bounds, c(WINDOW_BG)).corner_radii(corners));
+                };
+                let at = backdrop::cover(&image, window, cx);
+                let _ = window.paint_image(bounds, at, corners, image, 0, false);
+            },
+        )
+        .absolute()
+        .inset_0()
+    })
 }
 
 /// Paints the background over so much of the left and the right end of `bounds`, the less the further in:
@@ -202,11 +222,11 @@ impl Kind {
 
     fn corners(self, bounds: &Bounds<Pixels>) -> Corners<Pixels> {
         match self {
-            Kind::Panel | Kind::Popover | Kind::Menu => Corners::all(px(SURFACE_RADIUS)),
-            Kind::Capsule | Kind::Tab | Kind::Bar | Kind::Alert | Kind::OverCode => Corners::all(bounds.size.width.min(bounds.size.height) / 2.),
+            Kind::Panel | Kind::Popover | Kind::Menu => Corners::all(radius(SURFACE_RADIUS)),
+            Kind::Capsule | Kind::Tab | Kind::Bar | Kind::Alert | Kind::OverCode => Corners::all((bounds.size.width.min(bounds.size.height) / 2.).min(control_radius())),
             Kind::Strip => Corners::all(px(0.)),
             Kind::Head | Kind::HeadAlone => {
-                let r = px(crate::diff_pane::CARD_RADIUS - 1.);
+                let r = radius(crate::diff_pane::CARD_RADIUS - 1.);
                 let below = if self == Kind::Head { px(0.) } else { r };
                 Corners { top_left: r, top_right: r, bottom_right: below, bottom_left: below }
             }
@@ -244,7 +264,7 @@ pub struct Pane {
 
 /// A panel.
 pub fn panel(el: impl Styled + IntoElement) -> Pane {
-    Pane { kind: Kind::Panel, child: edged(el).rounded(px(SURFACE_RADIUS)).into_any_element() }
+    Pane { kind: Kind::Panel, child: edged(el).rounded(radius(SURFACE_RADIUS)).into_any_element() }
 }
 
 /// Under a control that lies on the background, which keeps its own look.
@@ -292,22 +312,22 @@ fn shadow_clip(all: Bounds<Pixels>, strip: Bounds<Pixels>, offset: Pixels, max: 
 
 /// What floats over the window: dialogs, pickers.
 pub fn popover(el: impl Styled + IntoElement) -> Pane {
-    Pane { kind: Kind::Popover, child: edged(el).rounded(px(SURFACE_RADIUS)).into_any_element() }
+    Pane { kind: Kind::Popover, child: edged(el).rounded(radius(SURFACE_RADIUS)).into_any_element() }
 }
 
 /// A floating bar one row high: a tooltip, a tab being dragged.
 pub fn bar(el: impl Styled + IntoElement) -> Pane {
-    Pane { kind: Kind::Bar, child: edged(el).rounded_full().into_any_element() }
+    Pane { kind: Kind::Bar, child: edged(el).rounded_control().into_any_element() }
 }
 
 /// A message that floats over the window, of something that went wrong if it is an `alert`.
 pub fn message(el: impl Styled + IntoElement, alert: bool) -> Pane {
-    Pane { kind: if alert { Kind::Alert } else { Kind::Bar }, child: edged(el).rounded_full().into_any_element() }
+    Pane { kind: if alert { Kind::Alert } else { Kind::Bar }, child: edged(el).rounded_control().into_any_element() }
 }
 
 /// Around controls that float over the code.
 pub fn over_code(el: impl Styled + IntoElement) -> Pane {
-    Pane { kind: Kind::OverCode, child: edged(el).rounded_full().into_any_element() }
+    Pane { kind: Kind::OverCode, child: edged(el).rounded_control().into_any_element() }
 }
 
 /// The bar at the bottom of the window, with text in it.
@@ -604,7 +624,7 @@ impl Element for Pane {
 pub trait Glass: Styled + Sized {
     /// A button or chip with an outline.
     fn glass_button(self) -> Self {
-        self.rounded_full()
+        self.rounded_control()
             .border_1()
             .border_color(ca(GLASS_BUTTON_EDGE))
             .bg(ca(GLASS_BUTTON))
@@ -623,16 +643,16 @@ pub trait Glass: Styled + Sized {
 
     /// A text field.
     fn glass_field(self, focused: bool) -> Self {
-        self.rounded_full().border_1().border_color(if focused { c(ACCENT) } else { ca(GLASS_FIELD_EDGE) }).bg(ca(GLASS_FIELD))
+        self.rounded_control().border_1().border_color(if focused { c(ACCENT) } else { ca(GLASS_FIELD_EDGE) }).bg(ca(GLASS_FIELD))
     }
 
     /// Behind the segments of a segmented control.
     fn glass_track(self) -> Self {
-        self.rounded_full().border_1().border_color(ca(GLASS_TRACK_EDGE)).bg(ca(GLASS_TRACK))
+        self.rounded_control().border_1().border_color(ca(GLASS_TRACK_EDGE)).bg(ca(GLASS_TRACK))
     }
 
     fn glass_segment(self, on: bool) -> Self {
-        let s = self.rounded_full();
+        let s = self.rounded_control();
         if !on {
             return s.bg(ca(CLEAR));
         }
@@ -827,7 +847,7 @@ mod tests {
     fn a_menu_of_the_kit_is_glass() {
         let setup = |cx: &mut App| {
             gpui_component::init(cx);
-            crate::theme::set_mode(crate::themes::ColorTheme::GitHub, false, 13., 13., cx);
+            crate::theme::set_mode(crate::themes::ColorTheme::Default, false, 13., 13., cx);
         };
         let menu = |window: &mut Window, cx: &mut App| {
             let menu = gpui_component::menu::PopupMenu::build(window, cx, |menu, _, _| menu.min_w(px(200.)).label("").label("").label(""));
@@ -868,7 +888,7 @@ mod tests {
         for light in [false, true] {
             let look = |floats: bool| {
                 let setup = |cx: &mut App| {
-                    set_roles(crate::themes::ColorTheme::GitHub, light);
+                    set_roles(crate::themes::ColorTheme::Default, light);
                     // Waves of all colors, some finer than the blur is wide, from dark to light.
                     let wave = |v: f32, n: f32| 0.5 + 0.5 * (v * n * std::f32::consts::TAU).sin();
                     backdrop::show_test(|x, y| [wave(x, 24.) * wave(y, 9.), wave(x + y, 17.), wave(x, 60.)].map(|v| if light { 0.3 + 0.7 * v } else { 0.35 * v }), light, cx);
@@ -915,7 +935,7 @@ mod tests {
         for light in [false, true] {
             let look = |renderer| {
                 let setup = |cx: &mut App| {
-                    set_roles(crate::themes::ColorTheme::GitHub, light);
+                    set_roles(crate::themes::ColorTheme::Default, light);
                     let wave = |v: f32, n: f32| 0.5 + 0.5 * (v * n * std::f32::consts::TAU).sin();
                     backdrop::show_test(|x, y| [wave(x, 24.) * wave(y, 9.), wave(x + y, 17.), wave(x, 60.)], light, cx);
                 };

@@ -2,8 +2,6 @@ use super::{Lab, TAU, fbm, glow, grain, hash, lift, mix, noise, scene::{Point, S
 use super::flora::{Habit, grow, leaf as blade};
 
 pub const PALETTE: &[u32] = &[0xc1e4f2, 0xfffbe6, 0xffffff, 0xcfe28a, 0x93bf62, 0x509454, 0x246451, 0x6f6553, 0x9a8c72, 0x4b4a40, 0xe9efaa, 0xc56337, 0xffce73, 0x6bbcec];
-pub const SAMPLE: (f32, f32) = (0.95, 0.39);
-
 /// Where the trees lead the eye: the clearing between the crowns.
 const TOP: Point = (848., 379.);
 const SUN: Point = (568., 26.);

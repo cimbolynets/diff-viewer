@@ -191,8 +191,12 @@ impl Comparison {
     /// `a...b` / `a..b`, with "working tree" for the working tree side.
     pub fn range_label(&self, ctx: &RefContext) -> String {
         let s = self.sides(ctx);
-        let op = if self.preset == Preset::Uncommitted || !self.merge_base { ".." } else { "..." };
-        format!("{}{}{}", s.base.label(), op, s.target.label())
+        format!("{}{}{}", s.base.label(), self.dots(), s.target.label())
+    }
+
+    /// Between its sides, as git writes it.
+    pub fn dots(&self) -> &'static str {
+        if self.preset == Preset::Uncommitted || !self.merge_base { ".." } else { "..." }
     }
 }
 

@@ -11,6 +11,7 @@ use crate::persist::{self, CODE_FONT_SIZES, SCROLL_SPEEDS, Settings, UI_FONT_SIZ
 use crate::glass;
 use crate::language_servers as servers;
 use crate::markdown::pictures::AT_ONCE;
+use crate::miniature;
 use crate::review::app_icon;
 use crate::theme::*;
 use crate::themes::ColorTheme;
@@ -18,7 +19,7 @@ use crate::ui::{CONTROL_H, TAG_RADIUS, UNAVAILABLE, RowExt, TipExt, icon_button,
 use dv_navigation::servers::Known;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight, Global,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, WeakEntity, Window, div,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -276,6 +277,12 @@ pub struct Closed;
 
 impl EventEmitter<Closed> for SettingsView {}
 
+/// How far the settings were scrolled as they were closed: they open there again, until the app is quit.
+#[derive(Default)]
+struct LeftAt(gpui::Point<gpui::Pixels>);
+
+impl gpui::Global for LeftAt {}
+
 /// The settings, over the window.
 pub struct SettingsView {
     pub focus: FocusHandle,
@@ -331,7 +338,10 @@ impl SettingsView {
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
             cx.observe_global::<Installed>(|_, cx| cx.notify()),
             cx.observe_global::<Faces>(|this, cx| this.fonts_found(cx)),
+            cx.on_release(|this, cx| cx.set_global(LeftAt(this.scroll.offset()))),
         ];
+        let scroll = gpui::ScrollHandle::new();
+        scroll.set_offset(cx.try_global::<LeftAt>().map(|left| left.0).unwrap_or_default());
         // One may have been installed since they were looked for.
         servers::look_again(cx);
         editor::look(cx);
@@ -339,7 +349,7 @@ impl SettingsView {
         SettingsView {
             focus: cx.focus_handle(),
             navigation: cx.new(|cx| crate::navigation_settings::Pane::new(workspace, window, cx)),
-            scroll: gpui::ScrollHandle::new(),
+            scroll,
             tops: Rc::new(std::array::from_fn(|i| Cell::new(if i == 0 { 0. } else { f32::MAX }))),
             glide: None,
             editor_rows: Cell::new(0),
@@ -500,8 +510,9 @@ impl SettingsView {
     }
 
     /// The backgrounds, as tiles.
-    fn render_backgrounds(&self, s: &Settings, cx: &mut Context<Self>) -> impl IntoElement {
-        let blank = || div().w_full().h(px(ux(54.))).flex().items_center().justify_center().rounded(px(TAG_RADIUS)).overflow_hidden();
+    fn render_backgrounds(&self, s: &Settings, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shape = miniature::shape(window);
+        let blank = || div().w_full().aspect_ratio(shape).flex().items_center().justify_center().rounded(px(TAG_RADIUS)).overflow_hidden();
         let glyph = |icon: Icon| blank().bg(ca(GLASS_TRACK)).text_color(c(FG_MUTED)).child(icon.size(px(20.)));
         let light = self.look;
         // Over a picture, or where one will be.
@@ -519,7 +530,7 @@ impl SettingsView {
             };
             let picture = match (&b, backdrop::thumb(&b, light, cx)) {
                 (Background::Desktop, _) => glyph(app_icon("app-window")),
-                (_, Some(Some(i))) => blank().child(gpui::img(i).size_full().object_fit(gpui::ObjectFit::Cover).rounded(px(TAG_RADIUS))),
+                (_, Some(Some(_))) => miniature::of_background(s.theme, light, &b, window, cx),
                 (_, Some(None)) => blank().bg(ca(GLASS_TRACK)),
                 (_, None) => blank().bg(ca(GLASS_TRACK)).relative().child(turning(format!("background-{id}-loading"))),
             };
@@ -530,7 +541,7 @@ impl SettingsView {
                 _ => None,
             };
             let group: SharedString = format!("background-{id}").into();
-            let tile = choice(group.clone(), picture, name, on).px(px(5.)).pt(px(5.)).pb(px(7.));
+            let tile = window_tile(group.clone(), picture, name_label(name, on).w_full().text_center(), on);
             tiles.push(
                 tile.relative()
                     .group(group.clone())
@@ -559,18 +570,15 @@ impl SettingsView {
         }
         tiles.extend((0..self.adding).map(|n| {
             let picture = blank().bg(ca(GLASS_TRACK)).child(spinner());
-            let tile = cell(format!("background-turning-{n}"), picture, name_label("Adding…", false).w_full().text_center()).px(px(5.)).pt(px(5.)).pb(px(7.));
+            let tile = window_tile(format!("background-turning-{n}"), picture, name_label("Adding…", false).w_full().text_center(), false);
             later(format!("background-adding-{n}"), tile).into_any_element()
         }));
         tiles.push(
-            choice("background-add", glyph(Icon::new(IconName::Plus)), "Add image…", false)
-                .px(px(5.))
-                .pt(px(5.))
-                .pb(px(7.))
+            window_tile("background-add", glyph(Icon::new(IconName::Plus)), name_label("Add image…", false).w_full().text_center(), false)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_images(window, cx)))
                 .into_any_element(),
         );
-        self::tiles(5).children(tiles)
+        self::tiles(WINDOWS_IN_ROW).children(tiles)
     }
 
     /// What can open files, as tiles.
@@ -642,7 +650,7 @@ impl SettingsView {
         )
     }
 
-    fn render_appearance(&self, s: &Settings, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_appearance(&self, s: &Settings, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         use persist::Appearance;
         let mode = |a: Appearance, label: &'static str| {
             crate::ui::segment(SharedString::from(format!("appearance-{label}")), label, s.appearance == a, true).on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.appearance = a))
@@ -658,10 +666,10 @@ impl SettingsView {
         let looks = crate::ui::segments().child(look(true, "background-for-light", "In light")).child(look(false, "background-for-dark", "In dark"));
         let error = div().flex_1().min_w_0().text_size(tx(SMALL)).text_right().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(c(FG_DEL)).children(self.image_error.clone());
         let modes = crate::ui::segments().child(mode(Appearance::System, "System")).child(mode(Appearance::Light, "Light")).child(mode(Appearance::Dark, "Dark"));
-        let backgrounds = self.render_backgrounds(s, cx).into_any_element();
+        let backgrounds = self.render_backgrounds(s, window, cx).into_any_element();
         self.section(Section::Appearance, s, cx).child(card([
             row("Mode", modes).into_any_element(),
-            block("Theme", div(), render_themes(s)).into_any_element(),
+            block("Theme", div(), render_themes(s, cx)).into_any_element(),
             block("Background", div().flex_1().min_w_0().flex().items_center().gap(px(12.)).child(error).child(looks), backgrounds).into_any_element(),
         ]))
     }
@@ -748,6 +756,7 @@ const TILES_GAP: f32 = 4.;
 const NAME_GAP: f32 = 6.;
 const NAME_H: f32 = 14.;
 const EDITORS_IN_ROW: u16 = 5;
+const WINDOWS_IN_ROW: u16 = 3;
 
 /// How high the tile of an app is.
 fn tile_h() -> f32 {
@@ -759,62 +768,22 @@ fn short_name(name: &str) -> String {
     name.replace("Visual Studio Code", "VS Code").replace(" - ", " ")
 }
 
-/// The colour themes, as tiles.
-fn render_themes(s: &Settings) -> impl IntoElement {
-    let on = s.theme;
-    tiles(5).children(ColorTheme::ALL.map(|t| {
+/// The themes, each as it is over the background in effect.
+fn render_themes(s: &Settings, cx: &App) -> impl IntoElement {
+    let (on, light) = (s.theme, is_light());
+    tiles(WINDOWS_IN_ROW).children(ColorTheme::ALL.map(|t| {
         let id = format!("theme-{}", t.name().to_lowercase());
-        choice(id, swatch(t), t.name(), on == t).on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.theme = t))
+        let about = div().text_size(tx(SMALL)).line_height(tx(NAME_H)).whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(c(FG_DIM)).child(t.about());
+        let label = div().w_full().flex().flex_col().text_center().child(name_label(t.name(), on == t)).child(about);
+        window_tile(id, miniature::of_theme(t, light, s.background(light), cx), label, on == t)
+            .on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.theme = t))
     }))
 }
 
-/// A theme in small, in the mode in effect: the window with an added and a removed line.
-fn swatch(theme: ColorTheme) -> gpui::Div {
-    let r = theme.roles(is_light());
-    let bar = |w: f32, color: u32| div().h(px(3.)).w(gpui::relative(w)).rounded(px(1.5)).bg(c(color));
-    let line = |bg: Option<u32>, w: f32, color: u32| {
-        div().h(px(9.)).w_full().px(px(5.)).flex().items_center().when_some(bg, |d, bg| d.bg(ca(bg))).child(bar(w, color))
-    };
-    div()
-        .w_full()
-        .h(px(SWATCH_H))
-        .flex()
-        .rounded(px(5.))
-        .border_1()
-        .border_color(c(r.edge))
-        .overflow_hidden()
-        .child(
-            div()
-                .w(gpui::relative(0.3))
-                .h_full()
-                .px(px(4.))
-                .pt(px(8.))
-                .flex()
-                .flex_col()
-                .gap(px(5.))
-                .bg(c(r.chrome))
-                .child(bar(1., r.accent))
-                .child(bar(0.8, r.faint))
-                .child(bar(0.9, r.faint)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .h_full()
-                .pt(px(5.))
-                .flex()
-                .flex_col()
-                .border_l_1()
-                .border_color(c(r.border))
-                .bg(c(r.base))
-                .child(line(None, 0.6, r.fg_dim))
-                .child(line(Some(r.del_line[2]), 0.8, r.del))
-                .child(line(Some(r.add_line[2]), 0.9, r.add))
-                .child(line(None, 0.4, r.fg_dim)),
-        )
+/// One of several windows in small to choose from, over what it is.
+fn window_tile(id: impl Into<SharedString>, window: gpui::Div, label: gpui::Div, on: bool) -> gpui::Stateful<gpui::Div> {
+    choice_with(id, window, label, on).px(px(5.)).pt(px(5.)).pb(px(7.))
 }
-
-const SWATCH_H: f32 = 48.;
 
 /// Something that can open files: its icon over its name.
 fn tile(id: impl Into<SharedString>, icon: AnyElement, name: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
@@ -869,11 +838,16 @@ impl Focusable for SettingsView {
     }
 }
 
+/// The ground and the edge of what belongs together.
+pub fn group() -> gpui::Div {
+    div().flex().flex_col().rounded(radius(12.)).border_1().border_color(ca(HAIRLINE)).bg(ca(GLASS_CARD))
+}
+
 /// Settings that belong together, a line between each and the next.
 pub fn card(rows: impl IntoIterator<Item = AnyElement>) -> gpui::Div {
     let line = || div().h(px(1.)).bg(ca(HAIRLINE)).into_any_element();
     let rows = rows.into_iter().enumerate().flat_map(|(i, row)| (i > 0).then(line).into_iter().chain([row]));
-    div().px(px(14.)).flex().flex_col().rounded(px(12.)).border_1().border_color(ca(HAIRLINE)).bg(ca(GLASS_CARD)).children(rows)
+    group().px(px(14.)).children(rows)
 }
 
 pub fn row(label: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
@@ -951,7 +925,7 @@ impl Render for SettingsView {
             .pr(px(26.))
             .flex()
             .flex_col()
-            .child(self.render_appearance(&s, cx))
+            .child(self.render_appearance(&s, window, cx))
             .child(self.render_text(&s, cx))
             .child(self.render_reading(&s, cx))
             .child(self.render_editor(&s, window, cx))

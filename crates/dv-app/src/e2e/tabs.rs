@@ -196,9 +196,9 @@ fn in_a_narrow_window_fetch_is_an_icon(cx: &mut TestAppContext) {
     assert!(at(cx, "fetch-label").is_none());
     let was = at(cx, "fetch").unwrap();
     assert_eq!(was.size.width, was.size.height);
-    let states = [FetchState::Running("origin".into()), FetchState::Failed("".into(), std::time::SystemTime::now()), FetchState::Idle];
+    let states = [FetchState::Running, FetchState::Failed("".into(), std::time::SystemTime::now()), FetchState::Idle];
     for state in states {
-        let running = matches!(state, FetchState::Running(_));
+        let running = matches!(state, FetchState::Running);
         review.update(cx, |r, _| r.fetch = state);
         ws.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();

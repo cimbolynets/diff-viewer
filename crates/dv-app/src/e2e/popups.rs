@@ -13,6 +13,7 @@ fn repo() -> Fixture {
     git(&repo.path, &["clone", "-q", "--bare", ".", up.to_str().unwrap()]);
     git(&repo.path, &["remote", "add", "origin", up.to_str().unwrap()]);
     git(&repo.path, &["fetch", "-q", "origin"]);
+    git(&repo.path, &["remote", "set-head", "origin", "main"]);
     repo
 }
 
@@ -221,5 +222,210 @@ fn a_mode_that_cant_be_chosen_isnt(cx: &mut TestAppContext) {
     for mode in ["mode-mb", "mode-direct"] {
         click(cx, mode);
         assert!(review.read_with(cx, |r, _| r.cmp == before), "{mode}");
+    }
+}
+
+/// Everything in the compare window that is clicked, and where it is.
+fn compare_window(cx: &mut VisualTestContext) -> gpui::Bounds<Pixels> {
+    let all = cx.debug_bounds("compare-window").expect("open");
+    for control in ["compare-close", "compare-base", "compare-target", "base-local", "base-remote", "target-local", "target-remote", "swap-sides", "mode-mb", "mode-direct", "include-wip", "compare-fetch"] {
+        let at = cx.debug_bounds(control).unwrap_or_else(|| panic!("no {control}"));
+        assert!(at.left() >= all.left() && at.right() <= all.right() && at.bottom() <= all.bottom(), "{control} at {at:?} of {all:?}");
+    }
+    all
+}
+
+#[gpui::test]
+fn the_compare_window_stays_where_it_opened(cx: &mut TestAppContext) {
+    let repo = repo();
+    std::fs::write(repo.path.join("a.ts"), "changed\n").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for window in [1920., 960.] {
+        cx.simulate_resize(size(px(window), px(900.)));
+        review.update(cx, |r, cx| r.set_comparison(Comparison::new(Preset::LocalBase), cx));
+        refresh(&review, cx);
+        click(cx, "compare-options");
+        let was = compare_window(cx);
+        assert!(was.left() >= px(0.) && was.right() <= px(window), "{was:?}");
+        let clicks = ["preset-row-uncommitted", "preset-row-remotebase", "mode-direct", "base-local", "target-remote", "base-remote", "preset-row-localbase", "include-wip", "include-wip", "swap-sides"];
+        for control in clicks {
+            click(cx, control);
+            refresh(&review, cx);
+            assert_eq!(compare_window(cx), was, "after {control}");
+        }
+        click(cx, "compare-close");
+        assert_eq!(opened(&ws, cx), NONE);
+    }
+}
+
+#[gpui::test]
+fn the_compare_window_sets_the_comparison(cx: &mut TestAppContext) {
+    let repo = repo();
+    std::fs::write(repo.path.join("a.ts"), "changed\n").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "compare-options");
+    let set = |cx: &mut VisualTestContext, control: &str| {
+        click(cx, control);
+        refresh(&review, cx);
+        review.read_with(cx, |r, _| (r.cmp.preset, r.cmp.merge_base, r.cmp.include_wip, r.cmp.range_label(&r.subject.as_ref().unwrap().ref_context())))
+    };
+    assert_eq!(set(cx, "preset-row-localbase"), (Preset::LocalBase, true, false, "main...feature".to_owned()));
+    assert_eq!(set(cx, "base-remote").0, Preset::RemoteBase);
+    assert_eq!(set(cx, "mode-direct"), (Preset::RemoteBase, false, false, "origin/main..feature".to_owned()));
+    assert!(set(cx, "include-wip").2);
+    assert!(!set(cx, "include-wip").2);
+    assert_eq!(set(cx, "swap-sides").3, "feature..origin/main");
+    let uncommitted = set(cx, "preset-row-uncommitted");
+    assert_eq!(uncommitted.0, Preset::Uncommitted);
+    assert_eq!(set(cx, "include-wip"), uncommitted, "its files are what it is about");
+    // A tag has neither a local nor a remote branch.
+    git(&repo.path, &["tag", "v1", "main"]);
+    review.update(cx, |r, cx| r.set_explicit(dv_core::DiffSpec { base: "v1".into(), target: dv_core::Target::Rev("feature".into()), merge_base: true, context: 3 }, cx));
+    refresh(&review, cx);
+    for control in ["base-local", "target-remote", "include-wip"] {
+        click(cx, control);
+        assert!(review.read_with(cx, |r, _| r.explicit.is_some()), "{control}");
+    }
+    click(cx, "mode-direct");
+    assert!(review.read_with(cx, |r, _| !r.explicit.as_ref().unwrap().merge_base));
+    click(cx, "compare-fetch");
+    review.read_with(cx, |r, _| assert_eq!(r.fetch_note(), "Fetched just now"));
+}
+
+/// In the smallest window the app has, and with large text.
+#[gpui::test]
+fn the_compare_window_scrolls_where_it_has_no_room(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.ui_font_size = 16.));
+    let window = size(px(800.), px(480.));
+    cx.simulate_resize(window);
+    click(cx, "compare-options");
+    let seen = |cx: &mut VisualTestContext, name| {
+        let at = cx.debug_bounds(name).unwrap();
+        at.top() >= px(0.) && at.bottom() <= window.height
+    };
+    let all = cx.debug_bounds("compare-window").unwrap();
+    assert!(all.top() >= px(0.) && all.bottom() <= window.height, "{all:?}");
+    assert!(seen(cx, "compare-close") && seen(cx, "preset-row-uncommitted") && !seen(cx, "compare-fetch"));
+    for _ in 0..8 {
+        cx.simulate_event(gpui::ScrollEvent { position: all.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-60.))), ..Default::default() });
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+    }
+    assert!(seen(cx, "compare-close") && seen(cx, "compare-fetch"));
+}
+
+/// A ref is typed in its button's place, with what there is listed beside it.
+#[gpui::test]
+fn refs_are_picked_in_the_compare_window(cx: &mut TestAppContext) {
+    let repo = repo();
+    git(&repo.path, &["tag", "v1", "main"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for window in [size(px(1440.), px(900.)), size(px(800.), px(480.))] {
+        cx.simulate_resize(window);
+        review.update(cx, |r, cx| r.set_comparison(Comparison::new(Preset::LocalBase), cx));
+        refresh(&review, cx);
+        click(cx, "compare-options");
+        let was = cx.debug_bounds("compare-window").unwrap();
+        for (button, side, typed) in [("compare-base", "base", "v1"), ("compare-target", "target", "main")] {
+            let at = cx.debug_bounds(button).unwrap();
+            click(cx, button);
+            assert_eq!(opened(&ws, cx), [side, "options"]);
+            assert_eq!(cx.debug_bounds("compare-window").unwrap(), was);
+            let (field, list) = (cx.debug_bounds("ref-field").unwrap(), cx.debug_bounds("ref-picker").unwrap());
+            assert_eq!(field, at, "{button} in {window:?}");
+            assert!(list.top() >= field.bottom() || list.bottom() <= field.top(), "{list:?} over {field:?}");
+            assert!(list.top() >= px(0.) && list.bottom() <= window.height, "{list:?} in {window:?}");
+            // The first escape is for the list, and so is a press beside it.
+            cx.press("escape");
+            assert_eq!(opened(&ws, cx), ["options"]);
+            click(cx, button);
+            click(cx, "compare-close");
+            assert_eq!(opened(&ws, cx), ["options"]);
+            click(cx, button);
+            cx.simulate_input(typed);
+            cx.press("enter");
+            refresh(&review, cx);
+            assert_eq!(opened(&ws, cx), ["options"]);
+        }
+        let spec = review.read_with(cx, |r, _| r.explicit.clone().unwrap());
+        assert_eq!((spec.base.as_str(), &spec.target), ("v1", &dv_core::Target::Rev("main".into())));
+        // From one side to the other by a press where the list leaves it free, and out of the window by its key.
+        click(cx, "compare-target");
+        let (base, list) = (cx.debug_bounds("compare-base").unwrap(), cx.debug_bounds("ref-picker").unwrap());
+        if list.top() > base.bottom() {
+            click(cx, "compare-base");
+            assert_eq!(opened(&ws, cx), ["base", "options"]);
+        }
+        cx.press("cmd-l");
+        assert_eq!(opened(&ws, cx), NONE);
+    }
+}
+
+/// Also where branches have it in their names.
+#[gpui::test]
+fn head_is_typed_in_any_case(cx: &mut TestAppContext) {
+    let repo = repo();
+    git(&repo.path, &["branch", "fix/header", "main"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for (typed, is) in [("head", "HEAD"), ("Head~1", "HEAD~1"), ("HEAD", "HEAD"), ("header", "fix/header")] {
+        review.update_in(cx, |r, window, cx| r.open_ref_picker(PickSide::Base, window, cx));
+        cx.run_until_parked();
+        cx.simulate_input(typed);
+        cx.press("enter");
+        cx.run_until_parked();
+        assert_eq!(review.read_with(cx, |r, _| r.explicit.clone().unwrap().base), is, "{typed}");
+    }
+}
+
+/// The tag goes with the branch it is about.
+#[gpui::test]
+fn the_compare_window_marks_the_detected_base(cx: &mut TestAppContext) {
+    let repo = repo();
+    git(&repo.path, &["push", "-qu", "origin", "feature"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "compare-options");
+    let marked = |cx: &mut VisualTestContext, control: &str| {
+        click(cx, control);
+        refresh(&review, cx);
+        ["compare-base-detected", "compare-target-detected"].map(|tag| cx.debug_bounds(tag).is_some())
+    };
+    for (control, want) in [
+        ("preset-row-localbase", [true, false]),
+        ("swap-sides", [false, true]),
+        ("preset-row-remotebase", [true, false]),
+        ("preset-row-upstream", [false, false]),
+        ("preset-row-remotepr", [true, false]),
+        ("preset-row-uncommitted", [false, false]),
+    ] {
+        assert_eq!(marked(cx, control), want, "{control}");
+    }
+}
+
+#[gpui::test]
+fn long_branches_fit_in_the_compare_window(cx: &mut TestAppContext) {
+    let repo = repo();
+    let branch = "fix/retry-failed-exports-and-report-progress-per-target-in-the-queue-of-the-workspace";
+    git(&repo.path, &["checkout", "-qb", branch]);
+    git(&repo.path, &["push", "-qu", "origin", branch]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for (font, window) in [(13., 1920.), (13., 960.), (16., 1920.), (16., 760.)] {
+        cx.update(|_, cx| crate::settings::update(cx, |s| s.ui_font_size = font));
+        cx.simulate_resize(size(px(window), px(900.)));
+        refresh(&review, cx);
+        click(cx, "compare-options");
+        let all = compare_window(cx);
+        assert!(all.left() >= px(0.) && all.right() <= px(window), "{font} px in {window}: {all:?}");
+        // The switch beside a ref isn't pushed away by it.
+        let [name, switch] = ["compare-target", "target-local"].map(|n| cx.debug_bounds(n).unwrap());
+        assert!(name.right() < switch.left() && name.size.width > px(150.), "{font} px in {window}: {name:?}");
+        click(cx, "compare-close");
     }
 }

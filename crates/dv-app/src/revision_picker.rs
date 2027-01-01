@@ -6,7 +6,7 @@ use dv_core::commits::short;
 use crate::file_tab::{FileRef, Version};
 use crate::glass::{self, Glass};
 use crate::popup;
-use crate::ref_picker::{disk_icon, ref_arg, ref_icon};
+use crate::ref_picker::{after_head, disk_icon, ref_arg, ref_icon};
 use crate::review::{Review, ReviewEvent, app_icon};
 use crate::revisions::{Kind, Placed, Timeline};
 use crate::smooth::Smooth;
@@ -41,7 +41,7 @@ enum Item {
 
 /// What there is for `query`: the revisions with every word of it in their subject or name, or with
 /// the start of their hash; the branches and tags of such a name; and itself as a revision, unless
-/// it names one of those.
+/// it names one of those, before all else if it is `HEAD`.
 fn items(line: Option<&Timeline>, refs: &[RefEntry], query: &str) -> Vec<Item> {
     let query = query.trim();
     let lower = query.to_lowercase();
@@ -61,6 +61,10 @@ fn items(line: Option<&Timeline>, refs: &[RefEntry], query: &str) -> Vec<Item> {
     }
     let is_end = |r: &RefEntry| line.is_some_and(|l| l.is_end(&r.name, &r.commit));
     out.extend(refs.iter().enumerate().filter(|(_, r)| hit(&r.name, "") && !is_end(r)).map(|(i, _)| Item::Ref(i)));
+    if let Some(rest) = after_head(refs, query) {
+        out.insert(0, Item::Rev(format!("HEAD{rest}")));
+        return out;
+    }
     let named = refs.iter().any(|r| r.name == query)
         || query.len() >= LEAST_HASH && line.is_some_and(|l| (0..l.order.len()).any(|i| l.commit(i).is_some_and(|c| c.sha.starts_with(&lower))));
     if words.len() == 1 && !named {

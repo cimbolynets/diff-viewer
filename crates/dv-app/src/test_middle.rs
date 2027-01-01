@@ -91,7 +91,7 @@ fn what_is_in_a_control_is_in_its_middle_at_every_scale_of_the_screen() {
     cx.update(|cx| {
         gpui_component::init(cx);
         crate::fonts::register(cx.text_system());
-        set_mode(crate::themes::ColorTheme::GitHub, true, 13., 12., cx);
+        set_mode(crate::themes::ColorTheme::Default, true, 13., 12., cx);
     });
     let drawn = Drawn::default();
     let kept = drawn.clone();
@@ -104,7 +104,7 @@ fn what_is_in_a_control_is_in_its_middle_at_every_scale_of_the_screen() {
         cx.simulate_window_scale_factor_change(window.into(), scale);
         for (ui, into) in [12., 13., 14., 16.].into_iter().flat_map(|ui| [(ui, 0.), (ui, 0.5)]) {
             cx.update(|cx| {
-                set_mode(crate::themes::ColorTheme::GitHub, true, ui, 12., cx);
+                set_mode(crate::themes::ColorTheme::Default, true, ui, 12., cx);
                 set_metrics(Metrics::new(12., ui, 7.2).on_screen(scale));
                 window.update(cx, |sheet, _, cx| {
                     sheet.into = into;

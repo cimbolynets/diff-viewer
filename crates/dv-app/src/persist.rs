@@ -455,7 +455,7 @@ impl Default for Settings {
             hidden_files: Vec::new(),
             oldest_comments_first: false,
             appearance: Appearance::System,
-            theme: ColorTheme::GitHub,
+            theme: ColorTheme::Default,
             background_light: Background::default_for(true),
             background_dark: Background::default_for(false),
             navigation: Navigation::default(),
@@ -898,16 +898,16 @@ mod tests {
     }
 
     #[test]
-    fn the_theme_is_githubs_unless_set() {
+    fn the_theme_is_the_default_one_unless_set() {
         let parse = |j: &str| Settings::from_fields(serde_json::from_str(j).unwrap());
-        assert_eq!(parse(r#"{"appearance": "dark"}"#).theme, ColorTheme::GitHub);
+        assert_eq!(parse(r#"{"appearance": "dark"}"#).theme, ColorTheme::Default);
         for p in ColorTheme::ALL {
             let s = parse(&format!(r#"{{"theme": "{}"}}"#, p.name().to_lowercase()));
             assert_eq!(s.theme, p);
             assert_eq!(parse(&serde_json::to_string(&s).unwrap()), s);
         }
         let s = parse(r#"{"appearance": "dark", "theme": "neon"}"#);
-        assert_eq!((s.appearance, s.theme), (Appearance::Dark, ColorTheme::GitHub));
+        assert_eq!((s.appearance, s.theme), (Appearance::Dark, ColorTheme::Default));
     }
 
     #[test]

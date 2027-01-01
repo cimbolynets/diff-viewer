@@ -696,7 +696,7 @@ fn nothing_in_the_title_bar_moves_whatever_the_fetch_button_says(cx: &mut TestAp
         let was = title_bar(cx);
         assert!(was.iter().all(Option::is_some), "{was:?}");
         let ages = [Some(0), Some(59 * 60), Some(23 * 3600), Some(29 * 86_400), Some(400 * 86_400), None].map(|age| (FetchState::Idle, age));
-        let others = [FetchState::Running("origin".into()), FetchState::Failed("".into(), SystemTime::now())].map(|f| (f, None));
+        let others = [FetchState::Running, FetchState::Failed("".into(), SystemTime::now())].map(|f| (f, None));
         for (state, age) in ages.into_iter().chain(others) {
             review.update(cx, |r, cx| {
                 r.fetch = state;
@@ -765,6 +765,63 @@ fn in_a_frame_of_its_own_the_app_keeps_to_what_is_inside(cx: &mut TestAppContext
         let moved = f32::from(cx.debug_bounds(panel).unwrap().right() - was);
         assert!((moved - 40.).abs() <= 4., "{panel} by {moved}");
     }
+}
+
+#[gpui::test]
+fn a_frame_of_its_own_resizes_from_every_edge(cx: &mut TestAppContext) {
+    use gpui::{AppContext, Decorations, ResizeEdge, Tiling};
+    let repo = search_repo();
+    open(cx, &repo.path);
+    let spec = TabSpec { path: repo.path.clone(), ..TabSpec::default() };
+    let (framed, cx) = cx.add_window_view(|window, cx| Framed(cx.new(|cx| Workspace::new(State::default(), Some(spec), window, cx))));
+    let window = cx.update(|window, _| window.window_handle());
+    cx.simulate_window_decorations_change(window, Decorations::Client { tiling: Default::default() });
+    sized(cx, 13., 1440., 320.);
+    let inside = cx.update(|window, _| crate::ui::inside(window));
+    let (left, top, right, bottom) = (f32::from(inside.left()), f32::from(inside.top()), f32::from(inside.right()), f32::from(inside.bottom()));
+    let (x, y) = ((left + right) / 2., (top + bottom) / 2.);
+    let edges = [
+        (left, top, ResizeEdge::TopLeft),
+        (x, top, ResizeEdge::Top),
+        (right, top, ResizeEdge::TopRight),
+        (right, y, ResizeEdge::Right),
+        (right, bottom, ResizeEdge::BottomRight),
+        (x, bottom, ResizeEdge::Bottom),
+        (left, bottom, ResizeEdge::BottomLeft),
+        (left, y, ResizeEdge::Left),
+    ];
+    let pressed = |cx: &mut VisualTestContext, x: f32, y: f32| {
+        let before = cx.window_drags(window).len();
+        cx.simulate_mouse_down(gpui::point(px(x), px(y)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(gpui::point(px(x), px(y)), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.window_drags(window).split_off(before)
+    };
+    // On both sides of the line, also with something open over the whole window.
+    for settings in [false, true] {
+        for (x, y, edge) in edges {
+            for by in [-3., 0., 2.] {
+                let (dx, dy) = (if x == left { by } else if x == right { -by } else { 0. }, if y == top { by } else if y == bottom { -by } else { 0. });
+                assert_eq!(pressed(cx, x + dx, y + dy), [Some(edge)], "{edge:?}, {by} inside, settings: {settings}");
+            }
+        }
+        if !settings {
+            cx.dispatch_action(crate::actions::OpenSettings);
+            cx.run_until_parked();
+        } else {
+            assert!(framed.read_with(cx, |f, cx| f.0.read(cx).settings().is_some()), "a press on the edge closes nothing");
+        }
+    }
+    cx.dispatch_action(crate::actions::OpenSettings);
+    cx.run_until_parked();
+    // The title bar between them moves it.
+    assert_eq!(pressed(cx, x, top + 6.), [None]);
+    // An edge that lies at the screen's doesn't resize.
+    cx.simulate_window_decorations_change(window, Decorations::Client { tiling: Tiling { top: true, left: true, bottom: true, right: false } });
+    sized(cx, 13., 1440., 320.);
+    let inside = cx.update(|window, _| crate::ui::inside(window));
+    assert_eq!(pressed(cx, f32::from(inside.center().x), f32::from(inside.top()) + 1.), [None]);
+    assert_eq!(pressed(cx, f32::from(inside.right()) - 1., f32::from(inside.top()) + 1.), [Some(ResizeEdge::Right)]);
 }
 
 /// The rectangles of `color`, from which row of the screen's pixels to which, from the top down.

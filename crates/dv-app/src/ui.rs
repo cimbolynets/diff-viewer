@@ -131,7 +131,7 @@ pub fn error_panel(title: impl Into<SharedString>, detail: impl Into<SharedStrin
             .flex()
             .gap(px(12.))
             .p(px(16.))
-            .rounded(px(glass::SURFACE_RADIUS))
+            .rounded(radius(glass::SURFACE_RADIUS))
             .border_1()
             .border_color(ca(ERROR_BORDER))
             .bg(c(TOAST_BG))
@@ -180,7 +180,7 @@ pub const TAG_RADIUS: f32 = 5.;
 pub const UNAVAILABLE: f32 = 0.4;
 
 fn round(id: impl Into<ElementId>, size: f32) -> Stateful<Div> {
-    div().id(id.into()).size(px(size)).flex_none().flex().items_center().justify_center().rounded_full()
+    div().id(id.into()).size(px(size)).flex_none().flex().items_center().justify_center().rounded_control()
 }
 
 /// A control the pointer is on; it has room for the outline (see [`outlined`]). Rows of lists
@@ -280,7 +280,7 @@ pub fn pill(id: impl Into<ElementId>, fg: Hsla, bg: Hsla) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .rounded_control()
         .border_1()
         .border_color(ca(CLEAR))
         .bg(bg)
@@ -338,7 +338,7 @@ impl gpui_component::menu::DropdownMenu for MenuButton {}
 
 /// The way out, before the one that does something.
 pub fn quiet_button(id: impl Into<ElementId>, says: impl IntoElement) -> Stateful<Div> {
-    outlined(button_box(id)).rounded_full().text_color(c(FG_MUTED)).cursor_pointer().hover(|s| pointed(s).text_color(c(FG))).child(says)
+    outlined(button_box(id)).rounded_control().text_color(c(FG_MUTED)).cursor_pointer().hover(|s| pointed(s).text_color(c(FG))).child(says)
 }
 
 /// The one that does what is asked about, the last of them.
@@ -465,7 +465,7 @@ pub fn count_box(name: String, icon: bool, says: String, new: bool, room: usize)
         .items_center()
         .justify_center()
         .gap(px(3.))
-        .rounded_full()
+        .rounded_control()
         .text_size(tx(SMALL))
         .whitespace_nowrap()
         .when(new, |d| d.bg(ca(ACTIVE_SCOPE)).text_color(c(FG_ACTIVE)).font_weight(FontWeight::MEDIUM))
@@ -487,11 +487,6 @@ pub fn check_box(on: bool) -> Div {
         .when(on, |d| d.bg(c(ACCENT)).child(Icon::new(IconName::Check).size(px(11.)).text_color(c(ON_ACCENT))))
 }
 
-/// One of several of which one is on.
-pub fn radio(on: bool) -> Div {
-    div().size(px(14.)).flex_none().rounded_full().border_1().border_color(c(if on { ACCENT } else { CHECK_BORDER })).when(on, |d| d.border_4())
-}
-
 /// Turns something on and off; does nothing unless it is `enabled`.
 pub fn switch(id: impl Into<SharedString>, on: bool, enabled: bool, turn: impl Fn(&mut App) + 'static) -> Stateful<Div> {
     let id: SharedString = id.into();
@@ -502,13 +497,13 @@ pub fn switch(id: impl Into<SharedString>, on: bool, enabled: bool, turn: impl F
         .w(px(34.))
         .h(px(high))
         .flex_none()
-        .rounded_full()
         .p(px(around))
+        .rounded_control()
         .flex()
         .when(on, |d| d.justify_end())
         .bg(c(if on { ACCENT } else { SWITCH_OFF }))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(POINTED)).on_click(move |_: &gpui::ClickEvent, _, cx| turn(cx)))
-        .child(div().size(px(high - 2. * around)).rounded_full().bg(c(ON_ACCENT)))
+        .child(div().size(px(high - 2. * around)).rounded_control().bg(c(ON_ACCENT)))
 }
 
 /// `[−] value [+]`: the value has a width of its own, so stepping never shifts the row. `can` it go
@@ -1028,6 +1023,54 @@ pub fn inside(window: &Window) -> gpui::Bounds<gpui::Pixels> {
         origin: gpui::point(around.left, around.top),
         size: gpui::size(width - around.left - around.right, height - around.top - around.bottom),
     }
+}
+
+/// How far from the frame's line on both of its sides a press takes the window by its edge: as
+/// `gpui_component::WindowBorder` shows it by the pointer.
+const EDGE_GRIP: f32 = 4.;
+
+/// The edge or the corner of a frame of the app's own that the window is resized by at `at`.
+fn window_edge(at: gpui::Point<gpui::Pixels>, window: &Window) -> Option<gpui::ResizeEdge> {
+    use gpui::ResizeEdge::*;
+    let gpui::Decorations::Client { tiling } = window.window_decorations() else { return None };
+    let (frame, grip) = (gpui_component::window_paddings(window), px(EDGE_GRIP));
+    let gpui::Size { width, height } = window.viewport_size();
+    // How far inside of each line, and whether it is at the screen's edge, where nothing is to be resized.
+    let sides = [(at.y - frame.top, tiling.top), (width - frame.right - at.x, tiling.right), (height - frame.bottom - at.y, tiling.bottom), (at.x - frame.left, tiling.left)];
+    if sides.iter().any(|&(inside, _)| inside < -grip) {
+        return None;
+    }
+    match sides.map(|(inside, tiled)| !tiled && inside <= grip) {
+        [true, _, _, true] => Some(TopLeft),
+        [true, true, ..] => Some(TopRight),
+        [_, _, true, true] => Some(BottomLeft),
+        [_, true, true, _] => Some(BottomRight),
+        [true, ..] => Some(Top),
+        [_, true, ..] => Some(Right),
+        [_, _, true, _] => Some(Bottom),
+        [.., true] => Some(Left),
+        _ => None,
+    }
+}
+
+/// Takes presses on the edges of a frame of the app's own before anything that lies there does: the title
+/// bar would move the window, a button or what closes a pop-up would be pressed.
+pub fn window_edges() -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        |_, _, window, _| {
+            window.on_mouse_event(|ev: &gpui::MouseDownEvent, phase, window, cx| {
+                if phase != gpui::DispatchPhase::Capture || ev.button != gpui::MouseButton::Left || !window.is_resizable() {
+                    return;
+                }
+                if let Some(edge) = window_edge(ev.position, window) {
+                    cx.stop_propagation();
+                    window.start_window_resize(edge);
+                }
+            });
+        },
+    )
+    .absolute()
 }
 
 /// [`resized`], by the pointer at `x` in the window.
