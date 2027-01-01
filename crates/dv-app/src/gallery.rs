@@ -135,7 +135,7 @@ impl Render for Gallery {
                 )))
                 .child(
                     div().absolute().left(px(AT.0 + 5. * CELL.0)).top(px(below)).child(glass::popover(
-                        popup::frame("g-popup", 400.).child(popup::search(&self.empty, false, None)).child(popup::note("Nothing found")).child(popup::foot(&[("↵", "Open")])),
+                        popup::frame("g-popup", 400.).child(popup::search(&self.empty, None, cx)).child(popup::note("Nothing found")).child(popup::foot(&[("↵", "Open")])),
                     )),
                 ),
         )

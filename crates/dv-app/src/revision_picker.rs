@@ -371,7 +371,7 @@ impl Review {
                 .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_revision(1, cx)))
                 .on_action(cx.listener(|this, _: &PaletteConfirm, window, cx| this.confirm_revision(None, window, cx)))
                 .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.close_revisions(window, cx)))
-                .child(popup::search(&p.input, false, (p.asked == Some(p.edits)).then(|| popup::busy("revision-asked", "Looking up…"))))
+                .child(popup::search(&p.input, (p.asked == Some(p.edits)).then(|| popup::busy("revision-asked", "Looking up…")), cx))
                 .when(loading, |d| d.child(popup::busy_note("revisions-loading", "Loading commits…")))
                 .children(status.map(|(s, wrong)| popup::note(s).when(wrong, |d| d.text_color(c(FG_DEL)))))
                 .children(rows)

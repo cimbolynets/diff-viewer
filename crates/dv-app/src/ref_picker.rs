@@ -329,7 +329,7 @@ impl Review {
                 .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_picker(1, cx)))
                 .on_action(cx.listener(|this, _: &PaletteConfirm, window, cx| this.confirm_picker(None, window, cx)))
                 .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.close_ref_picker(window, cx)))
-                .child(popup::search(&p.input, false, (p.asked == Some(p.edits)).then(|| popup::busy("revision-asked", "Looking up…"))))
+                .child(popup::search(&p.input, (p.asked == Some(p.edits)).then(|| popup::busy("revision-asked", "Looking up…")), cx))
                 .when(p.refs.is_none() && p.error.is_none(), |d| d.child(popup::busy_note("refs-loading", "Loading refs…")))
                 .when_some(status, |d, s| d.child(popup::note(s).when(p.error.is_some(), |d| d.text_color(c(FG_DEL)))))
                 .children(rows));

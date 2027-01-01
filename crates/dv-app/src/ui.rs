@@ -536,23 +536,37 @@ pub fn text_field(input: &gpui::Entity<InputState>, window: &Window, cx: &App) -
         .flex()
         .items_center()
         .glass_field(gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window))
-        .child(typed_in(input))
+        .child(typed_in(input, cx))
 }
 
 /// The text of a field that has a look of its own.
-pub fn typed_in(input: &gpui::Entity<InputState>) -> Div {
-    let text = bare_input(input, CONTROL_H - 2. * hairline_w()).px(px(0.)).font_family(mono_font()).text_size(tx(SECONDARY));
+pub fn typed_in(input: &gpui::Entity<InputState>, cx: &App) -> Div {
+    let text = bare_input(input, CONTROL_H - 2. * hairline_w(), mono_font(), tx(SECONDARY), cx).px(px(0.));
     div().flex_1().min_w_0().child(faint_placeholder(input)).child(text)
 }
 
 /// Kit's input without a look of its own, `high`, its line in the middle.
-pub fn bare_input(input: &gpui::Entity<InputState>, high: f32) -> Input {
+pub fn bare_input(input: &gpui::Entity<InputState>, high: f32, font: &'static str, text: gpui::Pixels, cx: &App) -> Input {
     // Whole points, as Kit rounds it, near to what it takes by itself, and with as many pixels of the
     // screen over it as under it.
     let (own, pixels) = ((1.25 * 13. * metrics().ui).round(), |v: f32| (snap(v) * metrics().scale).round());
     let even = |line: &f32| (pixels(high) - pixels(*line)) % 2. == 0.;
     let line = [0., 1., -1., 2., -2.].map(|more| own + more).into_iter().find(even).unwrap_or(own);
-    Input::new(input).appearance(false).h(px(high)).py(px(0.)).line_height(px(line))
+    let lower = line_lower(pixels(high), line, font, text, cx);
+    Input::new(input).appearance(false).font_family(font).text_size(text).h(px(high)).py(px(0.)).line_height(px(line)).top(px(lower))
+}
+
+/// How much lower a line of an input has to be for its capitals to be in the middle of the `high` pixels
+/// of the screen around it, as [`gpui::TextSystem::capital_middle`] has them in other text.
+fn line_lower(high: f32, line: f32, font: &'static str, text: gpui::Pixels, cx: &App) -> f32 {
+    let (scale, fonts) = (metrics().scale, cx.text_system());
+    let id = fonts.resolve_font(&gpui::font(font));
+    let Some(capitals) = (scale < 2.).then(|| fonts.capital_middle(id, text, scale)).flatten() else { return 0. };
+    let [over, under] = [fonts.ascent(id, text), fonts.descent(id, text)].map(|v| f32::from(v).abs() * scale);
+    // As GPUI places it: from the top of the line, which is in whole pixels.
+    let top = (high - (snap(line) * scale).round()) / 2.;
+    let painted = snap_at(top + (line * scale - over - under) / 2. + over, 1.);
+    ((high / 2. + capitals).round() - painted) / scale
 }
 
 /// A repository's colour.

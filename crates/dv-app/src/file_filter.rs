@@ -423,7 +423,7 @@ impl Review {
                 .text_size(tx(popup::MENU_TEXT))
                 .on_action(cx.listener(|this, _: &crate::actions::Dismiss, window, cx| this.close_filter(window, cx)))
                 .on_action(cx.listener(|this, _: &crate::actions::PaletteConfirm, window, cx| this.close_filter(window, cx)))
-                .child(popup::menu_search(&self.filter_input, clear))
+                .child(popup::menu_search(&self.filter_input, clear, cx))
                 .child(div().flex().flex_col().p(px(6.)).children(rows)),
         );
         let backdrop = crate::ui::backdrop("filter-backdrop", cx.listener(|this, _, window, cx| this.close_filter(window, cx)));

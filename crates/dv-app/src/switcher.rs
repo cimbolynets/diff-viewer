@@ -228,7 +228,7 @@ impl Render for Switcher {
             .on_action(cx.listener(|this, _: &PaletteConfirm, _, cx| this.confirm(false, cx)))
             .on_action(cx.listener(|this, _: &PaletteConfirmNewTab, _, cx| this.confirm(true, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
-            .child(popup::search(&self.input, false, None))
+            .child(popup::search(&self.input, None, cx))
             .child(rows.when(empty, |d| d.child(popup::note("No branch or worktree matches").absolute().top_0().left_0())))
             .child(popup::foot(keys)));
         crate::ui::dialog(crate::ui::backdrop("switcher-backdrop", cx.listener(|this, _, _, cx| this.dismiss(cx))), panel)

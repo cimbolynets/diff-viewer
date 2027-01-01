@@ -579,7 +579,15 @@ impl Element for StyledText {
 
 /// The Layout for TextElement. This can be used to map indices to pixels and vice versa.
 #[derive(Default, Clone)]
-pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>, Cell<Option<LayoutId>>);
+pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>, Cell<Option<TextPlace>>);
+
+/// What a text element's exact height in the box around it is found by.
+#[derive(Clone, Copy)]
+struct TextPlace {
+    layout_id: LayoutId,
+    /// See [`crate::TextSystem::capital_middle`], of the font the text is in.
+    capital_middle: Option<f32>,
+}
 
 #[derive(Clone, Copy)]
 enum TextPaintPass {
@@ -596,7 +604,8 @@ struct TextLayoutInner {
     truncate_width: Option<Pixels>,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
-    /// How much lower the text is exactly: each line is placed from there, and rounded once.
+    /// How much lower the text is painted than `bounds`, so that its capitals are in the middle of a
+    /// line: each line is placed from there, and rounded once.
     lower: Pixels,
 }
 
@@ -818,7 +827,7 @@ impl TextLayout {
         text: SharedString,
         runs: Option<Vec<TextRun>>,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> LayoutId {
         let id = window.request_keyed_measure(
             &crate::Style::default(),
@@ -826,7 +835,18 @@ impl TextLayout {
             TextMeasure::reuse_measurement,
             TextMeasure::measure,
         );
-        self.1.set(Some(id));
+        // Half a pixel isn't seen on a screen with at least twice as many.
+        let scale_factor = window.scale_factor();
+        self.1.set((scale_factor < 2.).then(|| {
+            let style = window.text_style();
+            let font_size = style.font_size.to_pixels(window.rem_size());
+            let font_id = window.text_system().resolve_font(&style.font());
+            let middle = cx.text_system().capital_middle(font_id, font_size, scale_factor);
+            TextPlace {
+                layout_id: id,
+                capital_middle: middle,
+            }
+        }));
         id
     }
 
@@ -862,18 +882,20 @@ impl TextLayout {
     }
 
     fn prepaint(&self, bounds: Bounds<Pixels>, text: &str, window: &mut Window) {
-        // Half a pixel isn't seen on a screen with at least twice as many.
-        let lower = match self.1.get() {
-            Some(id) if window.scale_factor() < 2. => window.exact_offset(id).y,
-            _ => Pixels::ZERO,
-        };
+        let place = self.1.get();
+        let exact = place.map_or(Pixels::ZERO, |p| window.exact_offset(p.layout_id).y);
         let mut element_state = self.0.borrow_mut();
         let element_state = element_state
             .as_mut()
             .with_context(|| format!("measurement has not been performed on {text}"))
             .unwrap();
         element_state.bounds = Some(bounds);
-        element_state.lower = lower;
+        // A line is painted with the middle of its font's ascent and descent in its own.
+        let line = element_state.lines.first().map(|line| &line.unwrapped_layout);
+        let to_capitals = place.and_then(|p| p.capital_middle).zip(line).map(|(middle, line)| {
+            Pixels(middle / window.scale_factor()) - (line.ascent - line.descent) / 2.
+        });
+        element_state.lower = exact + to_capitals.unwrap_or(Pixels::ZERO);
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {

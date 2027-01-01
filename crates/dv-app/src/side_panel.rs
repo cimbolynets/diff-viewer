@@ -172,7 +172,7 @@ pub fn search_field(input: &Entity<InputState>, window: &Window, cx: &App) -> gp
         .child(
             div().size(px(INNER_H)).flex_none().flex().items_center().justify_center().text_color(c(FG_DIM)).child(Icon::new(IconName::Search).size(px(13.))),
         )
-        .child(crate::ui::typed_in(input))
+        .child(crate::ui::typed_in(input, cx))
 }
 
 /// Empties a search field.

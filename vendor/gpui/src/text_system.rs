@@ -236,6 +236,7 @@ pub struct TextSystem {
     font_ids_by_font: RwLock<FxHashMap<Font, CachedFont>>,
     font_metrics: RwLock<FxHashMap<FontId, FontMetrics>>,
     raster_bounds: RwLock<FxHashMap<RenderGlyphParams, Bounds<DevicePixels>>>,
+    capital_middles: RwLock<FxHashMap<(FontId, u32, u32), Option<f32>>>,
     wrapper_pool: Mutex<FxHashMap<FontIdWithSize, Vec<CharWidthCache>>>,
     fallback_font_stack: SmallVec<[Font; 2]>,
     font_generation: Arc<AtomicUsize>,
@@ -259,6 +260,7 @@ impl TextSystem {
             platform_text_system,
             font_metrics: RwLock::default(),
             raster_bounds: RwLock::default(),
+            capital_middles: RwLock::default(),
             font_ids_by_font: RwLock::default(),
             wrapper_pool: Mutex::default(),
             fallback_font_stack: smallvec![
@@ -531,6 +533,58 @@ impl TextSystem {
             wrapper: Some(wrapper),
             text_system: self.clone(),
         }
+    }
+
+    /// How far over the baseline the middle of a font's capitals is as they are drawn, in device
+    /// pixels. Some systems sharpen letters to whole pixels, so it isn't where
+    /// [`Self::cap_height`] would have it. None if the font has no capitals.
+    pub fn capital_middle(
+        &self,
+        font_id: FontId,
+        font_size: Pixels,
+        scale_factor: f32,
+    ) -> Option<f32> {
+        let key = (font_id, font_size.0.to_bits(), scale_factor.to_bits());
+        if let Some(middle) = self.capital_middles.read().get(&key) {
+            return *middle;
+        }
+        let middle = self.measure_capital_middle(font_id, font_size, scale_factor);
+        self.capital_middles.write().insert(key, middle);
+        middle
+    }
+
+    fn measure_capital_middle(
+        &self,
+        font_id: FontId,
+        font_size: Pixels,
+        scale_factor: f32,
+    ) -> Option<f32> {
+        let params = RenderGlyphParams {
+            font_id,
+            glyph_id: self.platform_text_system.glyph_for_char(font_id, 'H')?,
+            font_size,
+            subpixel_variant: Point::default(),
+            scale_factor,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: 0,
+        };
+        let bounds = self.raster_bounds(&params).ok()?;
+        if bounds.size.width.0 <= 0 || bounds.size.height.0 <= 0 {
+            return None;
+        }
+        let (size, pixels) = self.rasterize_glyph_with_bounds(&params, bounds).ok()?;
+        // The edges count by how much they cover of their rows.
+        let rows: Vec<f32> = pixels
+            .chunks(size.width.0.max(1) as usize)
+            .map(|row| f32::from(row.iter().copied().max().unwrap_or(0)))
+            .collect();
+        let most = rows.iter().copied().fold(0., f32::max);
+        let inked = |row: &f32| *row > 0.08 * most;
+        let (first, last) = (rows.iter().position(inked)?, rows.iter().rposition(inked)?);
+        let top = first as f32 + 1. - rows[first] / most;
+        let bottom = last as f32 + rows[last] / most;
+        Some(-(bounds.origin.y.0 as f32 + (top + bottom) / 2.))
     }
 
     /// Get the rasterized size and location of a specific, rendered glyph.

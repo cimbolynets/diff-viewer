@@ -270,7 +270,7 @@ impl SettingsView {
                 .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_font(1, cx)))
                 .on_action(cx.listener(|this, _: &PaletteConfirm, window, cx| this.pick_font(None, window, cx)))
                 .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.close_fonts(window, cx)))
-                .child(popup::search(&p.input, false, None))
+                .child(popup::search(&p.input, None, cx))
                 .when(looking, |d| d.child(popup::busy_note("fonts-loading", "Looking for fonts…")))
                 .when(!looking && p.faces.is_empty(), |d| d.child(popup::note("No font matches")))
                 .children(rows)

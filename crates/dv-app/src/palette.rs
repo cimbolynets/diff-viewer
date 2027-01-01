@@ -889,7 +889,7 @@ impl Render for Palette {
             .on_action(cx.listener(|this, _: &PaletteConfirmNewTab, _, cx| this.confirm(How::NewTab, cx)))
             .on_action(cx.listener(|this, _: &PaletteConfirmEditor, _, cx| this.confirm(How::Editor, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
-            .child(popup::search(&self.input, false, self.is_loading().then(|| popup::busy("palette-loading", "Loading files…"))))
+            .child(popup::search(&self.input, self.is_loading().then(|| popup::busy("palette-loading", "Loading files…")), cx))
             .child(rows.when_some(nothing, |d, text| d.child(popup::note(text).when(!text.is_empty(), |d| d.debug_selector(|| "palette-nothing".into())).absolute().top_0().left_0())))
             .child(popup::foot(keys)));
         crate::ui::dialog(crate::ui::backdrop("palette-backdrop", cx.listener(|this, _, _, cx| this.dismiss(cx))), panel)

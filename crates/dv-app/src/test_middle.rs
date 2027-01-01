@@ -38,7 +38,7 @@ fn controls(input: &Entity<InputState>, window: &Window, cx: &App) -> Vec<(&'sta
         ("tag", ui::tag(SAYS, FG, HOVER_STRONG).into_any_element()),
         ("field", ui::text_field(input, window, cx).w(px(WIDE)).into_any_element()),
         ("search", side_panel::search_field(input, window, cx).w(px(WIDE)).into_any_element()),
-        ("search in a menu", popup::menu_search(input, None).w(px(WIDE)).into_any_element()),
+        ("search in a menu", popup::menu_search(input, None, cx).w(px(WIDE)).into_any_element()),
     ]
 }
 
@@ -82,8 +82,9 @@ fn off(image: &image::RgbaImage, [x, y, w, h]: [f32; 4], [left, right, edge]: [f
     Some([middle(&columns, across.start) - x - w / 2., middle(&rows, down.start) - y - h / 2.])
 }
 
-/// As far as whole pixels allow: an icon exactly, a line of text to about half a pixel, and some systems
-/// draw it a little higher than it is. Where the screen has two pixels for one, text can be one off.
+/// As far as whole pixels allow: an icon exactly, a line of text to half a pixel. Text can be one off
+/// where the screen has two pixels for one, and in a control that starts within a pixel: as high as its
+/// line, it is laid out like what only holds the text.
 #[test]
 fn what_is_in_a_control_is_in_its_middle_at_every_scale_of_the_screen() {
     let mut cx = crate::test_render::context_with(crate::system::renderer, Arc::new(crate::assets::Assets));
@@ -127,7 +128,7 @@ fn what_is_in_a_control_is_in_its_middle_at_every_scale_of_the_screen() {
                     _ => [4., 4., 2.],
                 };
                 let [x, y] = off(&image, area, aside.map(|v| v * scale)).unwrap_or_else(|| panic!("{name}, text {ui} at {scale}: nothing is drawn"));
-                let fine = if name.starts_with("icon") { x.abs().max(y.abs()) < 0.05 } else if name.starts_with("knob") { y.abs() < 0.1 } else if scale < 2. { (-0.9..0.7).contains(&y) } else { y.abs() < 1.3 };
+                let fine = if name.starts_with("icon") { x.abs().max(y.abs()) < 0.05 } else if name.starts_with("knob") { y.abs() < 0.1 } else { y.abs() < if scale == 2. { 1.3 } else if into > 0. { 1. } else { 0.6 } };
                 if !fine {
                     apart.push(format!("{name}, text {ui} at {scale}, {into} into a pixel: {x:+.2} {y:+.2}"));
                 }

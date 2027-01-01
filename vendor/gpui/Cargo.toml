@@ -12,9 +12,10 @@
 #   `Window::with_element_opacity`, and `Window::with_fading_ends` lets what is painted fade out towards
 #   the ends of a strip (src/{scene,window}.rs).
 # - An icon is painted exactly where the layout has it in the box around it, also in the middle of a
-#   pixel, and so is the height of a line of text on screens with fewer than two pixels for one
-#   (`exact_offset` in src/{taffy,window}.rs, src/svg_renderer.rs, src/elements/{svg,text}.rs). Rounded
-#   box by box, they were up to a pixel off the middle of a control.
+#   pixel (`exact_offset` in src/{taffy,window}.rs, src/svg_renderer.rs, src/elements/svg.rs). So is a
+#   line of text on screens with fewer than two pixels for one, by the middle of its capitals as they
+#   are drawn (`TextSystem::capital_middle`, src/elements/text.rs). Rounded box by box, both can be more
+#   than a pixel off the middle of a control.
 # The crate's examples, tests, benchmarks and docs are left out.
 
 [package]

@@ -256,7 +256,7 @@ impl Review {
                 // It steps through the matches: passed on, it could be typed over the selected text.
                 .on_action(|_: &gpui_component::input::Enter, _, _| {})
                 .child(crate::ui::faint_placeholder(&f.input))
-                .child(div().w(px(ux(230.))).child(crate::ui::bare_input(&f.input, crate::ui::CONTROL_H)))
+                .child(div().w(px(ux(230.))).child(crate::ui::bare_input(&f.input, crate::ui::CONTROL_H, ui_font(), px(0.875 * 13. * metrics().ui), cx)))
                 .child(
                     div()
                         .w(px(ux(84.)))
