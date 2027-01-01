@@ -40,6 +40,8 @@ pub enum RowKind {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reading {
     pub rows: Vec<ReadRow>,
+    /// It is there instead of the file's card too, and stands for all of its lines: a picture.
+    pub instead: bool,
 }
 
 /// A row of a [`Reading`].
@@ -385,6 +387,15 @@ impl DiffDocument {
 
     /// The whole of one file, every line unchanged: to read it rather than a change to it.
     pub fn of_file(path: &str, text: &str) -> DiffDocument {
+        DiffDocument::of_one(path, text, false)
+    }
+
+    /// A file that isn't text: without any lines.
+    pub fn of_binary(path: &str) -> DiffDocument {
+        DiffDocument::of_one(path, "", true)
+    }
+
+    fn of_one(path: &str, text: &str, binary: bool) -> DiffDocument {
         let mut diff = Diff { text: String::with_capacity(text.len().min(parse::MAX_TEXT)), ..Diff::default() };
         let mut n = count_lines(text);
         for (no, line) in (1..=n).zip(text.split('\n')) {
@@ -403,7 +414,7 @@ impl DiffDocument {
             old_path: Some(path.to_owned()),
             new_path: Some(path.to_owned()),
             status: FileStatus::Modified,
-            binary: false,
+            binary,
             similarity: None,
             old_mode: None,
             new_mode: None,
@@ -506,11 +517,16 @@ impl DiffDocument {
     pub fn display(&self, file: usize) -> FileDisplay {
         if self.folded[file] {
             FileDisplay::Folded
-        } else if self.cards[file].is_some() && !self.card_open[file] {
+        } else if self.cards[file].is_some() && !self.card_open[file] && !self.is_read_instead(file) {
             FileDisplay::Card
         } else {
             FileDisplay::Lines
         }
+    }
+
+    /// Whether `file` is shown as it reads and nothing else of it is ([`Reading::instead`]).
+    pub fn is_read_instead(&self, file: usize) -> bool {
+        self.readings.get(&file).is_some_and(|r| r.0.instead)
     }
 
     /// Whether `other` shows the same patch: the same files with the same lines, whatever
@@ -1003,6 +1019,29 @@ impl DiffDocument {
         first
     }
 
+    /// What is to be highlighted for `lines` (each with its file, by file) not to show plain: the runs
+    /// they are in, and their files down to them. None for those too far down to wait for.
+    pub fn highlight_down_to(&self, lines: impl Iterator<Item = (usize, u32)>) -> Vec<highlight::Work> {
+        let mut work: Vec<highlight::Work> = Vec::new();
+        for (file, line) in lines.filter(|&(file, line)| self.is_plain_yet(file, line)) {
+            let range = self.diff.files[file].line_range();
+            if !range.contains(&line) {
+                let run = self.unhighlighted_runs.iter().find(|w| matches!(w, highlight::Work::Lines { file: f, lines } if *f as usize == file && lines.contains(&line)));
+                work.extend(run.filter(|r| !work.contains(r)).cloned());
+                continue;
+            }
+            let down = line - range.start + 1;
+            if down > MAX_ABOVE {
+                continue;
+            }
+            match work.iter_mut().find(|w| matches!(w, highlight::Work::Head { file: f, .. } if *f as usize == file)) {
+                Some(highlight::Work::Head { count, .. }) => *count = down.max(*count),
+                _ => work.push(highlight::Work::Head { file: file as u32, count: down }),
+            }
+        }
+        work
+    }
+
     /// Takes the highlighting of `work` (as [`highlight::highlight_work`] returned it).
     /// Work done meanwhile (by a later job, from the same lines) is skipped: its spans are there.
     pub fn apply_highlights(&mut self, work: &[highlight::Work], spans: Vec<highlight::FileSpans>) {
@@ -1189,22 +1228,16 @@ impl DiffDocument {
             let split = self.split_file(fi);
             let f = &self.diff.files[fi];
             self.file_rows[fi] = self.rows.len() as u32;
+            let (display, instead) = (self.display(fi), self.is_read_instead(fi));
             let partly: Vec<usize> = self.file_reveals[fi].iter().map(|&i| self.reveals[i as usize].gap as usize).filter(|&g| self.partly_revealed(fi, g).is_some()).collect();
             let mut out = RowSink { rows: &mut self.rows, line_rows: &mut self.line_rows, changed: &self.changed, file: fi as u32 };
             out.push(RowKind::FileHeader, 0);
-            let display = if self.folded[fi] {
-                FileDisplay::Folded
-            } else if self.cards[fi].is_some() && !self.card_open[fi] {
-                FileDisplay::Card
-            } else {
-                FileDisplay::Lines
-            };
             match display {
                 FileDisplay::Folded => {}
                 FileDisplay::Card => out.push(RowKind::Card, 0),
                 FileDisplay::Lines => {
                     // An opened card stays above the lines (it holds the Hide button).
-                    if self.cards[fi].is_some() {
+                    if self.cards[fi].is_some() && !instead {
                         out.push(RowKind::Card, 0);
                     }
                     if let Some((reading, _)) = self.readings.get(&fi).filter(|r| !r.0.rows.is_empty()) {
@@ -1638,7 +1671,7 @@ mod tests {
         let link = ReadRow { old: (6, 6), was: 6, new: (6, 6), added: true, removed: true, ..ReadRow::default() };
         let show = |d: &mut DiffDocument, open: bool| {
             let rows = vec![title.clone(), same.clone(), ReadRow { open, ..source.clone() }, link.clone()];
-            d.set_readings(HashMap::from([(0, Some(Reading { rows }))]));
+            d.set_readings(HashMap::from([(0, Some(Reading { rows, instead: false }))]));
         };
         let kinds = |d: &DiffDocument| d.rows.iter().take_while(|r| r.file == 0).map(|r| r.kind).collect::<Vec<_>>();
         use RowKind::{FileHeader, Line, Read};
@@ -1665,6 +1698,22 @@ mod tests {
         d.set_folded(0, false);
         d.set_readings(HashMap::new());
         assert_eq!(d.rows, by_lines);
+    }
+
+    #[test]
+    fn a_picture_is_there_instead_of_the_card() {
+        let patch = b"diff --git a/a.png b/a.png\nindex 1111111..2222222 100644\nBinary files a/a.png and b/a.png differ\ndiff --git a/b.svg b/b.svg\n--- a/b.svg\n+++ b/b.svg\n@@ -1 +1 @@\n-<svg/>\n+<svg id='b'/>\n";
+        let mut d = DiffDocument::new(parse::parse(patch).unwrap());
+        let kinds = |d: &DiffDocument| d.rows.iter().map(|r| r.kind).collect::<Vec<_>>();
+        use RowKind::{Card as InCard, FileHeader, HunkHeader, Line, Read};
+        assert_eq!(kinds(&d), [FileHeader, InCard, FileHeader, HunkHeader, Line, Line]);
+        let picture = |f: usize| (f, Some(Reading { rows: vec![ReadRow { added: true, removed: true, ..ReadRow::default() }], instead: true }));
+        d.set_readings(HashMap::from([picture(0), picture(1)]));
+        assert_eq!(kinds(&d), [FileHeader, Read, FileHeader, Read]);
+        assert_eq!((d.display(0), d.starts_change(1)), (FileDisplay::Lines, true));
+        assert_eq!((d.line_row(0), d.line_row(1), d.first_line(3)), (Some(3), Some(3), Some(0)), "it stands for its lines");
+        d.set_folded(0, true);
+        assert_eq!(kinds(&d), [FileHeader, FileHeader, Read]);
     }
 
     #[test]
@@ -1832,6 +1881,33 @@ mod tests {
         d.highlight_all();
         assert_eq!(lines(&d), ahead);
         assert!(!d.highlights.line(159).is_empty());
+    }
+
+    #[test]
+    fn what_a_jump_goes_to_is_highlighted_down_to_its_last_line() {
+        let many = MAX_ABOVE + 50;
+        let added: String = (0..many).map(|i| format!("+let v{i} = {i};\n")).collect();
+        let src = format!("diff --git a/a.ts b/a.ts\nnew file mode 100644\n--- /dev/null\n+++ b/a.ts\n@@ -0,0 +1,{many} @@\n{added}");
+        let mut d = DiffDocument::new(parse::parse(src.as_bytes()).unwrap());
+        let work = d.highlight_down_to([(0, 9), (0, 49), (0, 20)].into_iter());
+        assert_eq!(work, [highlight::Work::Head { file: 0, count: 50 }]);
+        assert!(d.highlight_down_to([(0, many - 1)].into_iter()).is_empty(), "too far down to wait for");
+        let spans = highlight::highlight_work(&d.diff, &work);
+        d.apply_highlights(&work, spans);
+        assert!(!d.highlights.line(49).is_empty());
+        assert!(d.highlight_down_to([(0, 9), (0, 49)].into_iter()).is_empty(), "they are");
+        assert_eq!(d.highlight_down_to([(0, 50)].into_iter()), [highlight::Work::Head { file: 0, count: 51 }]);
+    }
+
+    #[test]
+    fn lines_shown_later_are_highlighted_with_their_run() {
+        let src = b"diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@\n const a = 1;\n-let b = 'x';\n+let b = 'y';\n";
+        let mut d = DiffDocument::new(parse::parse(src).unwrap());
+        d.highlight_all();
+        let first = d.diff.lines.len() as u32;
+        d.reveal_context(0, 1, "const a = 1;\nlet b = 'y';\nlet c = 3;\nlet e = 4;\n", None);
+        let run = highlight::Work::Lines { file: 0, lines: first..d.diff.lines.len() as u32 };
+        assert_eq!(d.highlight_down_to([(0, 0), (0, first), (0, first + 1)].into_iter()), [run]);
     }
 
     /// Highlighted again by a later job while the first one's was on its way: taken once.

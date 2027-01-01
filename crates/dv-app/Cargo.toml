@@ -38,10 +38,14 @@ notify = "9.0.0"
 markdown = "1.0.0"
 gpui_renderer_wgpu = { version = "=0.3.0", optional = true }
 # Backgrounds and avatars (the version GPUI draws with).
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"] }
 dv-bench = { path = "../dv-bench", optional = true }
+# The names of fonts (the version GPUI has).
+ttf-parser = "0.25"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The text system, to look through the installed fonts.
+gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }
 gpui_platform_macos = { version = "=0.3.0", optional = true }
 # AppKit directly: wheel events (when they happened, their clicks), the Dock icon, the
 # installed editors, and hiding scripted windows.
@@ -53,6 +57,8 @@ raw-window-handle = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSBundle", "NSString", "NSArray", "NSData", "NSDictionary", "NSGeometry", "NSURL"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The text system, to look through the installed fonts.
+gpui_renderer_wgpu = { version = "=0.3.0" }
 # What the user has set for all apps (the version GPUI has).
 ashpd = { version = "0.13", default-features = false, features = ["async-io"] }
 # What the desktop can do with a window (the version GPUI has).

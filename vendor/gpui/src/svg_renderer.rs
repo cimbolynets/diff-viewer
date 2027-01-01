@@ -105,6 +105,13 @@ pub struct SvgRenderer {
 /// scales should retain this value to avoid re-paying the parse cost.
 pub struct ParsedSvg(usvg::Tree);
 
+impl ParsedSvg {
+    /// Its width and height, in pixels at a scale of 1.
+    pub fn size(&self) -> (f32, f32) {
+        (self.0.size().width(), self.0.size().height())
+    }
+}
+
 /// The font of an SVG `<text>` element, as the values of its presentation attributes.
 #[derive(Clone, Copy, Debug)]
 pub struct SvgTextFont<'a> {
@@ -208,10 +215,22 @@ impl SvgRenderer {
                 })
             },
         );
+        let resolve_data = usvg::ImageHrefResolver::default_data_resolver();
         let options = usvg::Options {
             font_resolver: usvg::FontResolver {
                 select_font: font_resolver,
                 select_fallback: fallback_selection,
+            },
+            // An SVG can be anyone's: it is drawn without the files it names, which can be any on this
+            // computer, and without images in it that are larger than what it is drawn to.
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_data: Box::new(move |mime, data, options| {
+                    let reader = image::ImageReader::new(std::io::Cursor::new(data.as_slice()));
+                    let size = reader.with_guessed_format().ok()?.into_dimensions();
+                    let fits = size.is_ok_and(|(w, h)| w.max(h) <= MAX_SIZE as u32);
+                    (fits || mime.contains("svg")).then(|| resolve_data(mime, data, options))?
+                }),
+                resolve_string: Box::new(|_, _| None),
             },
             ..Default::default()
         };
@@ -325,11 +344,11 @@ impl SvgRenderer {
     }
 }
 
-fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Error> {
-    // Cap the size of the rendered pixmap to avoid texture allocation panics
-    // Related issue: #56466
-    const MAX_SIZE: f32 = 8192.0;
+// Cap the size of the rendered pixmap to avoid texture allocation panics
+// Related issue: #56466
+const MAX_SIZE: f32 = 8192.0;
 
+fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Error> {
     let svg_size = tree.size();
     let (mut width, mut height) = match size {
         SvgSize::Size(size) => {

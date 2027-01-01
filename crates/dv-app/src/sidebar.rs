@@ -6,10 +6,10 @@ use crate::review::app_icon;
 use crate::glass;
 use crate::theme::*;
 use crate::ui::{PANEL_HEAD_H, Edge, RowExt, TipExt, heading, icon_button, inner_button, panels, resize_handle, uncommitted};
-use crate::vlist::Layout;
+use crate::vlist::{Layout, Scroll};
 use crate::workspace::{Feature, RepoEntry, Workspace, display_path};
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, ScrollHandle,
+    AnyElement, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -41,7 +41,7 @@ struct Listed {
 
 pub struct Sidebar {
     workspace: WeakEntity<Workspace>,
-    pub(crate) scroll: ScrollHandle,
+    pub(crate) scroll: Scroll,
     wheel_input: crate::smooth::Smooth,
     /// Until the workspace changes.
     listed: Option<Listed>,
@@ -56,7 +56,7 @@ impl Sidebar {
     pub fn new(workspace: WeakEntity<Workspace>) -> Sidebar {
         Sidebar {
             workspace,
-            scroll: ScrollHandle::new(),
+            scroll: Scroll::default(),
             wheel_input: Default::default(),
             listed: None,
             menu_target: None,
@@ -92,37 +92,17 @@ impl Sidebar {
         }));
         self.listed = Some(Listed { rows, layout, metrics: metrics() });
     }
-}
-
-/// Height of a branch's row: its name, and under it its worktree's path.
-fn feature_h(path: bool) -> f32 {
-    // As high as GPUI makes a line of text.
-    let line = |size: f32| snap(f32::from(tx(size)) * std::f32::consts::GOLDEN_RATIO);
-    2. * snap(FEATURE_PAD) + line(TEXT) + if path { snap(FEATURE_GAP) + line(SMALL) } else { 0. }
-}
-
-impl Render for Sidebar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(feature = "dev-tools")]
-        {
-            self.renders += 1;
-        }
-        crate::smooth::apply(&mut self.wheel_input, &self.scroll, window);
+    /// The rows in view, in the room the list has.
+    fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(ws) = self.workspace.upgrade() else { return div().into_any_element() };
-        let p = panels(cx);
         let ws = ws.read(cx);
-        if !p.sidebar_open {
-            return div().into_any_element();
-        }
         let workspace = self.workspace.clone();
         self.list(ws);
         let listed = self.listed.as_ref().expect("just listed");
-        // Only the rows in view are drawn.
         let total = listed.layout.total() + LIST_FOOT;
         let view = f32::from(self.scroll.bounds().size.height);
         let y = crate::vlist::scroll_top(f32::from(self.scroll.offset().y), total, view);
-        let h = crate::vlist::drawn_height(window);
-        let rows: Vec<AnyElement> = listed.layout.visible(y, h, 1).map(|ix| {
+        let rows: Vec<AnyElement> = listed.layout.visible(y, view, 1).map(|ix| {
             let (top, high) = (listed.layout.top(ix) - y, listed.layout.height(ix));
             let slot = |gap: f32| div().absolute().top(px(top + gap)).left_0().right_0().h(px(high - gap));
             match &listed.rows[ix] {
@@ -143,7 +123,45 @@ impl Render for Sidebar {
             .relative()
             .w_full()
             .h(px(total))
-            .child(div().absolute().top(px(y)).left(px(8.)).right(px(8.)).h(px(h)).overflow_hidden().children(rows));
+            .child(div().absolute().top(px(y)).left(px(8.)).right(px(8.)).h(px(view)).overflow_hidden().children(rows));
+        div()
+            .id("ws-list")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                if ev.button == MouseButton::Right {
+                    this.menu_target = None;
+                }
+            }))
+            .child(list)
+            .child(crate::vlist::is_filled("sidebar", &self.scroll, (y, y + view), total))
+            .context_menu(feature_menu(cx.entity().downgrade(), workspace))
+            .into_any_element()
+    }
+}
+
+/// Height of a branch's row: its name, and under it its worktree's path.
+fn feature_h(path: bool) -> f32 {
+    // As high as GPUI makes a line of text.
+    let line = |size: f32| snap(f32::from(tx(size)) * std::f32::consts::GOLDEN_RATIO);
+    2. * snap(FEATURE_PAD) + line(TEXT) + if path { snap(FEATURE_GAP) + line(SMALL) } else { 0. }
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "dev-tools")]
+        {
+            self.renders += 1;
+        }
+        crate::smooth::apply(&mut self.wheel_input, &self.scroll, window);
+        let p = panels(cx);
+        if self.workspace.upgrade().is_none() || !p.sidebar_open {
+            return div().into_any_element();
+        }
+        let workspace = self.workspace.clone();
+        let sidebar = cx.entity();
+        let list = crate::vlist::scrolled_in_room(&self.scroll, move |_, cx| sidebar.update(cx, |this, cx| this.render_list(cx)));
         let w_switch = workspace.clone();
         let w_add = workspace.clone();
         // Laid out as a view of its own, at the size it is given (see `embed`).
@@ -182,21 +200,7 @@ impl Render for Sidebar {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .id("ws-list")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
-                                if ev.button == MouseButton::Right {
-                                    this.menu_target = None;
-                                }
-                            }))
-                            .child(list)
-                            .context_menu(feature_menu(cx.entity().downgrade(), workspace)),
-                    )
+                    .child(list)
                     .child(crate::ui::scrollbar("ws-scrollbar", &self.scroll)),
             )
             .child(resize_handle(Edge::Sidebar)))).into_any_element()

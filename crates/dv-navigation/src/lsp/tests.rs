@@ -2,9 +2,10 @@ use super::{Lsp, executable, transport::Wire};
 use crate::servers::Known;
 use crate::testing::{Sandbox, ask, git, places, write};
 use crate::worker::What;
-use crate::{Action, Backend, Note, Provider, Results, Server};
+use crate::{Action, Backend, Failure, Note, Provider, Results, Server};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 struct Fake {
     sandbox: Sandbox,
@@ -38,7 +39,9 @@ impl Fake {
     }
 
     fn answers(&self, table: Value) {
-        std::fs::write(self.sandbox.join("table"), table.to_string()).unwrap();
+        // In one go: the server reads it with every message.
+        std::fs::write(self.sandbox.join("next"), table.to_string()).unwrap();
+        std::fs::rename(self.sandbox.join("next"), self.sandbox.join("table")).unwrap();
     }
 
     fn ask(&mut self, path: &str, line: &str, action: Action) -> anyhow::Result<Results> {
@@ -134,11 +137,71 @@ fn questions_are_answered_and_nothing_is_written() {
 #[test]
 fn a_server_that_cant_read_the_project_is_why_nothing_is_found() {
     let mut f = Fake::new("rust-analyzer", "utf-8", &[("a.py", "a\n")]);
-    for (health, why) in [("error", "The language server can't read this project"), ("warning", "No definition found")] {
-        f.answers(json!({"health": health, "textDocument/definition": []}));
-        f.lsp = Lsp::new(f.lsp.server.clone(), None);
-        assert_eq!(f.ask("a.py", "‸a", Action::Definition).unwrap().note, Some(Note::Because(why.into())), "{health}");
+    f.answers(json!({"health": "error", "message": "Failed to load workspaces.\n\nNo such file", "textDocument/definition": []}));
+    let why = Failure { why: "The language server can't read this project".into(), said: Some(format!("Failed to load workspaces.\nNo such file\n…{}error: no manifest\n --> here", "x".repeat(142))) };
+    for _ in 0..2 {
+        assert_eq!(Failure::of(f.ask("a.py", "‸a", Action::Definition).unwrap_err()), why);
     }
+    assert_eq!(f.told("initialize").len(), 1, "the same server");
+    f.answers(json!({"health": "warning", "textDocument/definition": []}));
+    f.lsp = Lsp::new(f.lsp.server.clone(), None);
+    assert_eq!(f.ask("a.py", "‸a", Action::Definition).unwrap().note, Some(Note::Because("No definition found".into())));
+}
+
+/// It has read the project, which can take minutes.
+#[test]
+fn one_that_doesnt_answer_goes_on() {
+    let mut f = Fake::new("fake", "utf-8", &[("a.py", "a\n")]);
+    f.answers(json!({"textDocument/definition": null, "error": "internal\nerror"}));
+    assert_eq!(f.ask("a.py", "‸a", Action::Definition).unwrap_err().to_string(), "The language server can't answer: internal error");
+    f.answers(json!({"textDocument/definition": null, "slow": true}));
+    f.lsp.patience = Duration::from_millis(100);
+    let e = Failure::of(f.ask("a.py", "‸a", Action::Definition).unwrap_err());
+    assert_eq!(e.why, "The language server took too long", "{e:?}");
+    f.answers(json!({"textDocument/definition": {"uri": f.uri("a.py"), "range": range(0, 0, 1)}}));
+    f.lsp.patience = Duration::from_secs(30);
+    assert_eq!(places(&f.ask("a.py", "‸a", Action::Definition).unwrap().definitions), ["a.py:1 a"], "not the late answer");
+    assert_eq!((f.told("initialize").len(), f.told("$/cancelRequest").len()), (1, 1));
+}
+
+#[test]
+fn nothing_is_taken_once_the_time_is_over() {
+    let mut f = Fake::new("fake", "utf-8", &[("a.py", "a\n")]);
+    f.answers(json!({"textDocument/definition": null}));
+    f.ask("a.py", "‸a", Action::Definition).unwrap();
+    let wire = &mut f.lsp.session.as_mut().unwrap().wire;
+    wire.request("textDocument/definition", json!({})).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let now = std::time::Instant::now();
+    assert!(wire.receive(now).unwrap().is_none(), "one that always has something to say would go on for ever");
+    assert!(wire.receive(now + Duration::from_secs(10)).unwrap().is_some());
+}
+
+#[test]
+fn what_a_server_is_busy_with_is_told_until_it_is_done() {
+    let mut f = Fake::new("fake", "utf-8", &[("a.zig", "a\n")]);
+    (f.lsp.server.language, f.lsp.server.extensions) = ("zig".into(), vec!["zig".into()]);
+    let backend = Backend::Local(f.lsp.server.clone());
+    f.answers(json!({"textDocument/definition": null}));
+    assert_eq!(super::progress(&backend), None);
+    f.ask("a.zig", "‸a", Action::Definition).unwrap();
+    // It told that before it answered.
+    assert_eq!(super::progress(&backend).as_deref(), Some("Indexing 43%"));
+    let pid = f.lsp.session.as_ref().unwrap().wire.pid();
+    let tell = |token: u32, value: Value| super::note_progress(pid, &json!({"token": token, "value": value}));
+    tell(2, json!({"kind": "begin", "title": "Fetching"}));
+    assert_eq!(super::progress(&backend).as_deref(), Some("Fetching"));
+    tell(2, json!({"kind": "end"}));
+    assert_eq!(super::progress(&backend).as_deref(), Some("Indexing 43%"));
+    super::note(pid, |busy| busy.with = Some("Reading the project"));
+    tell(1, json!({"kind": "end"}));
+    assert_eq!(super::progress(&backend).as_deref(), Some("Reading the project"));
+    for token in 10..1000 {
+        tell(token, json!({"kind": "begin", "title": "x".repeat(1000)}));
+    }
+    super::note(pid, |busy| assert!(busy.titles.len() <= 50 && busy.titles.values().all(|t| t.0.len() <= 80)));
+    drop(f.lsp.session.take());
+    assert_eq!(super::progress(&backend), None);
 }
 
 #[test]
@@ -156,7 +219,8 @@ fn a_project_is_read_before_it_is_asked_about() {
 fn one_that_stops_is_started_again() {
     let mut f = Fake::new("fake", "utf-8", &[("a.py", "a\n")]);
     f.answers(json!({"textDocument/definition": null, "crash": true}));
-    assert_eq!(f.ask("a.py", "‸a", Action::Definition).unwrap_err().to_string(), "The language server stopped");
+    let why = Failure::of(f.ask("a.py", "‸a", Action::Definition).unwrap_err());
+    assert_eq!(why, Failure { why: "The language server stopped".into(), said: Some("reading\npanicked at src/main.rs:1".into()) });
     f.answers(json!({"textDocument/definition": {"uri": f.uri("a.py"), "range": range(0, 0, 1)}}));
     assert_eq!(places(&f.ask("a.py", "‸a", Action::Definition).unwrap().definitions), ["a.py:1 a"]);
     assert_eq!(f.told("initialize").len(), 2);
@@ -330,6 +394,28 @@ fn stop_ends_the_group_and_queued_lookups() {
     }
     f.answers(json!({"textDocument/definition": null}));
     assert!(start("a.py", "a\n", "‸a").join().unwrap().is_ok());
+    crate::stop();
+}
+
+/// While names are pointed at, each is asked about in place of the one before.
+#[test]
+fn a_list_that_was_asked_for_is_waited_for_while_names_are_looked_up() {
+    let _alone = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fake::new("fake", "utf-8", &[("a.py", "a\nb\nc\nd\n")]);
+    f.answers(json!({"textDocument/definition": null, "textDocument/references": [{"uri": f.uri("a.py"), "range": range(1, 0, 1)}], "slow": true}));
+    let backend = Backend::Local(f.lsp.server.clone());
+    let ask = |name: &str, action| crate::worker::enqueue(crate::Generation::current(), backend.clone(), ask(&f.root, None, "a.py", "a\nb\nc\nd\n", name, action)).unwrap();
+    let first = ask("‸a", Action::Definition);
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while !f.sandbox.join("log.pid").exists() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    f.answers(json!({"textDocument/definition": null, "textDocument/references": [{"uri": f.uri("a.py"), "range": range(1, 0, 1)}]}));
+    let (passed, list, last) = (ask("‸b", Action::Definition), ask("‸c", Action::References), ask("‸d", Action::Definition));
+    let answer = |r: std::sync::mpsc::Receiver<anyhow::Result<Results>>| r.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(answer(first).is_ok() && answer(passed).is_err() && answer(last).is_ok());
+    assert_eq!(answer(list).unwrap().references.len(), 1);
     crate::stop();
 }
 

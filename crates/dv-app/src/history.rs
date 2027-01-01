@@ -413,9 +413,10 @@ impl Workspace {
         })
     }
 
-    /// A file's tab (not shown yet) that shows `file` as it is in `rev`, opened from `from`; `list`: beside
-    /// the panel of that one.
-    fn file_tab(&mut self, from: &Entity<Review>, file: FileRef, rev: Option<String>, list: Option<&Entity<Review>>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
+    /// A tab (not shown yet) that shows the file of `to` as it is in `rev`, opened from `from`; `list`:
+    /// beside the panel of that one.
+    fn file_tab(&mut self, from: &Entity<Review>, to: &Spot, rev: Option<String>, list: Option<&Entity<Review>>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
+        let file = FileRef { path: to.path.clone(), version: to.version.clone() };
         let r = from.read(cx);
         let spec = TabSpec::of_file(file, true, r.tab_spec(cx));
         // A language server needs the repository's identity before the tab has read it itself.
@@ -426,6 +427,8 @@ impl Workspace {
         tab.update(cx, |r, cx| {
             (r.info, r.left_out, r.opener, r.has_panel, r.lists) = (info, left_out, opener, list.is_some(), lists);
             r.start_from(from, cx);
+            // It is read for the lines around that one to be there first, in colour.
+            r.land(to, cx);
             r.start_at(rev, cx);
         });
         tab
@@ -509,13 +512,9 @@ impl Workspace {
             Locations::References(_) => name.spot.clone(),
         };
         self.leave(cx);
-        let file = FileRef { path: to.path.clone(), version: to.version.clone() };
-        let tab = self.file_tab(&opener, file, name.rev.clone(), None, window, cx);
+        let tab = self.file_tab(&opener, &to, name.rev.clone(), None, window, cx);
         crate::ui::set_panels(cx, |p| p.side_open = true);
-        tab.update(cx, |r, cx| {
-            r.land(&to, cx);
-            r.list_locations(name, list, window, cx);
-        });
+        tab.update(cx, |r, cx| r.list_locations(name, list, window, cx));
         self.show_temporary(&opener, &tab, window, cx);
         self.bring(&tab, None, window, cx);
     }
@@ -532,15 +531,13 @@ impl Workspace {
             r.shows_spot(to) && r.read_rev(&to.version) == rev
         };
         let in_file = here.read(cx).file.is_some() && shows(&here, cx);
-        let file = FileRef { path: to.path.clone(), version: to.version.clone() };
         let list = listed.then(|| from.read(cx).list_beside(cx).unwrap_or_else(|| from.clone()));
         let there = match &list {
-            Some(list) if shows(list, cx) => list.clone(),
-            _ if in_file => here,
-            Some(list) if list.read(cx).owns_locations() => self.file_tab(list, file, rev, Some(list), window, cx),
-            _ => self.visit(list.as_ref().unwrap_or(from), file, rev, list.as_ref(), window, cx),
+            Some(list) if shows(list, cx) => self.land(list, to, cx),
+            _ if in_file => self.land(&here, to, cx),
+            Some(list) if list.read(cx).owns_locations() => self.file_tab(list, to, rev, Some(list), window, cx),
+            _ => self.visit(list.as_ref().unwrap_or(from), to, rev, list.as_ref(), window, cx),
         };
-        there.update(cx, |r, cx| r.land(to, cx));
         if !self.tabs.contains(&there) {
             self.replace_tab(self.active, &there, window, cx);
         }
@@ -549,10 +546,16 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The tab of `file`: its own if it has one, else the temporary one. `list`: what it is listed
-    /// in, which shows beside it.
-    fn visit(&mut self, from: &Entity<Review>, file: FileRef, rev: Option<String>, list: Option<&Entity<Review>>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
+    fn land(&self, there: &Entity<Review>, to: &Spot, cx: &mut Context<Self>) -> Entity<Review> {
+        there.update(cx, |r, cx| r.land(to, cx));
+        there.clone()
+    }
+
+    /// The tab of the file `to` is in, which it is gone to in: its own if it has one, else the
+    /// temporary one. `list`: what it is listed in, which shows beside it.
+    fn visit(&mut self, from: &Entity<Review>, to: &Spot, rev: Option<String>, list: Option<&Entity<Review>>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
         let root = from.read(cx).root();
+        let file = FileRef { path: to.path.clone(), version: to.version.clone() };
         if let Some(tab) = self.tabs.iter().find(|t| t.read(cx).is_tab_of(&file, &root, cx)).cloned() {
             let link = list.filter(|l| **l != tab && !l.read(cx).comes_from(&tab, cx)).map(|l| (l.downgrade(), l.read(cx).file.is_some().then(|| l.clone())));
             tab.update(cx, |r, cx| {
@@ -563,15 +566,18 @@ impl Workspace {
                 if rev.is_some() {
                     r.stale = false;
                     if !r.started() {
-                        r.start_at(rev, cx);
-                    } else if r.shown.source.as_ref().is_none_or(|s| s.new != rev) {
+                        r.land(to, cx);
+                        return r.start_at(rev, cx);
+                    }
+                    if r.shown.source.as_ref().is_none_or(|s| s.new != rev) {
                         r.load_file(rev, cx);
                     }
                 }
+                r.land(to, cx);
             });
             return tab;
         }
-        let tab = self.file_tab(from, file, rev, list, window, cx);
+        let tab = self.file_tab(from, to, rev, list, window, cx);
         self.show_temporary(from, &tab, window, cx);
         tab
     }
@@ -636,7 +642,7 @@ impl Workspace {
                     }
                     r
                 }
-                (None, Some(file)) => self.show_again(file, window, cx),
+                (None, Some(file)) => self.show_again(file, stop.look.clone(), window, cx),
                 // Its tab was closed.
                 (None, None) => continue,
             };
@@ -664,7 +670,8 @@ impl Workspace {
 impl Workspace {
     /// A file that another one took the tab of, or that was closed: in the tab of its list if that is
     /// still there, else in its own, else in the temporary one.
-    fn show_again(&mut self, stop: FileStop, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
+    /// `look`: where it was read.
+    fn show_again(&mut self, stop: FileStop, look: Option<Look>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Review> {
         let FileStop { spec, opener, has_panel, lists, revisions } = stop;
         let Some(file) = spec.file.clone() else { return self.make_review(spec, true, window, cx) };
         let its_list = lists.as_ref().filter(|l| l.read(cx).owns_locations());
@@ -687,6 +694,7 @@ impl Workspace {
                     if let Some(list) = revisions {
                         r.go_through(list, cx);
                     }
+                    r.pending_look = look;
                     r.start_at(None, cx);
                 });
                 tab

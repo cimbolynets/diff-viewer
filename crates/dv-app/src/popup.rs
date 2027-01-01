@@ -6,10 +6,10 @@ use crate::review::kbd;
 use crate::smooth::{self, Smooth};
 use crate::theme::*;
 use crate::ui::RowExt;
-use crate::vlist::Layout;
+use crate::vlist::{At, Layout, Scroll, Wanted};
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, div, point, prelude::FluentBuilder, px,
+    AnyElement, Context, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::{Icon, IconName};
@@ -122,11 +122,12 @@ fn in_place() -> Div {
 pub fn rows<V: 'static>(
     id: &'static str,
     (layout, height): (&Layout, f32),
-    scroll: &ScrollHandle,
+    scroll: &Scroll,
     wheel: fn(&mut V) -> Option<&mut Smooth>,
     cx: &mut Context<V>,
     mut row: impl FnMut(usize, &mut Context<V>) -> AnyElement,
 ) -> Div {
+    scroll.settle(height + 2. * snap(PAD), layout.total() + 2. * snap(PAD));
     let y = crate::vlist::scroll_top(f32::from(scroll.offset().y), layout.total(), height);
     let shown: Vec<_> = layout
         .visible(y, height, 1)
@@ -149,14 +150,8 @@ pub fn rows<V: 'static>(
 }
 
 /// Scrolls as far as it takes to see rows `from` to `to` whole.
-pub fn reveal(scroll: &ScrollHandle, layout: &Layout, from: usize, to: usize) {
-    let (top, bottom) = (layout.top(from), layout.top(to) + layout.height(to) + 2. * snap(PAD));
-    let (y, h) = (f32::from(-scroll.offset().y), f32::from(scroll.bounds().size.height));
-    if top < y {
-        scroll.set_offset(point(px(0.), px(-top)));
-    } else if h > 0. && bottom > y + h {
-        scroll.set_offset(point(px(0.), px(h - bottom)));
-    }
+pub fn reveal(scroll: &Scroll, layout: &Layout, from: usize, to: usize) {
+    scroll.show(Wanted { top: layout.top(from), bottom: layout.top(to + 1) + 2. * snap(PAD), at: At::Nearest });
 }
 
 /// What the keys do.

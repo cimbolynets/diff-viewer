@@ -129,6 +129,8 @@ pub struct ShownDiff {
     pub hl_after_frame: bool,
     /// The last of its jobs goes on, or is to begin once that frame is drawn.
     pub hl_running: bool,
+    /// The view goes somewhere else in one go: what is there is highlighted before it shows.
+    pub goes: bool,
     /// The files shown as they read.
     pub previews: OfDiff,
 }
@@ -216,7 +218,7 @@ impl Review {
         }
         let was = std::mem::replace(&mut self.shown, shown);
         self.comments.placed = false;
-        self.tree_scroll.set_offset(Default::default());
+        self.tree_scroll.to_top();
         self.diff_scroll.set_offset(point(px(0.), px(0.)));
         self.follow_shown_previews(was.previews);
         let closed = self.closed_dirs();

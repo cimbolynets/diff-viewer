@@ -6,12 +6,12 @@ use crate::review::{Review, ReviewEvent, app_icon};
 use crate::glass;
 use crate::popup;
 use crate::theme::*;
-use crate::vlist::Layout;
+use crate::vlist::{Layout, Scroll};
 use dv_core::repo::{self, RefEntry, RefKind};
 use dv_core::{DiffSpec, Target};
 use gpui::{
     Anchor, AnyElement, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point, prelude::FluentBuilder,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
     px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -91,7 +91,7 @@ pub struct RefPicker {
     pub refs: Option<Vec<RefEntry>>,
     pub items: Vec<Item>,
     pub selected: usize,
-    pub scroll: ScrollHandle,
+    pub scroll: Scroll,
     pub wheel_input: crate::smooth::Smooth,
     pub error: Option<String>,
     /// Edits and confirmations so far: an answer is for the one it was asked at.
@@ -126,7 +126,7 @@ impl Review {
             refs: None,
             items: Vec::new(),
             selected: 0,
-            scroll: ScrollHandle::new(),
+            scroll: Scroll::default(),
             wheel_input: Default::default(),
             error: None,
             edits: 0,
@@ -359,7 +359,7 @@ impl RefPicker {
         let refs = self.refs.as_deref().unwrap_or_default();
         self.items = items(refs, query, self.side == PickSide::Target && self.on_disk);
         self.selected = 0;
-        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.scroll.to_top();
     }
 }
 

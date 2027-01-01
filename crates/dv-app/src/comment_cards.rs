@@ -307,10 +307,6 @@ impl Review {
     /// Measures the cards when something they depend on changed, and moves the rows
     /// accordingly; then scrolls to the one asked for. Before a frame is laid out.
     pub fn measure_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.area_w <= 0. && !(self.comments.slots.is_empty() && self.comments.end.is_empty()) {
-            // The area's width is known once it was drawn.
-            window.request_animation_frame();
-        }
         self.follow_mentions(cx);
         let key = |r: &Review| (r.comments.serial, r.area_w.to_bits(), metrics(), (r.split, r.wrap));
         if self.area_w > 0. && self.comments.measured != Some(key(self)) {
@@ -710,7 +706,6 @@ impl Review {
                     .items_center()
                     .gap(px(10.))
                     .px(px(16.))
-                    .bg(c(FILE_HEADER_BG))
                     .rounded_t(px(CARD_RADIUS - 1.))
                     .border_b_1()
                     .border_color(ca(HAIRLINE))
@@ -721,7 +716,7 @@ impl Review {
                             .min_w_0()
                             .overflow_hidden()
                             .flex()
-                            .text_color(c(FG_DIM))
+                            .text_color(c(FG_MUTED))
                             .child(dir.to_owned())
                             .child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned())),
                     );
@@ -738,7 +733,7 @@ impl Review {
                         .border_color(ca(HAIRLINE))
                         .bg(c(WINDOW_BG))
                         .shadow(glass::card_shadow())
-                        .child(head)
+                        .child(glass::head(head, false))
                         .child(body)
                         .into_any_element(),
                 )
@@ -784,7 +779,7 @@ impl Review {
                 .text_size(tx(TEXT))
                 .whitespace_nowrap()
                 .cursor_pointer()
-                .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
+                .hover(|s| s.bg(c(CARD_HOVER)))
                 .child(match t.begun_by() {
                     _ if !t.is_open() => check().into_any_element(),
                     None => app_icon("message-square").size(px(ux(15.))).flex_none().text_color(c(NOTE_COUNT)).into_any_element(),
@@ -827,7 +822,7 @@ impl Review {
                             .child(div().flex_1())
                             .when(tag.is_some() && at.w >= ux(FOLDED_NARROW), |d| d.child(div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(on_commit(&t.commit))))
                             .cursor_pointer()
-                            .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
+                            .hover(|s| s.bg(c(CARD_HOVER)))
                             .child(Icon::new(IconName::ChevronDown).size(px(14.)).flex_none().text_color(c(FG_DIM)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_comment(id, window, cx))),
                     ),
@@ -858,7 +853,7 @@ impl Review {
                     .text_size(tx(SECONDARY))
                     .text_color(c(FG_DIM))
                     .cursor_pointer()
-                    .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
+                    .hover(|s| s.bg(c(CARD_HOVER)))
                     .child(
                         div().w(px(ux(AVATAR))).flex_none().flex().justify_center().child(Icon::new(if whole { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(14.))),
                     )

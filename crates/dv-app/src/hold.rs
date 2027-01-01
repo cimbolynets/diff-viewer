@@ -5,6 +5,7 @@
 
 use crate::review::Review;
 use crate::selection::SelSide;
+use dv_core::RowKind;
 
 /// Something in a file that has a place in the view.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,7 +95,10 @@ impl Review {
     /// Scrolls to have `anchor` where it was, and holds it there.
     pub(crate) fn hold_at(&mut self, anchor: Anchor, why: Why) {
         let Some(y) = self.scroll_for_anchor(&anchor) else { return };
-        self.set_scroll_y(y);
+        match why {
+            Why::GoneBack => self.jump_to(y),
+            Why::Relaid => self.set_scroll_y(y),
+        }
         // What is written in stays where it is instead.
         let written = why == Why::Relaid && self.written_at().is_some();
         self.shown.hold = (!written).then(|| Hold { diff: self.shown.serial, anchor, why, left: self.scroll_y(), settled: None });
@@ -174,10 +178,19 @@ impl Review {
             let old = p.block(true).filter(|_| self.cell_bounds(row, SelSide::Old).is_none_or(|(dy, _)| dy < 0.5));
             Some((On::Block { base: old.is_some(), block: old.or(p.block(false))? }, y(row)))
         };
+        // A picture, or a card, has nothing in it to find again: it goes with its header.
+        let whole = |row: usize| {
+            let r = &doc.rows[row];
+            r.kind == RowKind::Card || r.kind == RowKind::Read && doc.is_read_instead(r.file as usize)
+        };
         let (row, block) = (self.top_row()..doc.rows.len()).find_map(|r| {
             let block = block(r);
-            (block.is_some() || doc.first_line(r).is_some()).then_some((r, block))
+            (whole(r) || block.is_some() || doc.first_line(r).is_some()).then_some((r, block))
         })?;
+        if whole(row) {
+            let file = doc.rows[row].file as usize;
+            return Some(Anchor::new(file, On::Header, y(doc.file_rows[file] as usize)));
+        }
         let line = (row..doc.rows.len()).find_map(|r| Some((On::Line(doc.first_line(r)?), y(r))));
         Some(Anchor { file: doc.rows[row].file as usize, on: block.into_iter().chain(line).collect() })
     }

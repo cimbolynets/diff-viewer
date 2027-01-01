@@ -97,7 +97,7 @@ fn p_shows_the_file_as_it_reads_and_its_lines_again(cx: &mut TestAppContext) {
 
     review.update(cx, |r, cx| r.go_to_file(file_index(r, "src/a.ts"), cx));
     cx.press("p");
-    review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("Only Markdown has a preview")));
+    review.read_with(cx, |r, _| assert_eq!(r.notice.as_deref(), Some("Only Markdown and SVG have a preview")));
 }
 
 #[gpui::test]
@@ -703,7 +703,7 @@ fn pictures_are_those_of_each_version(cx: &mut TestAppContext) {
     assert!(two.len() == 2 && (200. ..230.).contains(&two[1]), "that before, and that after: {two:?}");
 
     // Read again with the file, they are the ones that are shown already.
-    let shown = |r: &Review| r.shown.previews.pictures_shown();
+    let shown = |r: &Review| r.shown.previews.pictures_shown(false);
     let before = review.read_with(cx, |r, _| shown(r));
     assert_eq!(before.len(), 2);
     write(&repo, "docs/a.md", &text("Three."));
@@ -1216,7 +1216,7 @@ fn a_picture_is_drawn_once_it_is_near_the_view(cx: &mut TestAppContext) {
     saved_by_default(&repo);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    let drawn = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.previews.pictures_shown().len(), r.shown.layout.total()));
+    let drawn = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| (r.shown.previews.pictures_shown(false).len(), r.shown.layout.total()));
     let (n, total) = drawn(cx);
     assert_eq!(n, 1);
     scroll_to(&review, cx, |r| r.max_scroll());
@@ -1510,7 +1510,7 @@ fn large_rewrites_load_pictures_near_their_actual_position(cx: &mut TestAppConte
     focus_diff(&review, cx);
     cx.press("s");
     cx.run_until_parked();
-    let drawn = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.shown.previews.pictures_shown().len());
+    let drawn = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.shown.previews.pictures_shown(false).len());
     assert_eq!(drawn(cx), 0);
     let laying = hold("laying");
     cx.simulate_resize(size(px(1000.), px(900.)));

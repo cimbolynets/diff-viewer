@@ -377,13 +377,38 @@ impl Review {
                 self.set_comment_query("", window, cx);
                 self.list_comments(window, cx);
             }
-            if self.list_view().1 > 1. {
-                self.reveal_in_list(id, how, window, cx);
-            } else {
-                // The list has no size before its first frame.
-                self.comments.reveal_listed = Some((id, how));
-                cx.defer_in(window, |_, _, cx| cx.notify());
-            }
+            self.comments.reveal_listed = Some((id, how));
+        }
+        let footer = div()
+            .flex()
+            .px(px(16.))
+            .py(px(9.))
+            .border_t_1()
+            .border_color(ca(HAIRLINE))
+            .text_size(tx(SECONDARY))
+            .text_color(c(FG_DIM))
+            .child(div().flex().items_center().gap(px(5.)).child(kbd("C")).child("Comment on selection"));
+        let field = (!self.comments.shown.is_empty()).then(|| {
+            let clear = (!self.comments.query.is_empty())
+                .then(|| clear_button("clear-comment-search").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.set_comment_query("", window, cx))));
+            div()
+                .px(px(PANEL_INSET))
+                .pt(px(self.under_head()))
+                .pb(px(UNDER_SEARCH))
+                .flex()
+                .gap(px(PANEL_INSET))
+                .child(search_field(&self.comments_input, window, cx).debug_selector(|| "comment-search".into()).children(clear).flex_1().min_w_0())
+                // What else there is to do with the list, as beside the files.
+                .child(self.render_comment_order(cx))
+        });
+        let list = self.in_list_room(move |r, window, cx| r.render_comment_list(show_current, window, cx), cx);
+        div().flex_1().min_h_0().flex().flex_col().children(field).child(list).child(footer).into_any_element()
+    }
+
+    /// `show_current`: the comment gone to last is to be in view.
+    fn render_comment_list(&mut self, show_current: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some((id, how)) = self.comments.reveal_listed.take() {
+            self.reveal_in_list(id, how, window, cx);
         }
         // A press elsewhere is a no, which isn't heard once its card is out of view.
         if let Some(id) = self.comments.confirm_listed && self.comments.reveal_listed.is_none() {
@@ -398,7 +423,7 @@ impl Review {
             cx.defer_in(window, |this, window, cx| this.keys_to_diff(window, cx));
         }
         let Some(Listed { rows, layout, .. }) = self.comments.listed.as_ref() else { return div().into_any_element() };
-        let list: AnyElement = if rows.is_empty() {
+        if rows.is_empty() {
             let none = match (self.comments.placed, self.comments.shown.is_empty()) {
                 (false, _) if self.comments_are_coming() => crate::ui::busy_note("comments-loading", "Loading…"),
                 (false, _) => note(""),
@@ -432,30 +457,7 @@ impl Review {
             // The one typed in is there wherever the list is scrolled to: else the keys would go nowhere.
             let typed_in = writing.and_then(|id| rows.iter().position(|r| matches!(*r, Row::Card { at, .. } if shown[at].thread.id == id)));
             self.with_list_menu(self.side_list_keeping(layout, row, typed_in, window, cx), cx).into_any_element()
-        };
-        let footer = div()
-            .flex()
-            .px(px(16.))
-            .py(px(9.))
-            .border_t_1()
-            .border_color(ca(HAIRLINE))
-            .text_size(tx(SECONDARY))
-            .text_color(c(FG_DIM))
-            .child(div().flex().items_center().gap(px(5.)).child(kbd("C")).child("Comment on selection"));
-        let field = (!self.comments.shown.is_empty()).then(|| {
-            let clear = (!self.comments.query.is_empty())
-                .then(|| clear_button("clear-comment-search").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.set_comment_query("", window, cx))));
-            div()
-                .px(px(PANEL_INSET))
-                .pt(px(self.under_head()))
-                .pb(px(UNDER_SEARCH))
-                .flex()
-                .gap(px(PANEL_INSET))
-                .child(search_field(&self.comments_input, window, cx).debug_selector(|| "comment-search".into()).children(clear).flex_1().min_w_0())
-                // What else there is to do with the list, as beside the files.
-                .child(self.render_comment_order(cx))
-        });
-        div().flex_1().min_h_0().flex().flex_col().children(field).child(list).child(footer).into_any_element()
+        }
     }
 
     /// Which come first: a menu under a button where the funnel is beside the files, its arrow
@@ -823,7 +825,7 @@ impl Review {
     fn comment_query_changed(&mut self, query: String, cx: &mut Context<Self>) {
         if query != self.comments.query {
             self.comments.query = query;
-            self.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.side_scroll.to_top();
             cx.notify();
         }
     }

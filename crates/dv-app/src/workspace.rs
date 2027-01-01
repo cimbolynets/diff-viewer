@@ -9,7 +9,7 @@ use crate::sidebar::Sidebar;
 use crate::switcher::{SwitchEntry, Switcher, SwitcherEvent};
 use crate::glass::{self, Glass};
 use crate::theme::*;
-use crate::ui::{TipExt, button, button_if, icon_button, icon_button_busy, icon_button_if, lit, segment, segments};
+use crate::ui::{TipExt, button_if, icon_button, icon_button_busy, icon_button_if, lit, segment, segments};
 use dv_core::{DiffSpec, RepoInfo};
 use dv_core::compare::Preset;
 use dv_core::repo::{self, Head};
@@ -559,6 +559,7 @@ impl Workspace {
         if let Some(old) = self.active_review().filter(|old| **old != review).cloned() {
             old.update(cx, |r, cx| {
                 r.dismiss_beside(cx);
+                r.stop_pictures();
                 r.hidden = true;
             });
             let owner = old.read(cx).list_beside(cx).unwrap_or(old);
@@ -669,12 +670,17 @@ impl Workspace {
                     r.previews.choose(file.path.clone(), on);
                 }
                 r.start_from(from, cx);
+                if line.is_some() {
+                    // It is read for the lines around that one to be there first, in colour.
+                    r.show_file(file.path.clone(), line, cx);
+                }
                 r.start_at(rev.clone(), cx);
             });
             tab
         });
         // Two files opened from each other: the first stays the first.
         let circular = from.read(cx).comes_from(&tab, cx);
+        let new = own.is_none();
         tab.update(cx, |r, cx| {
             if let Some(on) = preview {
                 r.choose_preview(file.path.clone(), on, None);
@@ -684,7 +690,7 @@ impl Workspace {
                 r.opener = Some(from.downgrade());
                 // One there already may have been read before the diff was, or after; one not
                 // shown since it was restored starts as the diff read it.
-                if own.is_some() {
+                if !new {
                     r.stale = false;
                     if r.started() {
                         r.load_file(rev, cx);
@@ -704,7 +710,7 @@ impl Workspace {
             if r.stale {
                 r.refresh(cx);
             }
-            if line.is_some() {
+            if line.is_some() && !new {
                 r.show_file(file.path.clone(), line, cx);
             }
         });
@@ -827,6 +833,13 @@ impl Workspace {
             ReviewEvent::Go { to, rev, beside } => return self.go_to(review, to, rev.clone(), *beside, window, cx),
             ReviewEvent::Jump(look) => return self.jumped(review, look.clone(), window, cx),
             ReviewEvent::KeysBack => return self.focus_active(window, cx),
+            ReviewEvent::Settings(section) => {
+                self.open_settings(window, cx);
+                if let Some(settings) = &self.settings {
+                    settings.update(cx, |s, cx| s.show(*section, cx));
+                }
+                return;
+            }
             ReviewEvent::Revision(file) => {
                 self.leave(cx);
                 return review.update(cx, |r, cx| r.turn_to(file.clone(), cx));
@@ -884,10 +897,31 @@ impl Workspace {
             | ReviewEvent::Go { .. }
             | ReviewEvent::Jump(_)
             | ReviewEvent::KeysBack
+            | ReviewEvent::Settings(_)
             | ReviewEvent::Revision(_) => {}
         }
         self.save(cx);
         cx.notify();
+    }
+
+    /// What reopening `recent` shows. Its worktree can be on another branch by now: its own is shown from
+    /// where that is checked out, if it is anywhere.
+    pub fn spec_of(&self, recent: &Recent) -> TabSpec {
+        let spec = recent_spec(recent);
+        let on_disk = spec.explicit.as_ref().is_none_or(|e| e.target == dv_core::Target::WorkingTree);
+        if spec.branch.is_some() || !on_disk {
+            return spec;
+        }
+        let is_it = |r: &RepoEntry| r.info.as_ref().is_some_and(|i| i.main_root == recent.repo);
+        let found = self.repos.iter().enumerate().find(|(_, r)| is_it(r)).and_then(|(i, r)| {
+            let feature = r.features(i).into_iter().find(|f| !f.detached && f.branch == recent.named().1)?;
+            Some(r.tab_spec(&feature))
+        });
+        match found {
+            // What isn't checked out has no working tree to compare.
+            Some(place) => TabSpec { path: place.path, explicit: spec.explicit.filter(|_| place.branch.is_none()), branch: place.branch, ..spec },
+            None => spec,
+        }
     }
 
     /// Records the review's comparison in the recent list.
@@ -1049,13 +1083,11 @@ impl Workspace {
         self.tabs.iter().map(|t| t.read(cx).branch.to_string()).collect()
     }
 
-    /// Drops a repository from the sidebar (tabs on it stay open), and what was said of language
-    /// servers in it.
+    /// Drops a repository from the sidebar (tabs on it stay open). Language servers stay off in it if they
+    /// are.
     pub fn remove_repo(&mut self, repo: usize, cx: &mut Context<Self>) {
         if repo < self.repos.len() {
-            let gone = self.repos.remove(repo);
-            let path = gone.info.map_or(gone.path, |i| i.main_root);
-            crate::settings::update(cx, |s| s.navigation.repositories.retain(|p| p.repository.path != path));
+            self.repos.remove(repo);
             self.save(cx);
             cx.notify();
         }
@@ -1175,7 +1207,7 @@ impl Workspace {
             this.switcher = None;
             match ev {
                 SwitcherEvent::Feature(f, new_tab) => this.open_feature(f, *new_tab, window, cx),
-                SwitcherEvent::Recent(rc, new_tab) => this.open(recent_spec(rc), None, *new_tab, true, window, cx),
+                SwitcherEvent::Recent(rc, new_tab) => this.open(this.spec_of(rc), None, *new_tab, true, window, cx),
                 SwitcherEvent::Dismissed => this.focus_active(window, cx),
             }
             cx.notify();
@@ -1375,35 +1407,6 @@ impl Workspace {
         }
         cx.notify();
     }
-
-    fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(12.))
-            .text_size(tx(TEXT))
-            .text_color(c(FG_DIM))
-            .child(
-                glass::capsule(button("empty-add")
-                    .on_clear(false)
-                    .child(Icon::new(IconName::Plus).size(px(14.)))
-                    .child("Add repository…")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.prompt_add_repo(window, cx)))),
-            )
-            .when(!self.repos.is_empty(), |d| {
-                d.child(
-                    glass::label(div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(crate::review::kbd("⌘K"))
-                        .child("Open a branch or worktree")),
-                )
-            })
-    }
 }
 
 /// The window's buttons at one end of the title bar, where the app draws them.
@@ -1474,7 +1477,7 @@ impl Render for Workspace {
                     }
                 }))
                 .child(crate::sidebar::embed(self.sidebar.clone().into(), cx))
-                .child(self.render_empty(cx)),
+                .child(self.render_start(window, cx)),
         };
         let keys_to_diff = |this: &mut Workspace, _: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Workspace>| {
             if !window.default_prevented() && let Some(r) = this.active_review() {
@@ -1567,7 +1570,7 @@ fn fetch_width(window: &Window) -> Pixels {
     (width("Fetch") + px(6.) + note).max(width("Fetching")).ceil() + px(14. + 6. + 2. * 12. + 2.)
 }
 
-/// What reopening `rc` shows: its refs, or its comparison with the options it had.
+/// What was shown where `rc` was: its refs, or its comparison with the options it had.
 pub fn recent_spec(rc: &Recent) -> TabSpec {
     let comparison = rc.comparison.or_else(|| (rc.preset != Preset::Custom).then(|| dv_core::compare::Comparison::new(rc.preset)));
     TabSpec {

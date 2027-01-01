@@ -4,8 +4,9 @@ use crate::diff_pane::{HBAR_H, eid, expand_tabs};
 use crate::sideways::{CodeBar, CodeOf, sideways_first};
 use crate::glass;
 use crate::language_servers::State;
-use crate::navigation::{Beside, Need, Peek, PeekPos, Shows, selected_in, spot_of};
-use crate::review::{Review, kbd};
+use crate::navigation::{Beside, Failed, Need, Peek, PeekPos, Shows, names_of, progress, selected_in, spot_of};
+use crate::review::{Review, ReviewEvent, kbd};
+use crate::settings::Section;
 use crate::theme::*;
 use crate::ui::{TAG_RADIUS, main_button, quiet_button, spinner};
 use dv_core::model::LineKind;
@@ -13,7 +14,7 @@ use dv_navigation::Hit;
 use dv_navigation::servers::Known;
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, TextRun, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, StyledText, TextRun, Window, div, prelude::FluentBuilder, px,
 };
 
 /// From the edges of the diff, at least.
@@ -23,12 +24,39 @@ const OFF: f32 = 6.;
 const H_HEADER: f32 = 34.;
 const H_PLACE: f32 = 46.;
 const H_TIP: f32 = 30.;
+/// How wide what is said of a language server is.
+const SERVER_W: f32 = 400.;
+/// The room for what it said itself: the rest scrolls.
+const SAID_H: f32 = 130.;
 /// How many lines of a definition its card shows: the rest scroll.
 const PEEK_SHOWN: usize = 16;
 /// Between a line's number and its text there.
 pub const PEEK_GAP: f32 = 16.;
 /// After its widest line's end.
 const PEEK_PAD: f32 = 24.;
+
+/// What a few words offer besides.
+#[derive(Clone, Copy)]
+enum More {
+    Search,
+    References,
+}
+
+impl More {
+    fn id(self) -> &'static str {
+        match self {
+            More::Search => "note-search",
+            More::References => "note-references",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            More::Search => "Search repository",
+            More::References => "References",
+        }
+    }
+}
 
 /// Something to show, and how large it is.
 struct Card {
@@ -163,113 +191,101 @@ impl Review {
         Card { el: el.into_any_element(), w, h, code: CodeBar::NONE }
     }
 
-    /// A few words.
-    fn tip_card(&self, text: SharedString, busy: bool, search: bool, cx: &mut Context<Self>) -> Card {
-        let w = text.chars().count() as f32 * 7.2 + 30. + if busy { 24. } else { 0. } + if search { 150. } else { 0. };
-        let el = glass::bar(
-            div()
-                .debug_selector(|| "note".into())
-                .h(px(ux(H_TIP)))
-                .px(px(13.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(tx(TEXT))
-                .whitespace_nowrap()
-                .when(busy, |d| d.child(spinner()))
-                .child(text)
-                .when(search, |d| {
-                    d.child(div().text_color(c(FG_DIM)).child("·")).child(
-                        div()
-                            .id("note-search")
-                            .debug_selector(|| "note-search".into())
-                            .text_color(c(ICON_ACTIVE))
-                            .cursor_pointer()
-                            .hover(|s| s.underline())
-                            .child("Search repository")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                let symbol = this.nav.beside.as_ref().map(|b| b.name.symbol().to_owned());
-                                this.search_repository_for(symbol, window, cx);
-                            })),
-                    )
-                }),
-        );
-        Card { el: el.into_any_element(), w, h: ux(H_TIP), code: CodeBar::NONE }
+    /// A few words, and what else there is to do.
+    fn tip(&self, text: SharedString, busy: bool, more: Option<More>, cx: &mut Context<Self>) -> AnyElement {
+        let row = div()
+            .debug_selector(|| if busy { "looking".into() } else { "note".into() })
+            .h(px(ux(H_TIP)))
+            .px(px(13.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(tx(TEXT))
+            .whitespace_nowrap()
+            .when(busy, |d| d.child(spinner()))
+            .child(text)
+            .when_some(more, |d, more| {
+                d.child(div().text_color(c(FG_DIM)).child("·")).child(
+                    div()
+                        .id(more.id())
+                        .debug_selector(move || more.id().into())
+                        .text_color(c(ICON_ACTIVE))
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .child(more.label())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.do_more(more, window, cx))),
+                )
+            });
+        glass::bar(row).into_any_element()
     }
 
-    /// What a language server needs before it can be asked: to be there, and to be allowed here.
-    fn need_card(&self, need: &Need, room: f32, cx: &mut Context<Self>) -> Card {
-        let w = 400f32.min(room);
-        let repository = need.repository.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let runs = match need.known {
-            Some(Known::RustAnalyzer) => "Runs the build scripts and macros of ",
-            Some(Known::Gopls) => "Runs go in ",
-            _ => "Runs in ",
+    fn do_more(&mut self, more: More, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.nav.beside.as_ref().map(|b| b.name.clone()) else { return };
+        match more {
+            More::Search => self.search_repository_for(Some(name.symbol().to_owned()), window, cx),
+            More::References => self.find_references(name, cx),
+        }
+    }
+
+    /// About the server of a language: `aside` it is a word or two, under it are its buttons.
+    fn server_card(&self, id: &'static str, names: (SharedString, SharedString), aside: SharedString, body: Vec<gpui::Div>, buttons: gpui::Div, room: f32) -> AnyElement {
+        let (language, server) = names;
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .child(div().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).child(language))
+            .child(div().flex_1().font_family(mono_font()).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(server))
+            .child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(aside));
+        let el = div()
+            .debug_selector(move || id.into())
+            .w(px(ux(SERVER_W).min(room)))
+            .px(px(17.))
+            .py(px(14.))
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(div().pt(px(8.)).pb(px(13.)).flex().flex_col().gap(px(8.)).text_size(tx(TEXT)).text_color(c(FG_DIM)).children(body))
+            .child(buttons.h(px(28.)).flex().items_center().justify_end().gap(px(8.)));
+        glass::popover(el).into_any_element()
+    }
+
+    /// A language server that isn't there, to be installed from here.
+    fn need_card(&self, need: &Need, room: f32, cx: &mut Context<Self>) -> AnyElement {
+        let known = need.server;
+        let size = known.download_size().map_or_else(|| "Built by your Go".to_owned(), |mb| format!("{mb} MB"));
+        let runs = match known {
+            Known::RustAnalyzer => "Definitions and references. Runs the project's build scripts and macros.",
+            _ => "Definitions and references.",
         };
-        let size: SharedString = match need.install.map(Known::download_size) {
-            Some(Some(mb)) => format!("{mb} MB").into(),
-            Some(None) => "Built by your Go".into(),
-            None => "".into(),
-        };
-        let installing = need.state == State::Installing;
         let failed = if let State::Failed(e) = &need.state { Some(e.clone()) } else { None };
-        let label = match (need.install, &failed) {
-            (None, _) => "Allow",
-            (Some(_), None) => "Install and Allow",
-            (Some(_), Some(_)) => "Try Again",
-        };
-        let asked = need.clone();
-        let el = glass::popover(
+        let label = if failed.is_some() { "Try Again" } else { "Install" };
+        let body = failed.map_or_else(|| div().child(runs), |e| div().text_color(c(FG_DEL)).child(e));
+        let buttons = if need.state == State::Installing {
+            div().text_size(tx(TEXT)).child(spinner()).child("Installing…")
+        } else {
             div()
-                .debug_selector(|| "need".into())
-                .w(px(w))
-                .px(px(17.))
-                .py(px(14.))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(9.))
-                        .child(div().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).child(need.title.clone()))
-                        .child(div().flex_1().font_family(mono_font()).text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(need.server.clone()))
-                        .child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(size)),
-                )
-                .child(
-                    div()
-                        .pt(px(8.))
-                        .pb(px(13.))
-                        .text_size(tx(TEXT))
-                        .text_color(c(FG_DIM))
-                        .map(|d| match &failed {
-                            Some(e) => d.text_color(c(FG_DEL)).child(e.clone()),
-                            None => d.flex().whitespace_nowrap().child(runs).child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG)).child(repository)).child("."),
-                        }),
-                )
-                .child(
-                    div()
-                        .h(px(28.))
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(8.))
-                        .when(installing, |d| d.text_size(tx(TEXT)).child(spinner()).child("Installing…"))
-                        .when(!installing, |d| {
-                            d.child(quiet_button("need-later", "Not Now").debug_selector(|| "need-later".into()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.not_now(cx))))
-                            .child(
-                                main_button("need-allow", label, true)
-                                    .debug_selector(|| "need-allow".into())
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.allow_server(&asked, cx))),
-                            )
-                        }),
-                ),
-        );
-        Card { el: el.into_any_element(), w, h: 126. + if failed.is_some() { 20. } else { 0. }, code: CodeBar::NONE }
+                .child(quiet_button("need-later", "Not Now").debug_selector(|| "need-later".into()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.not_now(cx))))
+                .child(main_button("need-install", label, true).debug_selector(|| "need-install".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.install_server(known, cx))))
+        };
+        self.server_card("need", (known.title().into(), known.name().into()), size.into(), vec![body], buttons, room)
+    }
+
+    /// Why a lookup gave no answer, and what the server said.
+    fn failed_card(&self, failed: &Failed, room: f32, cx: &mut Context<Self>) -> AnyElement {
+        let why = div().text_color(c(FG_DEL)).child(failed.failure.why.clone());
+        let said = failed.failure.said.clone().map(|said| {
+            let text = div().id("failed-said").debug_selector(|| "failed-said".into()).max_h(px(ux(SAID_H))).overflow_y_scroll();
+            div().child(text.font_family(mono_font()).text_size(tx(SECONDARY)).child(said))
+        });
+        let buttons = div()
+            .child(quiet_button("failed-settings", "Settings").debug_selector(|| "failed-settings".into()).on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ReviewEvent::Settings(Section::Navigation)))))
+            .child(main_button("failed-again", "Try Again", true).debug_selector(|| "failed-again".into()).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.try_again(window, cx))));
+        self.server_card("failed", names_of(&failed.backend), "".into(), [Some(why), said].into_iter().flatten().collect(), buttons, room)
     }
 
     /// What shows beside the name that is pointed at or was asked about, over the diff.
-    pub fn render_beside(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_beside(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let beside = self.nav.beside.as_ref().filter(|b| b.visible)?.clone();
         let (row, side) = self.row_of_spot(&beside.name.spot)?;
         let at = *self.boxes(row, side, &beside.name.spot.range).first()?;
@@ -280,17 +296,23 @@ impl Review {
         }
         let room = self.area_w - 2. * MARGIN;
         let (below, above) = (height - y - line_h - OFF - MARGIN, y - self.head_h() - OFF);
+        let mut sized = |draw: &dyn Fn(&mut Context<Self>) -> AnyElement| {
+            let size = draw(cx).layout_as_root(gpui::AvailableSpace::min_size(), window, cx);
+            Card { el: draw(cx), w: size.width.into(), h: size.height.into(), code: CodeBar::NONE }
+        };
         let card = match &beside.shows {
-            Shows::Nothing | Shows::Discovering | Shows::Previewing => return None,
-            Shows::Looking => {
-                let busy = dv_navigation::progress().map_or_else(|| "Looking up…".into(), SharedString::from);
-                self.tip_card(busy, true, false, cx)
+            Shows::Nothing => return None,
+            Shows::Looking(_) if !beside.stays && self.in_string(&beside.name) => return None,
+            Shows::Looking(asked) => {
+                let busy = asked.as_ref().and_then(progress).unwrap_or_else(|| "Looking up…".into());
+                sized(&|cx| self.tip(busy.clone(), true, None, cx))
             }
-            Shows::Note(text, search) => self.tip_card(text.clone(), false, *search && beside.stays, cx),
-            Shows::Needs(need) => self.need_card(need, room, cx),
+            Shows::Note(text, search) => sized(&|cx| self.tip(text.clone(), false, search.then_some(More::Search), cx)),
+            Shows::Failed(failed) => sized(&|cx| self.failed_card(failed, room, cx)),
+            Shows::Needs(need) => sized(&|cx| self.need_card(need, room, cx)),
             Shows::Answer(a) => match &a.results.definitions[..] {
-                // Where it is defined its lines are there already; a click lists where it is used.
-                defs if defs.iter().any(|d| beside.name.is_at(d)) => return None,
+                // Its lines are there already; a click lists where it is used.
+                defs if defs.iter().any(|d| beside.name.is_at(d)) => sized(&|cx| self.tip("Defined here".into(), false, Some(More::References), cx)),
                 [] => return None,
                 [one] => self.peek_card(&beside, one, a.peek.as_ref(), room, below.max(above), cx),
                 many => self.places_card(&beside, many, room, below.max(above), cx),
@@ -338,9 +360,9 @@ impl Review {
     pub fn render_marks(&self, clip: f32) -> Vec<AnyElement> {
         let line_h = metrics().line_h;
         let mut out = Vec::new();
-        let link = self.nav.beside.as_ref().filter(|b| b.stays || b.link && !matches!(&b.shows, Shows::Note(..)));
+        let link = self.nav.beside.as_ref().filter(|b| b.stays || b.link && !matches!(&b.shows, Shows::Note(..) | Shows::Failed(_)));
         // While ⌘ points at a name that was not looked up yet there is no telling.
-        let link = link.filter(|b| b.stays || matches!(b.shows, Shows::Answer(_)) || !self.will_look_up(&b.name));
+        let link = link.filter(|b| b.stays || matches!(b.shows, Shows::Answer(_)) || !self.known_soon(&b.name));
         if let Some(b) = link
             && let Some((row, side)) = self.row_of_spot(&b.name.spot)
         {

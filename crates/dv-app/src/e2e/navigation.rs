@@ -1,7 +1,6 @@
 //! Going to definitions and references, searching the repository, and back.
 
 use super::*;
-use crate::persist::Run;
 use crate::settings::Section;
 use crate::found::Scope;
 use crate::navigation::{Shows, Spot};
@@ -56,7 +55,7 @@ fn definitions() -> Fixture {
 
 /// Scrolls to `word` in the line of `path` (of the new side, or the `base`) that contains `line`,
 /// and where it is then.
-fn find(review: &Entity<Review>, cx: &mut VisualTestContext, (path, base): (&str, bool), line: &str, word: &str) -> Point<Pixels> {
+pub(super) fn find(review: &Entity<Review>, cx: &mut VisualTestContext, (path, base): (&str, bool), line: &str, word: &str) -> Point<Pixels> {
     let (row, side) = review.read_with(cx, |r, _| {
         let doc = r.shown.doc.as_ref().unwrap();
         let file = r.file_of(path, base).expect("the file");
@@ -73,7 +72,7 @@ fn find(review: &Entity<Review>, cx: &mut VisualTestContext, (path, base): (&str
     })
 }
 
-fn cmd_click(cx: &mut VisualTestContext, at: Point<Pixels>) {
+pub(super) fn cmd_click(cx: &mut VisualTestContext, at: Point<Pixels>) {
     cx.simulate_click(at, command());
     cx.run_until_parked();
 }
@@ -356,17 +355,19 @@ fn a_long_line_in_the_card_scrolls_sideways(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn resting_on_a_definition_shows_nothing_beside_it(cx: &mut TestAppContext) {
+fn resting_on_a_definition_says_so_and_offers_its_references(cx: &mut TestAppContext) {
     let repo = clients();
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
     let definition = find(&diff, cx, ("src/queue.ts", false), "drop(id: string)", "drop");
     hover(cx, definition, Modifiers::default());
-    assert!(!has(cx, "peek"), "its own lines are there already");
-    // It is a link all the same: a click there lists where it is used.
+    assert!(has(cx, "note-references") && !has(cx, "peek"), "its own lines are there already");
+    // It is a link all the same: a click there lists where it is used, as the note does.
     cx.simulate_modifiers_change(command());
     cx.run_until_parked();
     assert!(has(cx, "link") && !has(cx, "peek"));
+    click(cx, "note-references");
+    assert_eq!(active(&ws, cx).read_with(cx, |r, _| (r.scope(), r.query.clone())), (Scope::References, "drop".into()));
 }
 
 #[gpui::test]
@@ -475,8 +476,16 @@ fn a_name_without_a_definition_says_so(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
     let call = find(&diff, cx, ("a.ts", false), "missing()", "missing");
+    // Pointed at, too; and the pointer can go to what is said.
     hover(cx, call, command());
-    assert!(!has(cx, "link") && !has(cx, "note"), "nothing to go to");
+    assert!(!has(cx, "link") && has(cx, "note"), "nothing to go to");
+    let note = cx.debug_bounds("note-search").unwrap().center();
+    cx.simulate_mouse_move(note, None, Modifiers::default());
+    cx.run_until_parked();
+    wait(cx, 1000);
+    assert!(has(cx, "note"));
+    hover(cx, point(px(2.), px(2.)), Modifiers::default());
+    assert!(!has(cx, "note"));
     cmd_click(cx, call);
     assert!(has(cx, "note"));
     cx.press("escape");
@@ -811,81 +820,158 @@ fn python() -> (Fixture, Server) {
     (repo, server)
 }
 
-fn permission(repo: &Fixture) -> crate::persist::Repository {
-    crate::persist::Repository { path: repo.path.clone(), identity: dv_core::repo::identity(&dv_core::Repo::new(&repo.path)).unwrap() }
+fn serve(cx: &mut VisualTestContext, server: Server) {
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
+}
+
+/// What the server of [`python`] answers.
+fn answers(repo: &Fixture, table: serde_json::Value) {
+    std::fs::write(repo.path.join(".git/fake/table"), table.to_string()).unwrap();
 }
 
 #[gpui::test]
-fn a_language_server_runs_once_it_is_allowed_in_the_repository(cx: &mut TestAppContext) {
+fn a_language_server_is_asked_unless_it_is_off_in_the_repository(cx: &mut TestAppContext) {
     let (repo, server) = python();
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
     let diff = active(&ws, cx);
-    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
+    serve(cx, server);
     let log = repo.path.join(".git/fake/log");
     let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
-    hover(cx, call, command());
-    assert!(has(cx, "link") && !has(cx, "peek"), "it may be one");
+    assert!(!log.exists(), "it starts once it is asked something");
+    hover(cx, call, Modifiers::default());
+    assert_eq!(peeked(&diff, cx).as_deref(), Some("greet"));
     cmd_click(cx, call);
-    assert!(has(cx, "need") && !log.exists(), "asks first");
-    cx.press("escape");
-    cx.run_until_parked();
-    assert!(!has(cx, "need"));
-    cmd_click(cx, call);
-    click(cx, "need-allow");
-    assert!(log.exists());
     // lib.py isn't in the diff.
     assert_eq!(place(&ws, cx), at("lib.py", "lib.py:1"));
-    let run = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::settings::settings(cx).navigation.run_in(&permission(&repo)));
-    assert_eq!(run(cx), Run::Allow);
-    // The settings list it, and take it back.
-    cx.press("cmd-,");
-    settings::go_to(cx, Section::Navigation);
-    settings::scroll_to(&ws, cx, "never-0");
-    click(cx, "never-0");
-    assert_eq!(run(cx), Run::Never);
-    cx.press("escape");
-    cx.run_until_parked();
-    // Nobody is asked there any more: it is no link, and a key says why.
-    click(cx, "tab-0");
+    let turn = |cx: &mut VisualTestContext| {
+        cx.press("cmd-,");
+        settings::go_to(cx, Section::Navigation);
+        settings::scroll_to(&ws, cx, "repository-0");
+        click(cx, "repository-0");
+        cx.press("escape");
+        cx.run_until_parked();
+        click(cx, "tab-0");
+    };
+    let runs = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::settings::settings(cx).navigation.runs_in(&repo.path));
+    turn(cx);
+    assert!(!runs(cx));
+    // It is no link there, and a key says why.
     let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
     hover(cx, call, command());
-    assert!(!has(cx, "link") && !has(cx, "need"));
+    assert!(!has(cx, "link") && !has(cx, "note"));
     diff.update_in(cx, |r, window, cx| r.go_to_definition(r.name_at(call).unwrap(), window, cx));
     cx.run_until_parked();
-    assert!(has(cx, "note") && !has(cx, "need"));
+    assert!(has(cx, "note"));
+    cx.press("escape");
+    turn(cx);
+    assert!(runs(cx));
+    hover(cx, call, Modifiers::default());
+    assert_eq!(peeked(&diff, cx).as_deref(), Some("greet"));
+    // Its tabs are still there, and it can be added again.
+    turn(cx);
+    ws.update(cx, |w, cx| w.remove_repo(0, cx));
+    assert!(!runs(cx));
 }
 
+/// However long it takes, and also where a click asks: what is pointed at is never silent.
 #[gpui::test]
-fn permissions_are_set_ahead_in_the_settings(cx: &mut TestAppContext) {
+fn a_lookup_on_its_way_says_so(cx: &mut TestAppContext) {
     let (repo, server) = python();
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
     let diff = active(&ws, cx);
-    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
-    let run = |cx: &mut VisualTestContext| {
-        let n = cx.update(|_, cx| crate::settings::settings(cx).navigation);
-        let other = crate::persist::Repository { path: "/other".into(), identity: "1".into() };
-        (n.run_in(&permission(&repo)), n.run_in(&other))
-    };
-    let choose = |cx: &mut VisualTestContext, id: &'static str| {
-        cx.press("cmd-,");
-        settings::scroll_to(&ws, cx, id);
-        click(cx, id);
-        cx.press("escape");
-        cx.run_until_parked();
-    };
-    // The one that is there already stays as it is.
-    choose(cx, "new-never");
-    assert_eq!(run(cx), (Run::Ask, Run::Never));
-    choose(cx, "allow-0");
-    assert_eq!(run(cx), (Run::Allow, Run::Never));
-    choose(cx, "new-ask");
-    assert_eq!(run(cx), (Run::Allow, Run::Ask));
+    serve(cx, server);
     let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    let held = hold("lookup");
+    cx.simulate_mouse_move(call, None, Modifiers::default());
+    cx.run_until_parked();
+    wait(cx, 400);
+    assert!(!has(cx, "looking"), "passing over a name shows nothing");
+    wait(cx, 100);
+    assert!(has(cx, "looking"));
+    wait(cx, 60_000);
+    assert!(has(cx, "looking"));
+    // A click meanwhile goes there once it is found.
     cmd_click(cx, call);
-    assert_eq!(place(&ws, cx), at("lib.py", "lib.py:1"), "without being asked");
-    // It goes with the repository.
-    ws.update(cx, |w, cx| w.remove_repo(0, cx));
-    assert_eq!(run(cx), (Run::Ask, Run::Ask));
+    assert!(has(cx, "looking"), "it stays as it is");
+    release(held, cx);
+    assert_eq!(place(&ws, cx), at("lib.py", "lib.py:1"));
+    assert!(!has(cx, "looking"));
+}
+
+/// The diff can be there before the repository was read.
+#[gpui::test]
+fn a_name_pointed_at_early_is_looked_up_once_the_repository_is_read(cx: &mut TestAppContext) {
+    let (repo, server) = python();
+    let held = hold("info");
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    serve(cx, server);
+    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    hover(cx, call, Modifiers::default());
+    assert!(has(cx, "looking"));
+    release(held, cx);
+    wait(cx, 100);
+    assert_eq!(peeked(&diff, cx).as_deref(), Some("greet"));
+}
+
+#[gpui::test]
+fn a_lookup_that_fails_says_why_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let (repo, server) = python();
+    let table = std::fs::read_to_string(repo.path.join(".git/fake/table")).unwrap();
+    answers(&repo, serde_json::json!({"textDocument/definition": null, "crash": true}));
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    serve(cx, server);
+    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    let failure = |cx: &mut VisualTestContext| diff.read_with(cx, |r, _| match r.nav.beside.as_ref().map(|b| &b.shows) {
+        Some(Shows::Failed(f)) => Some((f.failure.why.clone(), f.failure.said.clone())),
+        _ => None,
+    });
+    let stopped = Some(("The language server stopped".to_owned(), Some("reading\npanicked at src/main.rs:1".to_owned())));
+    hover(cx, call, command());
+    assert!(has(cx, "failed") && has(cx, "failed-said") && !has(cx, "link"));
+    assert_eq!(failure(cx), stopped);
+    // Asked again from there: it still fails, then it answers. The card stays, though the pointer
+    // is where the button was, and nothing is gone to.
+    click(cx, "failed-again");
+    assert_eq!(failure(cx), stopped);
+    std::fs::write(repo.path.join(".git/fake/table"), table).unwrap();
+    click(cx, "failed-again");
+    assert_eq!(peeked(&diff, cx).as_deref(), Some("greet"));
+    let away = cx.debug_bounds("peek").unwrap().bottom_right() + point(px(60.), px(60.));
+    cx.simulate_mouse_move(away, None, Modifiers::default());
+    cx.run_until_parked();
+    wait(cx, 1000);
+    assert_eq!(peeked(&diff, cx).as_deref(), Some("greet"));
+    assert!(active(&ws, cx) == diff);
+    cx.press("escape");
+    cx.run_until_parked();
+    assert_eq!(peeked(&diff, cx), None);
+    // After a click, it goes there.
+    answers(&repo, serde_json::json!({"textDocument/definition": null, "crash": true}));
+    cmd_click(cx, call);
+    assert_eq!(failure(cx), stopped);
+    click(cx, "failed-settings");
+    assert!(ws.read_with(cx, |w, cx| w.settings().is_some_and(|s| s.read(cx).shown() == Section::Navigation)));
+}
+
+#[gpui::test]
+fn words_in_a_string_are_not_said_to_be_undefined(cx: &mut TestAppContext) {
+    let (repo, server) = python();
+    std::fs::write(repo.path.join("main.py"), "import lib\nlib.greet('some words')\n").unwrap();
+    answers(&repo, serde_json::json!({"textDocument/definition": null}));
+    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
+    let diff = active(&ws, cx);
+    serve(cx, server);
+    let word = find(&diff, cx, ("main.py", false), "lib.greet('some words')", "words");
+    hover(cx, word, Modifiers::default());
+    assert!(!has(cx, "note") && !has(cx, "looking"));
+    let call = find(&diff, cx, ("main.py", false), "lib.greet(", "greet");
+    hover(cx, call, Modifiers::default());
+    assert!(has(cx, "note-search"));
+    // Asked with a click, that is said of any word.
+    cmd_click(cx, word);
+    assert!(has(cx, "note-search"));
 }
 
 #[gpui::test]
@@ -911,59 +997,15 @@ fn the_definition_shows_when_the_settings_say(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn resting_on_a_name_offers_to_allow_its_server_as_a_click_does(cx: &mut TestAppContext) {
-    let (repo, server) = python();
-    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
-    let diff = active(&ws, cx);
-    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
-    let log = repo.path.join(".git/fake/log");
-    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
-    hover(cx, call, Modifiers::default());
-    assert!(has(cx, "need-allow") && !log.exists(), "it asks first");
-    // Not now: it goes; resting there again, it asks again.
-    click(cx, "need-later");
-    assert!(!has(cx, "need"));
-    hover(cx, call, Modifiers::default());
-    assert!(has(cx, "need-allow"));
-    // Allowed from there, the definition shows beside the name: nothing is gone to.
-    click(cx, "need-allow");
-    assert!(log.exists());
-    assert_eq!(peeked(&diff, cx).as_deref(), Some("greet"));
-    assert!(active(&ws, cx) == diff);
-}
-
-/// Passing by a name, nothing is said of one that isn't found. Who allows the server waits for it.
-#[gpui::test]
-fn a_server_allowed_while_resting_on_a_name_says_that_it_found_nothing(cx: &mut TestAppContext) {
-    let (repo, server) = python();
-    std::fs::write(repo.path.join(".git/fake/table"), r#"{"textDocument/definition": null}"#).unwrap();
-    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
-    let diff = active(&ws, cx);
-    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
-    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
-    hover(cx, call, Modifiers::default());
-    click(cx, "need-allow");
-    assert!(has(cx, "note") && !has(cx, "need"));
-    cx.press("escape");
-    cx.run_until_parked();
-    hover(cx, call, Modifiers::default());
-    assert!(!has(cx, "note"), "allowed already");
-}
-
-#[gpui::test]
 fn a_language_server_isnt_asked_about_another_version(cx: &mut TestAppContext) {
     let (repo, server) = python();
     git(&repo.path, &["checkout", "-q", "main"]);
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
-    let main = permission(&repo);
-    cx.update(|_, cx| {
-        crate::settings::update(cx, |s| {
-            s.navigation.servers.push(server);
-            s.navigation.set_run(&main, Run::Allow);
-        })
-    });
+    serve(cx, server);
     let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    hover(cx, call, Modifiers::default());
+    assert!(has(cx, "note"));
     cmd_click(cx, call);
     assert!(has(cx, "note") && !repo.path.join(".git/fake/log").exists());
     // Once it is checked out, the server reads the same files.
@@ -987,14 +1029,16 @@ fn a_lookup_waits_for_a_server_to_be_installed(cx: &mut TestAppContext) {
     };
     state(cx, State::Missing);
     let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
+    // Resting on a name offers it as a click does.
+    hover(cx, call, Modifiers::default());
+    click(cx, "need-later");
+    assert!(!has(cx, "need"));
     cmd_click(cx, call);
-    assert!(has(cx, "need-allow"));
-    let main = permission(&repo);
-    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.set_run(&main, Run::Allow)));
+    assert!(has(cx, "need-install"));
     state(cx, State::Installing);
-    assert!(has(cx, "need") && !has(cx, "need-allow"), "nothing to press meanwhile");
+    assert!(has(cx, "need") && !has(cx, "need-install"), "nothing to press meanwhile");
     state(cx, State::Failed("No connection".into()));
-    assert!(has(cx, "need-allow"), "it can be tried again");
+    assert!(has(cx, "need-install"), "it can be tried again");
     // The one installed is a program of its own.
     let program = repo.path.join(".git/fake/ty");
     let quoted: Vec<String> = [&server.command].into_iter().chain(&server.args).map(|a| format!("'{a}'")).collect();
@@ -1008,7 +1052,7 @@ fn a_lookup_waits_for_a_server_to_be_installed(cx: &mut TestAppContext) {
     click(cx, "go-back");
     state(cx, State::Unknown);
     hover(cx, call, command());
-    assert!(!has(cx, "peek"));
+    assert!(!has(cx, "peek") && has(cx, "looking"));
     state(cx, ready);
     assert!(has(cx, "peek"));
 }
@@ -1068,33 +1112,6 @@ fn references(review: &Entity<Review>, cx: &mut VisualTestContext, file: &str, l
     let at = find(review, cx, (file, false), line, word);
     review.update(cx, |r, cx| r.find_references(r.name_at(at).unwrap(), cx));
     cx.run_until_parked();
-}
-
-#[gpui::test]
-fn permission_stays_with_the_repository(cx: &mut TestAppContext) {
-    let (repo, server) = python();
-    let (other, _) = python();
-    let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
-    let diff = active(&ws, cx);
-    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
-    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
-    cmd_click(cx, call);
-    click(cx, "need-allow");
-    cx.press("cmd-[");
-    cx.run_until_parked();
-    let here = repo.path.join(".git");
-    std::fs::rename(&here, other.path.join("aside.git")).unwrap();
-    std::fs::rename(other.path.join(".git"), &here).unwrap();
-    cmd_click(cx, call);
-    assert!(!here.join("fake/log").exists(), "even before a refresh");
-    cx.press("escape");
-    cx.run_until_parked();
-    refresh(&diff, cx);
-    let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
-    cmd_click(cx, call);
-    assert!(has(cx, "need") && !here.join("fake/log").exists());
-    click(cx, "need-allow");
-    assert_eq!(cx.update(|_, cx| crate::settings::settings(cx).navigation.repositories.len()), 1);
 }
 
 #[gpui::test]
@@ -1291,10 +1308,9 @@ fn a_servers_destination_must_also_match_the_commit(cx: &mut TestAppContext) {
     std::fs::write(repo.path.join(".git/fake/table"), table.to_string()).unwrap();
     let (ws, cx) = open(cx, &repo.path);
     let diff = active(&ws, cx);
-    cx.update(|_, cx| crate::settings::update(cx, |s| s.navigation.servers.push(server)));
+    serve(cx, server);
     let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
     cmd_click(cx, call);
-    click(cx, "need-allow");
     assert!(repo.path.join(".git/fake/log").exists());
     diff.read_with(cx, |r, _| assert!(matches!(r.nav.beside.as_ref().map(|b| &b.shows),
         Some(Shows::Note(note, _)) if note.as_ref() == "Only in the working tree")));
@@ -1542,11 +1558,7 @@ fn several_definitions_open_together_in_a_separate_tab(cx: &mut TestAppContext) 
     std::fs::write(repo.path.join(".git/fake/table"), table.to_string()).unwrap();
     let (ws, cx) = open_spec(cx, &repo.path, DiffSpec::working_tree("main", false));
     let diff = active(&ws, cx);
-    let allowed = permission(&repo);
-    cx.update(|_, cx| crate::settings::update(cx, |s| {
-        s.navigation.servers.push(server);
-        s.navigation.set_run(&allowed, Run::Allow);
-    }));
+    serve(cx, server);
     let call = find(&diff, cx, ("main.py", false), "lib.greet()", "greet");
     cmd_click(cx, call);
     let definitions = active(&ws, cx);

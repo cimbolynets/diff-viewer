@@ -4,7 +4,7 @@
 
 use crate::file_tab::Version;
 use crate::language_servers::{self as servers, State};
-use crate::persist::{Definitions, Run};
+use crate::persist::Definitions;
 use crate::review::{Review, ReviewEvent};
 use crate::selection::{SelSide, TextPos, row_text};
 use crate::theme::*;
@@ -12,7 +12,7 @@ use dv_core::doc::NO_ROW;
 use dv_core::highlight::Style;
 use dv_core::{DiffDocument, Repo, RowKind};
 use dv_navigation::servers::Known;
-use dv_navigation::{Action, Backend, Hit, Note, Request, Results};
+use dv_navigation::{Action, Backend, Failure, Hit, Note, Request, Results};
 use gpui::{Context, Pixels, Point, SharedString, Window, px};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -90,17 +90,32 @@ pub enum Locations {
     References(Backend),
 }
 
-/// What has to happen before a language server can be asked.
+/// A language server that isn't there yet, and how far it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Need {
-    /// The language, as it is written.
-    pub title: SharedString,
-    pub server: SharedString,
-    /// It isn't there yet.
-    pub install: Option<Known>,
+    pub server: Known,
     pub state: State,
-    pub known: Option<Known>,
-    pub repository: crate::persist::Repository,
+}
+
+/// A lookup that gave no answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failed {
+    pub backend: Backend,
+    pub failure: Failure,
+}
+
+/// The language that `backend` answers for, and the program that does.
+pub fn names_of(backend: &Backend) -> (SharedString, SharedString) {
+    match backend {
+        Backend::TypeScript => ("TypeScript".into(), "".into()),
+        Backend::Local(server) => (title(&server.language), server.command.rsplit('/').next().unwrap_or_default().to_owned().into()),
+    }
+}
+
+/// What `backend` is busy with, for whoever waits for its answer.
+pub fn progress(backend: &Backend) -> Option<SharedString> {
+    let busy = dv_navigation::progress(backend)?;
+    Some(format!("{} · {busy}", names_of(backend).1).into())
 }
 
 /// How the names in a file are looked up.
@@ -111,21 +126,21 @@ enum Way {
     Needs(Need),
     /// Nothing knows the language, or it is turned off.
     Never,
-    /// No server may run in the repository.
-    Refused,
+    /// No server runs in the repository.
+    Off,
 }
 
 /// What shows beside a name.
 #[derive(Clone)]
 pub enum Shows {
-    /// It may be a link: there is no telling without a server, or not yet.
+    /// It wasn't looked up, or not yet.
     Nothing,
-    Discovering,
-    Previewing,
-    Looking,
+    /// What is asked, once that is known.
+    Looking(Option<Backend>),
     Answer(Answer),
     /// A few words, and whether to offer the text search.
     Note(SharedString, bool),
+    Failed(Failed),
     Needs(Need),
 }
 
@@ -135,6 +150,8 @@ pub struct Beside {
     pub shows: Shows,
     /// Until it is dismissed, rather than while the pointer is on the name.
     pub stays: bool,
+    /// A click asked: the definition is gone to once it is found.
+    pub goes: bool,
     /// The pointer rested on the name long enough for it to show.
     pub visible: bool,
     /// ⌘ is held over the name: it is a link, which a click goes to the definition of.
@@ -189,6 +206,10 @@ pub struct Navigation {
     asked: u64,
     /// Asked for, until a server is there for it.
     waiting: Option<(Name, Action)>,
+    /// Something was asked for before the repository was read, which says whether servers run in it.
+    early: std::cell::Cell<bool>,
+    /// It is drawn again and again meanwhile.
+    ticks: bool,
     /// The card that shows waits for the pointer that left its name (asked as then).
     leaving: Option<u64>,
 }
@@ -296,15 +317,11 @@ impl Peek {
 }
 
 /// Looks a name up. Blocking.
-fn answer(generation: dv_navigation::Generation, backend: Backend, mut req: Request, identity: Option<String>, preview: bool) -> Result<Answer, String> {
-    let say = |e: anyhow::Error| format!("{e:#}");
+fn answer(generation: dv_navigation::Generation, backend: Backend, mut req: Request, preview: bool) -> Result<Answer, Failure> {
     let repo = Repo::new(&req.root).offline();
-    if matches!(backend, Backend::Local(_)) && (identity.is_none() || dv_core::repo::identity(&repo) != identity) {
-        return Err("Repository changed. Refresh.".into());
-    }
     let mut verify = None;
     if let (Backend::Local(server), Some(rev)) = (&backend, &req.rev) {
-        let commit = dv_core::repo::resolve(&repo, rev).map_err(|e| e.to_string())?;
+        let commit = dv_core::repo::resolve(&repo, rev).map_err(|e| Failure::of(e.into()))?;
         let Some(commit) = commit.filter(|c| server.sees(&req.root, c).unwrap_or(false)) else {
             let results = Results::none(ONLY_HERE);
             return Ok(Answer { results, peek: None });
@@ -317,10 +334,10 @@ fn answer(generation: dv_navigation::Generation, backend: Backend, mut req: Requ
     let results = {
         // Each test has its own app and provider. Only the worker pool shares a generation.
         let _ = generation;
-        dv_navigation::query_here(backend, req).map_err(say)?
+        dv_navigation::query_here(backend, req).map_err(Failure::of)?
     };
     #[cfg(not(all(test, feature = "dev-tools")))]
-    let results = generation.query(backend, req).map_err(say)?;
+    let results = generation.query(backend, req).map_err(Failure::of)?;
     if let Some((commit, path, line, text)) = &verify
         && !same_files(&repo, commit, (path, *line, text), &results)
     {
@@ -331,6 +348,12 @@ fn answer(generation: dv_navigation::Generation, backend: Backend, mut req: Requ
     let rev = verify.as_ref().map(|(commit, ..)| commit).or(rev.as_ref());
     let peek = first.and_then(|d| Peek::read(&repo, rev.map(String::as_str), d));
     Ok(Answer { results, peek })
+}
+
+/// What to say of a name that has no definition here, for the reason `note`.
+fn why_none(note: Option<Note>) -> Shows {
+    let search = !matches!(note, Some(Note::Outside(_)));
+    Shows::Note(note.map_or_else(|| "No definition found".into(), |n| n.to_string().into()), search)
 }
 
 /// Language servers read what is on disk.
@@ -505,39 +528,25 @@ impl Review {
         if own.is_none() && known.is_none() {
             return Way::Never;
         }
-        let Some(repository) = self.permitted() else { return Way::Never };
-        let allowed = match s.run_in(&repository) {
-            Run::Never => return Way::Refused,
-            run => run == Run::Allow,
+        let Some(info) = &self.info else {
+            self.nav.early.set(true);
+            return Way::Wait;
         };
+        if !s.runs_in(&info.main_root) {
+            return Way::Off;
+        }
         if let Some(own) = own {
-            if allowed {
-                return Way::Ask(Backend::Local(own.clone()));
-            }
-            let server = own.command.rsplit('/').next().unwrap_or_default().to_owned().into();
-            return Way::Needs(Need { title: title(&own.language), server, install: None, state: State::Unknown, known: None, repository });
+            return Way::Ask(Backend::Local(own.clone()));
         }
         let Some(known) = known else { return Way::Never };
         servers::look(cx);
-        let state = servers::state(known, cx);
-        match servers::server(known, cx) {
-            _ if state == State::Unknown => Way::Wait,
-            Some(server) if allowed => Way::Ask(Backend::Local(server)),
-            there => Way::Needs(Need {
-                title: known.title().into(),
-                server: known.name().into(),
-                install: there.is_none().then_some(known),
-                state,
-                known: Some(known),
-                repository,
-            }),
+        match servers::state(known, cx) {
+            State::Unknown => Way::Wait,
+            state => match servers::server(known, cx) {
+                Some(server) => Way::Ask(Backend::Local(server)),
+                None => Way::Needs(Need { server: known, state }),
+            },
         }
-    }
-
-    /// What a permission is given to.
-    fn permitted(&self) -> Option<crate::persist::Repository> {
-        let info = self.info.as_ref()?;
-        Some(crate::persist::Repository { path: info.main_root.clone(), identity: info.identity.clone()? })
     }
 
     /// What can be asked about `name`, if it can right now.
@@ -545,8 +554,8 @@ impl Review {
         if let Way::Ask(backend) = self.way(&name.spot.path, cx) { Some(backend) } else { None }
     }
 
-    /// Whether pointing at `name` looks it up: TypeScript is always there to be asked.
-    pub fn will_look_up(&self, name: &Name) -> bool {
+    /// Whether what `name` is is known in a moment: a language server may have a project to read.
+    pub fn known_soon(&self, name: &Name) -> bool {
         dv_navigation::bundled(&name.spot.path)
     }
 
@@ -558,7 +567,7 @@ impl Review {
             return true;
         }
         let served = s.servers.iter().any(|o| o.matches(path) && s.is_on(&o.language)) || Known::of(path).is_some_and(|k| s.is_on(k.language()));
-        served && self.permitted().is_none_or(|r| s.run_in(&r) != Run::Never)
+        served && self.info.as_ref().is_none_or(|i| s.runs_in(&i.main_root))
     }
 
     fn request(&self, name: &Name, action: Action) -> Request {
@@ -597,30 +606,34 @@ impl Review {
         action: Action,
         window: &Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Result<Answer, SharedString>, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Result<Answer, Failed>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let req = self.request(name, action);
         let generation = dv_navigation::Generation::current();
-        let identity = self.info.as_ref().and_then(|i| i.identity.clone());
-        let preview = matches!(&self.nav.beside, Some(b) if b.name == *name && matches!(b.shows, Shows::Previewing));
-        let looked = cx.background_executor().spawn(async move { answer(generation, backend, req, identity, preview) });
+        let preview = self.nav.beside.as_ref().is_some_and(|b| b.name == *name && !b.goes);
+        let asked = backend.clone();
+        let looked = cx.background_executor().spawn(async move { answer(generation, asked, req, preview) });
         cx.spawn_in(window, async move |this, cx| {
             let found = looked.await;
             crate::pause("lookup").await;
-            this.update_in(cx, |this, window, cx| then(this, found.map_err(Into::into), window, cx)).ok();
+            this.update_in(cx, |this, window, cx| then(this, found.map_err(|failure| Failed { backend, failure }), window, cx)).ok();
         })
         .detach();
         self.tick(cx);
     }
 
     /// Draws again while something is being looked up, for what it is busy with.
-    fn tick(&self, cx: &mut Context<Self>) {
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.nav.ticks, true) {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
                 let goes_on = this.update(cx, |this, cx| {
                     cx.notify();
-                    matches!(&this.nav.beside, Some(Beside { shows: Shows::Looking, .. })) || this.found_looking()
+                    this.nav.ticks = matches!(&this.nav.beside, Some(Beside { shows: Shows::Looking(_), .. })) || this.found_looking();
+                    this.nav.ticks
                 });
                 if !goes_on.unwrap_or(false) {
                     return;
@@ -666,7 +679,7 @@ impl Review {
         // timers, repainting only for a link or to remove something already drawn.
         let redraw = self.nav.beside.as_ref().is_some_and(|b| b.visible || b.link) || (link && name.is_some());
         self.nav.asked += 1;
-        self.nav.beside = name.map(|name| Beside { name, shows: Shows::Nothing, stays: false, visible: false, link, view: PeekView::default() });
+        self.nav.beside = name.map(|name| Beside { name, shows: Shows::Nothing, stays: false, goes: false, visible: false, link, view: PeekView::default() });
         if redraw {
             cx.notify();
         }
@@ -883,75 +896,73 @@ impl Review {
         self.nav.pointer
     }
 
-    /// Not a keyword, nor in a string or a comment; and something could know it.
-    fn may_be_link(&self, name: &Name, cx: &gpui::App) -> bool {
-        let Some(doc) = &self.shown.doc else { return false };
+    fn style_of(&self, name: &Name) -> Option<Style> {
+        let doc = self.shown.doc.as_ref()?;
         let base = self.side_of(&name.spot.version).unwrap_or(false);
-        let line = self.file_of(&name.spot.path, base).and_then(|f| self.line_numbered(f, base, name.spot.line));
+        let line = self.line_numbered(self.file_of(&name.spot.path, base)?, base, name.spot.line)?;
         let at = name.spot.range.start as u32;
-        let style = line.and_then(|l| doc.highlights.line(l as usize).iter().find(|s| (s.start..s.end).contains(&at)).map(|s| s.style));
-        !matches!(style, Some(Style::Keyword | Style::Comment)) && self.knows(&name.spot.path, cx)
+        doc.highlights.line(line as usize).iter().find(|s| (s.start..s.end).contains(&at)).map(|s| s.style)
     }
 
+    /// Words in a string are names now and then: there is nothing to say of those that aren't.
+    pub fn in_string(&self, name: &Name) -> bool {
+        self.style_of(name) == Some(Style::String)
+    }
+
+    /// Not a keyword, nor in a comment; and something could know it.
+    fn may_be_link(&self, name: &Name, cx: &gpui::App) -> bool {
+        self.shown.doc.is_some() && !matches!(self.style_of(name), Some(Style::Keyword | Style::Comment)) && self.knows(&name.spot.path, cx)
+    }
+
+    /// Looks up the name that is pointed at, or that what stays is beside, for that to show.
     fn look_at_pointed(&mut self, asked: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.nav.beside.as_ref().filter(|b| self.nav.asked == asked && !b.stays).map(|b| b.name.clone()) else { return };
-        let way = self.way(&name.spot.path, cx);
-        let Some(beside) = self.nav.beside.as_mut() else { return };
-        let backend = match way {
-            Way::Ask(backend) => backend,
-            Way::Wait => {
-                beside.shows = Shows::Discovering;
-                return;
-            }
-            // What a click shows too: what the server needs, to allow or install it from there.
-            Way::Needs(need) => {
-                if !matches!(&beside.shows, Shows::Needs(was) if *was == need) {
-                    beside.shows = Shows::Needs(need);
-                    cx.notify();
-                }
-                return;
-            }
-            Way::Never | Way::Refused => {
-                beside.shows = Shows::Nothing;
-                return;
-            }
-        };
-        // Allowed from its card, it says it is looking meanwhile, as a click's does.
-        let allowed = matches!(beside.shows, Shows::Needs(_));
-        beside.shows = Shows::Previewing;
-        self.look_up(backend, &name.clone(), Action::Definition, window, cx, move |this, found, _, cx| {
-            let Some(beside) = this.nav.beside.as_mut().filter(|_| this.nav.asked == asked) else { return };
-            // Who has just allowed the server waits for what it finds.
-            let nothing = found.as_ref().map_or(true, |a| a.results.definitions.is_empty());
-            if beside.stays || allowed && nothing {
-                return this.finish_definition(name, found, cx);
-            }
-            beside.shows = match found {
-                Ok(a) if a.results.definitions.is_empty() => match a.results.note {
-                    Some(note @ Note::Outside(_)) => Shows::Note(note.to_string().into(), false),
-                    // A click says why; there is no need to while passing by.
-                    _ => {
-                        this.nav.beside = None;
-                        return cx.notify();
+        let Some(name) = self.nav.beside.as_ref().filter(|b| self.nav.asked == asked && !b.goes).map(|b| b.name.clone()) else { return };
+        let shows = match self.way(&name.spot.path, cx) {
+            Way::Ask(backend) => {
+                self.look_up(backend.clone(), &name.clone(), Action::Definition, window, cx, move |this, found, _, cx| {
+                    if this.nav.asked == asked {
+                        this.show_found(name, found, cx);
                     }
-                },
-                Ok(a) => Shows::Answer(a),
-                Err(_) => Shows::Nothing,
-            };
-            this.mark_preview();
+                });
+                Shows::Looking(Some(backend))
+            }
+            Way::Wait => {
+                self.tick(cx);
+                Shows::Looking(None)
+            }
+            Way::Needs(need) => Shows::Needs(need),
+            Way::Never | Way::Off => Shows::Nothing,
+        };
+        if let Some(beside) = self.nav.beside.as_mut() {
+            beside.shows = shows;
             cx.notify();
-        });
-        if let Some(b) = self.nav.beside.as_mut().filter(|_| allowed) {
-            b.shows = Shows::Looking;
         }
+    }
+
+    /// What was found for the name that `beside` is of.
+    fn show_found(&mut self, name: Name, found: Result<Answer, Failed>, cx: &mut Context<Self>) {
+        if self.nav.beside.as_ref().is_some_and(|b| b.goes) {
+            return self.finish_definition(name, found, cx);
+        }
+        let shows = match found {
+            Ok(a) if a.results.definitions.is_empty() => why_none(a.results.note),
+            Ok(a) => Shows::Answer(a),
+            Err(failed) => Shows::Failed(failed),
+        };
+        let word = matches!(shows, Shows::Note(_, true)) && self.in_string(&name);
+        if let Some(beside) = self.nav.beside.as_mut() {
+            beside.shows = if word && !beside.stays { Shows::Nothing } else { shows };
+        }
+        self.mark_preview();
+        cx.notify();
     }
 
     // ---- going -------------------------------------------------------------------------
 
     fn show_beside(&mut self, name: &Name, shows: Shows, cx: &mut Context<Self>) {
         self.nav.asked += 1;
-        let visible = !matches!(shows, Shows::Looking);
-        self.nav.beside = Some(Beside { name: name.clone(), shows, stays: true, visible, link: false, view: PeekView::default() });
+        let visible = !matches!(shows, Shows::Looking(_));
+        self.nav.beside = Some(Beside { name: name.clone(), shows, stays: true, goes: true, visible, link: false, view: PeekView::default() });
         self.mark_preview();
         if !visible {
             self.show_after(SOON, cx);
@@ -975,14 +986,14 @@ impl Review {
         .detach();
     }
 
-    /// Takes away what stays beside a name.
-    /// What a server needs isn't to be given now: what asked for it goes, whether a click or a
-    /// rest asked.
+    /// The server isn't to be installed now: what asked for it goes, whether a click or a rest
+    /// asked.
     pub fn not_now(&mut self, cx: &mut Context<Self>) {
         self.nav.waiting = None;
         self.close_beside(cx);
     }
 
+    /// Takes away what stays beside a name.
     pub fn dismiss_beside(&mut self, cx: &mut Context<Self>) -> bool {
         self.nav.waiting = None;
         let gone = self.nav.beside.take_if(|b| b.stays).is_some();
@@ -1031,7 +1042,7 @@ impl Review {
                 return Some((name, backend));
             }
             Way::Wait => {
-                self.show_beside(&name, Shows::Looking, cx);
+                self.show_beside(&name, Shows::Looking(None), cx);
                 self.tick(cx);
                 self.nav.waiting = Some((name, action));
             }
@@ -1044,7 +1055,7 @@ impl Review {
                 let kind = file.rsplit_once('.').map_or(file.to_owned(), |(_, ext)| format!(".{ext}"));
                 self.show_beside(&name, Shows::Note(format!("No language server for {kind}").into(), true), cx);
             }
-            Way::Refused => self.show_beside(&name, Shows::Note("Language servers don't run in this repository".into(), true), cx),
+            Way::Off => self.show_beside(&name, Shows::Note("Language servers are off in this repository".into(), true), cx),
         }
         None
     }
@@ -1057,24 +1068,16 @@ impl Review {
                     let found = a.clone();
                     return self.follow(name, found, cx);
                 }
-                Shows::Previewing => {
-                    b.stays = true;
-                    b.shows = Shows::Looking;
+                Shows::Looking(Some(_)) => {
+                    (b.stays, b.goes) = (true, true);
                     self.show_after(SOON, cx);
                     return cx.notify();
                 }
-                // A rest's lookup, once its server was allowed: the click finishes it.
-                Shows::Looking if !b.stays => {
-                    b.stays = true;
-                    self.show_after(SOON, cx);
-                    return cx.notify();
-                }
-                Shows::Looking if self.nav.waiting.is_none() => return,
                 _ => {}
             }
         }
         let Some((name, backend)) = self.ask(name, Action::Definition, cx) else { return };
-        self.show_beside(&name, Shows::Looking, cx);
+        self.show_beside(&name, Shows::Looking(Some(backend.clone())), cx);
         let asked = self.nav.asked;
         self.look_up(backend, &name.clone(), Action::Definition, window, cx, move |this, found, _, cx| {
             if this.nav.asked == asked {
@@ -1083,11 +1086,28 @@ impl Review {
         });
     }
 
-    fn finish_definition(&mut self, name: Name, found: Result<Answer, SharedString>, cx: &mut Context<Self>) {
+    fn finish_definition(&mut self, name: Name, found: Result<Answer, Failed>, cx: &mut Context<Self>) {
         match found {
             Ok(found) => self.follow(name, found, cx),
-            Err(e) => self.show_beside(&name, Shows::Note(e, true), cx),
+            Err(failed) => self.show_beside(&name, Shows::Failed(failed), cx),
         }
+    }
+
+    /// Asks once more for the definition that a lookup failed to give, a server that starts anew.
+    pub fn try_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(beside) = self.nav.beside.as_mut() else { return };
+        let Shows::Failed(failed) = &beside.shows else { return };
+        let language = if let Backend::Local(server) = &failed.backend { Some(server.language.clone()) } else { None };
+        let stop = dv_navigation::cancel_one(language.as_deref());
+        cx.background_executor().spawn(async move { stop() }).detach();
+        if beside.goes {
+            let name = beside.name.clone();
+            return self.go_to_definition(name, window, cx);
+        }
+        // The pointer is where the button was, not on the name.
+        beside.stays = true;
+        self.nav.asked += 1;
+        self.look_at_pointed(self.nav.asked, window, cx);
     }
 
     /// Goes where `name` is defined; from there, to where it is used.
@@ -1098,11 +1118,7 @@ impl Review {
             return self.find_references(name, cx);
         }
         match &definitions[..] {
-            [] => {
-                let search = !matches!(found.results.note, Some(Note::Outside(_)));
-                let note = found.results.note.map_or_else(|| "No definition found".to_owned(), |n| n.to_string());
-                self.show_beside(&name, Shows::Note(note.into(), search), cx);
-            }
+            [] => self.show_beside(&name, why_none(found.results.note), cx),
             [one] => {
                 let to = spot_of(one, &name.spot.version);
                 self.go_to(to, name.rev, cx);
@@ -1136,8 +1152,8 @@ impl Review {
     /// A server was found or installed, or is being; or the settings changed: goes on with what was
     /// asked for.
     pub fn servers_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // What the pointer rests on waits for the server to be found, or allowed from its card.
-        if matches!(&self.nav.beside, Some(b) if matches!(b.shows, Shows::Discovering) || !b.stays && matches!(b.shows, Shows::Needs(_))) {
+        // What the pointer rests on waits for the server to be found or installed.
+        if matches!(&self.nav.beside, Some(b) if !b.goes && matches!(b.shows, Shows::Looking(None) | Shows::Needs(_))) {
             return self.look_at_pointed(self.nav.asked, window, cx);
         }
         let Some((name, action)) = self.nav.waiting.clone() else { return };
@@ -1147,13 +1163,20 @@ impl Review {
         }
     }
 
-    /// The button of what a server needs: gets it, and lets it run in this repository.
-    pub fn allow_server(&mut self, need: &Need, cx: &mut Context<Self>) {
-        let repository = need.repository.clone();
-        crate::settings::update(cx, |s| s.navigation.set_run(&repository, Run::Allow));
-        if let Some(known) = need.install {
-            servers::install(known, cx);
+    /// Goes on with what was asked for before the repository was read.
+    pub(crate) fn follow_early_lookup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.info.is_some() && self.nav.early.take() {
+            cx.defer_in(window, |this, window, cx| this.servers_changed(window, cx));
         }
+    }
+
+    /// The button of a server that isn't there.
+    pub fn install_server(&mut self, server: Known, cx: &mut Context<Self>) {
+        // Its answer is waited for, wherever the pointer goes meanwhile.
+        if let Some(b) = self.nav.beside.as_mut() {
+            b.stays = true;
+        }
+        servers::install(server, cx);
     }
 
     /// Shows `to`, a spot in what this tab shows, outlined.

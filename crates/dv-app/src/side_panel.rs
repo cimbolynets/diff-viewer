@@ -9,7 +9,7 @@ use crate::ui::{
 use crate::review::MenuTarget;
 use crate::glass::{self, Glass};
 use crate::theme::*;
-use crate::vlist::Layout;
+use crate::vlist::{Layout, Scroll};
 use dv_core::model::LineKind;
 use dv_core::search::SearchResult;
 use dv_core::tree::{TreeRow, TreeRowKind};
@@ -246,9 +246,12 @@ pub struct TreeAt {
     pub top: f32,
 }
 
+/// Under the last row of a list in the panel.
+const LIST_END: f32 = 10.;
+
 /// Where a list in the panel is scrolled to.
 pub(crate) fn scrolled_to(scroll: &ScrollHandle, layout: &Layout) -> f32 {
-    crate::vlist::scroll_top(f32::from(scroll.offset().y), layout.total() + 10., f32::from(scroll.bounds().size.height))
+    crate::vlist::scroll_top(f32::from(scroll.offset().y), layout.total() + LIST_END, f32::from(scroll.bounds().size.height))
 }
 
 /// [`sticky_dirs`] of a tree in the panel.
@@ -312,13 +315,13 @@ impl Review {
             self.comments.confirm_listed = None;
         }
         let list = match (has_query, commits) {
-            _ if alone && !has_query => self.render_explorer(window, cx),
+            _ if alone && !has_query => self.in_list_room(Self::render_explorer, cx),
             _ if comments => self.render_comments(window, cx),
-            (true, _) if self.lists_found() => self.render_found(window, cx),
-            (true, _) if self.searching_all_commits() => self.render_all_hits(window, cx),
-            (true, _) => self.render_results(window, cx),
-            (false, true) => self.render_commits(window, cx),
-            (false, false) => self.render_tree(window, cx),
+            (true, _) if self.lists_found() => self.in_list_room(|r, window, cx| r.render_found(window, cx), cx),
+            (true, _) if self.searching_all_commits() => self.in_list_room(|r, window, cx| r.render_all_hits(window, cx), cx),
+            (true, _) => self.in_list_room(Self::render_results, cx),
+            (false, true) => self.render_commits(cx),
+            (false, false) => self.in_list_room(Self::render_tree, cx),
         };
         // The other lists have one of their own.
         let line = match (alone, has_query || comments || commits) {
@@ -412,7 +415,18 @@ impl Review {
         if self.on_commit() { PANEL_GAP } else { UNDER_PANEL_HEAD }
     }
 
-    /// Visible part of a side list.
+    /// The list that `draw` makes with [`Review::side_list`], or what is there instead: made once the
+    /// room it has is known, for it to be drawn to its ends, where it is scrolled to.
+    pub(crate) fn in_list_room(&self, draw: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> AnyElement + 'static, cx: &Context<Self>) -> AnyElement {
+        let review = cx.entity();
+        let list = crate::vlist::scrolled_in_room(self.list_scroll(), move |window, cx| {
+            let list = review.update(cx, |r, cx| draw(r, window, cx));
+            div().size_full().flex().flex_col().child(list).into_any_element()
+        });
+        div().flex_1().min_h_0().w_full().child(list).into_any_element()
+    }
+
+    /// Visible part of a side list, in its room ([`Review::in_list_room`]).
     pub(crate) fn side_list(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, window: &Window, cx: &Context<Self>) -> gpui::Div {
         self.side_list_with(layout, rows, None, window, cx)
     }
@@ -430,8 +444,9 @@ impl Review {
 
     fn side_rows(&self, layout: &Layout, rows: impl Fn(usize) -> AnyElement, overlay: Option<(AnyElement, f32)>, kept: Option<usize>, window: &Window, cx: &Context<Self>) -> gpui::Div {
         let scroll = self.list_scroll();
+        let h = f32::from(scroll.bounds().size.height);
+        scroll.settle(h, layout.total() + LIST_END);
         let y = scrolled_to(scroll, layout);
-        let h = crate::vlist::drawn_height(window);
         let clip = y + overlay.as_ref().map_or(0., |o| o.1);
         let visible = layout.visible(y, h, 1);
         let kept = kept.filter(|ix| !visible.contains(ix));
@@ -451,11 +466,12 @@ impl Review {
                     crate::smooth::content(div(), window.current_view(), cx, |r| Some(&mut r.side_wheel_input))
                         .relative()
                         .w_full()
-                        .h(px(layout.total() + 10.))
+                        .h(px(layout.total() + LIST_END))
                         .child(div().absolute().top(px(clip)).left_0().right_0().h(px((y + h - clip).max(0.))).overflow_hidden().children(children)),
                 ),
         )
         .children(overlay.map(|o| o.0))
+        .child(crate::vlist::is_filled("side-list", scroll, (y, y + h), layout.total()))
         .child(crate::ui::scrollbar("side-scrollbar", scroll))
     }
 
@@ -516,7 +532,7 @@ impl Review {
     }
 
     /// Where the list in the panel is scrolled to.
-    pub(crate) fn list_scroll(&self) -> &ScrollHandle {
+    pub(crate) fn list_scroll(&self) -> &Scroll {
         if self.tree_shown() { &self.tree_scroll } else { &self.side_scroll }
     }
 

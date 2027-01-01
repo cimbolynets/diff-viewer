@@ -30,6 +30,7 @@ mod file_mark;
 mod file_tab;
 mod find;
 mod flash;
+mod font_picker;
 mod fonts;
 mod found;
 #[cfg(feature = "dev-tools")]
@@ -72,6 +73,7 @@ mod sideways;
 mod sidebar;
 mod smooth;
 mod soft_ends;
+mod start;
 mod switcher;
 mod system;
 mod tabs;

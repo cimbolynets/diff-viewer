@@ -15,7 +15,7 @@ use dv_core::model::FileDiff;
 use dv_core::tree::FileTree;
 use gpui::{
     Anchor, AnyElement, ClickEvent, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Icon, IconName};
@@ -182,7 +182,7 @@ impl Review {
             self.found_closed.clear();
             self.filter_changed(cx);
             // What is found is listed from the top.
-            self.tree_scroll.set_offset(Default::default());
+            self.tree_scroll.to_top();
         }
         cx.notify();
     }
@@ -255,7 +255,7 @@ impl Review {
         self.rows_changed();
         // The shown commit lists its files: the filter's.
         self.commit_rows_changed();
-        self.side_scroll.set_offset(point(px(0.), px(0.)));
+        self.side_scroll.to_top();
         self.set_scroll_y(place.map_or(0., |(row, into)| self.shown.layout.top(row) + into));
         self.rerun_search(cx);
         self.find_more(cx);

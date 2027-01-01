@@ -1478,6 +1478,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tempfile",
+ "ttf-parser",
  "unicode-width",
  "wayland-client",
  "wayland-protocols",

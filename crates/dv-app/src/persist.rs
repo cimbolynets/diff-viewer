@@ -222,6 +222,13 @@ pub struct Recent {
     pub at: u64,
 }
 
+impl Recent {
+    /// Its repository, and its branch.
+    pub fn named(&self) -> (&str, &str) {
+        self.label.split_once(" › ").unwrap_or(("", &self.label))
+    }
+}
+
 pub const MAX_RECENTS: usize = 8;
 
 impl State {
@@ -248,9 +255,11 @@ impl State {
         save_over(path, &bytes)
     }
 
-    /// Puts `recent` first, dropping an older entry for the same review.
+    /// Puts `recent` first, dropping an older entry for the same review. A worktree has one branch after
+    /// another: unless its refs were picked, what is compared is another one then.
     pub fn push_recent(recents: &mut Vec<Recent>, recent: Recent) {
-        recents.retain(|r| !(r.path == recent.path && r.branch == recent.branch && r.preset == recent.preset && r.explicit == recent.explicit));
+        let of_same = |r: &Recent| r.label == recent.label || recent.explicit.is_some();
+        recents.retain(|r| !(r.path == recent.path && of_same(r) && r.branch == recent.branch && r.preset == recent.preset && r.explicit == recent.explicit));
         recents.insert(0, recent);
         recents.truncate(MAX_RECENTS);
     }
@@ -324,12 +333,9 @@ pub struct Navigation {
     /// What the user has set of the servers that the app knows, by their languages.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "if_good")]
     pub known: BTreeMap<String, Tuned>,
-    /// Whether language servers may run in a repository, where that was said.
+    /// The repositories that no language server runs in, by their main worktrees.
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "good_ones")]
-    pub repositories: Vec<Permission>,
-    /// They don't run in the others, and nobody is asked.
-    #[serde(deserialize_with = "if_good")]
-    pub refuse_new: bool,
+    pub off_in: Vec<PathBuf>,
 }
 
 /// A server the app knows, as the user runs it.
@@ -345,29 +351,6 @@ pub struct Tuned {
     /// Over the app's own.
     #[serde(skip_serializing_if = "serde_json::Value::is_null")]
     pub settings: serde_json::Value,
-}
-
-/// A repository, by its main worktree, and what tells it from another that takes its place.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Repository {
-    pub path: PathBuf,
-    pub identity: String,
-}
-
-/// Whether language servers may run in a repository.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Run {
-    Ask,
-    Allow,
-    Never,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Permission {
-    #[serde(flatten)]
-    pub repository: Repository,
-    pub run: Run,
 }
 
 /// The default for a value that isn't one, without losing those beside it.
@@ -413,23 +396,21 @@ impl Navigation {
         }
     }
 
-    pub fn run_in(&self, repository: &Repository) -> Run {
-        let said = self.repositories.iter().find(|p| p.repository == *repository).map(|p| p.run);
-        said.unwrap_or(if self.refuse_new { Run::Never } else { Run::Ask })
+    /// Whether language servers run in the repository whose main worktree is `repository`.
+    pub fn runs_in(&self, repository: &Path) -> bool {
+        self.off_in.iter().all(|r| r != repository)
     }
 
-    /// Lets servers run in `repository` or not; what was said of another in its place goes.
-    pub fn set_run(&mut self, repository: &Repository, run: Run) {
-        let new = Permission { repository: repository.clone(), run };
-        match self.repositories.iter_mut().find(|p| p.repository.path == repository.path) {
-            Some(old) => *old = new,
-            None => self.repositories.push(new),
+    pub fn turn_in(&mut self, repository: &Path, on: bool) {
+        self.off_in.retain(|r| r != repository);
+        if !on {
+            self.off_in.push(repository.to_owned());
         }
     }
 
-    /// Whether servers may run in a repository with these that they may not with `next`.
-    pub fn allows_more_than(&self, next: &Navigation) -> bool {
-        self.repositories.iter().any(|p| p.run == Run::Allow && next.run_in(&p.repository) != Run::Allow)
+    /// Whether servers run in a repository with these that don't with `next`.
+    pub fn runs_in_more_than(&self, next: &Navigation) -> bool {
+        next.off_in.iter().any(|r| self.runs_in(r))
     }
 
     /// The languages that aren't looked up with `next` as they are with these.
@@ -544,7 +525,6 @@ impl Settings {
         let clamp = |v: f32, r: &std::ops::RangeInclusive<f32>, d: f32| if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { d };
         let d = Settings::default();
         Settings {
-            code_font: if crate::system::fonts().code().contains(&self.code_font) { self.code_font } else { d.code_font },
             code_font_size: clamp(self.code_font_size, &CODE_FONT_SIZES, d.code_font_size),
             ui_font_size: clamp(self.ui_font_size, &UI_FONT_SIZES, d.ui_font_size),
             scroll_speed: clamp(self.scroll_speed, &SCROLL_SPEEDS, d.scroll_speed),
@@ -643,12 +623,10 @@ mod tests {
     fn a_bad_entry_of_code_navigation_is_forgotten_alone() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        std::fs::write(&path, r#"{"word_wrap":true,"navigation":{"off":["go",1],"definitions":"sometimes","known":[],"refuse_new":1,
-            "repositories":["/r",{"path":"/other","identity":"123","run":"allow"},{"path":"/third","identity":"4","run":"perhaps"}]}}"#).unwrap();
+        std::fs::write(&path, r#"{"word_wrap":true,"navigation":{"off":["go",1],"definitions":"sometimes","known":[],"off_in":["/r",{"path":"/other"}]}}"#).unwrap();
         let s = Settings::load(&path);
         assert!(s.word_wrap);
-        let other = Permission { repository: Repository { path: "/other".into(), identity: "123".into() }, run: Run::Allow };
-        assert_eq!(s.navigation, Navigation { off: vec!["go".into()], repositories: vec![other], ..Navigation::default() });
+        assert_eq!(s.navigation, Navigation { off: vec!["go".into()], off_in: vec!["/r".into()], ..Navigation::default() });
     }
 
     /// One set aside before stays as it was: the next is set aside beside it.
@@ -716,14 +694,14 @@ mod tests {
         let mut s = Settings::default();
         s.navigation.turn("go", false);
         s.navigation.turn("go", false);
-        let repo = Repository { path: "/r".into(), identity: "123".into() };
-        s.navigation.set_run(&repo, Run::Never);
-        s.navigation.set_run(&repo, Run::Allow);
+        s.navigation.turn_in(Path::new("/r"), false);
+        s.navigation.turn_in(Path::new("/r"), false);
         s.navigation.tune("rust", |t| t.args.push("-v".into()));
         s.navigation.definitions = Definitions::Command;
         let known = dv_navigation::servers::Known::Ty.server(Path::new("/bin/ty"), Path::new("/c"));
         s.navigation.servers.push(dv_navigation::Server { settings: serde_json::Value::Null, ..known });
-        assert_eq!((s.navigation.off.len(), s.navigation.repositories.len(), s.navigation.is_on("go")), (1, 1, false));
+        let n = &s.navigation;
+        assert_eq!((n.off.len(), n.is_on("go"), n.off_in.len(), n.runs_in(Path::new("/r")), n.runs_in(Path::new("/other"))), (1, false, 1, false, true));
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         s.navigation.tune("rust", |t| t.args.clear());
@@ -732,14 +710,13 @@ mod tests {
 
     #[test]
     fn what_ends_is_what_may_not_run_as_it_does() {
-        let repo = Repository { path: "/r".into(), identity: "123".into() };
+        let repo = Path::new("/r");
         let mut was = Navigation::default();
-        was.set_run(&repo, Run::Allow);
         was.servers.push(dv_navigation::servers::OFFERS[0].server(Path::new("/c")));
         let after = |f: &dyn Fn(&mut Navigation)| {
             let mut next = was.clone();
             f(&mut next);
-            (was.allows_more_than(&next), was.differs_in(&next))
+            (was.runs_in_more_than(&next), was.differs_in(&next))
         };
         let of = |l: &str| (false, vec![l.to_owned()]);
         assert_eq!(after(&|_| {}), (false, vec![]));
@@ -748,25 +725,11 @@ mod tests {
         assert_eq!(after(&|n| n.servers.clear()), of("swift"));
         assert_eq!(after(&|n| n.tune("rust", |t| t.args.push("-v".into()))), of("rust"));
         assert_eq!(after(&|n| n.definitions = Definitions::Never), (false, vec![]));
-        assert_eq!(after(&|n| n.set_run(&repo, Run::Never)), (true, vec![]));
-        assert_eq!(after(&|n| n.set_run(&repo, Run::Ask)), (true, vec![]));
-        assert_eq!(after(&|n| n.refuse_new = true), (false, vec![]), "it was said of this one");
+        assert_eq!(after(&|n| n.turn_in(repo, false)), (true, vec![]));
         let mut off = was.clone();
         off.turn("go", false);
-        assert!(off.differs_in(&was).is_empty(), "nothing of it runs yet");
-    }
-
-    #[test]
-    fn a_repository_nothing_was_said_of_is_as_new_ones_are() {
-        let (repo, replaced) = (Repository { path: "/r".into(), identity: "1".into() }, Repository { path: "/r".into(), identity: "2".into() });
-        let mut n = Navigation::default();
-        assert_eq!(n.run_in(&repo), Run::Ask);
-        n.set_run(&repo, Run::Allow);
-        assert_eq!((n.run_in(&repo), n.run_in(&replaced)), (Run::Allow, Run::Ask));
-        n.refuse_new = true;
-        assert_eq!((n.run_in(&repo), n.run_in(&replaced)), (Run::Allow, Run::Never));
-        n.set_run(&replaced, Run::Ask);
-        assert_eq!((n.repositories.len(), n.run_in(&replaced), n.run_in(&repo)), (1, Run::Ask, Run::Never));
+        off.turn_in(repo, false);
+        assert!(off.differs_in(&was).is_empty() && !off.runs_in_more_than(&was), "nothing of it runs yet");
     }
 
     #[test]
@@ -919,17 +882,19 @@ mod tests {
     }
 
     #[test]
-    fn the_code_is_in_the_systems_first_font_with_ligatures_unless_set() {
+    fn the_code_is_in_the_systems_font_with_ligatures_unless_set() {
         let parse = |j: &str| Settings::from_fields(serde_json::from_str(j).unwrap());
         let s = parse(r#"{"code_font_size": 15}"#);
         assert_eq!((s.code_font, s.ligatures), (CodeFont::default(), true));
-        for &f in crate::system::fonts().code() {
-            let s = parse(&format!(r#"{{"code_font": "{}", "ligatures": false}}"#, f.family()));
-            assert_eq!((s.code_font, s.ligatures), (f, false));
+        for name in ["Fira Code", "Comic Mono"] {
+            let s = parse(&format!(r#"{{"code_font": "{name}", "ligatures": false}}"#));
+            assert_eq!((s.code_font, s.ligatures), (CodeFont::named(name), false));
             assert_eq!(parse(&serde_json::to_string(&s).unwrap()), s);
         }
-        let s = parse(r#"{"code_font_size": 15, "code_font": "Comic Mono"}"#);
-        assert_eq!((s.code_font_size, s.code_font), (15., CodeFont::default()));
+        for bad in ["\"\"", "12"] {
+            let s = parse(&format!(r#"{{"code_font_size": 15, "code_font": {bad}}}"#));
+            assert_eq!((s.code_font_size, s.code_font), (15., CodeFont::default()));
+        }
     }
 
     #[test]

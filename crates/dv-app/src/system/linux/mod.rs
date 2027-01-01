@@ -201,15 +201,19 @@ impl Fonts for System {
     }
 
     fn mono(&self) -> &'static str {
-        CodeFont::JetBrainsMono.family()
+        CodeFont::JETBRAINS_MONO.family()
     }
 
     fn smoothing(&self) -> TextRenderingMode {
         set().smoothing
     }
 
-    fn code(&self) -> &'static [CodeFont] {
-        &[CodeFont::JetBrainsMono, CodeFont::CascadiaCode, CodeFont::FiraCode]
+    fn code(&self) -> CodeFont {
+        CodeFont::JETBRAINS_MONO
+    }
+
+    fn text_system(&self) -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+        std::sync::Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("DejaVu Sans"))
     }
 }
 
@@ -217,12 +221,6 @@ impl Fonts for System {
 #[cfg(test)]
 pub fn instructions() -> Option<u64> {
     None
-}
-
-/// The text system, without a window.
-#[cfg(test)]
-pub fn text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
-    std::sync::Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("DejaVu Sans"))
 }
 
 /// The renderer, without a window.

@@ -11,7 +11,7 @@ use crate::ui::{
     CONTROL_H, PANEL_GAP, PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, UNDER_PANEL_HEAD, RowExt, TipExt, button, equal, icon_button, icon_button_if,
     list_line, segment, segments, tag, text_button,
 };
-use crate::vlist::Layout;
+use crate::vlist::{At, Layout, Wanted};
 use dv_core::behind::{self, Behind};
 use dv_core::comments::Store;
 use dv_core::commits::{self, Commit};
@@ -485,7 +485,7 @@ impl Review {
         let part = |spec: DiffSpec| -> Load {
             let (repo, previews) = (self.repo.clone(), previews.clone());
             Box::new(move || {
-                let read = crate::review::read_diff(&repo, &spec, Reading { previews, split, ..Reading::default() });
+                let read = crate::review::read_diff(&repo, &spec, Reading { previews: Some(previews), split, ..Reading::default() });
                 Ok(Loaded::Part(read.map_err(|e| e.to_string())?.into()))
             })
         };
@@ -511,7 +511,7 @@ impl Review {
                 Box::new(move || {
                     let repo = repo.for_one_read();
                     let sides = crate::previews::Sides { old: Some(format!("{sha}^")), new: Some(sha.clone()), whole: false };
-                    let previewed = |diff: &dv_core::model::Diff| previews.map(|p| p.read(&repo, diff, &sides)).unwrap_or_default();
+                    let previewed = |diff: &dv_core::model::Diff| previews.read(&repo, diff, &sides);
                     let loaded = crate::review::load_with_head(&repo, (Some(&sha), split), || DiffDocument::load_commit(&repo, &sha, CONTEXT), previewed);
                     let (doc, previewed) = loaded.map_err(|e| e.to_string())?;
                     Ok(Loaded::Commit(doc.into(), previewed))
@@ -600,12 +600,7 @@ impl Review {
         }
         let CommitsState::Ready(c) = &self.commits else { return };
         let Some(row) = c.rows.iter().position(|r| r == sel) else { return };
-        let top = c.layout.top(row);
-        let y = f32::from(-self.side_scroll.offset().y);
-        let h = f32::from(self.side_scroll.bounds().size.height).max(1.);
-        if top < y || top + ux(H_COMMIT) > y + h {
-            self.side_scroll.set_offset(gpui::point(px(0.), px(-(top - h / 3.).max(0.))));
-        }
+        self.side_scroll.show(Wanted { top: c.layout.top(row), bottom: c.layout.top(row + 1), at: At::Down(1. / 3.) });
     }
 
     /// The entry under (`forward`) or over the one shown.
@@ -621,7 +616,7 @@ impl Review {
     pub fn set_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         if panel != self.panel {
             self.panel = panel;
-            self.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.side_scroll.to_top();
             self.rerun_commit_search(cx);
             cx.notify();
         }
@@ -727,8 +722,20 @@ impl Review {
         )
     }
 
+    fn render_commit_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let CommitsState::Ready(cs) = &self.commits else { return div().into_any_element() };
+        let rows = |ix: usize| {
+            let el = self.render_commit_row(cs, &cs.rows[ix], ix, cx);
+            match &cs.rows[ix] {
+                Selection::Commit(sha) => crate::menus::menu_row(el, crate::review::MenuTarget::Commit(sha.clone()), cx),
+                _ => el,
+            }
+        };
+        self.with_list_menu(self.side_list(&cs.layout, rows, window, cx), cx).into_any_element()
+    }
+
     /// Summary line, the list, and the key hint.
-    pub fn render_commits(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_commits(&self, cx: &mut Context<Self>) -> AnyElement {
         let cs = match &self.commits {
             CommitsState::Loading => return crate::ui::busy_note("commits-loading", "Loading…").into_any_element(),
             CommitsState::Failed(e) => return crate::ui::error_panel("Can't list commits", e.trim().to_owned(), Vec::new()).into_any_element(),
@@ -753,13 +760,6 @@ impl Review {
                     .text_color(c(FG_DIM))
                     .child(cs.range_label.clone()),
             );
-        let rows = |ix: usize| {
-            let el = self.render_commit_row(cs, &cs.rows[ix], ix, cx);
-            match &cs.rows[ix] {
-                Selection::Commit(sha) => crate::menus::menu_row(el, crate::review::MenuTarget::Commit(sha.clone()), cx),
-                _ => el,
-            }
-        };
         let footer = div()
             .flex()
             .gap(px(12.))
@@ -776,7 +776,7 @@ impl Review {
             .flex()
             .flex_col()
             .child(summary)
-            .child(self.with_list_menu(self.side_list(&cs.layout, rows, window, cx), cx))
+            .child(self.in_list_room(|r, window, cx| r.render_commit_list(window, cx), cx))
             .when(!cs.rows.is_empty(), |d| d.child(footer))
             .into_any_element()
     }

@@ -9,13 +9,13 @@ use crate::review::app_icon;
 use crate::glass;
 use crate::popup;
 use crate::theme::*;
-use crate::vlist::Layout;
+use crate::vlist::{Layout, Scroll};
 use crate::workspace::{Feature, display_path};
 use dv_core::Target;
 use crate::ui::uncommitted;
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -48,7 +48,7 @@ pub struct Switcher {
     selected: usize,
     new_tab: bool,
     done: bool,
-    scroll: ScrollHandle,
+    scroll: Scroll,
     wheel_input: crate::smooth::Smooth,
     _subscription: Subscription,
 }
@@ -74,7 +74,7 @@ impl Switcher {
             selected: 0,
             new_tab,
             done: false,
-            scroll: ScrollHandle::new(),
+            scroll: Scroll::default(),
             wheel_input: Default::default(),
             _subscription: sub,
         };
@@ -119,7 +119,7 @@ impl Switcher {
             }
         }
         self.selected = self.items.iter().position(|i| matches!(i, Item::Entry(..))).unwrap_or(0);
-        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.scroll.to_top();
     }
 
     fn confirm(&mut self, secondary: bool, cx: &mut Context<Self>) {
@@ -203,7 +203,7 @@ impl Switcher {
 }
 
 /// What a recent comparison is of: its refs as git has them, if they were picked.
-fn compared(recent: &Recent) -> String {
+pub(crate) fn compared(recent: &Recent) -> String {
     match &recent.explicit {
         Some(e) => {
             let target = if let Target::Rev(rev) = &e.target { rev } else { "working tree" };

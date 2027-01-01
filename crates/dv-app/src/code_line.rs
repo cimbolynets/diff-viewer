@@ -244,7 +244,7 @@ mod tests {
     #[test]
     fn a_line_is_shaped_the_same_beside_others() {
         let shaped = |threads: usize| -> Vec<String> {
-            let system = crate::system::text_system();
+            let system = crate::system::fonts().text_system();
             crate::fonts::register(&gpui::TextSystem::new(system.clone()));
             let family = crate::fonts::CodeFont::default().family();
             let fonts = [font(family), Font { weight: FontWeight::BOLD, ..font(family) }, Font { style: FontStyle::Italic, ..font(family) }];

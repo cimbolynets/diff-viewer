@@ -219,7 +219,7 @@ fn menu(review: WeakEntity<Review>, in_diff: bool) -> impl Fn(PopupMenu, &mut Wi
                             .separator();
                     }
                 }
-                if r.file.is_none() && r.shown.doc.as_ref().is_some_and(|d| !d.diff.files[file].binary) {
+                if r.file.is_none() && r.opens_whole(file) {
                     menu = menu.item(item("Open Whole File", None, on_file(|this, file, line, cx| this.open_file(file, line, cx))));
                     menu = if in_diff { menu.separator() } else { menu };
                 }

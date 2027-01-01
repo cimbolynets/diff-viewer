@@ -109,6 +109,27 @@ fn the_tree_scrolls_to_a_file_out_of_view_and_only_then(cx: &mut TestAppContext)
     assert!(y(&above, cx) < at);
 }
 
+/// The tree beside a file is drawn to its ends from its first frame, wherever in it the file is
+/// ([`crate::vlist::is_filled`] looks at each frame).
+#[gpui::test]
+fn the_tree_is_filled_wherever_the_file_is(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..120).map(|i| format!("file_{i:03}.txt")).collect();
+    let files: Vec<(&str, String, String)> = names.iter().map(|n| (n.as_str(), "a\n".into(), "b\n".into())).collect();
+    let repo = Fixture::new(&files);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for n in [119, 60, 0, 118] {
+        review.update(cx, |r, cx| r.open_file(n, None, cx));
+        cx.run_until_parked();
+        let rows = |cx: &mut VisualTestContext, i: usize| cx.debug_bounds(Box::leak(format!("explorer:file_{i:03}.txt").into_boxed_str()));
+        let list = active(&ws, cx).read_with(cx, |r, _| r.side_scroll.bounds());
+        assert!(rows(cx, n).is_some_and(|b| b.top() >= list.top() && b.bottom() <= list.bottom()), "file {n} is in view");
+        cx.press("cmd-w");
+        cx.run_until_parked();
+        assert_eq!(active(&ws, cx), review);
+    }
+}
+
 #[gpui::test]
 fn the_working_trees_files_are_listed_as_they_are_now(cx: &mut TestAppContext) {
     let repo = project();

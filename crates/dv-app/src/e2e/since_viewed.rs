@@ -854,3 +854,19 @@ fn select_lines(review: &Entity<Review>, cx: &mut VisualTestContext, path: &str,
     });
     cx.run_until_parked();
 }
+
+#[gpui::test]
+fn a_picture_is_compared_with_the_one_that_was_viewed(cx: &mut TestAppContext) {
+    let svg = |w: u32| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"60\">\n  <rect width=\"{w}\" height=\"60\"/>\n</svg>\n");
+    let repo = Fixture::new(&[("a.svg", svg(100), svg(200))]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let a = mark(&review, cx, "a.svg");
+    commit(&repo, "a.svg", &svg(300));
+    refresh(&review, cx);
+    press(cx, a);
+    review.update(cx, |r, cx| r.toggle_preview(a, cx));
+    cx.run_until_parked();
+    // An SVG is drawn twice as large as it is.
+    review.read_with(cx, |r, _| assert_eq!(r.shown.previews.read[&a].drawn_widths(), [Some(400), Some(600)]));
+}

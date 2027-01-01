@@ -105,9 +105,12 @@ impl Fonts for System {
         TextRenderingMode::PlatformDefault
     }
 
-    /// macOS's first, then those that come with the app.
-    fn code(&self) -> &'static [CodeFont] {
-        &[CodeFont::Menlo, CodeFont::Monaco, CodeFont::PtMono, CodeFont::CascadiaCode, CodeFont::FiraCode, CodeFont::JetBrainsMono]
+    fn code(&self) -> CodeFont {
+        CodeFont::named(self.mono())
+    }
+
+    fn text_system(&self) -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+        std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new())
     }
 }
 
@@ -121,12 +124,6 @@ pub fn instructions() -> Option<u64> {
         assert_eq!(libc::proc_pid_rusage(std::process::id().cast_signed(), libc::RUSAGE_INFO_V4, to), 0);
         Some(usage.ri_instructions)
     }
-}
-
-/// The text system, without a window.
-#[cfg(test)]
-pub fn text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
-    std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new())
 }
 
 /// The renderer, without a window.

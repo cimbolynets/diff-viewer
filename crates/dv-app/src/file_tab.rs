@@ -148,7 +148,7 @@ impl Review {
         let (path, deleted) = (f.path().to_owned(), f.new_path.is_none());
         let line = line.or_else(|| self.current_line(file)).filter(|&n| n > 0);
         let Some(version) = self.version(deleted) else { return };
-        let preview = crate::previews::reads(&path).then(|| self.is_previewed(file));
+        let preview = crate::previews::has_preview(&path).then(|| self.is_previewed(file));
         cx.emit(ReviewEvent::OpenFile { file: FileRef { path, version }, line, keep, preview });
     }
 
@@ -219,13 +219,14 @@ impl Review {
                     let Some(bytes) = repo.read_file(rev.as_deref(), &file.path).map_err(|e| e.to_string())? else {
                         return Ok((None, rev, Default::default()));
                     };
-                    if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
-                        return Err("Binary file".to_owned());
-                    }
-                    let mut doc = DiffDocument::of_file(&file.path, &String::from_utf8_lossy(&bytes));
+                    let binary = bytes[..bytes.len().min(BINARY_PROBE)].contains(&0);
+                    let mut doc = if binary { DiffDocument::of_binary(&file.path) } else { DiffDocument::of_file(&file.path, &String::from_utf8_lossy(&bytes)) };
                     doc.highlight_head(if seen <= MOST_HIGHLIGHTED { seen } else { crate::review::FIRST_SCREEN_LINES });
                     let sides = crate::previews::Sides { old: None, new: rev.clone(), whole: true };
-                    let previewed = previews.map(|p| p.read(&repo, &doc.diff, &sides)).unwrap_or_default();
+                    let previewed = previews.read(&repo, &doc.diff, &sides);
+                    if binary && previewed.is_empty() {
+                        return Err("Binary file".to_owned());
+                    }
                     Ok((Some(doc), rev, previewed))
                 })
                 .await;
@@ -332,6 +333,7 @@ impl Review {
             )
             .child(div().flex_1())
             .children(revision)
+            .children(self.picture_head(cx))
             .children(self.preview_switch("preview-whole", 0, cx))
             // There when it can't be used too, for what is beside it not to move.
             .child(
@@ -341,7 +343,7 @@ impl Review {
                         let line = this.current_line(0);
                         this.open_in_editor(0, line, cx)
                     }))),
-            ))
+            ), false)
             .into_any_element()
     }
 }

@@ -1,5 +1,5 @@
 //! Lookups by a language server of the user's machine, which reads the working tree from disk and
-//! may run what is in it: the caller has asked the user about the repository.
+//! may run what is in it.
 
 mod document;
 #[cfg(test)]
@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use self::document::{Document, Encoding, Places, Position, Worktree};
 use self::transport::Wire;
 use crate::worker::What;
-use crate::{Action, Backend, Generation, Provider, Request, Results, Server};
+use crate::{Action, Backend, Failure, Generation, Provider, Request, Results, Server};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Reading a project for the first time can mean building a part of it.
@@ -79,11 +79,13 @@ pub(crate) struct Lsp {
     server: Server,
     generation: Option<Generation>,
     session: Option<Session>,
+    /// How long an answer may take.
+    patience: Duration,
 }
 
 impl Lsp {
     pub(crate) fn new(server: Server, generation: Option<Generation>) -> Self {
-        Self { server, session: None, generation }
+        Self { server, session: None, generation, patience: QUERY_TIMEOUT }
     }
 }
 
@@ -135,32 +137,47 @@ impl Provider for Lsp {
             return Ok(Results::none(&format!("Needs {}", self.server.project_files.join(" or "))));
         }
         session.wait_until_read()?;
-        let deadline = Instant::now() + QUERY_TIMEOUT;
-        let mut places = Places::new(&tree, &source, session.encoding, deadline);
-        let mut results = Results::default();
-        results.definitions = places.read(&session.navigate(req, Action::Definition, &source, deadline)?)?;
-        results.note = results.definitions.is_empty().then(|| places.note.take()).flatten();
-        if req.action == Action::References {
-            results.references = places.read(&session.navigate(req, Action::References, &source, deadline)?)?;
-        }
-        results.more = places.more;
-        let failed = session.failed;
+        let found = session.find(req, &tree, &source, Instant::now() + self.patience);
+        let failed = session.failed.clone().map(|said| [Some(said).filter(|s| !s.is_empty()), session.wire.last_words()].into_iter().flatten().collect::<Vec<_>>().join("\n"));
         // A Rust project is read with cargo. Once that is installed, a server started since finds it.
-        let needs_rust = failed && self.server.language == "rust" && executable("cargo").is_none();
-        self.session = (!needs_rust).then_some(session);
+        let needs_rust = failed.is_some() && self.server.language == "rust" && executable("cargo").is_none();
+        // One that has read the project goes on, whatever became of a question.
+        let goes_on = found.as_ref().err().is_none_or(|e| e.is::<Unanswered>());
+        self.session = (goes_on && !needs_rust).then_some(session);
+        let mut results = found?;
         if tree.document(Path::new(&req.path))?.text != source.text {
             return Ok(Results::changed());
         }
         if results.definitions.is_empty() && results.note.is_none() {
-            let why = match failed {
-                _ if needs_rust => "Needs Rust installed (cargo)",
-                true => "The language server can't read this project",
-                false => "No definition found",
-            };
-            results.note = Results::none(why).note;
+            if needs_rust {
+                bail!("Needs Rust installed (cargo)");
+            }
+            if let Some(said) = failed {
+                return Err(Failure { why: "The language server can't read this project".to_owned(), said: Some(said).filter(|s| !s.is_empty()) }.into());
+            }
+            results.note = Results::none("No definition found").note;
         }
         Ok(results)
     }
+}
+
+/// Why a server gave no answer, though it goes on.
+#[derive(Debug)]
+struct Unanswered(String);
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unanswered {}
+
+/// What a server says, to be shown: some lines at most, each on its own.
+fn tidy(said: &str) -> String {
+    let lines = said.lines().map(|l| l.chars().take(240).map(|c| if c.is_control() { ' ' } else { c }).collect::<String>());
+    let lines: Vec<String> = lines.map(|l| l.trim_end().to_owned()).filter(|l| !l.is_empty()).take(8).collect();
+    lines.join("\n")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -180,8 +197,8 @@ struct Session {
     files: Files,
     /// It says when it has read the project, and hasn't yet.
     reading: bool,
-    /// It says that it couldn't read the project: then it finds nothing.
-    failed: bool,
+    /// What it says of why it couldn't read the project, if it couldn't: then it finds nothing.
+    failed: Option<String>,
     /// It answers from an index of the project, and says when that is complete if it is asked. With
     /// no project there is none, and what it says of a name's uses isn't true.
     indexes: bool,
@@ -220,7 +237,7 @@ impl Session {
             project: project.to_owned(),
             files: Files::new(),
             reading: false,
-            failed: false,
+            failed: None,
             indexes: is("sourcekit-lsp"),
             lags: is("lua-language-server"),
             folder: json!({ "uri": uri.as_str(), "name": name }),
@@ -231,6 +248,7 @@ impl Session {
             version: 0,
             initialized: false,
         };
+        note(session.wire.pid(), |busy| (busy.language, busy.with) = (server.language.clone(), Some("Starting")));
         let init = session.request(
             "initialize",
             json!({
@@ -272,7 +290,20 @@ impl Session {
         session.initialized = true;
         // Until then it answers from what it has read so far.
         session.reading = init["serverInfo"]["name"] == "rust-analyzer";
+        note(session.wire.pid(), |busy| busy.with = (session.reading || session.indexes).then_some("Reading the project"));
         Ok(session)
+    }
+
+    fn find(&mut self, req: &Request, tree: &Worktree, source: &Document, deadline: Instant) -> Result<Results> {
+        let mut places = Places::new(tree, source, self.encoding, deadline);
+        let mut results = Results::default();
+        results.definitions = places.read(&self.navigate(req, Action::Definition, source, deadline)?)?;
+        results.note = results.definitions.is_empty().then(|| places.note.take()).flatten();
+        if req.action == Action::References {
+            results.references = places.read(&self.navigate(req, Action::References, source, deadline)?)?;
+        }
+        results.more = places.more;
+        Ok(results)
     }
 
     /// Servers leave watching the files to the editor.
@@ -304,12 +335,13 @@ impl Session {
     fn wait_until_read(&mut self) -> Result<()> {
         let deadline = Instant::now() + READING_TIMEOUT;
         while self.reading {
-            let message = self.wire.receive(deadline)?;
+            let message = self.wire.receive(deadline)?.context("The language server took too long to read the project")?;
             self.handle(&message)?;
         }
         if self.indexes {
             self.request("workspace/synchronize", json!({"index": true}), deadline).context("No answer about its index")?;
         }
+        note(self.wire.pid(), |busy| busy.with = None);
         Ok(())
     }
 
@@ -366,7 +398,10 @@ impl Session {
         loop {
             let id = self.wire.request(method, params.clone())?;
             let reply = loop {
-                let message = self.wire.receive(deadline)?;
+                let Some(message) = self.wire.receive(deadline)? else {
+                    self.wire.notify("$/cancelRequest", json!({"id": id}))?;
+                    return Err(Unanswered("The language server took too long".to_owned()).into());
+                };
                 if message["method"].is_string() {
                     self.handle(&message)?;
                 } else if message["id"].as_u64() == Some(id) {
@@ -380,9 +415,8 @@ impl Session {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
-            let why = error["message"].as_str().unwrap_or("unknown error");
-            let why: String = why.chars().take(240).map(|c| if c.is_control() { ' ' } else { c }).collect();
-            bail!("The language server can't answer: {why}");
+            let why = tidy(error["message"].as_str().unwrap_or("unknown error")).replace('\n', " ");
+            return Err(Unanswered(format!("The language server can't answer: {why}")).into());
         }
     }
 
@@ -391,7 +425,7 @@ impl Session {
         let (method, id, params) = (message["method"].as_str().unwrap_or_default(), &message["id"], &message["params"]);
         if id.is_null() {
             if method == "experimental/serverStatus" {
-                self.failed = params["health"] == "error";
+                self.failed = (params["health"] == "error").then(|| tidy(params["message"].as_str().unwrap_or_default()));
                 self.reading &= params["quiescent"] != true;
             }
             return Ok(());
@@ -412,46 +446,79 @@ impl Session {
     }
 }
 
-/// What servers are busy with, by their process, to show while waiting.
-static PROGRESS: Mutex<BTreeMap<u32, String>> = Mutex::new(BTreeMap::new());
+/// What a server is busy with, to show while waiting for it.
+#[derive(Default)]
+struct Busy {
+    language: String,
+    /// What it does as far as the app knows, when it says nothing itself.
+    with: Option<&'static str>,
+    /// What it says that it does, by what tells one from another, and how far it is.
+    titles: BTreeMap<String, (String, Option<u64>)>,
+    /// The one it told of last.
+    latest: String,
+}
 
-/// What a language server is busy with: "Indexing 43%".
-pub fn progress() -> Option<String> {
-    PROGRESS.lock().unwrap().values().next().cloned()
+impl Busy {
+    fn says(&self) -> Option<String> {
+        let Some((title, percent)) = self.titles.get(&self.latest).or_else(|| self.titles.values().next()) else { return self.with.map(str::to_owned) };
+        Some(match percent {
+            Some(percent) if *percent > 0 => format!("{title} {percent}%"),
+            _ => title.clone(),
+        })
+    }
+}
+
+/// By process.
+static BUSY: Mutex<BTreeMap<u32, Busy>> = Mutex::new(BTreeMap::new());
+
+fn note(pid: u32, f: impl FnOnce(&mut Busy)) {
+    f(BUSY.lock().unwrap().entry(pid).or_default());
+}
+
+/// What the server that answers for `backend` is busy with: "Indexing 43%".
+pub fn progress(backend: &Backend) -> Option<String> {
+    let Backend::Local(server) = backend else { return None };
+    BUSY.lock().unwrap().values().filter(|b| b.language == server.language).find_map(Busy::says)
 }
 
 /// The same of the one that process `pid` is.
 pub(crate) fn progress_of(pid: u32) -> Option<String> {
-    PROGRESS.lock().unwrap().get(&pid).cloned()
+    BUSY.lock().unwrap().get(&pid)?.says()
 }
 
-/// Takes in a `$/progress` notification.
-fn note_progress(pid: u32, params: &Value, titles: &mut BTreeMap<String, String>) {
+/// Takes in a `$/progress` notification. Of those a server never ends, only so many are kept.
+fn note_progress(pid: u32, params: &Value) {
+    const MOST: usize = 50;
+    const TITLE: usize = 80;
     let (token, value) = (params["token"].to_string(), &params["value"]);
+    if token.len() > 200 {
+        return;
+    }
+    // One that has ended is forgotten.
+    let mut all = BUSY.lock().unwrap();
+    let Some(busy) = all.get_mut(&pid) else { return };
     match value["kind"].as_str() {
         Some("begin") => {
-            titles.insert(token.clone(), value["title"].as_str().unwrap_or_default().to_owned());
+            if let Some(title) = value["title"].as_str().filter(|t| !t.is_empty() && busy.titles.len() < MOST) {
+                let title = title.chars().take(TITLE).map(|c| if c.is_control() { ' ' } else { c }).collect();
+                busy.titles.insert(token.clone(), (title, value["percentage"].as_u64()));
+            }
         }
         Some("end") => {
-            titles.remove(&token);
+            busy.titles.remove(&token);
         }
-        _ => {}
+        _ => {
+            if let Some((_, percent)) = busy.titles.get_mut(&token) {
+                *percent = value["percentage"].as_u64();
+            }
+        }
     }
-    let said = titles.get(&token).map(|title| match value["percentage"].as_u64() {
-        Some(percent) if percent > 0 => format!("{title} {percent}%"),
-        _ => title.clone(),
-    });
-    let said = said.or_else(|| titles.values().next().cloned()).filter(|s| !s.is_empty());
-    let mut all = PROGRESS.lock().unwrap();
-    match said {
-        Some(said) => all.insert(pid, said),
-        None => all.remove(&pid),
-    };
+    busy.latest = token;
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        PROGRESS.lock().unwrap().remove(&self.wire.pid());
+        BUSY.lock().unwrap().remove(&self.wire.pid());
         if !self.initialized {
             return;
         }

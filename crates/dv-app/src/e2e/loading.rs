@@ -77,6 +77,18 @@ fn the_first_results_of_a_search(cx: &mut TestAppContext) {
     says(cx, "results-loading", held);
 }
 
+#[gpui::test]
+fn a_picture_of_the_diff(cx: &mut TestAppContext) {
+    let repo = super::pictures::many();
+    crate::previews::NO_TIME.set(true);
+    let held = hold("preview");
+    let (ws, cx) = open(cx, &repo.path);
+    crate::previews::NO_TIME.set(false);
+    let review = active(&ws, cx);
+    scroll_to(&review, cx, |r| r.max_scroll());
+    says(cx, "picture-reading-29", held);
+}
+
 /// In the side panel it is where the line over a list is, as far under what is over it in all of them, and
 /// what turns is under the icon of the search field.
 #[gpui::test]
@@ -372,6 +384,18 @@ fn what_cant_be_shown_isnt_on_its_way(cx: &mut TestAppContext) {
     cx.run_until_parked();
     wait(cx, 300);
     assert!(shows(cx, "remove-Broken.jpg") && !shows(cx, "background-Broken.jpg-loading"));
+}
+
+#[gpui::test]
+fn the_fonts(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let held = hold("fonts");
+    cx.press("cmd-,");
+    go_to(cx, Section::Text);
+    click(cx, "code-font");
+    says(cx, "fonts-loading", held);
+    assert!(shows(cx, "font-Fira Code"));
 }
 
 /// The working tree became another one while they were read.

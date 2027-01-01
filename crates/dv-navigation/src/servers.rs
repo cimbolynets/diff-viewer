@@ -227,7 +227,9 @@ impl Known {
                 // What is behind a feature is in the repository all the same.
                 "cargo": {"targetDir": cache.join("rust-analyzer"), "features": "all"},
                 "checkOnSave": false,
-                "cachePriming": {"enable": false},
+                // It reads all it needs for its answers first, and says how far it is with that:
+                // else the first answer takes twice as long, with nothing said meanwhile.
+                "cachePriming": {"enable": true},
                 "diagnostics": {"enable": false},
                 "lru": {"capacity": 64},
             }),

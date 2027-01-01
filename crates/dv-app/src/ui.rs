@@ -46,9 +46,15 @@ pub type Bounds = std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>
 /// Goes into a control whose bounds are kept, inside its outline; `view` draws what is under it,
 /// before this.
 pub fn measured(bounds: &Bounds, view: gpui::EntityId) -> impl IntoElement + use<> {
+    measured_if(true, bounds, view)
+}
+
+/// [`measured`], in what scrolls: `view` is drawn for where the control is only if something is open at
+/// it. Drawn for every place it scrolls to, all of the view would be made several times for each step.
+pub fn measured_if(open: bool, bounds: &Bounds, view: gpui::EntityId) -> impl IntoElement + use<> {
     let bounds = bounds.clone();
     let measure = move |b, _: &mut Window, cx: &mut App| {
-        if bounds.replace(Some(b)) != Some(b) {
+        if bounds.replace(Some(b)) != Some(b) && open {
             cx.defer(move |cx| cx.notify(view));
         }
     };

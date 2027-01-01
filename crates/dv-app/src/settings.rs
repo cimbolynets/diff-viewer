@@ -5,7 +5,8 @@ use crate::actions::{Dismiss, SETTINGS};
 use crate::backdrop::{self, Background};
 use crate::editor::{self, Installed};
 use crate::system::editors;
-use crate::fonts::CodeFont;
+use crate::font_picker::FontChoice;
+use crate::fonts::{self, Faces};
 use crate::persist::{self, CODE_FONT_SIZES, SCROLL_SPEEDS, Settings, UI_FONT_SIZES};
 use crate::glass;
 use crate::language_servers as servers;
@@ -13,12 +14,11 @@ use crate::markdown::pictures::AT_ONCE;
 use crate::review::app_icon;
 use crate::theme::*;
 use crate::themes::ColorTheme;
-use crate::ui::{CONTROL_H, TAG_RADIUS, UNAVAILABLE, RowExt, TipExt, icon_button, inner_button, later, quiet_button, spinner, stepper, switch, tag};
-use dv_core::highlight::Style;
+use crate::ui::{CONTROL_H, TAG_RADIUS, UNAVAILABLE, RowExt, TipExt, icon_button, inner_button, later, quiet_button, spinner, stepper, switch};
 use dv_navigation::servers::Known;
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontFeatures, FontWeight, Global, HighlightStyle,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Subscription, WeakEntity, Window, div,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight, Global,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -77,7 +77,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
 /// more stops, and servers that are run in another way now.
 fn take(s: Settings, cx: &mut App) {
     let was = settings(cx).navigation;
-    if was.allows_more_than(&s.navigation) {
+    if was.runs_in_more_than(&s.navigation) {
         let stop = dv_navigation::cancel();
         cx.background_executor().spawn(async move { stop() }).detach();
     } else {
@@ -135,6 +135,7 @@ pub fn appearance_changed(cx: &mut App) {
 /// Applies `s` to all that is drawn: colors, sizes, and how the wheel moves it.
 fn apply(s: &Settings, cx: &mut App) {
     apply_appearance(s, cx);
+    fonts::read_added(s.code_font, cx);
     measure(s, metrics().scale, cx);
     crate::smooth::set_tuning(crate::smooth::Tuning { wheel_speed: s.scroll_speed, glide: s.smooth_scroll });
 }
@@ -142,8 +143,9 @@ fn apply(s: &Settings, cx: &mut App) {
 /// Sizes follow the font settings, on a screen with `scale`: measures the code's font and sets the
 /// metrics.
 fn measure(s: &Settings, scale: f32, cx: &App) {
-    let char_w = crate::fonts::char_width(cx.text_system(), s.code_font, s.code_font_size);
-    let m = Metrics { font: s.code_font, ligatures: s.ligatures, ..Metrics::new(s.code_font_size, s.ui_font_size, char_w) };
+    let font = fonts::there_or_default(cx.text_system(), s.code_font);
+    let char_w = fonts::char_width(cx.text_system(), font, s.code_font_size);
+    let m = Metrics { font, ligatures: s.ligatures, ..Metrics::new(s.code_font_size, s.ui_font_size, char_w) };
     set_metrics(m.on_screen(scale));
 }
 
@@ -276,7 +278,7 @@ impl EventEmitter<Closed> for SettingsView {}
 
 /// The settings, over the window.
 pub struct SettingsView {
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     pub navigation: Entity<crate::navigation_settings::Pane>,
     pub scroll: gpui::ScrollHandle,
     /// Where each section starts in what scrolls, as drawn last.
@@ -292,12 +294,15 @@ pub struct SettingsView {
     /// How many are being added.
     adding: usize,
     pub image_error: Option<SharedString>,
+    pub font: FontChoice,
     /// The look whose background is being chosen (light or not): the one in effect, until the
     /// other is picked.
     look: bool,
     /// The look in effect when last drawn, and the one whose small pictures were asked for.
     in_effect: bool,
     thumbs: Option<bool>,
+    #[cfg(test)]
+    pub draws: usize,
     _subs: Vec<Subscription>,
 }
 
@@ -325,10 +330,12 @@ impl SettingsView {
             }),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
             cx.observe_global::<Installed>(|_, cx| cx.notify()),
+            cx.observe_global::<Faces>(|this, cx| this.fonts_found(cx)),
         ];
         // One may have been installed since they were looked for.
         servers::look_again(cx);
         editor::look(cx);
+        fonts::look(cx);
         SettingsView {
             focus: cx.focus_handle(),
             navigation: cx.new(|cx| crate::navigation_settings::Pane::new(workspace, window, cx)),
@@ -341,9 +348,12 @@ impl SettingsView {
             images: backdrop::images(),
             adding: 0,
             image_error: None,
+            font: FontChoice::default(),
             look: is_light(),
             in_effect: is_light(),
             thumbs: None,
+            #[cfg(test)]
+            draws: 0,
             _subs: subs,
         }
     }
@@ -436,6 +446,17 @@ impl SettingsView {
             this.update(cx, |this, cx| this.add_images(paths, cx)).ok();
         })
         .detach();
+    }
+
+    /// Adds what is dropped: fonts for the code, and backgrounds.
+    fn add_files(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let (fonts, images): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| fonts::is_font(p));
+        if !fonts.is_empty() {
+            self.add_fonts(fonts, cx);
+        }
+        if !images.is_empty() {
+            self.add_images(images, cx);
+        }
     }
 
     /// Keeps copies of images as backgrounds, and shows the last one.
@@ -648,12 +669,12 @@ impl SettingsView {
     fn render_text(&self, s: &Settings, cx: &Context<Self>) -> gpui::Div {
         let (code_steps, ui_steps) = (sizes(&CODE_FONT_SIZES), sizes(&UI_FONT_SIZES));
         // Kept, dimmed, with a font that has none: its value is there for the next one.
-        let has = s.code_font.has_ligatures();
+        let has = self.has_ligatures(cx);
         let size = |id, v: f32, range: &std::ops::RangeInclusive<f32>, set: fn(&mut Settings, bool, &[f32]), steps: Vec<f32>| {
             stepper(id, format!("{v}"), [v > *range.start(), v < *range.end()], move |up, cx| update(cx, |s| set(s, up, &steps)))
         };
         self.section(Section::Text, s, cx).child(card([
-            block("Code font", div(), render_code_fonts(s)).into_any_element(),
+            block("Code font", self.render_font_button(s, cx), self.render_font_sample(s)).into_any_element(),
             row("Ligatures", switch("ligatures", s.ligatures, has, |cx| update(cx, |s| s.ligatures = !s.ligatures))).when(!has, |d| d.opacity(UNAVAILABLE)).into_any_element(),
             row("Code size", size("code", s.code_font_size, &CODE_FONT_SIZES, |s, up, steps| s.code_font_size = step(s.code_font_size, up, steps), code_steps)).into_any_element(),
             row("Interface size", size("ui", s.ui_font_size, &UI_FONT_SIZES, |s, up, steps| s.ui_font_size = step(s.ui_font_size, up, steps), ui_steps)).into_any_element(),
@@ -745,51 +766,6 @@ fn render_themes(s: &Settings) -> impl IntoElement {
         let id = format!("theme-{}", t.name().to_lowercase());
         choice(id, swatch(t), t.name(), on == t).on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.theme = t))
     }))
-}
-
-/// The fonts for the code, as tiles: each writes a line of code in its font, as the code would
-/// be (its ligatures on or off); those that join signs say so.
-fn render_code_fonts(s: &Settings) -> impl IntoElement {
-    tiles(3).children(crate::system::fonts().code().iter().map(|&f| {
-        let on = s.code_font == f;
-        let id = format!("code-font-{}", f.family().to_lowercase().replace(' ', "-"));
-        let label = div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .items_center()
-            .gap(px(6.))
-            .child(name_label(f.family(), on).min_w_0())
-            .when(f.has_ligatures(), |d| d.child(tag("ligatures", FG_DIM, NUMBER_BG)));
-        choice_with(id, sample(f, s.ligatures), label, on).on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.code_font = f))
-    }))
-}
-
-/// A font in small: two lines of code in it, in the code's colours. Its letters, the
-/// characters a code font tells apart (`0O1lI`), and signs its ligatures join.
-fn sample(font: CodeFont, ligatures: bool) -> gpui::Div {
-    let color = |style: Style| HighlightStyle { color: Some(c(syntax(style))), ..HighlightStyle::default() };
-    let (sign, string) = (color(Style::Keyword), color(Style::String));
-    div()
-        .w_full()
-        .h(px(ux(52.)))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .rounded(px(5.))
-        .border_1()
-        .border_color(ca(HAIRLINE))
-        .bg(c(WINDOW_BG))
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .font_family(font.family())
-        .font_features(if ligatures { FontFeatures::default() } else { FontFeatures::disable_ligatures() })
-        .text_size(tx(15.))
-        .line_height(tx(20.))
-        .text_color(c(FG_CODE))
-        .child(StyledText::new("let fig = \"0O1lI\"").with_highlights([(0..3, sign), (8..9, sign), (10..17, string)]))
-        .child(StyledText::new("a => a !== b && c").with_highlights([(2..4, sign), (7..10, sign), (13..15, sign)]))
 }
 
 /// A theme in small, in the mode in effect: the window with an added and a removed line.
@@ -921,7 +897,12 @@ const HEAD_H: f32 = 52.;
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.draws += 1;
+        }
         crate::smooth::apply(&mut self.wheel_input, &self.scroll, window);
+        self.font.scroll(window);
         if self.in_effect != is_light() {
             self.in_effect = is_light();
             self.look = is_light();
@@ -981,7 +962,7 @@ impl Render for SettingsView {
                 .overflow_hidden()
                 .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(Closed)))
                 .on_action(cx.listener(|_, _: &gpui_component::input::Escape, _, cx| cx.emit(Closed)))
-                .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| this.add_images(files.paths().to_vec(), cx)))
+                .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| this.add_files(files.paths().to_vec(), cx)))
                 .child(title)
                 .child(
                     div()
@@ -1008,6 +989,7 @@ impl Render for SettingsView {
                     .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Closed))),
             )
             .child(panel)
+            .children(self.render_fonts(window, cx))
     }
 }
 

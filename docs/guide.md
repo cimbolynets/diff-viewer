@@ -5,6 +5,7 @@
 - [Comparing branches and commits](#comparing-branches-and-commits)
 - [Reading a diff](#reading-a-diff)
 - [Markdown preview](#markdown-preview)
+- [Images](#images)
 - [Search and filters](#search-and-filters)
 - [Viewed files](#viewed-files)
 - [Review comments](#review-comments)
@@ -31,7 +32,7 @@ Press `?` in the app for the full list. The most common ones:
 | ⌥V | Show only what changed since the file was marked as viewed |
 | C / ⇧C | Comment on the selection or reply / resolve or reopen a comment |
 | S | Switch between split and unified view |
-| P | Switch between a Markdown file's preview and its source |
+| P | Switch between the preview and the source of a Markdown or SVG file |
 | ⌥Z | Toggle word wrap |
 | ⌘+ / ⌘− / ⌘0 | Increase / decrease / reset the text size |
 | ⌘1–⌘9 | Switch to a tab (⌘9 is the last one) |
@@ -123,6 +124,19 @@ Images are read from the repository, in the version being compared. Nothing is l
 network: a remote image is replaced by a link. Basic HTML such as `<details>`, `<img>` and `<kbd>` is
 rendered, and more complex HTML is shown as source.
 
+## Images
+
+Changed PNG, JPEG, GIF, WebP, BMP, ICO and TIFF files are shown as images, with the dimensions and the
+file size of each version. The two versions are side by side at the same scale. **Swipe** in the header
+of the file puts them on top of each other: drag the line between them to see more of one or the other.
+
+An SVG file is shown as source. Press P, or click the book icon in its header, to see the image.
+
+An image opened in its own tab is scaled down to fit. **100%** shows it at its full size: drag it, or
+scroll, to move around. The checkerboard marks the transparent parts of an image.
+
+Images larger than 24 MB, and other binary files, are only listed.
+
 ## Search and filters
 
 ⌘F searches the current file. ⇧⌘F searches the whole diff or the whole repository.
@@ -211,7 +225,8 @@ dv agents remove Claude            # remove the agent and keep its messages
 ## Code navigation
 
 Hover over a name to see its definition. In the settings, the definition can also be shown only while ⌘
-is held, or not at all.
+is held, or not at all. While a language server is still reading the project, you see its progress
+instead, and if it can't answer, the reason.
 
 | Shortcut | Action |
 |---|---|
@@ -226,9 +241,9 @@ rust-analyzer (Rust), ty (Python) and gopls (Go) are used if they are installed,
 first use if not. rust-analyzer also needs Rust itself (`cargo`) to read a project.
 
 > [!NOTE]
-> Language servers can run a project's build scripts and macros, so the app asks for permission once
-> for each repository. **Settings › Code navigation › Repositories** sets it in advance: **Ask**,
-> **Allow** or **Never**.
+> Language servers can run a project's build scripts and macros. They start when you first look up a
+> name in their language. You can turn them off for a repository in **Settings › Code navigation ›
+> Repositories**.
 
 ### Language servers
 
@@ -277,7 +292,11 @@ Press ⌘, to open the settings. They cover the theme, light and dark appearance
 wrap, Markdown preview, scrolling, the external editor (⌘E) and code navigation. **Reset** next to a
 section's title restores its defaults.
 
-They are stored in `settings.json` in the app's [data folder](#files-on-disk):
+Code can be shown in any monospaced font that is installed, or in Cascadia Code, Fira Code or JetBrains
+Mono, which come with the app. **Add font file…** at the end of the list adds a `.ttf`, `.otf` or `.ttc`
+file without installing it: the app keeps a copy in its data folder.
+
+The settings are stored in `settings.json` in the app's [data folder](#files-on-disk):
 
 ```json
 {
@@ -301,7 +320,7 @@ the timestamps of a shared index or of existing objects.
 
 | Folder | macOS | Linux | Contents |
 |---|---|---|---|
-| Data | `~/Library/Application Support/Diff Viewer` | `~/.local/share/diff-viewer` | Settings, open tabs, comments, viewed marks, downloaded language servers and the error log, `dv.log` |
+| Data | `~/Library/Application Support/Diff Viewer` | `~/.local/share/diff-viewer` | Settings, added fonts and backgrounds, open tabs, comments, viewed marks, downloaded language servers and the error log, `dv.log` |
 | Cache | `~/Library/Caches/Diff Viewer` | `~/.cache/diff-viewer` | Build output of language servers |
 
 On Linux, `XDG_DATA_HOME` and `XDG_CACHE_HOME` are respected.

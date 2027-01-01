@@ -7,14 +7,14 @@ use crate::review::{Review, kbd};
 use crate::glass;
 use crate::popup;
 use crate::theme::*;
-use crate::vlist::Layout;
+use crate::vlist::{Layout, Scroll};
 use dv_core::compare::Preset;
 use dv_core::model::FileStatus;
 use dv_core::{DiffDocument, Repo};
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, StyledText, Styled, Subscription, TextRun,
-    Window, div, font, point, prelude::FluentBuilder, px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, StyledText, Styled, Subscription, TextRun,
+    Window, div, font, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use std::collections::HashMap;
@@ -222,7 +222,7 @@ impl Command {
             Command::FoldFile => "Fold file",
             Command::MarkViewed => "Mark file viewed",
             Command::SinceViewed => "Toggle new since viewed",
-            Command::Preview => "Toggle Markdown preview",
+            Command::Preview => "Toggle preview of Markdown or SVG",
             Command::NextUnviewed => "Next file not viewed",
             Command::ClearViewed => "Clear viewed marks",
             Command::NextUnseen => "Next new message",
@@ -448,7 +448,7 @@ pub struct Palette {
     exact: Option<usize>,
     selected: usize,
     done: bool,
-    scroll: ScrollHandle,
+    scroll: Scroll,
     wheel_input: crate::smooth::Smooth,
     _sub: Subscription,
 }
@@ -497,7 +497,7 @@ impl Palette {
             exact: None,
             selected: 0,
             done: false,
-            scroll: ScrollHandle::new(),
+            scroll: Scroll::default(),
             wheel_input: Default::default(),
             _sub: sub,
         };
@@ -507,7 +507,7 @@ impl Palette {
 
     /// Lists what matches `text`, from the top.
     pub fn refilter(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.scroll.to_top();
         self.fill(text);
         self.select_first();
         self.load(cx);

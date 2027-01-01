@@ -142,13 +142,15 @@ enum Kind {
     Strip,
     /// The head of a card, rounded where the card is: the card's code under it is solid.
     Head,
+    /// The same where nothing of the card is under it.
+    HeadAlone,
 }
 
 impl Kind {
     fn tint(self) -> Hsla {
         let mut tint = ca(match self {
             Kind::Panel => TINT_PANEL,
-            Kind::Capsule | Kind::Tab | Kind::Head | Kind::OverCode => TINT_CAPSULE,
+            Kind::Capsule | Kind::Tab | Kind::Head | Kind::HeadAlone | Kind::OverCode => TINT_CAPSULE,
             Kind::Popover | Kind::Menu | Kind::Bar => TINT_POPOVER,
             Kind::Alert => TINT_ALERT,
             Kind::Strip => TINT_STRIP,
@@ -170,7 +172,7 @@ impl Kind {
         match self {
             Kind::Capsule | Kind::Tab | Kind::Bar | Kind::Alert | Kind::OverCode => 11.,
             Kind::Panel | Kind::Popover | Kind::Menu => 9.,
-            Kind::Head | Kind::Strip => 0.,
+            Kind::Head | Kind::HeadAlone | Kind::Strip => 0.,
         }
     }
 
@@ -182,7 +184,7 @@ impl Kind {
             // Fainter in the dark look: a long edge is seen more than a short one.
             Kind::Popover | Kind::Menu => Light { top: by(0.12, 1.), reach: by(0.5, 0.7), bottom: by(0.04, 0.95), glow: by(0.015, 0.5), sheen },
             Kind::Panel => Light { sheen: 0., ..Kind::Popover.light() },
-            Kind::Head => Light { top: by(0.2, 1.), reach: 0.7, ..Light::default() },
+            Kind::Head | Kind::HeadAlone => Light { top: by(0.2, 1.), reach: 0.7, ..Light::default() },
             Kind::Strip => Light::default(),
         }
     }
@@ -194,7 +196,7 @@ impl Kind {
             Kind::Popover => vec![shadow(2., 8., 0., SHADOW_CONTROL), shadow(20., 56., -10., SHADOW_POPOVER)],
             Kind::Menu => vec![shadow(1., 4., 0., SHADOW_CONTROL), shadow(8., 24., -6., SHADOW_POPOVER)],
             Kind::Bar | Kind::Alert => vec![shadow(3., 14., -2., SHADOW_POPOVER)],
-            Kind::Strip | Kind::Tab | Kind::Head => Vec::new(),
+            Kind::Strip | Kind::Tab | Kind::Head | Kind::HeadAlone => Vec::new(),
         }
     }
 
@@ -203,11 +205,16 @@ impl Kind {
             Kind::Panel | Kind::Popover | Kind::Menu => Corners::all(px(SURFACE_RADIUS)),
             Kind::Capsule | Kind::Tab | Kind::Bar | Kind::Alert | Kind::OverCode => Corners::all(bounds.size.width.min(bounds.size.height) / 2.),
             Kind::Strip => Corners::all(px(0.)),
-            Kind::Head => {
+            Kind::Head | Kind::HeadAlone => {
                 let r = px(crate::diff_pane::CARD_RADIUS - 1.);
-                Corners { top_left: r, top_right: r, bottom_right: px(0.), bottom_left: px(0.) }
+                let below = if self == Kind::Head { px(0.) } else { r };
+                Corners { top_left: r, top_right: r, bottom_right: below, bottom_left: below }
             }
         }
+    }
+
+    fn is_head(self) -> bool {
+        matches!(self, Kind::Head | Kind::HeadAlone)
     }
 
     fn radius(self, bounds: &Bounds<Pixels>) -> Pixels {
@@ -308,9 +315,9 @@ pub fn strip(el: impl IntoElement) -> Pane {
     Pane { kind: Kind::Strip, child: el.into_any_element() }
 }
 
-/// The head of a card, as glass.
-pub fn head(el: impl IntoElement) -> Pane {
-    Pane { kind: Kind::Head, child: el.into_any_element() }
+/// The head of a card, as glass; `alone`: all there is of the card.
+pub fn head(el: impl IntoElement, alone: bool) -> Pane {
+    Pane { kind: if alone { Kind::HeadAlone } else { Kind::Head }, child: el.into_any_element() }
 }
 
 /// A few words on the background; any fainter they couldn't be read on clear glass.
@@ -353,7 +360,7 @@ impl Pane {
         }
         let under = |window: &mut Window| {
             window.paint_drop_shadows(bounds, corners, &kind.shadows());
-            if kind != Kind::Head {
+            if !kind.is_head() {
                 // As thick in the corners as between them: around the same points.
                 let line = snap_up(0.5);
                 window.paint_drop_shadows(bounds, corners.map(|r| *r + px(line)), &[shadow(0., 0., line, GLASS_LINE)]);
@@ -388,7 +395,7 @@ impl Pane {
     /// Without an image to show, as over the desktop: the tint of a panel. A control has a look of
     /// its own.
     fn paint_plain(&self, bounds: Bounds<Pixels>, window: &mut Window) {
-        if !matches!(self.kind, Kind::Panel | Kind::Head) {
+        if self.kind != Kind::Panel && !self.kind.is_head() {
             return;
         }
         let corners = self.kind.corners(&bounds);

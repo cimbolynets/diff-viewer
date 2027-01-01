@@ -114,6 +114,28 @@ impl std::fmt::Display for Note {
     }
 }
 
+/// Why a lookup failed, and what the server said about it, if it did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub why: String,
+    pub said: Option<String>,
+}
+
+impl Failure {
+    /// What `error` tells.
+    pub fn of(error: anyhow::Error) -> Failure {
+        error.downcast().unwrap_or_else(|e| Failure { why: format!("{e:#}"), said: None })
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for Failure {}
+
 impl Results {
     /// Nothing was found, and why.
     pub fn none(why: &str) -> Results {
@@ -199,7 +221,9 @@ impl Server {
         if dv_core::repo::resolve(&repo, "HEAD")?.as_deref() != Some(commit) {
             return Ok(false);
         }
-        Ok(!dv_core::repo::status(root)?.iter().any(|e| self.reads(&e.path) || e.orig_path.as_deref().is_some_and(|p| self.reads(p))))
+        // Reading a project that has none writes one, which says what was read all the same.
+        let is_left = |e: &dv_core::repo::StatusEntry| e.index == b'?' && extension(&e.path) == "lock";
+        Ok(!dv_core::repo::status(root)?.iter().any(|e| !is_left(e) && (self.reads(&e.path) || e.orig_path.as_deref().is_some_and(|p| self.reads(p)))))
     }
 
     /// Whether a change of `path` can change answers.
@@ -273,11 +297,15 @@ mod tests {
         // What the server doesn't read can be different.
         write(&root, "notes.txt", b"two\n");
         assert!(server.sees(&root, &first).unwrap());
+        write(&root, "Cargo.lock", b"version = 4\n");
+        assert!(server.sees(&root, &first).unwrap(), "a lock file that reading the project leaves");
         write(&root, "b.py", b"y = 2\n");
         assert!(!server.sees(&root, &first).unwrap(), "a new file it would read");
         commit_all(&root, "two", 1_700_000_100);
         assert!(!server.sees(&root, &first).unwrap(), "another commit is checked out");
         assert!(server.sees(&root, &commit("HEAD")).unwrap());
+        write(&root, "Cargo.lock", b"version = 5\n");
+        assert!(!server.sees(&root, &commit("HEAD")).unwrap(), "one of the repository's");
     }
 
     #[test]

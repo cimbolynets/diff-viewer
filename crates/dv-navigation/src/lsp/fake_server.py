@@ -42,9 +42,12 @@ while (message := read()) is not None:
         send(id="edit", method="workspace/applyEdit", params={"edit": {}})
         send(method="$/progress", params={"token": 1, "value": {"kind": "begin", "title": "Indexing", "percentage": 0}})
         send(method="$/progress", params={"token": 1, "value": {"kind": "report", "percentage": 43}})
+        if "message" in table:
+            sys.stderr.write("ERROR " + "x" * 200 + "error: no manifest\n --> here\n")
+            sys.stderr.flush()
         if name == "rust-analyzer":
             send(method="experimental/serverStatus", params={"health": "ok", "quiescent": False})
-            send(method="experimental/serverStatus", params={"health": table.get("health", "ok"), "quiescent": True})
+            send(method="experimental/serverStatus", params={"health": table.get("health", "ok"), "quiescent": True, "message": table.get("message")})
             with open(log_path, "a") as log:
                 log.write('{"method": "quiescent"}\n')
     elif method == "shutdown":
@@ -60,9 +63,13 @@ while (message := read()) is not None:
                 f.write(str(helper.pid))
             time.sleep(2)
         if table.get("crash"):
+            sys.stderr.write("reading\n\npanicked at src/main.rs:1\n")
+            sys.stderr.flush()
             os._exit(1)
         if modified < table.get("modified", 0):
             modified += 1
             send(id=id, error={"code": -32801, "message": "content modified"})
+        elif "error" in table:
+            send(id=id, error={"code": -32603, "message": table["error"]})
         else:
             send(id=id, result=table[method])

@@ -217,7 +217,9 @@ impl Review {
         let Some((rev, path)) = self.text_source(file) else {
             self.shown.file_texts.insert(file, FileText::Failed);
             self.shown.pending_reveals.retain(|p| p.0 != file);
-            self.shown.pending_line.take_if(|p| p.0 == file);
+            if self.shown.pending_line.take_if(|p| p.0 == file).is_some() {
+                self.go_to_file(file, cx);
+            }
             return;
         };
         if !self.shown.texts_reading.insert(file) {
@@ -274,6 +276,7 @@ impl Review {
             self.shown.file_texts.insert(file, FileText::Failed);
             if line.is_some() {
                 self.keep_marks(false);
+                self.go_to_file(file, cx);
             }
             if line.is_some() || !asked.is_empty() {
                 self.changed_since(file, cx);
@@ -288,6 +291,10 @@ impl Review {
         // The filter may hide the file by now.
         if let Some((no, y)) = line.filter(|_| self.shown.doc.as_ref().is_some_and(|d| d.is_shown(file))) {
             self.reveal_line_no(file, no, &text, cx);
+            // A name gone to is outlined itself, and what is gone back to isn't.
+            if self.nav.landed.is_none() && y.is_none() {
+                self.shown.flash = Some(crate::flash::Flash::file(file));
+            }
             if let Some((line, y)) = self.line_numbered(file, false, no).zip(y) {
                 self.put_back(file, On::Line(line), y);
             }
@@ -342,11 +349,14 @@ impl Review {
             Some(&FileText::Read { lines, .. }) => self.hidden_around(file, no, lines).is_some(),
             None => true,
         };
-        self.go_to_file(file, cx);
-        if hidden {
-            self.shown.pending_line = Some((file, no, None));
-            self.read_text(file, cx);
+        if !hidden {
+            self.go_to_file(file, cx);
+            return;
         }
+        // It goes there in one go, once there is a line to go to.
+        self.shown.pending_line = Some((file, no, None));
+        self.read_text(file, cx);
+        cx.notify();
     }
 
     /// Goes to line `no` of `file` if the document has it.
@@ -417,7 +427,9 @@ impl Review {
             if self.finding() {
                 self.find_more(cx);
             }
-            self.highlight(cx);
+            // In colour from their first frame on.
+            self.shown.goes = true;
+            self.highlight_shown(cx);
         }
     }
 

@@ -1,0 +1,74 @@
+<!-- The app draws it in the colours of its theme: these are those of the dark one. -->
+<!DOCTYPE svg [
+  <!ENTITY paper "#161a20">
+  <!ENTITY head "#20242a">
+  <!ENTITY edge "#3a3f45">
+  <!ENTITY soft "#34383e">
+  <!ENTITY ink "#5f6369">
+  <!ENTITY strong "#b7bdc3">
+  <!ENTITY pointer "#f0f6fc">
+  <!ENTITY accent "#4493f8">
+  <!ENTITY selected "#14376c">
+  <!ENTITY keyword "#bb5d59">
+  <!ENTITY string "#7a9fbe">
+  <!ENTITY constant "#5b8fbe">
+  <!ENTITY function "#9b7ebe">
+  <!ENTITY added "#3fb950">
+  <!ENTITY removed "#ff6a61">
+  <!ENTITY changed "#d29922">
+  <!ENTITY shade "0.5">
+  <!ENTITY glow "0.13">
+]>
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="280" viewBox="0 0 460 280" fill="none">
+  <defs>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="&accent;" stop-opacity="&glow;"/><stop offset="1" stop-color="&accent;" stop-opacity="0"/></radialGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0.5" stop-color="#fff"/><stop offset="0.94" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <mask id="down" maskUnits="userSpaceOnUse" x="0" y="0" width="460" height="280"><rect width="460" height="280" fill="url(#fade)"/></mask>
+    <filter id="lift" x="-25%" y="-25%" width="150%" height="160%"><feDropShadow dx="0" dy="9" stdDeviation="11" flood-color="#000" flood-opacity="&shade;"/></filter>
+    <g id="sheet">
+      <rect x="0.500" y="0.500" width="259" height="215" rx="12" fill="&paper;" stroke="&edge;"/>
+      <path d="M1 32V12.500C1 6.100 6.100 1 12.500 1h235C253.900 1 259 6.100 259 12.500V32Z" fill="&head;"/>
+      <path d="M1 32.500h258" stroke="&edge;"/>
+    </g>
+    <clipPath id="in"><rect x="1" y="33" width="258" height="182"/></clipPath>
+  </defs>
+  <ellipse cx="236" cy="136" rx="224" ry="132" fill="url(#glow)"/>
+  <g mask="url(#down)">
+    <g opacity="0.4" transform="rotate(8 290 150) translate(166 26)"><use href="#sheet"/></g>
+    <g opacity="0.7" transform="rotate(4 290 150) translate(160 24)"><use href="#sheet"/></g>
+    <g transform="translate(152 22)">
+      <g filter="url(#lift)"><use href="#sheet"/></g>
+      <rect x="15" y="12.500" width="3" height="8" rx="1.500" fill="&changed;"/>
+      <rect x="28" y="13" width="82" height="7" rx="3.500" fill="&strong;"/>
+      <rect x="196" y="13" width="20" height="7" rx="3.500" fill="&added;"/><rect x="222" y="13" width="14" height="7" rx="3.500" fill="&removed;"/>
+      <g clip-path="url(#in)">
+        <rect x="1" y="60" width="258" height="18" fill="&removed;" fill-opacity="0.2"/>
+        <rect x="1" y="78" width="258" height="36" fill="&added;" fill-opacity="0.2"/>
+        <rect x="1" y="150" width="258" height="18" fill="&added;" fill-opacity="0.2"/>
+      </g>
+      <g fill="&soft;"><rect x="15" y="48" width="10" height="6" rx="3"/><rect x="15" y="120" width="10" height="6" rx="3"/><rect x="15" y="138" width="10" height="6" rx="3"/><rect x="15" y="174" width="10" height="6" rx="3"/></g>
+      <g stroke-width="1.800" stroke-linecap="round"><path d="M17 69h6" stroke="&removed;"/><path d="M17 87h6m-3-3v6M17 105h6m-3-3v6M17 159h6m-3-3v6" stroke="&added;"/></g>
+      <rect x="40" y="48" width="36" height="6" rx="3" fill="&keyword;"/><rect x="82" y="48" width="58" height="6" rx="3" fill="&function;"/><rect x="146" y="48" width="40" height="6" rx="3" fill="&ink;"/>
+      <rect x="56" y="66" width="26" height="6" rx="3" fill="&keyword;"/><rect x="88" y="66" width="68" height="6" rx="3" fill="&ink;"/>
+      <rect x="56" y="84" width="26" height="6" rx="3" fill="&keyword;"/><rect x="88" y="84" width="34" height="6" rx="3" fill="&ink;"/><rect x="128" y="84" width="78" height="6" rx="3" fill="&constant;"/>
+      <rect x="56" y="102" width="50" height="6" rx="3" fill="&function;"/><rect x="112" y="102" width="62" height="6" rx="3" fill="&string;"/>
+      <rect x="72" y="120" width="34" height="6" rx="3" fill="&ink;"/><rect x="112" y="120" width="40" height="6" rx="3" fill="&constant;"/>
+      <rect x="72" y="138" width="54" height="6" rx="3" fill="&ink;"/>
+      <rect x="56" y="156" width="32" height="6" rx="3" fill="&keyword;"/><rect x="94" y="156" width="88" height="6" rx="3" fill="&ink;"/>
+      <rect x="40" y="174" width="12" height="6" rx="3" fill="&ink;"/>
+    </g>
+  </g>
+  <g transform="translate(22 96)">
+    <rect x="0.500" y="0.500" width="181" height="153" rx="13" fill="&paper;" stroke="&edge;" filter="url(#lift)"/>
+    <rect x="7" y="58" width="168" height="26" rx="7" fill="&selected;"/>
+    <g stroke-width="2.200" stroke-linecap="round" fill="none">
+      <path d="M26 20v114" stroke="&ink;"/>
+      <path d="M26 118c0-14 18-12 18-26V71" stroke="&accent;"/>
+      <path d="M26 66c0-10 18-8 18-21" stroke="&changed;"/>
+    </g>
+    <g stroke="&paper;" stroke-width="2.500"><circle cx="26" cy="20" r="5.500" fill="&ink;"/><circle cx="44" cy="45" r="5.500" fill="&changed;"/><circle cx="44" cy="71" r="6" fill="&accent;"/><circle cx="26" cy="98" r="5.500" fill="&ink;"/><circle cx="26" cy="124" r="5.500" fill="&ink;"/></g>
+    <g fill="&ink;"><rect x="62" y="16.500" width="40" height="7" rx="3.500"/><rect x="62" y="41.500" width="76" height="7" rx="3.500"/><rect x="62" y="94.500" width="62" height="7" rx="3.500"/><rect x="62" y="120.500" width="46" height="7" rx="3.500"/></g>
+    <rect x="62" y="67.500" width="78" height="7" rx="3.500" fill="&strong;"/>
+    <path d="M148 66.500c-.600-1.500.900-3 2.400-2.400l20.600 8.300c1.700.700 1.500 3.100-.200 3.600l-8.600 2.500c-.600.200-1.100.600-1.300 1.300l-2.500 8.600c-.500 1.700-2.900 1.900-3.600.200Z" fill="&pointer;" stroke="&paper;" stroke-width="2.200" stroke-linejoin="round"/>
+  </g>
+</svg>

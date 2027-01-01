@@ -1,12 +1,12 @@
 //! Each provider has a thread of its own and stays warm for a while. The compiler runs in another
 //! process, a copy of `dv`: whatever a project's types do to it, the app goes on.
 
-use crate::{Backend, Preparation, Provider, Request, Results, lsp::Lsp, typescript::TypeScript, typescript::engine};
+use crate::{Action, Backend, Preparation, Provider, Request, Results, lsp::Lsp, typescript::TypeScript, typescript::engine};
 use anyhow::{Context, Result, bail, ensure};
 use dv_platform::{Tree, processes};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -122,8 +122,8 @@ impl Generation {
     }
 }
 
-/// Looks a name up. Blocking; a newer lookup by the same provider takes the place of one that
-/// hasn't started yet.
+/// Looks a name up. Blocking; a newer lookup of a definition by the same provider takes the place of
+/// one that hasn't started yet.
 pub fn query(backend: Backend, req: Request) -> Result<Results> {
     Generation::current().query(backend, req)
 }
@@ -235,9 +235,12 @@ pub fn running() -> Vec<Running> {
 pub fn restart(language: Option<&str>) {
     let it = language.map(str::to_owned);
     let what = STARTED.lock().unwrap().iter().find(|s| slot(&s.what.backend) == it).map(|s| s.what.clone());
-    cancel_one(language)();
+    let stop = cancel_one(language);
+    // Whatever is cancelled while it stops isn't to start again.
+    let next = Generation::current();
+    stop();
     if let Some(what) = what {
-        let _ = submit(Generation::current(), it, Job::Start(what));
+        let _ = submit(next, it, Job::Start(what));
     }
 }
 
@@ -287,20 +290,37 @@ fn provider(warm: &mut Option<(Backend, Box<dyn Provider>)>, backend: &Backend, 
     })
 }
 
+/// Which of `asked` is next: a definition, which comes first, or a list that `passed` of them have gone
+/// before already. Someone who points at one name after another doesn't keep it waiting for good.
+fn turn(asked: &[Action], passed: &mut usize) -> usize {
+    const MOST: usize = 3;
+    let list = asked.iter().position(|a| *a != Action::Definition);
+    let next = list.filter(|_| *passed >= MOST).unwrap_or(0);
+    *passed = if list.is_some_and(|list| list != next) { *passed + 1 } else { 0 };
+    next
+}
+
 fn supervise(jobs: mpsc::Receiver<Job>, slot: Slot, generation: Generation) {
     let mut warm: Option<(Backend, Box<dyn Provider>)> = None;
     // What is left to prepare, and the part of it to go on with.
     let mut rest: Option<(Preparation, usize)> = None;
+    // One definition at most: a list of references is waited for, also while names are pointed at.
+    let mut asked: VecDeque<Box<Query>> = VecDeque::new();
+    let mut passed = 0;
     loop {
-        let mut next = None;
         let mut start = None;
-        // With something left to prepare, only what is there already is taken first.
-        let wait = if rest.is_some() { Duration::ZERO } else { IDLE };
+        // With something left to do, only what is there already is taken first.
+        let wait = if rest.is_some() || !asked.is_empty() { Duration::ZERO } else { IDLE };
         let mut take = |job| match job {
             Job::Query(query) => {
-                if let Some(old) = next.replace(query) {
+                let is_definition = |q: &Query| q.req.action == Action::Definition;
+                if is_definition(&query)
+                    && let Some(old) = asked.iter().position(|q| is_definition(q)).and_then(|i| asked.remove(i))
+                {
                     let _ = old.reply.send(Err(anyhow::anyhow!("Replaced by a newer lookup")));
                 }
+                // It is there in no time, a list may take a while.
+                if is_definition(&query) { asked.push_front(query) } else { asked.push_back(query) }
             }
             Job::Prepare(what) => rest = Some((what, 0)),
             Job::Start(what) => start = Some(what),
@@ -313,16 +333,18 @@ fn supervise(jobs: mpsc::Receiver<Job>, slot: Slot, generation: Generation) {
         while let Ok(job) = jobs.try_recv() {
             take(job);
         }
-        if let Some(query) = next {
+        if let Some(query) = asked.remove(turn(&asked.iter().map(|q| q.req.action).collect::<Vec<_>>(), &mut passed)) {
             let Query { backend, req, reply } = *query;
             let run = || -> Result<Results> {
                 generation.check(&slot)?;
                 let mut provider = provider(&mut warm, &backend, &req.root, generation)?;
-                // One that fails isn't kept.
-                let results = provider.query(&req)?;
+                let results = provider.query(&req);
                 generation.check(&slot)?;
-                warm = Some((backend, provider));
-                Ok(results)
+                // A compiler that fails isn't kept. A server's client sees to its server itself.
+                if results.is_ok() || matches!(backend, Backend::Local(_)) {
+                    warm = Some((backend, provider));
+                }
+                results
             };
             // It has started what was to be there, too.
             let _ = reply.send(run());
@@ -467,6 +489,16 @@ pub fn run_worker() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_waits_for_a_few_names_only() {
+        use Action::{Definition, References};
+        let mut passed = 0;
+        let went: Vec<usize> = (0..5).map(|_| turn(&[Definition, References, References], &mut passed)).collect();
+        assert_eq!(went, [0, 0, 0, 1, 0]);
+        let mut passed = 0;
+        assert_eq!([turn(&[Definition], &mut passed), turn(&[References], &mut passed), passed], [0, 0, 0]);
+    }
 
     #[test]
     fn a_server_holds_no_pipe_it_was_not_given() {

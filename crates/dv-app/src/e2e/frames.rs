@@ -437,6 +437,26 @@ fn scrolling_draws_only_what_scrolls(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_settings_are_drawn_once_for_each_step_they_scroll(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    cx.press("cmd-,");
+    super::settings::scroll_to(&ws, cx, "section-text");
+    let view = ws.read_with(cx, |w, _| w.settings().cloned().unwrap());
+    let draws = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.draws);
+    let wheel = |cx: &mut VisualTestContext| {
+        cx.simulate_event(gpui::ScrollEvent { position: point(px(800.), px(500.)), delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-10.))), ..Default::default() });
+        cx.run_until_parked();
+    };
+    // The pointer comes to what is under it.
+    wheel(cx);
+    let (before, y) = (draws(cx), cx.debug_bounds("code-font").unwrap().top());
+    (0..3).for_each(|_| wheel(cx));
+    assert!(cx.debug_bounds("code-font").unwrap().top() < y, "it is in view, and moves");
+    assert_eq!(draws(cx) - before, 3);
+}
+
+#[gpui::test]
 fn the_comments_are_listed_once_and_only_those_in_view_are_made(cx: &mut TestAppContext) {
     let names: Vec<String> = (0..20).map(|f| format!("src/m{f}.ts")).collect();
     let files: Vec<(&str, String, String)> = names.iter().map(|n| (n.as_str(), lines(400, |i| format!("a{i}")), lines(400, |i| if i % 3 == 0 { format!("b{i}") } else { format!("a{i}") }))).collect();

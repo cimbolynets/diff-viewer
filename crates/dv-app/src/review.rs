@@ -15,7 +15,7 @@ use crate::previews::Previewed;
 use crate::side_panel::{TreeAt, TreePlace};
 use crate::glass::Glass;
 use crate::theme::*;
-use crate::vlist::Layout;
+use crate::vlist::{At, Layout, Scroll, Wanted};
 use dv_core::carried::Carried;
 use dv_core::compare::{Comparison, Loc, Preset, Subject};
 use dv_core::model::Diff;
@@ -99,6 +99,7 @@ pub enum ReviewEvent {
     KeysBack,
     /// Show the file of this tab as it is in another revision.
     Revision(FileRef),
+    Settings(crate::settings::Section),
 }
 
 pub enum LoadState {
@@ -316,8 +317,8 @@ pub struct Review {
     pub area_w: f32,
     /// The side panel's list, but for the tree of the diff's files: that has its own, and is where
     /// it was left after another list.
-    pub side_scroll: ScrollHandle,
-    pub(crate) tree_scroll: ScrollHandle,
+    pub side_scroll: Scroll,
+    pub(crate) tree_scroll: Scroll,
     pub diff_focus: FocusHandle,
     pub palette: Option<Entity<Palette>>,
     /// The diff the open palette was opened on, once another took its place (by the serial it
@@ -327,6 +328,8 @@ pub struct Review {
     pub in_place_of: Option<Entity<Review>>,
     /// What its diff's room was measured in, with all there that takes some of it.
     measured_in: Option<Around>,
+    /// The room the diff is laid out for.
+    fits: Option<(gpui::Size<gpui::Pixels>, crate::theme::Metrics)>,
     /// Changes whenever the search's or the find bar's matches do.
     pub results_serial: u64,
     /// The app was in the background since this tab was last read: read it again when shown.
@@ -358,6 +361,8 @@ pub struct Review {
     pub(crate) repo_reads: u64,
     /// The repository is being read.
     reading_repo: bool,
+    /// It was read before: a file is read again if it changed since.
+    read_before: bool,
     /// The same for refreshes of the diff shown.
     pub(crate) diff_reads: u64,
     /// The latest of them is on its way.
@@ -738,13 +743,14 @@ impl Review {
             menu_name: None,
             menu_row: None,
             area_w: 0.,
-            side_scroll: ScrollHandle::new(),
-            tree_scroll: ScrollHandle::new(),
+            side_scroll: Scroll::default(),
+            tree_scroll: Scroll::default(),
             diff_focus,
             palette: None,
             palette_diff: None,
             in_place_of: None,
             measured_in: None,
+            fits: None,
             opened_dirs: spec.folders.opened.iter().map(|(key, dirs)| (key.clone(), dirs.iter().cloned().collect())).collect(),
             found_closed: HashSet::new(),
             viewed_dirs: HashSet::new(),
@@ -765,6 +771,7 @@ impl Review {
             generation: 0,
             repo_reads: 0,
             reading_repo: false,
+            read_before: false,
             diff_reads: 0,
             diff_reading: false,
             commit_reads: 0,
@@ -851,6 +858,8 @@ impl Review {
             }
             return false;
         }
+        // Read before it had any room, it couldn't go there then.
+        self.apply_pending_target(cx);
         self.apply_pending_look(cx);
         // Drawing begins this otherwise.
         if !self.is_colored() && (std::mem::take(&mut self.shown.hl_after_frame) || !self.shown.hl_running) {
@@ -915,20 +924,21 @@ impl Review {
     /// Whether the code in view has its colors, or has none.
     fn is_colored(&self) -> bool {
         let Some(doc) = &self.shown.doc else { return true };
-        let plain = |r: &dv_core::Row| [r.index, r.right].into_iter().any(|l| l != NO_ROW && doc.is_plain_yet(r.file as usize, l));
-        let in_view = self.shown.layout.visible(self.scroll_y(), self.viewport_height(), 0);
-        !doc.rows[in_view].iter().any(|r| r.kind == RowKind::Line && plain(r))
+        !self.lines_in_view(self.scroll_y()).into_iter().any(|(file, line)| doc.is_plain_yet(file, line))
     }
 
     /// Whether nothing is still to come that would change the code in view: what was read of the diff
     /// (one of its commits, say, or lines around its hunks), its comments, which files were viewed,
     /// as they are folded, and its colors.
     pub(crate) fn has_all(&self) -> bool {
-        let Some(doc) = self.shown.doc.as_ref().filter(|_| self.file.is_none()) else { return true };
+        let Some(doc) = &self.shown.doc else { return true };
+        let place = self.pending_target.is_none() && self.pending_look.is_none() && self.shown.pending_line.is_none();
+        if self.file.is_some() {
+            return place && self.is_colored();
+        }
         let c = &self.comments;
         let comments = c.placed || !(c.stale || c.reading);
         let views = self.views_known() || doc.diff.files.is_empty() || self.viewed_key().is_none();
-        let place = self.pending_look.is_none() && self.shown.pending_line.is_none();
         place && comments && views && self.is_colored()
     }
 
@@ -993,9 +1003,9 @@ impl Review {
     /// laid out: render tries again). A hidden file is shown.
     pub fn apply_pending_target(&mut self, cx: &mut Context<Self>) {
         let settled = match self.file {
-            // A navigation tab starts with the exact revision the lookup saw. Its first landing
-            // can use the file as soon as it arrives, while branch metadata is still loading.
-            Some(_) => !self.reading_file && (!self.reading_repo || self.subject.is_none() && self.nav.landed.is_some()),
+            // The repository read again may have another version of it, but not as it is read first,
+            // beside the file: that can take long.
+            Some(_) => !self.reading_file && !(self.reading_repo && self.read_before),
             // A preset asked for with it is still to be read; the comparison read again may
             // have it, or have more of it.
             None => self.subject.is_some() && self.initial.is_none() && !self.reading_repo && !self.diff_reading,
@@ -1143,6 +1153,7 @@ impl Review {
         let branch = self.branch_override.clone();
         self.repo_reads += 1;
         self.reading_repo = true;
+        self.read_before = !first;
         let (read, generation) = (self.repo_reads, self.generation);
         // At first the diff is read beside it: that can be of another state.
         let spec = self.loaded_spec.clone().filter(|_| !first);
@@ -1390,7 +1401,7 @@ impl Review {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
-                    let read = read_diff(&repo, &spec, Reading { then: then.as_deref(), marked: marked.as_ref(), previews, split, ..Reading::default() })?;
+                    let read = read_diff(&repo, &spec, Reading { then: then.as_deref(), marked: marked.as_ref(), previews: Some(previews), split, ..Reading::default() })?;
                     // The patch doesn't have the lines shown around it.
                     let now = |path: &str| {
                         let was = then.as_ref()?.files.iter().position(|f| f.new_path.as_deref() == Some(path))?;
@@ -1543,7 +1554,7 @@ impl Review {
             nav_file: _, hold: _, header_kept: _,
             // Of its rows, which are others.
             serial: _, source_serial: _, layout: _, laid_out_for: _, wrapped_w: _, file_cols: _, widths: _, tree: _, tree_rows: _, tree_layout: _,
-            hl_after_frame: _, hl_running: _, flash: _, glide: _, viewed_kept: _, news_asked: _,
+            hl_after_frame: _, hl_running: _, goes: _, flash: _, glide: _, viewed_kept: _, news_asked: _,
             // Its files were read again, with the lines shown of them: `texts`.
             file_texts: _, texts_reading: _, pending_reveals: _, pending_line: _, doubted: _, again_once_read: _,
             trailing: _, trailing_done: _, trailing_idle: _,
@@ -1742,7 +1753,7 @@ impl Review {
             let between = between.clone();
             async move {
                 let loaded = refs.await.load(&repo, None)?;
-                let with = Reading { previews, at, split, ..Reading::default() };
+                let with = Reading { previews: Some(previews), at, split, ..Reading::default() };
                 Ok::<_, dv_core::doc::LoadError>(Read::of(&repo, loaded, between.await, with))
             }
         });
@@ -1845,13 +1856,23 @@ impl Review {
         }
     }
 
-    /// Highlights what has come to show since the last lines were: a file unfolded, say. Its frame
-    /// waits a moment for that, so that it isn't seen plain first.
+    /// Highlights what has come to show since the last lines were: a file unfolded, say, or what the
+    /// view goes to. Its frame waits a moment for that, so that it isn't seen plain first.
     pub(crate) fn highlight_shown(&mut self, cx: &mut Context<Self>) {
-        const WAIT: std::time::Duration = std::time::Duration::from_millis(60);
-        if !self.shown.hl_running && !self.shown.hl_after_frame && self.shown.doc.as_ref().is_some_and(DiffDocument::highlight_pending) {
-            self.start_highlighting(Some(WAIT), cx);
+        let goes = std::mem::take(&mut self.shown.goes);
+        let Some(doc) = self.shown.doc.as_ref().filter(|d| d.highlight_pending()) else { return };
+        let there = if goes { doc.highlight_down_to(self.lines_in_view(self.nav_y()).into_iter()) } else { Vec::new() };
+        if !there.is_empty() || !self.shown.hl_running && !self.shown.hl_after_frame {
+            self.start_highlighting(Some(there), cx);
         }
+    }
+
+    /// The lines of the diff in view when it is scrolled to `y`, each with its file.
+    fn lines_in_view(&self, y: f32) -> Vec<(usize, u32)> {
+        let Some(doc) = &self.shown.doc else { return Vec::new() };
+        let rows = &doc.rows[self.shown.layout.visible(y, self.viewport_height(), 0)];
+        let lines = rows.iter().filter(|r| r.kind == RowKind::Line).flat_map(|r| [r.index, r.right].map(|l| (r.file as usize, l)));
+        lines.filter(|&(_, l)| l != NO_ROW).collect()
     }
 
     /// Highlights what the document still shows plain, in the background: a few hundred
@@ -1863,7 +1884,10 @@ impl Review {
         self.start_highlighting(None, cx);
     }
 
-    fn start_highlighting(&mut self, wait: Option<std::time::Duration>, cx: &mut Context<Self>) {
+    /// `first`: what the next frame waits for, if it does; with nothing in it, the first lines that
+    /// show plain.
+    fn start_highlighting(&mut self, first: Option<Vec<Work>>, cx: &mut Context<Self>) {
+        const WAIT: std::time::Duration = std::time::Duration::from_millis(60);
         const FIRST: u32 = 400;
         const BATCH: u32 = 8_000;
         self.hl_job += 1;
@@ -1887,10 +1911,12 @@ impl Review {
             })
         };
         let near = self.current_file().unwrap_or(0);
-        let first = colour(if wait.is_some() { doc.highlight_first(near, FIRST_SCREEN_LINES) } else { doc.highlight_batch(near, FIRST) }, None);
-        let first = match wait {
-            Some(wait) => cx.foreground_executor().block_with_timeout(wait, first).map_err(FutureExt::boxed_local),
-            None => Err(first.boxed_local()),
+        let first = match first {
+            Some(first) => {
+                let first = if first.is_empty() { doc.highlight_first(near, FIRST_SCREEN_LINES) } else { first };
+                cx.foreground_executor().block_with_timeout(WAIT, colour(first, None)).map_err(FutureExt::boxed_local)
+            }
+            None => Err(colour(doc.highlight_batch(near, FIRST), None).boxed_local()),
         };
         let first = first.map(|(batch, spans, texts)| {
             self.shown.doc.as_mut().expect("highlighted").apply_highlights(&batch, spans);
@@ -2362,7 +2388,9 @@ impl Review {
 
     /// Height of everything the diff scrolls through.
     pub fn content_height(&self) -> f32 {
-        self.shown.layout.total() + self.end_height() + diff_pane::BOTTOM_PAD
+        // A picture fills its tab.
+        let below = if self.whole_picture().is_some() { 0. } else { diff_pane::BOTTOM_PAD };
+        self.shown.layout.total() + self.end_height() + below
     }
 
     /// Scrolls to `y` now (ending any animated scroll).
@@ -2371,13 +2399,20 @@ impl Review {
         self.diff_scroll.set_offset(point(px(0.), px(-y.clamp(0., self.max_scroll()))));
     }
 
+    /// [`Review::set_scroll_y`], to somewhere else in the diff.
+    pub(crate) fn jump_to(&mut self, y: f32) {
+        self.set_scroll_y(y);
+        self.shown.goes = true;
+    }
+
     /// Scrolls to `y` smoothly; another call while it runs retargets it.
     pub fn glide_to(&mut self, y: f32) {
         let to = y.clamp(0., self.max_scroll());
         if !self.smooth {
-            return self.set_scroll_y(to);
+            return self.jump_to(to);
         }
         let from = self.scroll_y();
+        self.shown.goes = true;
         self.shown.glide = crate::vlist::Glide::new(from, to, std::time::Instant::now());
         if self.shown.glide.is_none() {
             self.set_scroll_y(to);
@@ -2408,7 +2443,7 @@ impl Review {
         let Some(doc) = &self.shown.doc else { return };
         let under_header = if doc.rows[row].kind == RowKind::FileHeader { 0. } else { self.head_h() };
         let y = self.shown.layout.top(row) - under_header;
-        if other_file { self.set_scroll_y(y) } else { self.glide_to(y) }
+        if other_file { self.jump_to(y) } else { self.glide_to(y) }
     }
 
     /// Scrolls `row` into view, centered if it was off screen.
@@ -2427,7 +2462,7 @@ impl Review {
         let y = self.nav_y();
         let h = self.viewport_height();
         if top < y + self.head_h() || top + high > y + h {
-            if other_file { self.set_scroll_y(top - h / 2.) } else { self.glide_to(top - h / 2.) }
+            if other_file { self.jump_to(top - h / 2.) } else { self.glide_to(top - h / 2.) }
         }
     }
 
@@ -2660,6 +2695,12 @@ impl Review {
         .detach();
     }
 
+    /// What is going on and shows nowhere else, with its number.
+    fn under_way(&self) -> Option<(u64, SharedString)> {
+        let line = || self.shown.pending_line.map(|_| (u64::MAX, "Loading lines…".into()));
+        self.under_way.last().cloned().or_else(line)
+    }
+
     /// Says that `what` is going on, once it takes long, until [`Review::end`] is told of the number.
     pub(crate) fn begin(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) -> u64 {
         self.begun += 1;
@@ -2782,7 +2823,7 @@ impl Review {
         self.current_match = None;
         // The files beside a file stay where they are, and so do the results of all commits.
         if (self.file.is_none() || self.showing_results()) && !self.searching_all_commits() {
-            self.side_scroll.set_offset(point(px(0.), px(0.)));
+            self.side_scroll.to_top();
         }
         let re = matcher(&self.query, self.search_opts);
         self.search_error = re.is_err();
@@ -2878,12 +2919,8 @@ impl Review {
         if row >= self.results_layout.len() {
             return;
         }
-        let top = self.results_layout.top(row);
-        let y = f32::from(-self.side_scroll.offset().y);
-        let h = f32::from(self.side_scroll.bounds().size.height).max(1.);
-        if top < y || top + self.results_layout.height(row) > y + h {
-            self.side_scroll.set_offset(point(px(0.), px(-(top - h / 2.).max(0.))));
-        }
+        let (top, bottom) = (self.results_layout.top(row), self.results_layout.top(row + 1));
+        self.side_scroll.show(Wanted { top, bottom, at: At::Down(0.5) });
     }
 
     fn reveal_match(&mut self, ix: usize) {
@@ -3252,6 +3289,8 @@ impl Review {
 
     pub fn scroll_by(&mut self, dy: f32, cx: &mut Context<Self>) {
         self.glide_to(self.nav_y() + dy);
+        // Page after page, it doesn't wait for each to be highlighted.
+        self.shown.goes = false;
         cx.notify();
     }
 
@@ -3267,11 +3306,46 @@ impl Review {
         div().size_full().flex().child(side).into_any_element()
     }
 
-    fn draw_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        self.pane_drawn = Some(self.scroll_y());
-        self.lines_held = Default::default();
-        let pane = self.render_diff_pane(self.doc_shows, window, cx);
-        div().size_full().flex().flex_col().child(pane).into_any_element()
+    /// The diff, wrapped to the width it has in this frame, and where it is to be in one as high.
+    fn draw_pane(&mut self, _: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let review = cx.entity();
+        crate::vlist::in_room(move |room, window, cx| {
+            let of = (room.size, crate::theme::metrics());
+            let mut moved = false;
+            if review.read(cx).fits != Some(of) {
+                let empty = review.update(cx, |r, cx| r.render_diff_room(cx).into_any_element());
+                crate::vlist::measure(div().size_full().flex().flex_col().child(empty).into_any_element(), room, window, cx);
+                review.update(cx, |r, cx| {
+                    r.fits = Some(of);
+                    r.fit_diff(window, cx);
+                });
+                moved = true;
+            }
+            let pane = review.update(cx, |r, cx| {
+                let waits = |r: &Review| (r.pending_target.is_some(), r.pending_look.is_some());
+                let before = waits(r);
+                r.apply_pending_target(cx);
+                r.apply_pending_look(cx);
+                if waits(r) != before {
+                    // What is there now is laid out too.
+                    r.fit_diff(window, cx);
+                    moved = true;
+                }
+                if r.shown.goes {
+                    r.highlight_shown(cx);
+                }
+                crate::drawn(r, r.doc_shows);
+                r.pane_drawn = Some(r.scroll_y());
+                r.lines_held = Default::default();
+                r.render_diff_pane(r.doc_shows, window, cx).into_any_element()
+            });
+            if moved {
+                // What is beside it tells of the file in view.
+                window.defer(cx, move |_, cx| review.update(cx, |_, cx| cx.notify()));
+            }
+            div().size_full().flex().flex_col().child(pane).into_any_element()
+        })
+        .into_any_element()
     }
 
     // ---- chrome ----------------------------------------------------------------------
@@ -3437,14 +3511,7 @@ impl Render for Review {
         }
         self.apply_pending_target(cx);
         self.apply_pending_look(cx);
-        if (self.pending_target.is_some() || self.pending_look.is_some()) && self.shown.doc.is_some() && self.diff_scroll.bounds().size.height <= px(0.) {
-            // The diff has no size before its first frame: go there right after this one
-            // (asking for another frame while drawing one does nothing).
-            cx.defer_in(window, |this, _, cx| {
-                this.apply_pending_target(cx);
-                this.apply_pending_look(cx);
-            });
-        }
+        self.follow_early_lookup(window, cx);
         if std::mem::take(&mut self.filter_input_stale) {
             let text = self.filter.text.clone();
             self.filter_input.update(cx, |s, cx| s.set_value(text, window, cx));
@@ -3487,7 +3554,6 @@ impl Render for Review {
             .children(side)
             .child(self.render_beside_panels(pane, doc_shows, repo_shows, window, cx));
         self.measured_in = Some(around(window, cx));
-        crate::drawn(self, doc_shows);
         let root = div()
             .relative()
             .size_full()
@@ -3514,7 +3580,7 @@ impl Render for Review {
         self.register_actions(root, cx)
             .child(body)
             .child(self.render_status_bar())
-            .when_some(self.under_way.last().cloned().filter(|_| self.notice.is_none()), |el, (key, what)| {
+            .when_some(self.under_way().filter(|_| self.notice.is_none()), |el, (key, what)| {
                 el.child(div().absolute().bottom(px(STATUS_BAR_H + 14.)).left_0().right_0().flex().justify_center().child(crate::ui::under_way(what, key)))
             })
             .when_some(

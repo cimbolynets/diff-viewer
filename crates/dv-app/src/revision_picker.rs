@@ -12,11 +12,11 @@ use crate::revisions::{Kind, Placed, Timeline};
 use crate::smooth::Smooth;
 use crate::theme::*;
 use crate::ui::{TipExt, arrow, heading, icon_button_if, measured, picker_button};
-use crate::vlist::Layout;
+use crate::vlist::{At, Layout, Scroll, Wanted};
 use dv_core::repo::{self, RefEntry};
 use gpui::{
-    Anchor, AnyElement, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point, prelude::FluentBuilder, px,
+    Anchor, AnyElement, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Icon, IconName};
@@ -85,7 +85,7 @@ pub struct RevisionPicker {
     line: Option<Rc<Timeline>>,
     items: Vec<Item>,
     selected: usize,
-    pub scroll: ScrollHandle,
+    pub scroll: Scroll,
     pub wheel_input: Smooth,
     error: Option<SharedString>,
     /// Edits and confirmations so far: an answer is for the one it was asked at.
@@ -103,15 +103,8 @@ impl RevisionPicker {
     /// Selects row `at`, in the middle of the view if it is out of it.
     fn select(&mut self, at: usize) {
         self.selected = at.min(self.items.len().saturating_sub(1));
-        let (row, layout) = (ux(popup::ROW_H), self.layout());
-        let height = match f32::from(self.scroll.bounds().size.height) {
-            0. => row * VISIBLE_ROWS as f32,
-            h => h,
-        };
-        let (top, y) = (layout.top(self.selected.min(self.items.len())), f32::from(-self.scroll.offset().y));
-        if top < y || top + row > y + height {
-            self.scroll.set_offset(point(px(0.), px(-(top - (height - row) / 2.).clamp(0., (layout.total() - height).max(0.)))));
-        }
+        let layout = self.layout();
+        self.scroll.show(Wanted { top: layout.top(self.selected), bottom: layout.top(self.selected + 1), at: At::Middle });
     }
 }
 
@@ -132,7 +125,7 @@ impl Review {
             }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        let picker = RevisionPicker { input, refs: Vec::new(), line: None, items: Vec::new(), selected: 0, scroll: ScrollHandle::new(), wheel_input: Default::default(), error: None, edits: 0, asked: None, _sub };
+        let picker = RevisionPicker { input, refs: Vec::new(), line: None, items: Vec::new(), selected: 0, scroll: Scroll::default(), wheel_input: Default::default(), error: None, edits: 0, asked: None, _sub };
         self.revision_picker = Some(picker);
         self.list_revisions(cx);
         let repo = self.repo.clone();

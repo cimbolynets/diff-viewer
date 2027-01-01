@@ -9,7 +9,7 @@ use crate::file_filter::FileFilter;
 use crate::review::Review;
 use crate::side_panel::excerpt;
 use crate::theme::*;
-use crate::vlist::Layout;
+use crate::vlist::{At, Layout, Wanted};
 use crate::ui::{RowExt, equal, note, segment, segments};
 use dv_core::model::{Diff, LineKind};
 use dv_core::search::{SearchOptions, SearchResult, matcher, search_diff};
@@ -232,7 +232,7 @@ impl Review {
                         this.say(e.into(), cx);
                     }
                 }
-                this.side_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                this.side_scroll.to_top();
                 cx.notify();
             })
             .ok();
@@ -327,12 +327,7 @@ impl Review {
     fn reveal_hit_row(&mut self, k: usize, m: usize) {
         let Some(all) = &self.all_hits else { return };
         let Some(row) = all.row_of(k, m) else { return };
-        let top = all.layout.top(row);
-        let y = f32::from(-self.side_scroll.offset().y);
-        let h = f32::from(self.side_scroll.bounds().size.height).max(1.);
-        if top < y || top + ux(H_HIT) > y + h {
-            self.side_scroll.set_offset(gpui::point(px(0.), px(-(top - h / 2.).max(0.))));
-        }
+        self.side_scroll.show(Wanted { top: all.layout.top(row), bottom: all.layout.top(row + 1), at: At::Down(0.5) });
     }
 
     /// "3 / 12 · 2 commits".

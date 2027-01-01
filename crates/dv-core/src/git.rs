@@ -605,6 +605,11 @@ impl Repo {
     /// path; a file a sparse checkout leaves out as it is in the index. A file that git converts
     /// for its diffs (a text conversion, another encoding, a filter) reads as they show it.
     pub fn read_file(&self, rev: Option<&str>, path: &str) -> Result<Option<Vec<u8>>, GitError> {
+        self.read_file_up_to(u64::MAX, rev, path)
+    }
+
+    /// [`Repo::read_file`], but `None` for one of more than `most` bytes: it isn't read.
+    pub fn read_file_up_to(&self, most: u64, rev: Option<&str>, path: &str) -> Result<Option<Vec<u8>>, GitError> {
         if !is_plain(path) {
             return Ok(None);
         }
@@ -614,7 +619,7 @@ impl Repo {
                 return Ok(None);
             }
             let full = top.join(path);
-            let Some(content) = read_worktree_file(&full)? else { return self.read_left_out(path) };
+            let Some(content) = read_worktree_file(&full, most)? else { return self.read_left_out(path) };
             if full.is_symlink() {
                 return Ok(Some(content));
             }
@@ -625,13 +630,21 @@ impl Repo {
             }
             return Ok(Some(added_text(&top.converted_patch(path.as_bytes())?).unwrap_or(content)));
         };
-        let blob = self.blobs_at(rev, &[path])?.remove(path);
-        blob.map(|(object, link)| self.read_blob(&object, if link { None } else { Some(path) })).transpose()
+        let Some((object, link)) = self.blobs_at(rev, &[path])?.remove(path) else { return Ok(None) };
+        if most < u64::MAX && String::from_utf8_lossy(&self.run(&["cat-file", "-s", &object])?).trim().parse().is_ok_and(|size: u64| size > most) {
+            return Ok(None);
+        }
+        self.read_blob(&object, if link { None } else { Some(path) }).map(Some)
     }
 
     /// [`Repo::read_file`] of each of `paths`, by path, those that are there: with a few git
     /// processes, however many files they are.
     pub fn read_files(&self, rev: Option<&str>, paths: &[String]) -> Result<HashMap<String, Vec<u8>>, GitError> {
+        self.read_files_up_to(u64::MAX, rev, paths)
+    }
+
+    /// [`Repo::read_files`], without those of more than `most` bytes: they aren't read.
+    pub fn read_files_up_to(&self, most: u64, rev: Option<&str>, paths: &[String]) -> Result<HashMap<String, Vec<u8>>, GitError> {
         let mut found = HashMap::new();
         // Read one by one: what git converts.
         let mut alone: Vec<&str> = Vec::new();
@@ -649,7 +662,9 @@ impl Repo {
                     // Nor what is too large for that.
                     let read = as_it_is && reader.as_mut().is_some_and(|r| r.read(object, &mut content).unwrap_or(false));
                     if read {
-                        found.insert(path.clone(), content);
+                        if content.len() as u64 <= most {
+                            found.insert(path.clone(), content);
+                        }
                     } else {
                         alone.extend(plain.iter().find(|p| *p == path));
                     }
@@ -660,7 +675,7 @@ impl Repo {
                 let (mut read, mut missing) = (Vec::new(), HashSet::new());
                 for path in plain.into_iter().filter(|p| !through_symlink(&top.path, p)) {
                     let full = top.path.join(path);
-                    match read_worktree_file(&full)? {
+                    match read_worktree_file(&full, most)? {
                         Some(content) if full.is_symlink() => {
                             found.insert(path.to_owned(), content);
                         }
@@ -690,7 +705,7 @@ impl Repo {
                 }
             }
         }
-        let read = |p: &&str| self.read_file(rev, p).transpose().map(|r| r.map(|content| ((*p).to_owned(), content)));
+        let read = |p: &&str| self.read_file_up_to(most, rev, p).transpose().map(|r| r.map(|content| ((*p).to_owned(), content)));
         found.extend(alone.par_iter().filter_map(read).collect::<Result<Vec<_>, _>>()?);
         Ok(found)
     }
@@ -944,14 +959,14 @@ fn through_symlink(top: &Path, path: &str) -> bool {
 }
 
 /// A working-tree file's bytes (a symlink's target path); `None` if it is missing or not a file.
-fn read_worktree_file(full: &Path) -> Result<Option<Vec<u8>>, GitError> {
+fn read_worktree_file(full: &Path, most: u64) -> Result<Option<Vec<u8>>, GitError> {
     let read = || -> std::io::Result<Option<Vec<u8>>> {
         let meta = std::fs::symlink_metadata(full)?;
         if meta.file_type().is_symlink() {
             Ok(Some(std::fs::read_link(full)?.into_os_string().into_encoded_bytes()))
         } else if meta.is_file() {
             // A pipe put there since would wait for a writer: only the file checked is read.
-            read_regular(full).map(Some)
+            read_regular(full, most)
         } else {
             Ok(None)
         }
@@ -1006,11 +1021,16 @@ fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-/// The bytes of the regular file at `path`, read from it as opened: [`open_regular`].
-fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
+/// The bytes of the regular file at `path`, read from it as opened ([`open_regular`]); `None` if there
+/// are more than `most`.
+fn read_regular(path: &Path, most: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let file = open_regular(path)?;
+    if file.metadata()?.len() > most {
+        return Ok(None);
+    }
     let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut open_regular(path)?, &mut bytes)?;
-    Ok(bytes)
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, most.saturating_add(1)), &mut bytes)?;
+    Ok((bytes.len() as u64 <= most).then_some(bytes))
 }
 
 /// The content that `patch`, one new file's, adds; `None` for one that is binary.
@@ -1217,8 +1237,8 @@ mod tests {
         std::fs::create_dir(top.join("real")).unwrap();
         std::fs::write(top.join("real/f"), "x").unwrap();
         std::os::unix::fs::symlink("real", top.join("link")).unwrap();
-        assert_eq!(read_regular(&top.join("real/f")).unwrap(), b"x");
-        assert!(read_regular(&top.join("link/f")).is_err());
+        assert_eq!(read_regular(&top.join("real/f"), 1).unwrap().unwrap(), b"x");
+        assert!(read_regular(&top.join("link/f"), 1).is_err());
     }
 
     #[test]
@@ -1227,7 +1247,7 @@ mod tests {
         let pipe = dir.path().join("pipe");
         assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(read_regular(&pipe).is_err()).ok());
+        std::thread::spawn(move || tx.send(read_regular(&pipe, 1).is_err()).ok());
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
     }
 

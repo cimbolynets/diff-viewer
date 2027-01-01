@@ -11,14 +11,14 @@ use gpui::{
 };
 use std::sync::Arc;
 
-/// A tree with a file picked, and the file: its colours are in it by their names.
+/// A tree with a file picked, and the file.
 const PICTURE: &str = include_str!("../assets/choose-a-file.svg");
 const PICTURE_W: f32 = 460.;
 const PICTURE_H: f32 = 280.;
 
-/// The picture, in the theme in effect.
-fn picture() -> Arc<Image> {
-    let svg = picture_colors().iter().fold(PICTURE.to_owned(), |svg, (name, color)| svg.replace(&format!("{{{name}}}"), color));
+/// A picture whose colours are entities, by their names: in those of the theme in effect instead of its own.
+pub(crate) fn filled_in(picture: &str) -> Arc<Image> {
+    let svg = picture_colors().iter().fold(picture.to_owned(), |svg, (name, color)| svg.replace(&format!("&{name};"), color));
     Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
 }
 
@@ -44,7 +44,7 @@ pub fn no_file() -> impl IntoElement {
         // Seen as the middle, with the words under the picture.
         .pb(px(28.))
         .overflow_hidden()
-        .child(img(picture()).w(px(PICTURE_W)).max_w_full().h(px(PICTURE_H)).min_h_0().flex_shrink(1.).object_fit(ObjectFit::Contain))
+        .child(img(filled_in(PICTURE)).w(px(PICTURE_W)).max_w_full().h(px(PICTURE_H)).min_h_0().flex_shrink(1.).object_fit(ObjectFit::Contain))
         .child(div().flex_none().mt(px(4.)).text_size(tx(HEADLINE)).font_weight(FontWeight::SEMIBOLD).text_color(c(FG)).child("Choose a file"))
         .child(
             div()
@@ -64,10 +64,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_colour_of_the_picture_is_filled_in() {
-        let svg = String::from_utf8(picture().bytes().to_vec()).unwrap();
-        assert!(!svg.contains(['{', '}']), "{}", svg.lines().find(|l| l.contains(['{', '}'])).unwrap_or_default());
-        assert!(picture_colors().iter().all(|(name, _)| PICTURE.contains(&format!("{{{name}}}"))));
+    fn every_colour_of_the_pictures_is_filled_in() {
+        let pictures = [PICTURE, crate::start::PICTURE];
+        for picture in pictures {
+            let svg = String::from_utf8(filled_in(picture).bytes().to_vec()).unwrap();
+            assert!(!svg.contains('&'), "{}", svg.lines().find(|l| l.contains('&')).unwrap_or_default());
+            // On its own, as any other program draws it, it has colours too.
+            for (name, _) in picture_colors() {
+                assert_eq!(picture.contains(&format!("&{name};")), picture.contains(&format!("<!ENTITY {name} ")), "{name}");
+            }
+        }
+        assert!(picture_colors().iter().all(|(name, _)| pictures.iter().any(|p| p.contains(&format!("&{name};")))));
         assert!(PICTURE.contains(&format!("width=\"{PICTURE_W}\" height=\"{PICTURE_H}\"")));
     }
 }

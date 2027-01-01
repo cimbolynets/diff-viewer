@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(test)]
-pub use current::{instructions, renderer, text_system};
+pub use current::{instructions, renderer};
 
 pub fn desktop() -> &'static dyn Desktop {
     &System
@@ -164,6 +164,9 @@ pub trait Fonts: Sync {
     /// How the user has the edges of characters smoothed.
     fn smoothing(&self) -> TextRenderingMode;
 
-    /// Those the code can be shown in, the first being the one it is shown in at first.
-    fn code(&self) -> &'static [CodeFont];
+    /// The code's, until another is chosen.
+    fn code(&self) -> CodeFont;
+
+    /// A text system apart from the app's, with the installed fonts.
+    fn text_system(&self) -> Arc<dyn gpui::PlatformTextSystem>;
 }

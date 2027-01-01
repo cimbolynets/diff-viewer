@@ -3,7 +3,7 @@
 
 use crate::language_servers::{self as servers, State, says_size};
 use crate::navigation::title;
-use crate::persist::{Definitions, Navigation, Repository, Run, Settings};
+use crate::persist::{Definitions, Navigation, Settings};
 use crate::review::app_icon;
 use crate::settings::{card, row, settings, update};
 use crate::theme::*;
@@ -687,75 +687,51 @@ impl Pane {
         })
     }
 
-    /// Those the app knows, by their names, and those that something was said of.
-    fn repositories(&self, s: &Navigation, cx: &App) -> Vec<(SharedString, Repository)> {
-        let mut all: Vec<(SharedString, Repository)> = Vec::new();
-        if let Some(workspace) = self.workspace.upgrade() {
-            let known = workspace.read(cx).repos.iter().filter_map(|r| {
-                let info = r.info.as_ref()?;
-                Some((r.name.clone(), Repository { path: info.main_root.clone(), identity: info.identity.clone()? }))
-            });
-            all.extend(known);
-        }
-        for p in &s.repositories {
-            if all.iter().all(|(_, r)| r.path != p.repository.path) {
-                all.push((folder(&p.repository.path).into(), p.repository.clone()));
+    /// Those the app knows, by their names, and those that servers are off in.
+    fn repositories(&self, s: &Navigation, cx: &App) -> Vec<(SharedString, PathBuf)> {
+        let known = self.workspace.upgrade().map(|w| w.read(cx).repos.iter().filter_map(|r| Some((r.name.clone(), r.info.as_ref()?.main_root.clone()))).collect());
+        let mut all: Vec<(SharedString, PathBuf)> = known.unwrap_or_default();
+        for path in &s.off_in {
+            if all.iter().all(|(_, p)| p != path) {
+                all.push((folder(path).into(), path.clone()));
             }
         }
         all
     }
 
     fn render_repositories(&self, s: &Navigation, cx: &Context<Self>) -> gpui::Div {
-        let all = self.repositories(s, cx);
-        let refuse = s.refuse_new;
-        let new = |label: &'static str, never: bool| {
-            let known: Vec<Repository> = all.iter().map(|(_, r)| r.clone()).collect();
-            let id = format!("new-{}", label.to_lowercase());
-            segment(SharedString::from(id.clone()), label, refuse == never, true).debug_selector(move || id.clone()).on_click(move |_: &ClickEvent, _, cx| {
-                update(cx, |s| {
-                    // Those that are there already stay as they are.
-                    for r in &known {
-                        let run = s.navigation.run_in(r);
-                        s.navigation.set_run(r, run);
-                    }
-                    s.navigation.refuse_new = never;
-                });
+        let rows: Vec<AnyElement> = self
+            .repositories(s, cx)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, path))| {
+                let on = s.runs_in(&path);
+                div()
+                    .min_h(px(ux(44.)))
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(10.))
+                            .child(div().flex_none().text_size(tx(TEXT)).child(name))
+                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(display_path(&path))),
+                    )
+                    .child(switch(format!("repository-{i}"), on, true, move |cx| update(cx, |s| s.navigation.turn_in(&path, !on))))
+                    .into_any_element()
             })
-        };
-        let mut rows = vec![row("New repositories", segments().child(new("Ask", false)).child(new("Never", true))).into_any_element()];
-        rows.extend(all.iter().enumerate().map(|(i, (name, repository))| {
-            let now = s.run_in(repository);
-            let choice = |label: &'static str, run: Run| {
-                let (id, repository) = (format!("{}-{i}", label.to_lowercase()), repository.clone());
-                segment(SharedString::from(id.clone()), label, now == run, true)
-                    .debug_selector(move || id.clone())
-                    .on_click(move |_: &ClickEvent, _, cx| update(cx, |s| s.navigation.set_run(&repository, run)))
-            };
-            div()
-                .min_h(px(ux(44.)))
-                .flex()
-                .items_center()
-                .gap(px(14.))
-                .whitespace_nowrap()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_baseline()
-                        .gap(px(10.))
-                        .child(div().flex_none().text_size(tx(TEXT)).child(name.clone()))
-                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(display_path(&repository.path))),
-                )
-                .child(segments().flex_none().child(choice("Ask", Run::Ask)).child(choice("Allow", Run::Allow)).child(choice("Never", Run::Never)))
-                .into_any_element()
-        }));
+            .collect();
         let add = quiet_button("settings-add-repository", Icon::new(IconName::Plus).size(px(14.))).child("Add repository…").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.workspace.update(cx, |w, cx| w.prompt_add_repo(window, cx)).ok();
         }));
         div()
             .child(part("Repositories").child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child("Servers run their build scripts and macros.")))
-            .child(card(rows))
+            .when(!rows.is_empty(), |d| d.child(card(rows)))
             .child(under(add))
     }
 }

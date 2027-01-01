@@ -8,7 +8,7 @@ use crate::navigation::{Locations, Name, spot_of};
 use crate::review::{Review, ReviewEvent, count};
 use crate::side_panel::{excerpt, hit_row, path_row};
 use crate::theme::*;
-use crate::vlist::Layout;
+use crate::vlist::{At, Layout, Wanted};
 use crate::ui::{equal, heading, segment, segments};
 use dv_core::Match;
 use dv_core::doc::fmt_thousands;
@@ -18,7 +18,7 @@ use dv_core::snapshot::{Occurrences, occurrences};
 use dv_navigation::{Action, Backend, Hit};
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -47,7 +47,8 @@ pub enum Scope {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Progress {
-    Looking,
+    /// By a language server or the compiler, if that is what is asked.
+    Looking(Option<Backend>),
     Ready,
     /// Why nothing is listed.
     Note(SharedString),
@@ -114,7 +115,7 @@ impl List {
         let n = self.hits.len() - self.definitions;
         let total = count(n, self.more);
         match &self.progress {
-            Progress::Looking => return dv_navigation::progress().unwrap_or_else(|| "…".to_owned()).into(),
+            Progress::Looking(_) => return "…".into(),
             Progress::Note(_) => return "".into(),
             Progress::Ready if n == 0 => return "0 matches".into(),
             Progress::Ready => {}
@@ -247,7 +248,7 @@ impl Review {
     }
 
     pub fn found_looking(&self) -> bool {
-        self.list().is_some_and(|l| l.progress == Progress::Looking)
+        self.list().is_some_and(|l| matches!(l.progress, Progress::Looking(_)))
     }
 
     /// What is listed is what is marked in the diff; `None` while its own search is.
@@ -302,7 +303,7 @@ impl Review {
         self.cancel_step();
         self.finder.scope = scope;
         self.results_serial += 1;
-        self.side_scroll.set_offset(point(px(0.), px(0.)));
+        self.side_scroll.to_top();
         let placeholder = if scope == Scope::Diff { "Search diff" } else { "Search repository" };
         self.search_input.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
         cx.notify();
@@ -398,7 +399,7 @@ impl Review {
                 return cx.notify();
             }
         };
-        self.finder.repository.get_or_insert_with(|| List::new(version.clone(), rev.clone(), Progress::Looking)).progress = Progress::Looking;
+        self.finder.repository.get_or_insert_with(|| List::new(version.clone(), rev.clone(), Progress::Looking(None))).progress = Progress::Looking(None);
         let (token, wanted, repo) = (self.finder.searches, self.finder.wanted.clone(), self.repo.clone());
         // A renamed file is found by either name, as in the diff.
         let changed = self.shown.doc.iter().flat_map(|d| &d.diff.files).filter(|f| f.old_path.is_some() && f.old_path != f.new_path);
@@ -458,8 +459,8 @@ impl Review {
         self.finder.asked += 1;
         self.finder.asked_for = self.finder.refreshes;
         self.finder.of = Some(name.clone());
-        let list = self.finder.locations.get_or_insert_with(|| List::new(name.spot.version.clone(), name.rev.clone(), Progress::Looking));
-        list.progress = Progress::Looking;
+        let list = self.finder.locations.get_or_insert_with(|| List::new(name.spot.version.clone(), name.rev.clone(), Progress::Looking(None)));
+        list.progress = Progress::Looking(Some(backend.clone()));
         let token = self.finder.asked;
         let scope = self.scope();
         let action = if scope == Scope::Definitions { Action::Definition } else { Action::References };
@@ -470,7 +471,7 @@ impl Review {
         });
     }
 
-    fn show_locations(&mut self, name: &Name, scope: Scope, found: Result<dv_navigation::Results, SharedString>, cx: &mut Context<Self>) {
+    fn show_locations(&mut self, name: &Name, scope: Scope, found: Result<dv_navigation::Results, crate::navigation::Failed>, cx: &mut Context<Self>) {
         let mut list = List::new(name.spot.version.clone(), name.rev.clone(), Progress::Ready);
         match found {
             Ok(results) => {
@@ -484,7 +485,7 @@ impl Review {
                     list.progress = Progress::Note(results.note.map_or_else(|| "No matches".to_owned(), |n| n.to_string()).into());
                 }
             }
-            Err(e) => list.progress = Progress::Note(e),
+            Err(failed) => list.progress = Progress::Note(failed.failure.why.into()),
         }
         let spot = self.nav.landed.as_ref().unwrap_or(&name.spot);
         list.current = list.hits.iter().position(|h| {
@@ -504,7 +505,7 @@ impl Review {
                 list.stepped = old.stepped;
             }
         } else if scope == self.scope() && list.current.is_none() {
-            self.side_scroll.set_offset(point(px(0.), px(0.)));
+            self.side_scroll.to_top();
         }
         let list = self.grouped(list);
         match scope {
@@ -660,12 +661,7 @@ impl Review {
     fn reveal_found(&mut self) {
         let Some(list) = self.list() else { return };
         let Some(row) = list.current.and_then(|i| list.rows.iter().position(|r| *r == Row::Hit(i))) else { return };
-        let (top, height) = (list.layout.top(row), list.layout.height(row));
-        let y = f32::from(-self.side_scroll.offset().y);
-        let h = f32::from(self.side_scroll.bounds().size.height).max(1.);
-        if top < y || top + height > y + h {
-            self.side_scroll.set_offset(point(px(0.), px(-(top - h / 2.).max(0.))));
-        }
+        self.side_scroll.show(Wanted { top: list.layout.top(row), bottom: list.layout.top(row + 1), at: At::Down(0.5) });
     }
 
     /// What was found, in short.
@@ -678,8 +674,11 @@ impl Review {
         if let Progress::Note(note) = &list.progress {
             return crate::ui::note(note.clone()).into_any_element();
         }
-        if list.progress == Progress::Looking && list.rows.is_empty() {
-            return crate::ui::busy_note("found-loading", "Searching…").into_any_element();
+        if let Progress::Looking(asked) = &list.progress
+            && list.rows.is_empty()
+        {
+            let busy = asked.as_ref().and_then(crate::navigation::progress);
+            return crate::ui::busy_note("found-loading", busy.unwrap_or_else(|| "Searching…".into())).into_any_element();
         }
         let mono = code_font();
         let diff = self.shown.doc.as_ref().filter(|_| self.file.is_none());

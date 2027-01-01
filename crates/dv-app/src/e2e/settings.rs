@@ -401,8 +401,7 @@ fn the_codes_font_is_picked_in_settings_and_kept(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &repo.path);
     cx.press("cmd-,");
     cx.run_until_parked();
-    let first = CodeFont::default();
-    scroll_to(&ws, cx, Box::leak(format!("code-font-{}", first.family().to_lowercase().replace(' ', "-")).into_boxed_str()));
+    scroll_to(&ws, cx, "code-font");
     let chosen = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
             let s = crate::settings::settings(cx);
@@ -410,27 +409,83 @@ fn the_codes_font_is_picked_in_settings_and_kept(cx: &mut TestAppContext) {
         })
     };
     let saved = || std::fs::read_to_string(crate::persist::dir().join("settings.json")).unwrap_or_default();
-    assert_eq!(chosen(cx), (first, true));
-    if !first.has_ligatures() {
-        // There are none to turn off.
-        click(cx, "ligatures");
-        assert_eq!(chosen(cx), (first, true));
-    }
-    click(cx, "code-font-fira-code");
-    assert_eq!(chosen(cx), (CodeFont::FiraCode, true));
-    assert_eq!(crate::theme::metrics().font, CodeFont::FiraCode, "in effect at once");
+    let sample = cx.debug_bounds("font-sample").unwrap();
+    assert_eq!(chosen(cx), (CodeFont::default(), true));
+    click(cx, "code-font");
+    cx.simulate_input("fira co");
+    click(cx, "font-Fira Code");
+    assert_eq!(chosen(cx), (CodeFont::FIRA_CODE, true));
+    assert!(cx.debug_bounds("fonts").is_none(), "the list closes");
+    assert_eq!(crate::theme::metrics().font, CodeFont::FIRA_CODE, "in effect at once");
     assert!(saved().contains(r#""code_font": "Fira Code""#), "{}", saved());
     click(cx, "ligatures");
-    assert_eq!(chosen(cx), (CodeFont::FiraCode, false));
-    assert_eq!(crate::theme::code_font().features.is_calt_enabled(), Some(false));
+    assert_eq!(chosen(cx), (CodeFont::FIRA_CODE, false));
+    assert_eq!(crate::theme::code_font().features, *crate::fonts::NO_LIGATURES);
     assert!(saved().contains(r#""ligatures": false"#), "{}", saved());
-    // A font without them keeps the switch as it is, for the next one.
-    if crate::system::fonts().code().contains(&CodeFont::PtMono) {
-        click(cx, "code-font-pt-mono");
-        assert_eq!(chosen(cx), (CodeFont::PtMono, false));
+    // With the keys, from the one that is chosen.
+    click(cx, "code-font");
+    cx.simulate_input("mono jet");
+    cx.press("enter");
+    assert_eq!(chosen(cx), (CodeFont::JETBRAINS_MONO, false));
+    assert_eq!(cx.debug_bounds("font-sample").unwrap(), sample, "what is under it stays in place");
+    // Escape closes the list, not the settings.
+    click(cx, "code-font");
+    cx.press("down");
+    cx.press("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fonts").is_none() && cx.debug_bounds("code-font").is_some());
+    assert_eq!(chosen(cx), (CodeFont::JETBRAINS_MONO, false));
+}
+
+#[gpui::test]
+fn a_font_file_is_added_chosen_and_removed(cx: &mut TestAppContext) {
+    use crate::fonts::CodeFont;
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    cx.press("cmd-,");
+    cx.run_until_parked();
+    scroll_to(&ws, cx, "code-font");
+    let view = ws.read_with(cx, |w, _| w.settings().cloned().unwrap());
+    let from = tempfile::tempdir().unwrap();
+    let files = [from.path().join("Own.ttf"), from.path().join("Broken.ttf")];
+    std::fs::write(&files[0], crate::fonts::tests::renamed(include_bytes!("../../assets/fonts/FiraCode-Regular.ttf"), "Fine Code")).unwrap();
+    std::fs::write(&files[1], "no font").unwrap();
+    view.update(cx, |v, cx| v.add_fonts(files.into(), cx));
+    let chosen = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::settings::settings(cx).code_font);
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.font.error.clone()).as_deref(), Some("Broken.ttf isn't a font that can be used"));
+    assert_eq!(chosen(cx), CodeFont::named("Fine Code"), "the one that could be added");
+    click(cx, "code-font");
+    let at = view.read_with(cx, |v, _| v.font.open.as_ref().unwrap().selected);
+    assert!(at > 0);
+    let row = cx.debug_bounds("font-Fine Code").unwrap();
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
+    click(cx, "remove-font-Fine Code");
+    assert_eq!(chosen(cx), CodeFont::default());
+    assert!(cx.debug_bounds("font-Fine Code").is_none());
+    assert_eq!(view.read_with(cx, |v, _| v.font.open.as_ref().unwrap().selected), at, "the next one is in its place");
+    assert!(!crate::persist::dir().join("fonts/Fine Code").exists());
+}
+
+#[gpui::test]
+fn the_list_of_fonts_scrolls(cx: &mut TestAppContext) {
+    use crate::fonts::{CodeFont, Face, Faces};
+    let repo = search_repo();
+    let (ws, cx) = open(cx, &repo.path);
+    cx.press("cmd-,");
+    cx.run_until_parked();
+    scroll_to(&ws, cx, "code-font");
+    let faces = (10..40).map(|i| Face { font: CodeFont::named(&format!("Font {i}")), ligatures: false, added: false }).collect();
+    cx.update(|_, cx| cx.default_global::<Faces>().all = Some(faces));
+    click(cx, "code-font");
+    let (row, button) = (cx.debug_bounds("font-Font 11").unwrap(), cx.debug_bounds("code-font").unwrap());
+    for _ in 0..5 {
+        cx.simulate_event(gpui::ScrollEvent { position: row.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-40.))), ..Default::default() });
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
     }
-    click(cx, "code-font-jetbrains-mono");
-    assert_eq!(chosen(cx), (CodeFont::JetBrainsMono, false));
+    assert!(cx.debug_bounds("font-Font 11").is_none_or(|now| now.top() < row.top() - px(20.)));
+    assert_eq!(cx.debug_bounds("code-font").unwrap(), button, "what is under it stays");
 }
 
 /// Whether the keys go to the diff that is shown.

@@ -286,7 +286,7 @@ impl Review {
         if let Some(e) = &self.explorer {
             e.files.update(cx, |e, cx| e.fold(cx));
             cx.emit(ReviewEvent::FoldersChanged);
-            self.side_scroll.set_offset(point(px(0.), px(0.)));
+            self.side_scroll.to_top();
         }
     }
 
@@ -306,7 +306,7 @@ impl Review {
 
     /// Scrolls to the file's row, if it is out of view where the explorer was left. In a tab opened
     /// again it is where it was.
-    fn place_explorer(&mut self, path: &str, window: &Window, cx: &mut Context<Self>) {
+    fn place_explorer(&mut self, path: &str, cx: &mut Context<Self>) {
         let Some(e) = self.explorer.as_mut().filter(|e| !e.placed) else { return };
         let files = e.files.clone();
         if files.read(cx).files.is_none() || files.read(cx).lent {
@@ -331,11 +331,7 @@ impl Review {
         let mut y = f32::from(-y);
         if let Some(row) = row {
             let files = files.read(cx);
-            // Not drawn yet: about what is left of the window.
-            let view = match f32::from(self.side_scroll.bounds().size.height) {
-                0. => f32::from(crate::ui::inside(window).size.height) - 250.,
-                h => h,
-            };
+            let view = f32::from(self.side_scroll.bounds().size.height);
             // Its folders are pinned over the top.
             let (top, pinned) = (row as f32 * h, files.rows[row].depth as f32 * h);
             if top < y + pinned || top + h > y + view {
@@ -371,7 +367,7 @@ impl Review {
     pub fn render_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (Some(files), Some(file)) = (self.explorer.as_ref().map(|e| e.files.clone()), self.file.clone()) else { return div().into_any_element() };
         files.update(cx, |f, cx| f.read_files(cx));
-        self.place_explorer(&file.path, window, cx);
+        self.place_explorer(&file.path, cx);
         self.mark_explorer(&file.version, cx);
         let (placed, y) = (self.explorer.as_ref().is_some_and(|e| e.placed), self.side_scroll.offset().y);
         files.update(cx, |f, _| {

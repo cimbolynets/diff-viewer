@@ -12,6 +12,24 @@ fn read_alike(repo: &Repo, revs: &[Option<&str>], paths: &[&str]) {
     }
 }
 
+#[test]
+fn larger_files_are_left_out() {
+    let sb = Sandbox::new();
+    let r = sb.init("r");
+    for (name, size) in [("a.bin", 100), ("b.bin", 101), ("c.bin", 5 << 20)] {
+        write(&r, name, &vec![0; size]);
+    }
+    let c = commit_all(&r, "c", 1_000);
+    let repo = Repo::new(&r);
+    let all = ["a.bin", "b.bin", "c.bin"].map(str::to_owned);
+    for rev in [None, Some(c.as_str())] {
+        let names = |most| repo.read_files_up_to(most, rev, &all).unwrap().into_keys().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!((names(100).len(), names(101).len(), names(5 << 20).len()), (1, 2, 3), "{rev:?}");
+        let alone = |path| repo.read_file_up_to(100, rev, path).unwrap().is_some();
+        assert!(alone("a.bin") && !alone("b.bin") && !alone("c.bin"), "{rev:?}");
+    }
+}
+
 const BIN: &[u8] = &[0x89, b'P', b'N', b'G', 0, 1, 2, 0xff];
 
 #[test]

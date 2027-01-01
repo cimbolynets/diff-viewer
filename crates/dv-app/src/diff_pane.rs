@@ -327,11 +327,14 @@ impl Review {
 
     /// How far `file`'s lines are scrolled sideways.
     pub fn file_x(&self, file: usize) -> f32 {
-        if self.wrap { 0. } else { self.shown.scroll_x.get(&file).copied().unwrap_or(0.) }
+        if self.wrap && !self.is_pictured(file) { 0. } else { self.shown.scroll_x.get(&file).copied().unwrap_or(0.) }
     }
 
     /// How far `file`'s lines can scroll sideways: its widest line's end in view.
     pub fn max_x(&mut self, file: usize) -> f32 {
+        if self.is_pictured(file) {
+            return self.picture_max_x();
+        }
         if self.wrap || self.area_w <= 0. {
             return 0.;
         }
@@ -411,8 +414,8 @@ impl Review {
     fn wheel(&mut self, ev: &gpui::ScrollEvent, cx: &mut Context<Self>) {
         self.drop_peek(cx);
         if let Some(dx) = crate::smooth::sideways(ev) {
-            if !self.wrap
-                && let Some(file) = self.file_under(ev.position)
+            if let Some(file) = self.file_under(ev.position)
+                && self.max_x(file) > 0.
             {
                 let x = self.file_x(file) - dx;
                 self.set_file_x(file, x);
@@ -438,7 +441,7 @@ impl Review {
     /// A thin horizontal scrollbar at the bottom of the visible part of each file on screen
     /// whose lines are wider than the view (one per side, split).
     fn render_hbars(&mut self, on_screen: &[usize], cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if self.wrap || self.area_w <= 0. {
+        if self.area_w <= 0. {
             return Vec::new();
         }
         let m = metrics();
@@ -447,7 +450,8 @@ impl Review {
         let mut out = Vec::new();
         for &file in on_screen {
             let split = self.split_file(file);
-            let view = self.code_width(file);
+            let pictured = self.is_pictured(file);
+            let view = if pictured { self.row_w() } else { self.code_width(file) };
             let max = self.max_x(file);
             let Some(doc) = &self.shown.doc else { break };
             if max <= 0. || doc.display(file) == FileDisplay::Folded {
@@ -469,7 +473,7 @@ impl Review {
                 &[crate::selection::SelSide::Unified]
             };
             for (k, &side) in sides.iter().enumerate() {
-                let x0 = self.code_x0(side);
+                let x0 = if pictured { self.row_x0() } else { self.code_x0(side) };
                 let track = if split { (self.row_w() - 1.) / 2. - m.gutter_w - m.sign_w } else { self.area_w - self.row_x0() - x0 } - 6.;
                 let (left, thumb) = crate::ui::thumb(track, view, content, x);
                 let group: SharedString = format!("hbar-{file}-{k}").into();
@@ -607,8 +611,12 @@ pub fn counts(add: u64, del: u64) -> impl IntoElement {
 
 /// Lines added and removed, written with `fmt`; nothing for none, nor a gap where it would be.
 pub fn counts_as(add: u64, del: u64, fmt: impl Fn(u64) -> String) -> gpui::Div {
+    counts_in(add, del, [FG_ADD, FG_DEL], fmt)
+}
+
+fn counts_in(add: u64, del: u64, [added, deleted]: [Tone; 2], fmt: impl Fn(u64) -> String) -> gpui::Div {
     let part = |sign: &str, n: u64, color: Tone| (n > 0).then(|| div().text_color(c(color)).child(format!("{sign}{}", fmt(n))));
-    div().flex().flex_none().gap(px(6.)).font_family(mono_font()).text_size(tx(SMALL)).children(part("+", add, FG_ADD)).children(part("−", del, FG_DEL))
+    div().flex().flex_none().gap(px(6.)).font_family(mono_font()).text_size(tx(SMALL)).children(part("+", add, added)).children(part("−", del, deleted))
 }
 
 /// Columns a tab takes: it becomes this many spaces.
@@ -747,6 +755,15 @@ impl Review {
         if !self.shown.trailing_idle.is_empty() {
             self.drop_idle_trailing();
         }
+        self.fit_diff(window, cx);
+        // Dragging a selection past the top or bottom edge scrolls toward the pointer.
+        if self.drag_autoscroll() {
+            self.draw_pane_next(window);
+        }
+    }
+
+    /// Lays out what the diff shows for the room it has.
+    pub(crate) fn fit_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Wrapped rows follow the area's width: wrap again when it changes.
         self.measure_area();
         self.follow_previews(window, cx);
@@ -761,16 +778,11 @@ impl Review {
         self.watch_unseen(window, cx);
         // Also with no diff: a message is outlined in the list too.
         self.flash_drawn = self.render_flash(window, cx).map(IntoElement::into_any_element);
-        // Dragging a selection past the top or bottom edge scrolls toward the pointer.
-        if self.drag_autoscroll() {
-            self.draw_pane_next(window);
-        }
     }
 
     /// `shows`: how far a file's lines have faded in, in its card.
     pub fn render_diff_pane(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let flash = self.flash_drawn.take();
-        let measured = self.diff_scroll.bounds().size;
         let pane = div()
             .id("diff-pane")
             .relative()
@@ -844,16 +856,13 @@ impl Review {
             );
         }
 
-        if self.file.is_some() && doc.diff.lines.is_empty() {
+        if self.file.is_some() && doc.diff.lines.is_empty() && self.whole_picture().is_none() {
             return pane.flex().child(self.file_tab_card(no_lines("Empty file"), "no-lines", shows, cx)).child(ruler_space());
         }
 
         self.header_text.borrow_mut().clear();
         let y = self.scroll_y();
-        let mut h = self.viewport_height();
-        if h <= 1. {
-            h = f32::from(crate::ui::inside(window).size.height);
-        }
+        let h = self.viewport_height();
         let mut range = self.shown.layout.visible(y, h, 1);
         if self.one_file {
             let span = file_span(doc, self.shown.view_file);
@@ -868,7 +877,7 @@ impl Review {
         let wrapping = self.shown.wrapped_w > 0.;
         let views: Vec<(usize, LineView)> = on_screen
             .iter()
-            .map(|&f| match self.file_wrap_cols(f).filter(|_| wrapping) {
+            .map(|&f| match self.file_wrap_cols(f).filter(|_| wrapping && !self.is_pictured(f)) {
                 Some(cols) => (f, LineView { x: 0., cols: Some(cols) }),
                 None => {
                     let x = self.file_x(f);
@@ -1080,7 +1089,7 @@ impl Review {
             ));
 
         let marks = self.render_marks(clip);
-        let beside = self.render_beside(cx);
+        let beside = self.render_beside(window, cx);
         let tools = (!whole).then(|| self.fold_buttons(cx));
 
         // While a selection is being dragged, the pointer is followed anywhere in the window.
@@ -1110,24 +1119,6 @@ impl Review {
             .absolute()
             .size_0()
         });
-        // `measured` is the last frame's. When this one turns out another size (a panel opened
-        // or closed, the window was resized), draw again for it: nothing else would, until the
-        // pointer moves.
-        let resized = {
-            let (review, scroll) = (cx.entity().downgrade(), self.diff_scroll.clone());
-            gpui::canvas(
-                move |_, window, cx| {
-                    if scroll.bounds().size != measured {
-                        window.defer(cx, move |_, cx| {
-                            review.update(cx, |_, cx| cx.notify()).ok();
-                        });
-                    }
-                },
-                |_, _, _, _| (),
-            )
-            .absolute()
-            .size_0()
-        };
         let area = div()
             .id("diff-area")
             .relative()
@@ -1203,7 +1194,7 @@ impl Review {
                             ),
                     ),
             )
-            .child(resized)
+            .child(crate::vlist::is_filled("diff", &self.diff_scroll, (y, y + h), self.content_height()))
             .children(hbars)
             // Pushed up, it goes under the area's edge, not over the bar above.
             .children(sticky.map(|s| div().absolute().top_0().left_0().right_0().h(px(head_h() + 24.)).overflow_hidden().child(s)))
@@ -1313,7 +1304,10 @@ impl Review {
                     .bg(c(CARD_BG))
                     .text_size(tx(TEXT))
                     .text_color(c(FG_DIM))
-                    .child(div().flex_1().child(doc.card_label(file)))
+                    .child(match self.picture_on_its_way(file) {
+                        Some(says) => div().flex_1().child(says),
+                        None => div().flex_1().child(doc.card_label(file)),
+                    })
                     .when(can_open, |d| {
                         d.child(
                             text_button(eid("card", file), if open { "Hide" } else { "Show" })
@@ -1490,7 +1484,7 @@ impl Review {
     /// either way, that nothing beside it moves.
     fn since_viewed_button(&self, file: usize, sticky: bool, said: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let on = self.wants_since_viewed(file);
-        let (fg, bg) = if on { (c(ON_NEW), c(NEW_EDGE)) } else { (c(OUTDATED_FG), ca(OUTDATED_BG)) };
+        let (fg, bg) = if on { (c(ON_NEW), c(NEW_EDGE)) } else { (c(FG), ca(OUTDATED_BG)) };
         crate::ui::pill(eid(if sticky { "since-viewed-sticky" } else { "since-viewed" }, file), fg, bg)
             .debug_selector(move || format!("since-viewed-{file}"))
             .border_color(c(NEW_EDGE))
@@ -1529,7 +1523,7 @@ impl Review {
         let _ = name;
         // The card's top; all of a folded file's card, or of one pushed out of view.
         let alone = pinned.is_some_and(|push| push < 0.) || self.ends_at_header(file);
-        div()
+        let head = div()
             .id(eid(if sticky { "sticky-header" } else { "header" }, file))
             .relative()
             .size_full()
@@ -1538,7 +1532,6 @@ impl Review {
             .gap(px(8.))
             .pl(px(6.))
             .pr(px(12.))
-            .bg(c(FILE_HEADER_BG))
             .border_1()
             .border_color(ca(HAIRLINE))
             .rounded_t(px(CARD_RADIUS))
@@ -1546,7 +1539,7 @@ impl Review {
             .text_size(tx(TEXT))
             .whitespace_nowrap()
             .cursor_pointer()
-            .hover(|s| s.bg(c(FILE_HEADER_HOVER)))
+            .hover(|s| s.bg(ca(HOVER)))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 // At the top the pinned header lies over the file's own: one fold per click.
                 cx.stop_propagation();
@@ -1566,11 +1559,11 @@ impl Review {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(c(FG_DIM))
+                    .text_color(c(FG_MUTED))
                     .child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).size(px(14.))),
             )
             .child(crate::file_mark::edge_bar(f.status, 9., 3.))
-            .child(crate::file_mark::letter(f.status).w(px(14.)).text_size(tx(SMALL)))
+            .child(crate::file_mark::letter(f.status).text_color(c(status_on_head(f.status))).w(px(14.)).text_size(tx(SMALL)))
             .child(crate::file_mark::glyph(path))
             .child(
                 div()
@@ -1586,14 +1579,14 @@ impl Review {
                     .child(gpui::canvas(|_, _, _| (), move |_, _, _, _| painted.set(true)).absolute().size_0()),
             )
             .when_some(renamed_from, |d, from| {
-                let mut from = div().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(format!("← {from}"));
+                let mut from = div().min_w_0().overflow_hidden().text_ellipsis().text_size(tx(SECONDARY)).text_color(c(FG_MUTED)).child(format!("← {from}"));
                 from.style().flex_shrink = Some(100.);
                 d.child(from)
             })
-            .when(generated, |d| d.child(tag("generated", FG_DIM, NUMBER_BG)))
+            .when(generated, |d| d.child(tag("generated", FG, NUMBER_BG)))
             .when(view == View::Changed, |d| match self.has_since_viewed(file) {
                 true => d.child(self.since_viewed_button(file, sticky, says_viewed, cx)),
-                false => d.child(tag("changed since viewed", OUTDATED_FG, OUTDATED_BG)),
+                false => d.child(tag("changed since viewed", FG, OUTDATED_BG)),
             })
             .child(div().flex_1())
             // Folded, its comments with answers not seen yet, as the file's row of the tree counts them.
@@ -1608,13 +1601,14 @@ impl Review {
                 })
             })
             .child({
-                let counted = |(add, del): (u32, u32)| counts(add as u64, del as u64);
+                let counted = |(add, del): (u32, u32)| counts_in(add as u64, del as u64, [ADD_ON_HEAD, DEL_ON_HEAD], dv_core::doc::fmt_thousands);
                 // As wide with the button on as off, that it stays where it is.
                 let other = self.since_viewed_counts(file).map(|new| if f.since_viewed.is_some() { f.counts() } else { new });
                 div().flex().flex_none().flex_col().items_end().child(counted((f.additions, f.deletions))).children(other.map(|n| div().h_0().overflow_hidden().child(counted(n))))
             })
+            .children(self.picture_ways(if sticky { "ways-sticky" } else { "ways" }, file, cx))
             .children(self.preview_switch(if sticky { "preview-sticky" } else { "preview" }, file, cx))
-            .when(!f.binary, |d| {
+            .when(self.opens_whole(file), |d| {
                 d.child(header_icon(if sticky { "open-sticky" } else { "open" }, file, "file-text").tip("Open whole file").on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
@@ -1653,7 +1647,7 @@ impl Review {
                         .hover(crate::ui::pointed)
                         .child(crate::ui::check_box(ticked).when(!ticked, |b| b.group_hover("viewed", |s| s.border_color(c(FG_DIM)))))
                         .when(says_viewed, |d| {
-                            d.child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).group_hover("viewed", |s| s.text_color(c(FG))).child("Viewed"))
+                            d.child(div().text_size(tx(SECONDARY)).text_color(c(FG_MUTED)).group_hover("viewed", |s| s.text_color(c(FG))).child("Viewed"))
                         })
                         .tip_keys(if ticked { "Mark not viewed" } else { "Mark viewed" }, (!ticked).then_some("V"))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1661,7 +1655,8 @@ impl Review {
                             this.toggle_viewed(file, cx)
                         })),
                 )
-            })
+            });
+        glass::head(head, alone)
     }
 }
 
@@ -1677,13 +1672,13 @@ fn header_icon(id: &'static str, file: usize, icon: &str) -> gpui::Stateful<gpui
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-/// A header's path: the folder dim, the name in its status color (struck through and faded
-/// when deleted), the selected part highlighted.
+/// A header's path: the folder softer, the name in its status color (struck through when deleted),
+/// the selected part highlighted.
 fn path_text(path: &str, dir_len: usize, status: dv_core::model::FileStatus, sel: Option<std::ops::Range<usize>>) -> StyledText {
     let ui = font(ui_font());
     let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..ui.clone() };
     let deleted = status == dv_core::model::FileStatus::Deleted;
-    let name_color = if deleted { ca(status_color(status) << 8 | if is_light() { 0xeb } else { 0x9e }) } else { c(status_color(status)) };
+    let name_color = c(status_on_head(status));
     let mut cuts = vec![0, dir_len, path.len()];
     if let Some(r) = &sel {
         cuts.extend([r.start, r.end]);
@@ -1698,7 +1693,7 @@ fn path_text(path: &str, dir_len: usize, status: dv_core::model::FileStatus, sel
             TextRun {
                 len: w[1] - w[0],
                 font: if name { bold.clone() } else { ui.clone() },
-                color: if name { name_color } else { c(FG_DIM) },
+                color: if name { name_color } else { c(FG_MUTED) },
                 background_color: sel.as_ref().filter(|r| r.start <= w[0] && w[1] <= r.end).map(|_| ca(SELECT_BG)),
                 underline: None,
                 strikethrough: (name && deleted).then(|| gpui::StrikethroughStyle { thickness: px(1.), color: Some(name_color) }),

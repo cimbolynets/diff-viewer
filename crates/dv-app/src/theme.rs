@@ -84,6 +84,10 @@ fn strong(r: &Roles) -> u32 {
     if r.light { mix(r.accent, r.fg, 0.35) } else { mix(r.accent, 0xffffff, 0.6) }
 }
 
+fn on_head(r: &Roles, color: u32) -> u32 {
+    mix(color, r.fg, 0.45)
+}
+
 fn hovered(r: &Roles) -> u32 {
     mix(r.raised, r.fg, 0.05)
 }
@@ -232,10 +236,15 @@ pub const WIP: Tone = role(|r| r.amber);
 /// Words in these colours on clear glass, where a bright part of the picture may be behind them.
 pub const DEL_ON_CLEAR: Tone = role(|r| mix(r.del, r.fg, 0.6));
 pub const WIP_ON_CLEAR: Tone = role(|r| mix(r.amber, r.fg, 0.6));
+/// The same on the head of a card, which nothing but the glass lightens.
+pub const ADD_ON_HEAD: Tone = role(|r| on_head(r, r.add));
+pub const DEL_ON_HEAD: Tone = role(|r| on_head(r, r.del));
+pub const WIP_ON_HEAD: Tone = role(|r| on_head(r, r.amber));
+pub const RENAMED_ON_HEAD: Tone = role(|r| on_head(r, r.info));
 
 // The diff.
-pub const FILE_HEADER_BG: Tone = role(|r| r.raised);
-pub const FILE_HEADER_HOVER: Tone = role(hovered);
+/// A row on a card that the pointer is on.
+pub const CARD_HOVER: Tone = role(hovered);
 /// Selected text.
 pub const SELECT_BG: Tone = role(|r| alpha(tint(r, 0.45, 0.22), 1.));
 pub const HUNK_BG: Tone = role(|r| tint(r, 0.13, 0.07));
@@ -250,6 +259,8 @@ pub const CARD_BG: Tone = role(|r| r.base);
 pub const ACCENT: Tone = role(|r| r.fill);
 /// White on [`ACCENT`]: check marks, switch knobs.
 pub const ON_ACCENT: Tone = t(0xffffff, 0xffffff);
+/// The icon on the white knob of a picture's swipe.
+pub const ON_KNOB: Tone = t(0x1f2328, 0x1f2328);
 /// Text in a selected segment, tab or row (brighter than [`FG`] in dark mode).
 pub const FG_ON: Tone = role(|r| if r.light { r.fg } else { 0xffffff });
 pub const INPUT_SELECTION: Tone = role(|r| wash(r, 0.4, 0.25));
@@ -476,11 +487,14 @@ pub fn set_metrics(m: Metrics) {
 
 /// The font code is drawn in, its ligatures off when the setting says so.
 pub fn code_font() -> gpui::Font {
-    static NO_LIGATURES: std::sync::LazyLock<gpui::FontFeatures> = std::sync::LazyLock::new(gpui::FontFeatures::disable_ligatures);
     let m = metrics();
+    font_with(m.font, m.ligatures)
+}
+
+pub fn font_with(font: CodeFont, ligatures: bool) -> gpui::Font {
     gpui::Font {
-        features: if m.ligatures { gpui::FontFeatures::default() } else { NO_LIGATURES.clone() },
-        ..gpui::font(m.font.family())
+        features: if ligatures { gpui::FontFeatures::default() } else { crate::fonts::NO_LIGATURES.clone() },
+        ..gpui::font(font.family())
     }
 }
 
@@ -521,6 +535,16 @@ pub const STATUS_MODIFIED: Tone = role(|r| r.amber);
 pub const STATUS_DELETED: Tone = role(|r| r.del);
 pub const STATUS_RENAMED: Tone = role(|r| r.info);
 
+/// [`status_color`], on the head of a card.
+pub fn status_on_head(s: FileStatus) -> Tone {
+    match s {
+        FileStatus::Added => ADD_ON_HEAD,
+        FileStatus::Modified => WIP_ON_HEAD,
+        FileStatus::Deleted => DEL_ON_HEAD,
+        FileStatus::Renamed | FileStatus::Copied => RENAMED_ON_HEAD,
+    }
+}
+
 /// `0xRRGGBB`, in the theme in effect.
 pub fn status_color(s: FileStatus) -> u32 {
     match s {
@@ -549,7 +573,7 @@ pub fn syntax(style: Style) -> u32 {
 }
 
 /// The colours of a picture drawn on the code's background, by the names it has for them.
-pub fn picture_colors() -> [(&'static str, String); 15] {
+pub fn picture_colors() -> [(&'static str, String); 18] {
     let r = roles();
     let by_mode = |dark: f32, light: f32| if r.light { light } else { dark };
     let hex = |x: u32| format!("#{x:06x}");
@@ -569,6 +593,9 @@ pub fn picture_colors() -> [(&'static str, String); 15] {
         ("string", code(Style::String)),
         ("constant", code(Style::Constant)),
         ("function", code(Style::Function)),
+        ("added", hex(STATUS_ADDED.get())),
+        ("removed", hex(STATUS_DELETED.get())),
+        ("changed", hex(STATUS_MODIFIED.get())),
         ("shade", by_mode(0.5, 0.14).to_string()),
         ("glow", by_mode(0.13, 0.1).to_string()),
     ]
@@ -840,7 +867,7 @@ mod tests {
             check("the button of what is new", ON_NEW, NEW_EDGE.get(), 4.5);
             let (panel, chrome) = (PANEL_BG.get(), TITLE_BG.get());
             let rows = [panel, chrome].map(|g| over(SELECTION.get(), g));
-            let grounds = [WINDOW_BG.get(), panel, chrome, FILE_HEADER_BG.get(), FILE_HEADER_HOVER.get(), POPOVER_BG.get(), rows[0], rows[1]];
+            let grounds = [WINDOW_BG.get(), panel, chrome, CARD_HOVER.get(), POPOVER_BG.get(), rows[0], rows[1]];
             for g in grounds {
                 for (what, text) in [
                     ("text", FG),
@@ -943,6 +970,12 @@ mod tests {
                     ("dim text on a panel", FG_DIM, panel),
                     ("a button's caption", FG_MUTED, button),
                     ("a tab's branch", FG, capsule),
+                    ("a file added", ADD_ON_HEAD, capsule),
+                    ("a file deleted", DEL_ON_HEAD, capsule),
+                    ("a file changed", WIP_ON_HEAD, capsule),
+                    ("a file renamed", RENAMED_ON_HEAD, capsule),
+                    ("what a file is", FG, over(NUMBER_BG.get(), capsule)),
+                    ("a file changed since it was viewed", FG, over(OUTDATED_BG.get(), capsule)),
                     ("the active tab's repository", TAB_REPO_ON, on),
                     ("a failed fetch", DEL_ON_CLEAR, button),
                     ("how many files aren't committed", WIP_ON_CLEAR, track),
