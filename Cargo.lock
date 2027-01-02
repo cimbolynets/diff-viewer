@@ -1445,7 +1445,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dv-app"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "anyhow",
  "ashpd 0.13.13",
@@ -1486,7 +1486,7 @@ dependencies = [
 
 [[package]]
 name = "dv-bench"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "dv-core",
  "dv-platform",
@@ -1496,7 +1496,7 @@ dependencies = [
 
 [[package]]
 name = "dv-cli"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "dv-core",
  "dv-platform",
@@ -1508,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "dv-core"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "dv-platform",
  "libc",
@@ -1526,7 +1526,7 @@ dependencies = [
 
 [[package]]
 name = "dv-navigation"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "anyhow",
  "dv-core",
@@ -1544,7 +1544,7 @@ dependencies = [
 
 [[package]]
 name = "dv-platform"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "libc",
  "resvg",
