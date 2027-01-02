@@ -12,8 +12,10 @@
 //! With the desktop as the background the window is see-through instead, over a blur the
 //! system makes of it, and what lies on it is translucent.
 //!
-//! In a theme where the picture goes on behind the code, panels and the heads of cards show the same
-//! picture as the code lies on, instead of glass.
+//! How much of the picture shows follows from what the theme is about. Where the picture goes on behind
+//! the code, panels are that same picture without any glass, and the heads of cards, which have to be
+//! told from it, are of the clear glass that controls are of. Where code has a plain page, panels and
+//! heads are near to plain as well.
 //!
 //! Glass hides nothing, so what scrolls under a pinned row is clipped there instead.
 
@@ -179,7 +181,8 @@ impl Kind {
     fn tint(self) -> Hsla {
         let mut tint = ca(match self {
             Kind::Panel => TINT_PANEL,
-            Kind::Capsule | Kind::Tab | Kind::Head | Kind::HeadAlone | Kind::OverCode => TINT_CAPSULE,
+            Kind::Head | Kind::HeadAlone => TINT_HEAD,
+            Kind::Capsule | Kind::Tab | Kind::OverCode => TINT_CAPSULE,
             Kind::Popover | Kind::Menu | Kind::Bar => TINT_POPOVER,
             Kind::Alert => TINT_ALERT,
             Kind::Strip => TINT_STRIP,
@@ -375,8 +378,8 @@ impl Pane {
         if kind.floats() {
             return paint_floating(kind, bounds, corners, window);
         }
-        if (kind == Kind::Panel || kind.is_head()) && paint_page(bounds, corners, window, cx) {
-            return paint_on_page(kind, bounds, corners, window);
+        if kind == Kind::Panel && paint_page(bounds, corners, window, cx) {
+            return paint_around_page(bounds, corners, window);
         }
         let Some(images) = backdrop::shown(cx) else { return self.paint_plain(bounds, window) };
         let image = images.behind_glass(window, cx).clone();
@@ -424,14 +427,15 @@ impl Pane {
         paint_shine(kind, inner, bounds, window);
     }
 
-    /// Without an image to show, as over the desktop: the tint of a panel. A control has a look of
-    /// its own.
+    /// Without an image to show, as over the desktop: the tint of a panel, or of the head of a card. A
+    /// control has a look of its own.
     fn paint_plain(&self, bounds: Bounds<Pixels>, window: &mut Window) {
         if self.kind != Kind::Panel && !self.kind.is_head() {
             return;
         }
         let corners = self.kind.corners(&bounds);
-        window.paint_quad(fill(bounds, ca(SHEET)).corner_radii(corners));
+        let tint = if self.kind.is_head() { PLAIN_HEAD } else { SHEET };
+        window.paint_quad(fill(bounds, ca(tint)).corner_radii(corners));
         if self.kind == Kind::Panel {
             let (inner, round) = inset(bounds, corners, 1.);
             window.paint_inset_shadows(inner, round, &[shine(GLASS_SHINE)]);
@@ -440,11 +444,8 @@ impl Pane {
     }
 }
 
-/// What makes a panel, or the head of a card, of the picture that code lies on.
-fn paint_on_page(kind: Kind, bounds: Bounds<Pixels>, corners: Corners<Pixels>, window: &mut Window) {
-    if kind.is_head() {
-        return window.paint_quad(fill(bounds, ca(HUNK_BG)).corner_radii(corners));
-    }
+/// What makes a panel of the picture that code lies on.
+fn paint_around_page(bounds: Bounds<Pixels>, corners: Corners<Pixels>, window: &mut Window) {
     for strip in outside(bounds, corners.top_left, window.scale_factor()) {
         window.with_content_mask(Some(ContentMask { bounds: strip }), |window| window.paint_drop_shadows(bounds, corners, &card_shadow()));
     }
@@ -948,8 +949,10 @@ mod tests {
         }
     }
 
+    /// Where the picture goes on behind code, panels are as it is there, and the head of a card is of glass, to
+    /// be told from it.
     #[test]
-    fn panels_lie_on_the_picture_that_code_does() {
+    fn panels_lie_on_the_picture_that_code_does_and_heads_on_glass() {
         for light in [false, true] {
             // The same at every height, and its halves different: what is behind code is it upside down.
             let setup = |cx: &mut App| {
@@ -964,7 +967,30 @@ mod tests {
                 assert!((0..3).all(|k| panel[k].abs_diff(code[k]) <= 2), "light={light}, {y} down: {panel:?} beside {code:?}");
             }
             assert!(at(700., 100.)[0] > at(700., 440.)[0], "the one for code");
-            assert!(at(420., 80.) != at(700., 80.) && at(420., 80.)[0].abs_diff(at(700., 80.)[0]) < 40, "a head is told from it");
+            assert!(at(420., 80.)[0] + 20 < at(700., 80.)[0], "light={light}: a head shows it as it is, {:?} beside {:?}", at(420., 80.), at(700., 80.));
+        }
+    }
+
+    /// A card whose page goes on under its head.
+    struct Card;
+
+    impl Render for Card {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let card = div().absolute().left(px(40.)).top(px(40.)).w(px(400.)).h(px(200.)).bg(ca(PAGE)).children(page());
+            div().size_full().relative().child(card.child(head(div().w_full().h(px(40.)), false)))
+        }
+    }
+
+    /// Without a picture, as over the desktop, code is on a plain page in every theme.
+    #[test]
+    fn the_head_of_a_card_is_told_from_a_plain_page() {
+        for (theme, light) in crate::themes::ColorTheme::ALL.iter().flat_map(|&t| [(t, false), (t, true)]) {
+            let (image, scale) = drawn(480., 280., |_| set_roles(theme, light), Card);
+            set_roles(crate::themes::ColorTheme::Default, false);
+            let at = |y: f32| image.get_pixel((240. * scale) as u32, (y * scale) as u32).0;
+            let [head, code] = [at(60.), at(160.)].map(|[r, g, b, _]| u32::from_be_bytes([0, r, g, b]));
+            let (got, least) = (crate::theme::apart(head, code), if light { 2. } else { 4. });
+            assert!(got >= least, "{theme:?} light={light}: {head:06x} on {code:06x} is {got:.1} apart");
         }
     }
 

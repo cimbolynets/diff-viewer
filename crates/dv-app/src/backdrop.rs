@@ -603,7 +603,12 @@ impl Source {
     /// can be read as on plain ground. What is uneven within a line of code draws the eye from the text,
     /// so the more of that a part has, the nearer that part is to the plain ground.
     fn behind_code(&self, w: usize, light: bool) -> Picture {
-        let drawn = self.draw(w, light).encoded().blurred(1.6 * w as f32 / 1280.);
+        self.calm(self.draw(w, light).encoded(), light)
+    }
+
+    /// The same of it drawn already, its colors as a screen has them.
+    fn calm(&self, drawn: Picture, light: bool) -> Picture {
+        let drawn = drawn.blurred(1.6 * drawn.w as f32 / 1280.);
         let left = self.left(light);
         let (ground, chroma) = plain_ground(light);
         let (from, to) = (ground.min(left.furthest), ground.max(left.furthest));
@@ -800,6 +805,33 @@ pub fn behind_glass(p: Option<Pattern>, light: bool) -> [u32; 2] {
     let p = drawn.encoded().behind_glass(WINDOWS[3], light);
     let by_light = |a: &&[f32; 3], b: &&[f32; 3]| patterns::luminance(**a).total_cmp(&patterns::luminance(**b));
     [p.rgb.iter().min_by(by_light), p.rgb.iter().max_by(by_light)].map(|c| patterns::hex(*c.unwrap()))
+}
+
+/// A place of a background as it is behind clear glass, and behind code: `0xRRGGBB`.
+#[cfg(test)]
+pub struct Place {
+    pub glass: u32,
+    pub page: u32,
+}
+
+/// Places all over each pattern for a look: where the panels are in a window of 1920 by 972, and where code is.
+#[cfg(test)]
+pub fn places(light: bool, behind: Behind) -> Vec<(Pattern, [Vec<Place>; 2])> {
+    const W: usize = 240;
+    static DRAWN: [std::sync::OnceLock<Vec<Picture>>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    let patterns = Background::patterns(light);
+    let drawn = DRAWN[usize::from(light)].get_or_init(|| patterns.iter().map(|&p| Source::Pattern(p).draw(W, light)).collect());
+    let of = |(&p, drawn): (&Pattern, &Picture)| {
+        let page = Source::Pattern(p).calm(drawn.clone().encoded(), light);
+        let glass = Picture::new(drawn.w, drawn.h, |x, y| seen(behind, drawn.rgb[y * W + x])).encoded().behind_glass(WINDOWS[2], light);
+        let within = |left: usize, right: usize, top: usize| {
+            let (rows, columns) = ((W * top / 1920..W * 930 / 1920).step_by(2), (W * left / 1920..W * right / 1920).step_by(3));
+            let all = rows.flat_map(|y| columns.clone().map(move |x| y * W + x));
+            all.map(|i| Place { glass: patterns::hex(glass.rgb[i]), page: patterns::hex(page.rgb[i]) }).collect()
+        };
+        (p, [within(9, 575, 57), within(585, 1887, 103)])
+    };
+    patterns.iter().zip(drawn).map(of).collect()
 }
 
 /// Puts up a background that is `at` (linear RGB) of a place in it, both ways from 0 to 1.

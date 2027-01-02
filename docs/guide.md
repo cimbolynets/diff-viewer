@@ -295,7 +295,7 @@ section's title restores its defaults. The version of the app is at the top.
 
 There are three themes, each with a light and a dark look, and any background goes with each of them:
 
-- **Default** shows code on a plain page.
+- **Default** shows code on a plain page, and the background around it, faint in the side panels.
 - **Mural** shows the background behind the code and in the side panels too, fainter the busier it is, for
   text to stay readable.
 - **Spotlight** is gray, the background included, except for what changed.

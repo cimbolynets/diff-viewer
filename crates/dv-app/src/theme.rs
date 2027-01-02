@@ -86,7 +86,7 @@ fn wash(r: &Roles, dark: f32, light: f32) -> u32 {
 
 /// The accent washed over what code lies on (RGBA).
 fn band(r: &Roles, dark: f32, light: f32) -> u32 {
-    if r.look.behind == Behind::Mural { alpha(if r.light { r.base } else { r.fg }, if r.light { light * 3.6 } else { dark * 0.55 }) } else { alpha(tint(r, dark, light), 1.) }
+    if r.look.behind == Behind::Mural { wash(r, dark * 1.25, light * 1.45) } else { alpha(tint(r, dark, light), 1.) }
 }
 
 /// The accent as text on its own wash.
@@ -96,6 +96,10 @@ fn strong(r: &Roles) -> u32 {
 
 fn on_head(r: &Roles, color: u32) -> u32 {
     mix(color, r.fg, 0.45)
+}
+
+fn plain_head(r: &Roles) -> u32 {
+    if r.light { alpha(mix(r.chrome, r.fg, 0.02), 0.72) } else { alpha(mix(r.raised, r.fg, 0.045), 0.72) }
 }
 
 fn hovered(r: &Roles) -> u32 {
@@ -188,7 +192,12 @@ pub const GROUND: Tone = role(|r| alpha(r.ground, 0.8));
 pub const SHEET: Tone = role(|r| if r.light { alpha(r.base, 0.5) } else { alpha(mix(r.panel, 0xffffff, 0.06), 0.5) });
 /// Over what is behind the glass: in a panel, around a control, in what floats, in a message of a
 /// failure, and in a bar with text.
-pub const TINT_PANEL: Tone = role(|r| if r.light { alpha(r.base, 0.72) } else { alpha(r.panel, 0.66) });
+pub const TINT_PANEL: Tone = role(|r| if r.light { alpha(r.base, 0.86) } else { alpha(r.panel, 0.85) });
+/// Over what is behind the head of a card, which is told from its code: clear where that lies on the
+/// picture, else near to plain.
+pub const TINT_HEAD: Tone = role(|r| if r.look.behind == Behind::Mural { alpha(mix(r.base, r.fg, 0.12), 0.3) } else { plain_head(r) });
+/// The same without a picture, when all code is on a plain page.
+pub const PLAIN_HEAD: Tone = role(plain_head);
 pub const TINT_CAPSULE: Tone = role(|r| alpha(if r.light { r.base } else { r.panel }, 0.3));
 pub const TINT_POPOVER: Tone = role(|r| alpha(r.popover, if r.light { 0.48 } else { 0.42 }));
 pub const TINT_ALERT: Tone = role(|r| alpha(mix(r.popover, r.red, if r.light { 0.08 } else { 0.15 }), if r.light { 0.48 } else { 0.42 }));
@@ -256,7 +265,7 @@ pub const RENAMED_ON_HEAD: Tone = role(|r| on_head(r, r.info));
 /// A row on a card that the pointer is on.
 pub const CARD_HOVER: Tone = role(hovered);
 /// Selected text.
-pub const SELECT_BG: Tone = role(|r| alpha(tint(r, 0.45, 0.22), 1.));
+pub const SELECT_BG: Tone = role(|r| if r.look.behind == Behind::Mural { wash(r, 0.5, 0.3) } else { alpha(tint(r, 0.45, 0.22), 1.) });
 /// What code lies on, in a card (RGBA). None where a picture is behind it: `glass::page`.
 pub const PAGE: Tone = role(|r| if r.look.behind == Behind::Mural { 0 } else { alpha(r.base, 1.) });
 /// The head of a hunk (RGBA).
@@ -322,7 +331,7 @@ pub const RESOLVED: Tone = role(|r| r.violet);
 pub const RESOLVED_FG: Tone = role(|r| mix(r.violet, r.fg, if r.light { 0.2 } else { 0.4 }));
 /// An open comment in the side panel's list.
 pub const LISTED_BG: Tone = t(0xffffff0e, 0xffffff80);
-pub const LISTED_HOVER: Tone = t(0xffffff1a, 0xffffffcc);
+pub const LISTED_HOVER: Tone = t(0xffffff1a, 0x14223a0f);
 /// Under a comment's number.
 pub const NUMBER_BG: Tone = t(0xffffff17, 0x14223a14);
 /// A comment whose lines changed, and the lines it was written on.
@@ -795,6 +804,13 @@ pub fn set_mode(theme: ColorTheme, light: bool, ui: f32, code: f32, cx: &mut App
     crate::glass::paint_kit_menus(cx);
 }
 
+/// How far apart two colors look, in hundredths of OKLab: 2 can just be told side by side.
+#[cfg(test)]
+pub fn apart(a: u32, b: u32) -> f32 {
+    let [a, b] = [a, b].map(|x| crate::patterns::to_lab([16, 8, 0].map(|s| crate::patterns::to_linear(((x >> s) & 0xff) as f32 / 255.))));
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt() * 100.
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -947,9 +963,9 @@ mod tests {
             }
             // Selected code, under its own colours.
             let least = if light { 3.6 } else { 2.5 };
-            for s in STYLES {
-                let got = contrast(syntax(s), SELECT_BG.get() >> 8);
-                assert!(got >= least, "{theme:?} light={light}: selected {s:?} {got:.2}");
+            for (s, page) in STYLES.into_iter().flat_map(|s| pages().into_iter().map(move |page| (s, page))) {
+                let got = contrast(syntax(s), over(SELECT_BG.get(), page));
+                assert!(got >= least, "{theme:?} light={light}: selected {s:?} on {page:06x} {got:.2}");
             }
         }
     }
@@ -964,6 +980,7 @@ mod tests {
             for (desktop, main, minor) in [(0x808080, 4.5, 4.5), (if light { 0x000000 } else { 0xffffff }, 4.5, 3.)] {
                 let ground = over(GROUND.get(), desktop);
                 let sheet = over(SHEET.get(), ground);
+                let head = over(PLAIN_HEAD.get(), if look().behind == Behind::Mural { WINDOW_BG.get() } else { ground });
                 let [on, button, track] = [GLASS_ON, GLASS_BUTTON, GLASS_TRACK].map(|g| over(g.get(), ground));
                 for (what, text, behind, least) in [
                     ("text on a panel", FG, sheet, main),
@@ -977,6 +994,11 @@ mod tests {
                     ("added", FG_ADD, sheet, minor),
                     ("deleted", FG_DEL, sheet, minor),
                     ("modified", WIP, sheet, minor),
+                    ("a file's name", FG, head, main),
+                    ("a file added", ADD_ON_HEAD, head, main),
+                    ("a file deleted", DEL_ON_HEAD, head, main),
+                    ("a file changed", WIP_ON_HEAD, head, main),
+                    ("a file renamed", RENAMED_ON_HEAD, head, main),
                 ] {
                     let got = contrast(text.get(), behind);
                     if got < least {
@@ -1005,12 +1027,13 @@ mod tests {
         let mut weak = Vec::new();
         for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
             set_roles(theme, light);
-            // What panels and the heads of cards lie on: where the picture goes on behind code, that one.
+            // Panels are of glass, or as what code lies on.
             let grounds = behind(light).iter().flat_map(|&(what, clear)| match look().behind {
-                Behind::Mural => pages().into_iter().map(|page| (what, clear, page, over(HUNK_BG.get(), page))).collect(),
-                _ => vec![(what, clear, over(TINT_PANEL.get(), clear), over(TINT_CAPSULE.get(), clear))],
+                Behind::Mural => pages().into_iter().map(|page| (what, clear, page)).collect(),
+                _ => vec![(what, clear, over(TINT_PANEL.get(), clear))],
             });
-            for (what, clear, panel, head) in grounds {
+            for (what, clear, panel) in grounds {
+                let head = over(TINT_HEAD.get(), clear);
                 let [capsule, strip] = [TINT_CAPSULE, TINT_STRIP].map(|t| over(t.get(), clear));
                 let [on, button, track] = [GLASS_ON, CLEAR_BUTTON, GLASS_TRACK].map(|g| over(g.get(), capsule));
                 let [chip, segments] = [CLEAR_BUTTON, GLASS_TRACK].map(|g| over(g.get(), panel));
@@ -1099,6 +1122,109 @@ mod tests {
             }
         }
         assert!(weak.is_empty(), "{} of them: {weak:#?}", weak.len());
+    }
+
+    /// What a panel, the head of a card and the code of one lie on at a place of the background.
+    fn surfaces(at: &crate::backdrop::Place) -> [u32; 3] {
+        match look().behind {
+            Behind::Mural => [at.page, over(TINT_HEAD.get(), at.glass), at.page],
+            _ => [over(TINT_PANEL.get(), at.glass), over(TINT_HEAD.get(), at.glass), WINDOW_BG.get()],
+        }
+    }
+
+    /// Wherever it is on any background, but for a few odd places: what has a ground of its own is told from
+    /// what it lies on, as it is on a plain page.
+    #[test]
+    fn what_has_a_ground_of_its_own_stands_out() {
+        let mut weak = Vec::new();
+        for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
+            set_roles(theme, light);
+            let line = |kind| {
+                let l = line_colors(kind);
+                (l.bg.unwrap_or(0), l.gutter_bg.unwrap_or(0), l.emphasis)
+            };
+            let (add, del, band) = (line(LineKind::Added), line(LineKind::Removed), HUNK_BG.get());
+            // Each is over the color before it; the least in the dark look, and in the light one.
+            let on_code = [
+                ("the head of a hunk", vec![band], [6., 2.7]),
+                ("the line around it", vec![band, HUNK_BORDER.get()], [3.5, 3.5]),
+                ("its button", vec![band, HUNK_GUTTER_BG.get()], [3.5, 2.7]),
+                ("its button, pointed at", vec![band, HUNK_HOVER.get()], [6., 5.5]),
+                ("an added line", vec![add.0], [5.5, 4.]),
+                ("its number", vec![add.1], [9., 8.]),
+                ("its changed words", vec![add.0, add.2], [13., 7.]),
+                ("a removed line", vec![del.0], [5., 4.]),
+                ("its number", vec![del.1], [9., 7.]),
+                ("its changed words", vec![del.0, del.2], [12., 7.]),
+                ("selected text", vec![SELECT_BG.get()], [12., 9.]),
+                ("a match", vec![MATCH_BG.get()], [20., 7.]),
+                ("a place gone to", vec![LANDED_BG.get()], [7., 3.]),
+                ("the empty side of a split line", vec![SPLIT_EMPTY_BG.get()], [2., 2.]),
+                ("the line between the sides", vec![HAIRLINE.get()], [8.5, 5.5]),
+                ("the edge of a comment", vec![NOTE_BORDER.get() << 8 | 0xff], [13., 7.]),
+                ("a block of code in Markdown", vec![CODE_SPAN_BG.get()], [9.5, 4.]),
+            ];
+            let on_panel = [("the selected row", vec![SELECTION.get()], [8., 4.]), ("the row pointed at", vec![HOVER.get()], [4., 3.])];
+            for (pattern, [panels, code]) in crate::backdrop::places(light, look().behind) {
+                let mut check = |what: &str, least: [f32; 2], mut far: Vec<f32>| {
+                    far.sort_unstable_by(f32::total_cmp);
+                    // Mesa's sky is as pink as a removed line: there it is told by its number.
+                    let least = if pattern == crate::patterns::Pattern::Mesa && what == "a removed line" { 1.5 } else { least[usize::from(light)] };
+                    let got = far[far.len() / 50];
+                    if got < least {
+                        weak.push(format!("{theme:?} light={light}, {pattern:?}: {what} {got:.1}, not {least}"));
+                    }
+                };
+                for (marks, places, on) in [(&on_code[..], &code, 2), (&on_panel[..], &panels, 0)] {
+                    for (what, all, least) in marks {
+                        let (last, under) = all.split_last().unwrap();
+                        let far = |at| {
+                            let ground = under.iter().fold(surfaces(at)[on], |g, &top| over(top, g));
+                            apart(over(*last, ground), ground)
+                        };
+                        check(what, *least, places.iter().map(far).collect());
+                    }
+                }
+                check("the head of a card", [4., 2.], code.iter().map(|at| apart(surfaces(at)[1], surfaces(at)[2])).collect());
+                let listed = |at| [LISTED_HOVER, LISTED_BG].map(|t| over(t.get(), surfaces(at)[0]));
+                check("a listed comment, pointed at", [2.5, 3.], panels.iter().map(listed).map(|[pointed, not]| apart(pointed, not)).collect());
+            }
+        }
+        set_roles(ColorTheme::Default, false);
+        assert!(weak.is_empty(), "{} of them: {weak:#?}", weak.len());
+    }
+
+    /// The theme that has the background behind code shows the most of it, and the gray one the least.
+    #[test]
+    fn no_theme_shows_more_of_a_background_than_the_one_that_is_about_it() {
+        // How far a surface is from being plain.
+        let shows = |all: &[u32]| {
+            let lab = |x: u32| crate::patterns::to_lab([16, 8, 0].map(|s| crate::patterns::to_linear(((x >> s) & 0xff) as f32 / 255.)));
+            let all: Vec<_> = all.iter().map(|&x| lab(x)).collect();
+            let mean: [f32; 3] = std::array::from_fn(|i| all.iter().map(|c| c[i]).sum::<f32>() / all.len() as f32);
+            (all.iter().map(|c| (0..3).map(|i| (c[i] - mean[i]).powi(2)).sum::<f32>()).sum::<f32>() / all.len() as f32).sqrt() * 100.
+        };
+        let mut wrong = Vec::new();
+        for light in MODES {
+            let of = |theme| {
+                set_roles(theme, light);
+                let of = |(p, [panels, code]): (crate::patterns::Pattern, [Vec<crate::backdrop::Place>; 2])| {
+                    (p, [(0, panels), (1, code)].map(|(what, places)| shows(&places.iter().map(|at| surfaces(at)[what]).collect::<Vec<_>>())))
+                };
+                crate::backdrop::places(light, look().behind).into_iter().map(of).collect::<Vec<_>>()
+            };
+            let [mural, default, spotlight] = [ColorTheme::Mural, ColorTheme::Default, ColorTheme::Spotlight].map(of);
+            for ((p, mural), (default, spotlight)) in mural.into_iter().zip(default.into_iter().zip(spotlight)) {
+                for (i, what) in ["a panel", "the head of a card"].into_iter().enumerate() {
+                    let (most, some, least) = (mural[i], default.1[i], spotlight.1[i]);
+                    if some > 0.75 * most || least > 1.1 * some {
+                        wrong.push(format!("light={light}, {p:?}: {what} {most:.1}, {some:.1} and {least:.1}"));
+                    }
+                }
+            }
+        }
+        set_roles(ColorTheme::Default, false);
+        assert!(wrong.is_empty(), "{} of them (Mural, Default and Spotlight): {wrong:#?}", wrong.len());
     }
 
     /// Whatever the background, what the pointer is on stands out from what it is not.
