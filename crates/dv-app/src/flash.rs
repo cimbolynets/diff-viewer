@@ -2,11 +2,11 @@
 //! finds it: the outline, always right on its edge, shrinks from thick to thin while the view
 //! glides there, stays until the eye has caught up, then fades.
 
-use crate::diff_pane::{CARD_GAP, CARD_INSET, CARD_RADIUS, file_span};
+use crate::cards::Line;
 use crate::review::Review;
 use crate::smooth::GLIDE;
 use crate::theme::*;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Task, Window, div, px};
+use gpui::{AnyElement, Context, IntoElement, Styled, Task, Window, div, px};
 use std::time::{Duration, Instant};
 
 /// Until it begins to fade: the view moved first, and the eye followed it.
@@ -76,7 +76,7 @@ fn at(t: Duration) -> Option<(f32, f32)> {
 impl Review {
     /// The outline as of this frame (asks for the next one while it changes): a file's. A
     /// message's is drawn with it.
-    pub fn render_flash(&mut self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+    pub fn render_flash(&mut self, window: &Window, cx: &Context<Self>) -> Option<Line> {
         let flash = self.shown.flash.as_mut()?;
         let shown = match flash.on {
             On::File(file) => self.shown.doc.as_ref().is_some_and(|d| d.is_shown(file)) && (!self.one_file || file == self.shown.view_file),
@@ -114,38 +114,7 @@ impl Review {
         let thick = if cx.reduce_motion() { THIN } else { thick };
         flash.now = (thick, opacity);
         let On::File(file) = flash.on else { return None };
-        let (y, h) = (self.scroll_y(), self.viewport_height());
-        let (pinned, push) = self.sticky_header();
-        let doc = self.shown.doc.as_ref()?;
-        let mut top = self.shown.layout.top(doc.file_rows[file] as usize) + snap(CARD_GAP) - y;
-        if pinned == file {
-            top = top.max(push + snap(CARD_GAP));
-        }
-        let bottom = self.shown.layout.top(file_span(doc, file).end) - y;
-        if bottom < 0. || top > h {
-            return None;
-        }
-        // Out of view the edges needn't be where they are.
-        let (top, bottom) = (top.max(-50.) - thick, bottom.min(h + 50.) + thick);
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .overflow_hidden()
-                .opacity(opacity)
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(top))
-                        .h(px(bottom - top))
-                        .left(px(CARD_INSET - thick))
-                        .right(px(CARD_INSET - thick))
-                        .rounded(radius(CARD_RADIUS + thick))
-                        .border(px(thick + OVER))
-                        .border_color(c(ACCENT)),
-                )
-                .into_any_element(),
-        )
+        Some(Line { file, out: thick, width: thick + OVER, color: c(ACCENT).opacity(opacity) })
     }
 }
 

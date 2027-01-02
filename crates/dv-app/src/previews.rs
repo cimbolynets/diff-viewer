@@ -1587,7 +1587,7 @@ impl Review {
                         .relative()
                         .size_full()
                         .child(nothing(p.clear(index)))
-                        .child(div().absolute().top_0().bottom_0().left(px((self.row_w() - 1.) / 2.)).w(px(1.)).bg(ca(HAIRLINE)))
+                        .child(crate::code_line::middle())
                         .into_any_element();
                 }
                 let marks = match p.passages[*old].shown {
@@ -1598,7 +1598,8 @@ impl Review {
                 div()
                     .size_full()
                     .flex()
-                    .child(half(div()).border_r_1().border_color(ca(HAIRLINE)).child(self.read_cell(ix, p, (*old, Which::Old), marks[0], SelSide::Old, cx)))
+                    .child(half(div()).child(self.read_cell(ix, p, (*old, Which::Old), marks[0], SelSide::Old, cx)))
+                    .child(div().w(px(hairline_w())).flex_none().bg(ca(HAIRLINE)))
                     .child(half(div()).child(self.read_cell(ix, p, (*new, Which::New), marks[1], SelSide::New, cx)))
                     .into_any_element()
             }

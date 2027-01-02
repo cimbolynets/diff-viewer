@@ -115,6 +115,9 @@ pub struct TabSpec {
     pub branch: Option<String>,
     /// What to compare, if that preset is available.
     pub comparison: Option<Comparison>,
+    /// Whether uncommitted files are wanted, wherever a comparison can have them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wip: bool,
     /// Explicit refs instead of a preset.
     #[serde(default, with = "refs")]
     pub explicit: Option<DiffSpec>,
@@ -189,20 +192,22 @@ mod refs {
         base: String,
         /// None: the working tree.
         target: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wip_of: Option<String>,
         merge_base: bool,
     }
 
     pub fn serialize<S: Serializer>(spec: &Option<DiffSpec>, to: S) -> Result<S::Ok, S::Error> {
-        let refs = spec.clone().map(|DiffSpec { base, target, merge_base, .. }| {
+        let refs = spec.clone().map(|DiffSpec { base, target, wip_of, merge_base, .. }| {
             let target = if let Target::Rev(rev) = target { Some(rev) } else { None };
-            Refs { base, target, merge_base }
+            Refs { base, target, wip_of, merge_base }
         });
         refs.serialize(to)
     }
 
     pub fn deserialize<'d, D: Deserializer<'d>>(from: D) -> Result<Option<DiffSpec>, D::Error> {
         let refs = Option::<Refs>::deserialize(from)?;
-        Ok(refs.map(|Refs { base, target, merge_base }| DiffSpec { target: target.map_or(Target::WorkingTree, Target::Rev), ..DiffSpec::working_tree(&base, merge_base) }))
+        Ok(refs.map(|Refs { base, target, wip_of, merge_base }| DiffSpec { target: target.map_or(Target::WorkingTree, Target::Rev), wip_of, ..DiffSpec::working_tree(&base, merge_base) }))
     }
 }
 
@@ -831,6 +836,7 @@ mod tests {
                 path: "/r".into(),
                 branch: Some("feat".into()),
                 comparison: Some(Comparison::new(Preset::RemotePr)),
+                wip: true,
                 explicit: None,
                 comments_of: None,
                 title: None,

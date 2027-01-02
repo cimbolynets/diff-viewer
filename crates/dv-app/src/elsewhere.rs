@@ -318,10 +318,10 @@ impl Review {
         let known = |s: &Shown| Known { uncommitted: s.thread.uncommitted, by_commit: branch.as_ref() != Some(&s.thread.branch) };
         let others: Vec<(u32, Code, Known)> = others.iter().map(|s| (s.thread.id, s.code().clone(), known(s))).collect();
         let ctx = subject.ref_context();
-        let shown = self.explicit.is_none().then_some(self.cmp.preset);
+        let shown = self.preset_shown();
         // As a click on each in the bar compares.
         let presets: Vec<(Preset, DiffSpec)> =
-            subject.available.iter().filter(|&&p| Some(p) != shown).map(|&p| (p, self.cmp.with_preset(p).fit(&ctx).spec(&ctx))).collect();
+            subject.available.iter().filter(|&&p| p != shown && subject.offers(p)).map(|&p| (p, self.at_preset(p, subject).spec(&ctx))).collect();
         let bases = [(subject.has.remote_base, &subject.revs.remote_base), (subject.has.base, &subject.revs.base)];
         let bases: Vec<String> = bases.into_iter().filter(|(there, _)| *there).map(|(_, base)| base.clone()).collect();
         self.comments.ways.extend(here.into_iter().map(|id| (id, Some(Way::All))));

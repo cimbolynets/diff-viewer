@@ -1,6 +1,7 @@
 //! Colors, fonts and sizes. Colours are made from the theme in effect (`themes.rs`).
 
 use crate::fonts::CodeFont;
+use crate::patterns::Clearness;
 use crate::themes::{Behind, ColorTheme, Look, Roles};
 use dv_core::highlight::Style;
 use dv_core::model::{FileStatus, LineKind};
@@ -9,6 +10,8 @@ use gpui_component::{Theme, ThemeMode};
 
 thread_local! {
     static ROLES: std::cell::Cell<&'static Roles> = std::cell::Cell::new(ColorTheme::Default.roles(false));
+    /// How clear the light look is over the background shown.
+    static CLEARNESS: std::cell::Cell<Clearness> = const { std::cell::Cell::new(Clearness::USUAL) };
 }
 
 /// The colours in effect (set with Kit's theme by [`set_mode`]).
@@ -24,6 +27,22 @@ pub fn look() -> &'static Look {
 /// Whether light mode is in effect.
 pub fn is_light() -> bool {
     roles().light
+}
+
+/// A level of the light look over the background shown (see [`Clearness::of`]).
+pub fn level(steps: [f32; 3]) -> f32 {
+    clearness().of(steps)
+}
+
+pub fn clearness() -> Clearness {
+    CLEARNESS.get()
+}
+
+/// Makes the light look as clear as it is over another background, in Kit's colours too.
+pub fn set_clearness(to: Clearness, cx: &mut App) {
+    if CLEARNESS.replace(to) != to && cx.has_global::<Theme>() {
+        Theme::update(cx, color_kit);
+    }
 }
 
 /// A theme without Kit (tests: there's no App).
@@ -74,6 +93,32 @@ fn alpha(x: u32, a: f32) -> u32 {
     x << 8 | (a * 255.).round() as u32
 }
 
+/// Words in the light look, so much darker the clearer it is.
+fn inked(r: &Roles, color: u32, by: [f32; 3]) -> u32 {
+    if r.light { mix(color, 0x000000, level(by)) } else { color }
+}
+
+/// The same for what is read on the picture itself, in a theme where code is.
+fn inked_on_picture(r: &Roles, color: u32, by: [f32; 3]) -> u32 {
+    if r.look.behind == Behind::Mural { inked(r, color, by) } else { color }
+}
+
+/// A mark (RGBA) on the picture itself: in the light look so many times as strong the clearer it is.
+fn marked(r: &Roles, mark: u32, by: [f32; 3]) -> u32 {
+    if r.light && r.look.behind == Behind::Mural { stronger(mark, level(by)) } else { mark }
+}
+
+fn stronger(rgba: u32, times: f32) -> u32 {
+    rgba & !0xff | ((rgba & 0xff) as f32 * times).min(255.).round() as u32
+}
+
+/// What looks as the opaque `rgba` does over `ground` but hides only `share` of it, as far as there are
+/// colours strong enough.
+fn covering(rgba: u32, ground: u32, share: f32) -> u32 {
+    let ch = |s: u32| ((((rgba >> (s + 8)) & 0xff) as f32 - ((ground >> s) & 0xff) as f32 * (1. - share)) / share).clamp(0., 255.).round() as u32;
+    alpha(ch(16) << 16 | ch(8) << 8 | ch(0), share)
+}
+
 /// The accent washed over the code's background, opaque.
 fn tint(r: &Roles, dark: f32, light: f32) -> u32 {
     mix(r.base, r.fill, if r.light { light } else { dark })
@@ -95,8 +140,19 @@ fn strong(r: &Roles) -> u32 {
 }
 
 fn on_head(r: &Roles, color: u32) -> u32 {
-    mix(color, r.fg, 0.45)
+    inked(r, mix(color, r.fg, 0.45), INK)
 }
+
+/// White, so much of it.
+fn white(by: [f32; 3]) -> u32 {
+    alpha(0xffffff, level(by))
+}
+
+/// How much darker the light look's words are, by how clear it is: those with a colour of their own, what
+/// marks lines of code, as their numbers do, and code itself.
+const INK: [f32; 3] = [0., 0.15, 0.3];
+const MARK_INK: [f32; 3] = [0., 0.15, 0.35];
+const CODE_INK: [f32; 3] = [0., 0.08, 0.15];
 
 fn plain_head(r: &Roles) -> u32 {
     if r.light { alpha(mix(r.chrome, r.fg, 0.02), 0.72) } else { alpha(mix(r.raised, r.fg, 0.045), 0.72) }
@@ -183,7 +239,7 @@ pub const TITLE_BG: Tone = role(|r| r.chrome);
 pub const POPOVER_BG: Tone = role(|r| r.popover);
 pub const PANEL_BG: Tone = role(|r| r.panel);
 pub const BORDER: Tone = role(|r| r.border);
-pub const SELECTION: Tone = role(|r| r.selection);
+pub const SELECTION: Tone = role(|r| marked(r, r.selection, [1., 1.15, 1.25]));
 
 // Glass (RGBA): see `glass.rs`.
 /// Over the blurred desktop, under everything.
@@ -195,13 +251,17 @@ pub const SHEET: Tone = role(|r| if r.light { alpha(r.base, 0.5) } else { alpha(
 pub const TINT_PANEL: Tone = role(|r| if r.light { alpha(r.base, 0.86) } else { alpha(r.panel, 0.85) });
 /// Over what is behind the head of a card, which is told from its code: clear where that lies on the
 /// picture, else near to plain.
-pub const TINT_HEAD: Tone = role(|r| if r.look.behind == Behind::Mural { alpha(mix(r.base, r.fg, 0.12), 0.3) } else { plain_head(r) });
+pub const TINT_HEAD: Tone = role(|r| match r.look.behind {
+    Behind::Mural if r.light => alpha(mix(r.base, r.fg, level([0.12, 0.2, 0.3])), level([0.3, 0.22, 0.2])),
+    Behind::Mural => alpha(mix(r.base, r.fg, 0.12), 0.3),
+    _ => plain_head(r),
+});
 /// The same without a picture, when all code is on a plain page.
 pub const PLAIN_HEAD: Tone = role(plain_head);
-pub const TINT_CAPSULE: Tone = role(|r| alpha(if r.light { r.base } else { r.panel }, 0.3));
-pub const TINT_POPOVER: Tone = role(|r| alpha(r.popover, if r.light { 0.48 } else { 0.42 }));
+pub const TINT_CAPSULE: Tone = role(|r| if r.light { alpha(r.base, level([0.3, 0.18, 0.12])) } else { alpha(r.panel, 0.3) });
+pub const TINT_POPOVER: Tone = role(|r| alpha(r.popover, if r.light { level([0.48, 0.36, 0.3]) } else { 0.42 }));
 pub const TINT_ALERT: Tone = role(|r| alpha(mix(r.popover, r.red, if r.light { 0.08 } else { 0.15 }), if r.light { 0.48 } else { 0.42 }));
-pub const TINT_STRIP: Tone = role(|r| if r.light { alpha(r.base, 0.44) } else { alpha(r.panel, 0.42) });
+pub const TINT_STRIP: Tone = role(|r| if r.light { alpha(r.base, level([0.44, 0.28, 0.2])) } else { alpha(r.panel, 0.42) });
 /// The dark line around a pane.
 pub const GLASS_LINE: Tone = t(0x00000066, 0x00000029);
 /// The bright edge of a panel over the desktop, and of a tab.
@@ -211,16 +271,16 @@ pub const TEMPORARY_EDGE: Tone = t(0xffffff4d, 0x1b293766);
 pub const TEMPORARY_EDGE_HOVER: Tone = t(0xffffffb3, 0x1b2937cc);
 pub const GLASS_SHINE: Tone = t(0xffffff24, 0xffffffe6);
 pub const ROW_SHINE: Tone = t(0xffffff1a, 0xffffffb3);
-pub const GLASS_BUTTON: Tone = t(0xffffff17, 0xffffff99);
+pub const GLASS_BUTTON: Tone = role(|r| if r.light { white([0.6, 0.35, 0.28]) } else { 0xffffff17 });
 pub const GLASS_BUTTON_EDGE: Tone = role(|r| if r.light { alpha(r.fg, 0.11) } else { 0xffffff21 });
 /// The same on clear glass.
-pub const CLEAR_BUTTON: Tone = t(0xffffff08, 0xffffff40);
+pub const CLEAR_BUTTON: Tone = role(|r| if r.light { white([0.25, 0.06, 0.04]) } else { 0xffffff08 });
 pub const CLEAR_BUTTON_EDGE: Tone = role(|r| if r.light { alpha(r.fg, 0.07) } else { 0xffffff12 });
 pub const GLASS_BUTTON_HOVER: Tone = t(0xffffff29, 0xfffffff2);
-pub const GLASS_FIELD: Tone = t(0x00000038, 0xffffff8c);
+pub const GLASS_FIELD: Tone = role(|r| if r.light { white([0.55, 0.35, 0.28]) } else { 0x00000038 });
 pub const GLASS_FIELD_EDGE: Tone = role(|r| if r.light { alpha(r.fg, 0.1) } else { 0xffffff1a });
 /// A group of rows on a panel.
-pub const GLASS_CARD: Tone = t(0xffffff0a, 0xffffff73);
+pub const GLASS_CARD: Tone = role(|r| if r.light { white([0.45, 0.2, 0.14]) } else { 0xffffff0a });
 pub const GLASS_TRACK: Tone = t(0xffffff0a, 0x3649630f);
 pub const GLASS_TRACK_EDGE: Tone = t(0xffffff0a, 0xffffff33);
 /// A little separation for an inactive tab over a dark sky.
@@ -228,33 +288,37 @@ pub const TAB_WASH: Tone = t(0xffffff08, 0);
 /// The repository of the active tab.
 pub const TAB_REPO_ON: Tone = role(|r| if r.light { r.fg_soft } else { r.fg });
 /// A selected segment or tab.
-pub const GLASS_ON: Tone = t(0xffffff22, 0xfffffff2);
-pub const GLASS_KEY: Tone = t(0xffffff14, 0xffffff8c);
+pub const GLASS_ON: Tone = role(|r| if r.light { white([0.95, 0.55, 0.48]) } else { 0xffffff22 });
+/// Around a selected segment, which only its edge tells from clear glass that is light itself.
+pub const SEGMENT_EDGE: Tone = role(|r| if r.light { alpha(r.fg, level([0., 0.1, 0.13])) } else { 0 });
+pub const GLASS_KEY: Tone = role(|r| if r.light { white([0.55, 0.3, 0.24]) } else { 0xffffff14 });
 pub const GLASS_KEY_EDGE: Tone = role(|r| if r.light { alpha(r.fg, 0.1) } else { 0xffffff1a });
 /// Lines between things: on glass, on cards and in popovers.
-pub const HAIRLINE: Tone = role(|r| alpha(r.fg, if r.light { 0.1 } else { 0.11 }));
+pub const HAIRLINE: Tone = role(|r| alpha(r.fg, if r.light { level([0.1, 0.11, 0.13]) } else { 0.11 }));
 /// The commit graph's line.
 pub const RAIL: Tone = role(|r| alpha(r.fg, if r.light { 0.2 } else { 0.18 }));
 pub const SHADOW_CONTROL: Tone = t(0x0000004d, 0x1b293724);
+/// Under a button or a selected segment: it shows through a clear one.
+pub const SHADOW_UNDER: Tone = role(|r| if r.light { alpha(0x1b2937, level([0.141, 0.06, 0.04])) } else { 0x0000004d });
 pub const SHADOW_CARD: Tone = t(0x00000073, 0x1b293729);
 pub const SHADOW_POPOVER: Tone = t(0x000000bf, 0x1b29374d);
 
 // Text.
 pub const FG: Tone = role(|r| r.fg);
 /// Plain code.
-pub const FG_CODE: Tone = role(|r| r.look.code.fg);
-pub const FG_MUTED: Tone = role(|r| r.fg_soft);
-pub const FG_DIM: Tone = role(|r| r.fg_dim);
-pub const FG_LINE_NO: Tone = role(|r| r.faint);
+pub const FG_CODE: Tone = role(|r| inked_on_picture(r, r.look.code.fg, CODE_INK));
+pub const FG_MUTED: Tone = role(|r| inked(r, r.fg_soft, [0., 0., 0.25]));
+pub const FG_DIM: Tone = role(|r| if r.light { mix(r.fg_dim, r.fg, level([0., 0.3, 0.5])) } else { r.fg_dim });
+pub const FG_LINE_NO: Tone = role(|r| inked_on_picture(r, r.faint, CODE_INK));
 /// What an empty field says.
 pub const FG_PLACEHOLDER: Tone = role(|r| mix(r.fg_dim, r.base, if r.light { 0.22 } else { 0.32 }));
-pub const FG_ADD: Tone = role(|r| r.add);
-pub const FG_DEL: Tone = role(|r| r.del);
+pub const FG_ADD: Tone = role(|r| inked(r, r.add, INK));
+pub const FG_DEL: Tone = role(|r| inked(r, r.del, INK));
 pub const FG_HIT_COUNT: Tone = role(|r| mix(r.amber, r.fg, 0.25));
-pub const WIP: Tone = role(|r| r.amber);
+pub const WIP: Tone = role(|r| inked(r, r.amber, INK));
 /// Words in these colours on clear glass, where a bright part of the picture may be behind them.
-pub const DEL_ON_CLEAR: Tone = role(|r| mix(r.del, r.fg, 0.6));
-pub const WIP_ON_CLEAR: Tone = role(|r| mix(r.amber, r.fg, 0.6));
+pub const DEL_ON_CLEAR: Tone = role(|r| inked(r, mix(r.del, r.fg, 0.6), [0., 0.1, 0.3]));
+pub const WIP_ON_CLEAR: Tone = role(|r| inked(r, mix(r.amber, r.fg, 0.6), [0., 0.1, 0.3]));
 /// The same on the head of a card, which nothing but the glass lightens.
 pub const ADD_ON_HEAD: Tone = role(|r| on_head(r, r.add));
 pub const DEL_ON_HEAD: Tone = role(|r| on_head(r, r.del));
@@ -274,7 +338,7 @@ pub const HUNK_BORDER: Tone = role(|r| band(r, 0.22, 0.16));
 pub const HUNK_GUTTER_BG: Tone = role(|r| band(r, 0.21, 0.13));
 /// The empty side of a split row (RGBA).
 pub const SPLIT_EMPTY_BG: Tone = t(0xffffff06, 0x1729420b);
-pub const HUNK_FG: Tone = role(|r| mix(r.fg_dim, r.accent, 0.5));
+pub const HUNK_FG: Tone = role(|r| inked_on_picture(r, mix(r.fg_dim, r.accent, 0.5), MARK_INK));
 pub const CARD_BG: Tone = role(|r| r.base);
 
 // Interaction.
@@ -286,7 +350,7 @@ pub const ON_KNOB: Tone = t(0x1f2328, 0x1f2328);
 /// Text in a selected segment, tab or row (brighter than [`FG`] in dark mode).
 pub const FG_ON: Tone = role(|r| if r.light { r.fg } else { 0xffffff });
 pub const INPUT_SELECTION: Tone = role(|r| wash(r, 0.4, 0.25));
-pub const HOVER: Tone = t(0xffffff0f, 0x14223a0f);
+pub const HOVER: Tone = role(|r| if r.light { marked(r, 0x14223a0f, [1., 1., 1.15]) } else { 0xffffff0f });
 pub const HOVER_STRONG: Tone = t(0xffffff14, 0x14223a14);
 /// Around a control the pointer is on: on some backgrounds a fill alone hardly shows.
 pub const HOVER_EDGE: Tone = t(0xffffff59, 0x1b293766);
@@ -318,13 +382,13 @@ pub const BRANCH_ICON: Tone = role(|r| mix(r.fg_dim, r.info, 0.35));
 pub const HEADER_SHADOW: Tone = t(0x000000c0, 0x14233830);
 /// The local and remote parts of a compared ref, and their text.
 pub const LOCAL_BG: Tone = role(|r| wash(r, 0.22, 0.11));
-pub const LOCAL_FG: Tone = role(strong);
+pub const LOCAL_FG: Tone = role(|r| inked(r, strong(r), [0., 0.25, 0.45]));
 pub const REMOTE_BG: Tone = role(|r| alpha(r.violet, if r.light { 0.11 } else { 0.14 }));
-pub const REMOTE_FG: Tone = role(|r| mix(r.violet, r.fg, if r.light { 0.45 } else { 0.8 }));
+pub const REMOTE_FG: Tone = role(|r| inked(r, mix(r.violet, r.fg, if r.light { 0.45 } else { 0.8 }), [0., 0.25, 0.45]));
 
 // Review comments.
 pub const NOTE_BG: Tone = role(|r| r.raised);
-pub const NOTE_BORDER: Tone = role(|r| r.edge);
+pub const NOTE_BORDER: Tone = role(|r| if r.light && r.look.behind == Behind::Mural { mix(r.edge, r.fg, level([0., 0.1, 0.18])) } else { r.edge });
 /// The agent, and what it or the user resolved.
 pub const AGENT: Tone = role(|r| if r.light { r.violet } else { mix(r.violet, 0x000000, 0.18) });
 pub const RESOLVED: Tone = role(|r| r.violet);
@@ -346,7 +410,7 @@ pub const NEW_HOVER: Tone = role(|r| alpha(r.amber, if r.light { 0.24 } else { 0
 pub const COMMENTED_BG: Tone = role(|r| alpha(r.amber, if r.light { 0.12 } else { 0.14 }));
 pub const NOTE_COUNT: Tone = role(|r| r.accent);
 pub const RULER_NOTE: Tone = role(|r| r.accent);
-pub const CODE_SPAN_BG: Tone = role(|r| alpha(r.fg, if r.light { 0.08 } else { 0.12 }));
+pub const CODE_SPAN_BG: Tone = role(|r| marked(r, alpha(r.fg, if r.light { 0.08 } else { 0.12 }), [1., 1., 1.1]));
 
 /// Over the window behind the settings.
 pub const SCRIM_SOFT: Tone = t(0x00000033, 0x11182726);
@@ -384,8 +448,8 @@ pub const MATCH_EDGE: Tone = t(0xff9f0a, 0xc06300);
 pub const HUNK_HOVER: Tone = role(|r| band(r, 0.34, 0.22));
 
 /// In the outline of the name gone to.
-pub const LANDED_BG: Tone = t(0xffb3401f, 0xffbc0028);
-pub const MATCH_BG: Tone = t(0xff9f0a6b, 0xffbc005c);
+pub const LANDED_BG: Tone = role(|r| if r.light { marked(r, 0xffbc0028, [1., 1., 1.3]) } else { 0xffb3401f });
+pub const MATCH_BG: Tone = role(|r| if r.light { marked(r, 0xffbc005c, [1., 1.15, 1.4]) } else { 0xff9f0a6b });
 pub const MATCH_CURRENT_BG: Tone = t(0xff9f0aff, 0xffae32ff);
 pub const MATCH_CURRENT_FG: Tone = t(0x1a1a1a, 0x332000);
 pub const RESULT_MATCH_BG: Tone = t(0xffb340, 0xffd16a);
@@ -467,7 +531,8 @@ pub fn snap(v: f32) -> f32 {
 }
 
 pub fn snap_at(v: f32, scale: f32) -> f32 {
-    ((v * scale).abs() - 0.5).ceil().copysign(v) / scale
+    // Half a pixel that is off by a rounding error is half a pixel, as it is for the window.
+    ((v * scale).abs() - 0.5 - 1. / 64.).ceil().copysign(v) / scale
 }
 
 /// The least whole pixels of the screen that `v` fits in.
@@ -599,7 +664,7 @@ pub fn status_color(s: FileStatus) -> u32 {
 
 /// `0xRRGGBB`, in the theme in effect.
 pub fn syntax(style: Style) -> u32 {
-    look().code.of(style)
+    inked_on_picture(roles(), look().code.of(style), CODE_INK)
 }
 
 /// The colours of a picture drawn on the code's background, by the names it has for them.
@@ -659,26 +724,36 @@ fn is_change(kind: LineKind) -> bool {
     matches!(kind, LineKind::Added | LineKind::Removed)
 }
 
+/// What is under an added or a removed line, under its number, and under the words of it that changed (RGBA).
+/// On a picture they are see-through: in the light look by how clear that is.
+pub fn tints(r: &Roles, added: bool, by: Clearness) -> [u32; 3] {
+    let own = if added { r.add_line } else { r.del_line };
+    if !r.light || r.look.behind != Behind::Mural {
+        return own;
+    }
+    let [line, number, word] = own;
+    // The other two lie on the line.
+    let on_it = by.of([1., 0.3, 0.25]);
+    [covering(line, 0xffffff, by.of([1., 0.45, 0.35])), covering(number, line >> 8, on_it), stronger(covering(word, line >> 8, on_it), by.of([1., 1.35, 1.55]))]
+}
+
 /// A line's colours, in the theme in effect.
 pub fn line_colors(kind: LineKind) -> LineColors {
     let r = roles();
+    let changed = |added: bool, color: u32, sign| {
+        let [line, number, word] = tints(r, added, clearness());
+        LineColors {
+            bg: Some(line),
+            gutter_bg: Some(number),
+            number: inked_on_picture(r, mix(color, r.fg, 0.3), MARK_INK),
+            sign_color: color,
+            sign,
+            emphasis: word,
+        }
+    };
     match kind {
-        LineKind::Added => LineColors {
-            bg: Some(r.add_line[0]),
-            gutter_bg: Some(r.add_line[1]),
-            number: mix(r.add, r.fg, 0.3),
-            sign_color: r.add,
-            sign: "+",
-            emphasis: r.add_line[2],
-        },
-        LineKind::Removed => LineColors {
-            bg: Some(r.del_line[0]),
-            gutter_bg: Some(r.del_line[1]),
-            number: mix(r.del, r.fg, 0.3),
-            sign_color: r.del,
-            sign: "−",
-            emphasis: r.del_line[2],
-        },
+        LineKind::Added => changed(true, r.add, "+"),
+        LineKind::Removed => changed(false, r.del, "−"),
         LineKind::Context | LineKind::NoNewline => {
             LineColors { bg: None, gutter_bg: None, number: FG_LINE_NO.get(), sign_color: FG_LINE_NO.get(), sign: "", emphasis: 0 }
         }
@@ -779,29 +854,33 @@ pub fn set_mode(theme: ColorTheme, light: bool, ui: f32, code: f32, cx: &mut App
         t.font_size = px(ui);
         t.mono_font_family = mono_font().into();
         t.mono_font_size = px(code);
-        let k = &mut t.colors;
-        // The window is see-through: the workspace paints its ground, Kit's root nothing.
-        k.background = ca(CLEAR);
-        k.foreground = c(FG);
-        k.border = c(BORDER);
-        k.input = c(BORDER);
-        k.ring = c(ACCENT);
-        k.muted_foreground = c(FG_DIM);
-        k.popover = ca(TINT_POPOVER);
-        k.popover_foreground = c(FG);
-        k.list = c(PANEL_BG);
-        k.list_hover = ca(HOVER);
-        k.list_active = ca(SELECTION);
-        k.accent = ca(HOVER_STRONG);
-        k.accent_foreground = c(FG);
-        k.selection = ca(INPUT_SELECTION);
-        k.caret = c(FG);
-        k.title_bar = c(TITLE_BG);
-        k.title_bar_border = c(BORDER);
+        color_kit(t);
         t.radius = radius(9.);
         t.window_radius = px(crate::system::frame().radius());
     });
     crate::glass::paint_kit_menus(cx);
+}
+
+fn color_kit(t: &mut Theme) {
+    let k = &mut t.colors;
+    // The window is see-through: the workspace paints its ground, Kit's root nothing.
+    k.background = ca(CLEAR);
+    k.foreground = c(FG);
+    k.border = c(BORDER);
+    k.input = c(BORDER);
+    k.ring = c(ACCENT);
+    k.muted_foreground = c(FG_DIM);
+    k.popover = ca(TINT_POPOVER);
+    k.popover_foreground = c(FG);
+    k.list = c(PANEL_BG);
+    k.list_hover = ca(HOVER);
+    k.list_active = ca(SELECTION);
+    k.accent = ca(HOVER_STRONG);
+    k.accent_foreground = c(FG);
+    k.selection = ca(INPUT_SELECTION);
+    k.caret = c(FG);
+    k.title_bar = c(TITLE_BG);
+    k.title_bar_border = c(BORDER);
 }
 
 /// How far apart two colors look, in hundredths of OKLab: 2 can just be told side by side.
@@ -838,6 +917,28 @@ mod tests {
     const STATUSES: [FileStatus; 5] = [FileStatus::Added, FileStatus::Modified, FileStatus::Deleted, FileStatus::Renamed, FileStatus::Copied];
 
     const MODES: [bool; 2] = [false, true];
+
+    /// Each theme in the dark look, and in the light one as clear as it is over any background.
+    fn looks() -> impl Iterator<Item = (ColorTheme, bool, Clearness)> {
+        let mut all: Vec<Clearness> = Vec::new();
+        for clearness in crate::patterns::Pattern::LIGHT.map(|p| p.clearness()).into_iter().chain([Clearness::USUAL]) {
+            if !all.contains(&clearness) {
+                all.push(clearness);
+            }
+        }
+        ColorTheme::ALL.into_iter().flat_map(move |t| all.clone().into_iter().map(move |by| (t, true, by)).chain([(t, false, Clearness::USUAL)]))
+    }
+
+    /// Puts a look in effect.
+    fn set_look(theme: ColorTheme, light: bool, by: Clearness) {
+        set_roles(theme, light);
+        CLEARNESS.set(by);
+    }
+
+    /// Makes the light look as clear as it is over a pattern, or over an image.
+    fn set_over(pattern: Option<crate::patterns::Pattern>) {
+        CLEARNESS.set(pattern.map_or(Clearness::USUAL, |p| p.clearness()));
+    }
 
     #[test]
     fn colours_follow_the_theme_and_the_mode() {
@@ -889,7 +990,7 @@ mod tests {
         if look().behind != Behind::Mural {
             return vec![WINDOW_BG.get()];
         }
-        let (from, to, chroma) = if is_light() { crate::backdrop::MURAL_LIGHT } else { crate::backdrop::MURAL_DARK };
+        let (from, to, chroma) = crate::backdrop::behind_code(is_light(), clearness());
         let hues = (0..24).map(|i| i as f64 * 15.);
         hues.flat_map(|h| [from, to].map(|l| oklch(l.into(), chroma.into(), h))).collect()
     }
@@ -897,12 +998,12 @@ mod tests {
     #[test]
     fn code_is_readable_on_every_line_background() {
         let mut weak = Vec::new();
-        for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
-            set_roles(theme, light);
+        for (theme, light, by) in looks() {
+            set_look(theme, light, by);
             let mut check = |what: &str, text: u32, ground: u32, least: f32| {
                 let got = contrast(text, ground);
                 if got < least {
-                    weak.push(format!("{theme:?} light={light}: {what} {text:06x} on {ground:06x}: {got:.2}"));
+                    weak.push(format!("{theme:?} light={light}, {by:?}: {what} {text:06x} on {ground:06x}: {got:.2}"));
                 }
             };
             for base in pages() {
@@ -919,7 +1020,7 @@ mod tests {
                         }
                     }
                     check("a cut line's note", FG_DIM.get(), ground, 4.);
-                    check("a number", l.number, over(l.gutter_bg.unwrap_or(0), base), 4.5);
+                    check("a number", l.number, over(l.gutter_bg.unwrap_or(0), ground), 4.5);
                 }
                 check("a hunk's head", HUNK_FG.get(), over(HUNK_BG.get(), base), 4.5);
             }
@@ -929,11 +1030,11 @@ mod tests {
 
     #[test]
     fn the_interface_is_readable_in_every_theme() {
-        for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
-            set_roles(theme, light);
+        for (theme, light, by) in looks() {
+            set_look(theme, light, by);
             let check = |what: &str, text: Tone, ground: u32, least: f32| {
                 let got = contrast(text.get(), ground);
-                assert!(got >= least, "{theme:?} light={light}: {what} {got:.2}");
+                assert!(got >= least, "{theme:?} light={light}, {by:?}: {what} {got:.2}");
             };
             check("the button of what is new", ON_NEW, NEW_EDGE.get(), 4.5);
             let (panel, chrome) = (PANEL_BG.get(), TITLE_BG.get());
@@ -965,7 +1066,7 @@ mod tests {
             let least = if light { 3.6 } else { 2.5 };
             for (s, page) in STYLES.into_iter().flat_map(|s| pages().into_iter().map(move |page| (s, page))) {
                 let got = contrast(syntax(s), over(SELECT_BG.get(), page));
-                assert!(got >= least, "{theme:?} light={light}: selected {s:?} on {page:06x} {got:.2}");
+                assert!(got >= least, "{theme:?} light={light}, {by:?}: selected {s:?} on {page:06x} {got:.2}");
             }
         }
     }
@@ -975,8 +1076,8 @@ mod tests {
     #[test]
     fn glass_is_readable_over_any_desktop() {
         let mut weak = Vec::new();
-        for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
-            set_roles(theme, light);
+        for (theme, light, by) in looks() {
+            set_look(theme, light, by);
             for (desktop, main, minor) in [(0x808080, 4.5, 4.5), (if light { 0x000000 } else { 0xffffff }, 4.5, 3.)] {
                 let ground = over(GROUND.get(), desktop);
                 let sheet = over(SHEET.get(), ground);
@@ -1002,7 +1103,7 @@ mod tests {
                 ] {
                     let got = contrast(text.get(), behind);
                     if got < least {
-                        weak.push(format!("{theme:?} light={light}, over {desktop:06x}: {what} {got:.2}"));
+                        weak.push(format!("{theme:?} light={light}, {by:?}, over {desktop:06x}: {what} {got:.2}"));
                     }
                 }
             }
@@ -1028,11 +1129,15 @@ mod tests {
         for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
             set_roles(theme, light);
             // Panels are of glass, or as what code lies on.
-            let grounds = behind(light).iter().flat_map(|&(what, clear)| match look().behind {
-                Behind::Mural => pages().into_iter().map(|page| (what, clear, page)).collect(),
-                _ => vec![(what, clear, over(TINT_PANEL.get(), clear))],
+            let grounds = behind(light).iter().flat_map(|&(what, clear)| {
+                set_over(what);
+                match look().behind {
+                    Behind::Mural => pages().into_iter().map(|page| (what, clear, page)).collect(),
+                    _ => vec![(what, clear, over(TINT_PANEL.get(), clear))],
+                }
             });
             for (what, clear, panel) in grounds {
+                set_over(what);
                 let head = over(TINT_HEAD.get(), clear);
                 let [capsule, strip] = [TINT_CAPSULE, TINT_STRIP].map(|t| over(t.get(), clear));
                 let [on, button, track] = [GLASS_ON, CLEAR_BUTTON, GLASS_TRACK].map(|g| over(g.get(), capsule));
@@ -1096,10 +1201,10 @@ mod tests {
     fn glass_that_floats_is_readable_over_anything() {
         use crate::patterns::{Hold, hex};
         let mut weak = Vec::new();
-        for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
-            set_roles(theme, light);
+        for (theme, light, by) in looks() {
+            set_look(theme, light, by);
             for rgb in (0..8).map(|i| [i & 1, i >> 1 & 1, i >> 2].map(|v| v as f32)) {
-                let [clear, regular] = [Hold::clear(light), Hold::regular(light)].map(|h| hex(h.of(rgb, light)));
+                let [clear, regular] = [Hold::clear(light, by), Hold::regular(light, by)].map(|h| hex(h.of(rgb, light)));
                 let (control, popover, alert) = (over(TINT_CAPSULE.get(), clear), over(TINT_POPOVER.get(), regular), over(TINT_ALERT.get(), regular));
                 for (which, text, ground, least) in [
                     ("a control's icon", FG_MUTED, control, 4.5),
@@ -1116,7 +1221,7 @@ mod tests {
                 ] {
                     let got = contrast(text.get(), ground);
                     if got < least {
-                        weak.push(format!("{theme:?} light={light}, {rgb:?}: {which} {got:.2}"));
+                        weak.push(format!("{theme:?} light={light}, {by:?}, {rgb:?}: {which} {got:.2}"));
                     }
                 }
             }
@@ -1139,33 +1244,34 @@ mod tests {
         let mut weak = Vec::new();
         for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
             set_roles(theme, light);
-            let line = |kind| {
-                let l = line_colors(kind);
-                (l.bg.unwrap_or(0), l.gutter_bg.unwrap_or(0), l.emphasis)
-            };
-            let (add, del, band) = (line(LineKind::Added), line(LineKind::Removed), HUNK_BG.get());
-            // Each is over the color before it; the least in the dark look, and in the light one.
-            let on_code = [
-                ("the head of a hunk", vec![band], [6., 2.7]),
-                ("the line around it", vec![band, HUNK_BORDER.get()], [3.5, 3.5]),
-                ("its button", vec![band, HUNK_GUTTER_BG.get()], [3.5, 2.7]),
-                ("its button, pointed at", vec![band, HUNK_HOVER.get()], [6., 5.5]),
-                ("an added line", vec![add.0], [5.5, 4.]),
-                ("its number", vec![add.1], [9., 8.]),
-                ("its changed words", vec![add.0, add.2], [13., 7.]),
-                ("a removed line", vec![del.0], [5., 4.]),
-                ("its number", vec![del.1], [9., 7.]),
-                ("its changed words", vec![del.0, del.2], [12., 7.]),
-                ("selected text", vec![SELECT_BG.get()], [12., 9.]),
-                ("a match", vec![MATCH_BG.get()], [20., 7.]),
-                ("a place gone to", vec![LANDED_BG.get()], [7., 3.]),
-                ("the empty side of a split line", vec![SPLIT_EMPTY_BG.get()], [2., 2.]),
-                ("the line between the sides", vec![HAIRLINE.get()], [8.5, 5.5]),
-                ("the edge of a comment", vec![NOTE_BORDER.get() << 8 | 0xff], [13., 7.]),
-                ("a block of code in Markdown", vec![CODE_SPAN_BG.get()], [9.5, 4.]),
-            ];
-            let on_panel = [("the selected row", vec![SELECTION.get()], [8., 4.]), ("the row pointed at", vec![HOVER.get()], [4., 3.])];
             for (pattern, [panels, code]) in crate::backdrop::places(light, look().behind) {
+                set_over(Some(pattern));
+                let line = |kind| {
+                    let l = line_colors(kind);
+                    (l.bg.unwrap_or(0), l.gutter_bg.unwrap_or(0), l.emphasis)
+                };
+                let (add, del, band) = (line(LineKind::Added), line(LineKind::Removed), HUNK_BG.get());
+                // Each is over the color before it; the least in the dark look, and in the light one.
+                let on_code = [
+                    ("the head of a hunk", vec![band], [6., 2.7]),
+                    ("the line around it", vec![band, HUNK_BORDER.get()], [3.5, 3.5]),
+                    ("its button", vec![band, HUNK_GUTTER_BG.get()], [3.5, 2.7]),
+                    ("its button, pointed at", vec![band, HUNK_HOVER.get()], [6., 5.5]),
+                    ("an added line", vec![add.0], [5.5, 4.]),
+                    ("its number", vec![add.0, add.1], [4., 3.]),
+                    ("its changed words", vec![add.0, add.2], [13., 7.]),
+                    ("a removed line", vec![del.0], [5., 4.]),
+                    ("its number", vec![del.0, del.1], [4., 3.]),
+                    ("its changed words", vec![del.0, del.2], [12., 7.]),
+                    ("selected text", vec![SELECT_BG.get()], [12., 9.]),
+                    ("a match", vec![MATCH_BG.get()], [20., 7.]),
+                    ("a place gone to", vec![LANDED_BG.get()], [7., 3.]),
+                    ("the empty side of a split line", vec![SPLIT_EMPTY_BG.get()], [2., 2.]),
+                    ("the line between the sides", vec![HAIRLINE.get()], [8.5, 5.5]),
+                    ("the edge of a comment", vec![NOTE_BORDER.get() << 8 | 0xff], [13., 7.]),
+                    ("a block of code in Markdown", vec![CODE_SPAN_BG.get()], [9.5, 4.]),
+                ];
+                let on_panel = [("the selected row", vec![SELECTION.get()], [8., 4.]), ("the row pointed at", vec![HOVER.get()], [4., 3.])];
                 let mut check = |what: &str, least: [f32; 2], mut far: Vec<f32>| {
                     far.sort_unstable_by(f32::total_cmp);
                     // Mesa's sky is as pink as a removed line: there it is told by its number.
@@ -1194,22 +1300,25 @@ mod tests {
         assert!(weak.is_empty(), "{} of them: {weak:#?}", weak.len());
     }
 
+    /// How far a surface is from being plain: its color at many places, as the distance between two is measured
+    /// by [`apart`].
+    fn uneven(all: &[u32]) -> f32 {
+        let lab = |x: u32| crate::patterns::to_lab([16, 8, 0].map(|s| crate::patterns::to_linear(((x >> s) & 0xff) as f32 / 255.)));
+        let all: Vec<_> = all.iter().map(|&x| lab(x)).collect();
+        let mean: [f32; 3] = std::array::from_fn(|i| all.iter().map(|c| c[i]).sum::<f32>() / all.len() as f32);
+        (all.iter().map(|c| (0..3).map(|i| (c[i] - mean[i]).powi(2)).sum::<f32>()).sum::<f32>() / all.len() as f32).sqrt() * 100.
+    }
+
     /// The theme that has the background behind code shows the most of it, and the gray one the least.
     #[test]
     fn no_theme_shows_more_of_a_background_than_the_one_that_is_about_it() {
-        // How far a surface is from being plain.
-        let shows = |all: &[u32]| {
-            let lab = |x: u32| crate::patterns::to_lab([16, 8, 0].map(|s| crate::patterns::to_linear(((x >> s) & 0xff) as f32 / 255.)));
-            let all: Vec<_> = all.iter().map(|&x| lab(x)).collect();
-            let mean: [f32; 3] = std::array::from_fn(|i| all.iter().map(|c| c[i]).sum::<f32>() / all.len() as f32);
-            (all.iter().map(|c| (0..3).map(|i| (c[i] - mean[i]).powi(2)).sum::<f32>()).sum::<f32>() / all.len() as f32).sqrt() * 100.
-        };
         let mut wrong = Vec::new();
         for light in MODES {
             let of = |theme| {
                 set_roles(theme, light);
                 let of = |(p, [panels, code]): (crate::patterns::Pattern, [Vec<crate::backdrop::Place>; 2])| {
-                    (p, [(0, panels), (1, code)].map(|(what, places)| shows(&places.iter().map(|at| surfaces(at)[what]).collect::<Vec<_>>())))
+                    set_over(Some(p));
+                    (p, [(0, panels), (1, code)].map(|(what, places)| uneven(&places.iter().map(|at| surfaces(at)[what]).collect::<Vec<_>>())))
                 };
                 crate::backdrop::places(light, look().behind).into_iter().map(of).collect::<Vec<_>>()
             };
@@ -1227,6 +1336,41 @@ mod tests {
         assert!(wrong.is_empty(), "{} of them (Mural, Default and Spotlight): {wrong:#?}", wrong.len());
     }
 
+    /// Over most backgrounds glass, and the page in a theme that has the background there, show about as much of
+    /// them in the light look as in the dark one; what is selected, which is white there, at least half as much.
+    #[test]
+    fn the_light_look_is_about_as_clear_as_the_dark_one() {
+        type Seen = fn(&crate::backdrop::Place) -> u32;
+        let all: [(&str, Seen, f32); 6] = [
+            ("a control", |at| over(TINT_CAPSULE.get(), at.glass), 0.9),
+            ("a button", |at| over(CLEAR_BUTTON.get(), over(TINT_CAPSULE.get(), at.glass)), 0.9),
+            ("a selected segment", |at| over(GLASS_ON.get(), over(TINT_CAPSULE.get(), at.glass)), 0.5),
+            ("the bar at the bottom", |at| over(TINT_STRIP.get(), at.glass), 0.9),
+            ("the head of a card", |at| surfaces(at)[1], 0.9),
+            ("a page", |at| surfaces(at)[2], 0.8),
+        ];
+        for theme in ColorTheme::ALL {
+            let all = &all[..if theme == ColorTheme::Mural { 6 } else { 4 }];
+            // How much of a background is left, on average.
+            let left = |light: bool| -> Vec<f32> {
+                set_roles(theme, light);
+                let usual: Vec<_> = crate::backdrop::places(light, look().behind).into_iter().filter(|(p, _)| p.clearness() == Clearness::USUAL).collect();
+                let of = |seen: Seen| {
+                    let of = |(p, [_, code]): &(crate::patterns::Pattern, [Vec<crate::backdrop::Place>; 2])| {
+                        set_over(Some(*p));
+                        uneven(&code.iter().map(seen).collect::<Vec<_>>()) / uneven(&code.iter().map(|at| at.sharp).collect::<Vec<_>>())
+                    };
+                    usual.iter().map(of).sum::<f32>() / usual.len() as f32
+                };
+                all.iter().map(|(_, seen, _)| of(*seen)).collect()
+            };
+            for ((what, _, least), (dark, light)) in all.iter().zip(left(false).into_iter().zip(left(true))) {
+                assert!(light > least * dark, "{theme:?}: {what} shows {light:.2} of a background in the light look, {dark:.2} in the dark one");
+            }
+        }
+        set_roles(ColorTheme::Default, false);
+    }
+
     /// Whatever the background, what the pointer is on stands out from what it is not.
     #[test]
     fn what_is_hovered_stands_out_over_any_background() {
@@ -1234,6 +1378,7 @@ mod tests {
         for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
             set_roles(theme, light);
             for &(p, clear) in behind(light) {
+                set_over(p);
                 let capsule = over(TINT_CAPSULE.get(), clear);
                 let edge = contrast(over(HOVER_EDGE.get(), over(HOVER_STRONG.get(), capsule)), capsule);
                 if edge < 2. {

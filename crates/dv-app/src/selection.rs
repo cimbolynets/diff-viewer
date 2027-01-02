@@ -339,7 +339,7 @@ impl Review {
         let local = x - f32::from(b.origin.x);
         match split {
             false => SelSide::Unified,
-            true if local < self.row_x0() + (self.row_w() - 1.) / 2. => SelSide::Old,
+            true if local < self.row_x0() + self.half_w() => SelSide::Old,
             true => SelSide::New,
         }
     }
@@ -350,7 +350,7 @@ impl Review {
         match side {
             SelSide::Unified => self.row_x0() + self.numbers_w() + m.sign_w,
             SelSide::Old => self.row_x0() + m.gutter_w + m.sign_w,
-            SelSide::New => self.row_x0() + (self.row_w() - 1.) / 2. + 1. + m.gutter_w + m.sign_w,
+            SelSide::New => self.row_x0() + self.half_w() + hairline_w() + m.gutter_w + m.sign_w,
         }
     }
 

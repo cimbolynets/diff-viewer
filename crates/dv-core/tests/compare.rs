@@ -93,6 +93,27 @@ fn base_branch_and_no_remote() {
 }
 
 #[test]
+fn presets_that_compare_the_base_branch_with_itself_are_not_offered() {
+    let sb = Sandbox::new();
+    let c = feature_clone(&sb);
+    let offered = |branch: &str| {
+        let subject = Subject::for_branch(&RepoInfo::load(&c).unwrap(), branch).unwrap();
+        assert!(subject.offers(Preset::Custom));
+        Preset::ALL.into_iter().filter(|&p| subject.offers(p)).collect::<Vec<_>>()
+    };
+    assert_eq!(offered("feat"), Preset::ALL);
+    git(&c, &["checkout", "-q", "main"]);
+    assert_eq!(offered("main"), [Preset::Uncommitted, Preset::RemoteBase, Preset::Upstream]);
+    // Nor are those without their refs.
+    git(&c, &["remote", "remove", "origin"]);
+    assert_eq!(offered("main"), [Preset::Uncommitted]);
+    assert_eq!(offered("feat"), [Preset::LocalBase]);
+    // A commit that the base branch is at isn't the branch.
+    git(&c, &["checkout", "-q", "--detach", "main"]);
+    assert!(Subject::detect(&RepoInfo::load(&c).unwrap()).unwrap().offers(Preset::LocalBase));
+}
+
+#[test]
 fn a_tag_or_branch_of_the_same_name_is_not_mistaken_for_a_side() {
     let sb = Sandbox::new();
     let c = feature_clone(&sb);

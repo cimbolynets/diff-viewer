@@ -10,7 +10,7 @@ use crate::switcher::{SwitchEntry, Switcher, SwitcherEvent};
 use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::ui::{ICON, SMALL_ICON, TipExt, button_if, icon_button, icon_button_busy, icon_button_if, lit, segment, segments};
-use dv_core::{DiffSpec, RepoInfo};
+use dv_core::{DiffSpec, RepoInfo, Target};
 use dv_core::compare::Preset;
 use dv_core::repo::{self, Head};
 use gpui::{
@@ -908,7 +908,7 @@ impl Workspace {
     /// where that is checked out, if it is anywhere.
     pub fn spec_of(&self, recent: &Recent) -> TabSpec {
         let spec = recent_spec(recent);
-        let on_disk = spec.explicit.as_ref().is_none_or(|e| e.target == dv_core::Target::WorkingTree);
+        let on_disk = spec.explicit.as_ref().is_none_or(|e| e.target == Target::WorkingTree);
         if spec.branch.is_some() || !on_disk {
             return spec;
         }
@@ -918,8 +918,12 @@ impl Workspace {
             Some(r.tab_spec(&feature))
         });
         match found {
-            // What isn't checked out has no working tree to compare.
-            Some(place) => TabSpec { path: place.path, explicit: spec.explicit.filter(|_| place.branch.is_none()), branch: place.branch, ..spec },
+            // What isn't checked out has no working tree to compare: it is compared by its name, if it was picked by one.
+            Some(place) => {
+                let by_name = |e: DiffSpec| Some(DiffSpec { target: Target::Rev(e.wip_of.clone().filter(|rev| rev != "HEAD")?), ..e });
+                let explicit = if place.branch.is_some() { spec.explicit.and_then(by_name) } else { spec.explicit };
+                TabSpec { path: place.path, explicit, branch: place.branch, ..spec }
+            }
             None => spec,
         }
     }
@@ -931,7 +935,7 @@ impl Workspace {
         if r.file.is_some() {
             return;
         }
-        let preset = if r.explicit.is_some() { Preset::Custom } else { r.cmp.preset };
+        let preset = r.preset_shown();
         let tab = r.tab_spec(cx);
         State::push_recent(
             &mut self.recents,

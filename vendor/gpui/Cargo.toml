@@ -11,11 +11,18 @@
 # - `Window::element_opacity` is public: the app leaves out what an opaque pane covers. So is
 #   `Window::with_element_opacity`, and `Window::with_fading_ends` lets what is painted fade out towards
 #   the ends of a strip (src/{scene,window}.rs).
+# - `Window::with_rounded_mask` cuts what is painted to a box with round corners. The renderers clip to
+#   plain boxes: what a corner goes through is put into the scene in parts, a row of pixels at a time
+#   (src/{scene,window}.rs).
 # - An icon is painted exactly where the layout has it in the box around it, also in the middle of a
 #   pixel (`exact_offset` in src/{taffy,window}.rs, src/svg_renderer.rs, src/elements/svg.rs). So is a
 #   line of text on screens with fewer than two pixels for one, by the middle of its capitals as they
 #   are drawn (`TextSystem::capital_middle`, src/elements/text.rs). Rounded box by box, both can be more
 #   than a pixel off the middle of a control.
+# - What is on a whole pixel of the screen, or half way between two, is taken for that also where its length in
+#   points is off by a rounding error, as at 1.5 pixels for one (`cover_bounds` in src/window.rs,
+#   `round_to_device_pixel` in src/util.rs): what is painted in parts has no pixel in two of them, and lines
+#   in equal steps are drawn in equal steps.
 # - `anchored` is placed to the nearest pixel of the screen (src/elements/anchored.rs), not to the
 #   nearest whole point: what opens in a control's place is exactly where the control is.
 # - A test can read what the system was asked to do with a window under the pointer

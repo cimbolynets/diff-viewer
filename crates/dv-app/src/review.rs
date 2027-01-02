@@ -162,6 +162,8 @@ pub struct Review {
     pub info: Option<RepoInfo>,
     pub subject: Option<Subject>,
     pub cmp: Comparison,
+    /// Whether uncommitted files are wanted, as last set: a comparison has them wherever it can.
+    pub(crate) wants_wip: bool,
     /// Refs given on the command line, used instead of a preset.
     pub explicit: Option<DiffSpec>,
     /// Uncommitted files in the worktree.
@@ -307,8 +309,10 @@ pub struct Review {
     pub(crate) lines_held: crate::code_line::Held,
     /// How far what the diff brought has faded in.
     doc_shows: f32,
-    /// Around a message gone to, in this frame.
-    pub flash_drawn: Option<gpui::AnyElement>,
+    /// Around a file gone to, in this frame.
+    pub flash_drawn: Option<crate::cards::Line>,
+    /// The cards in view.
+    pub cards: crate::cards::Cards,
     /// The row the pointer was on as the diff was last drawn.
     pub pointed: std::cell::Cell<Option<usize>>,
     /// What a context menu acts on: set by the right-click that opens it.
@@ -606,6 +610,18 @@ fn load_reason(e: dv_core::doc::LoadError) -> String {
     }
 }
 
+/// Whether `rev` is what is checked out where `subject` is reviewed: uncommitted files there are its own.
+fn is_here(rev: &str, info: &RepoInfo, subject: &Subject) -> bool {
+    subject.checked_out && (matches!(rev, "HEAD" | "@") || dv_core::comments::named_branch(info, rev) == Some((&subject.branch, false)))
+}
+
+/// `spec` with the uncommitted files that are wanted with its target, where that is checked out.
+fn with_own_wip(spec: DiffSpec, info: &RepoInfo, subject: &Subject) -> DiffSpec {
+    let Some(rev) = &spec.wip_of else { return spec };
+    let target = if is_here(rev, info, subject) { Target::WorkingTree } else { Target::Rev(rev.clone()) };
+    DiffSpec { target, ..spec }
+}
+
 impl Review {
     /// A review of `spec`; reading starts now when `load`, else on [`Review::ensure_loaded`].
     pub fn new(spec: TabSpec, load: bool, sidebar: AnyView, window: &mut Window, cx: &mut Context<Self>) -> Review {
@@ -685,6 +701,7 @@ impl Review {
             info: None,
             subject: None,
             cmp: Comparison::new(Preset::Uncommitted),
+            wants_wip: spec.wip || spec.comparison.is_some_and(|c| c.include_wip) || explicit.as_ref().is_some_and(|e: &DiffSpec| e.wip_of.is_some()),
             explicit,
             dirty: 0,
             left_out: Default::default(),
@@ -747,6 +764,7 @@ impl Review {
             lines_held: Default::default(),
             doc_shows: 1.,
             flash_drawn: None,
+            cards: Default::default(),
             pointed: Default::default(),
             menu_target: None,
             menu_name: None,
@@ -962,7 +980,8 @@ impl Review {
             if let Some(branch) = &spec.comments_of {
                 self.keep_comments_of(e, branch.clone());
             }
-            (self.explicit, self.initial) = (Some(e.clone()), None);
+            (self.explicit, self.initial) = (Some(self.at_hand(e.clone())), None);
+            self.wants_wip |= e.wip_of.is_some();
             if self.subject.is_some() {
                 self.reload(cx);
             }
@@ -974,6 +993,7 @@ impl Review {
             }
             self.explicit = None;
             self.initial = Some(cmp);
+            self.wants_wip = cmp.wants_wip(self.wants_wip, self.subject.as_ref().map(Subject::ref_context).as_ref());
             if self.subject.is_some() {
                 // Its refs may be there since the repository was read.
                 self.load_repo(true, cx);
@@ -1002,10 +1022,11 @@ impl Review {
         self.apply_pending_target(cx);
     }
 
-    /// The default comparison's preset, if it isn't the one shown.
-    fn default_elsewhere(&self) -> Option<Preset> {
-        let preset = self.subject.as_ref()?.default_preset()?;
-        (self.explicit.is_some() || self.cmp != Comparison::new(preset)).then_some(preset)
+    /// The default comparison, if it isn't the one shown.
+    fn default_elsewhere(&self) -> Option<Comparison> {
+        let subject = self.subject.as_ref()?;
+        let cmp = self.at_preset(subject.default_preset()?, subject);
+        (self.explicit.is_some() || self.cmp != cmp).then_some(cmp)
     }
 
     /// Goes to the pending target once the comparison is settled and its diff shown (and
@@ -1025,9 +1046,9 @@ impl Review {
         // The comparison couldn't be read: a file asked for without one is in the default one.
         if matches!(self.state, LoadState::Failed(_)) && self.file.is_none() {
             if std::mem::take(&mut self.pending_default)
-                && let Some(preset) = self.default_elsewhere()
+                && let Some(cmp) = self.default_elsewhere()
             {
-                return self.compare(Comparison::new(preset), cx);
+                return self.compare(cmp, cx);
             }
             self.pending_target = None;
             return;
@@ -1042,10 +1063,10 @@ impl Review {
         let Some(file) = now.or_else(|| files.iter().position(|f| f.path() == path || f.old_path.as_ref() == Some(path))) else {
             if std::mem::take(&mut self.pending_default)
                 && self.file.is_none()
-                && let Some(preset) = self.default_elsewhere()
+                && let Some(cmp) = self.default_elsewhere()
             {
                 // Looked for again once that diff is there.
-                return self.compare(Comparison::new(preset), cx);
+                return self.compare(cmp, cx);
             }
             self.pending_default = false;
             let gone = format!("Not in this diff: {path}");
@@ -1113,6 +1134,7 @@ impl Review {
             path: self.root(),
             branch: self.branch_override.clone(),
             comparison: if self.subject.is_some() { Some(self.cmp) } else { self.initial },
+            wip: self.wants_wip,
             explicit: self.explicit.clone(),
             comments_of: self.comments_of().map(str::to_owned),
             last: match self.state {
@@ -1205,6 +1227,7 @@ impl Review {
                         // With nothing to compare a branch with, the base it lacks is shown.
                         let nothing = if subject.checked_out { Preset::Uncommitted } else { Preset::LocalBase };
                         let default = || Comparison::new(subject.default_preset().unwrap_or(nothing));
+                        this.explicit = this.explicit.take().map(|e| with_own_wip(e, &info, &subject));
                         // What is on disk isn't of a branch that isn't checked out (any more).
                         let elsewhere = match &this.explicit {
                             Some(e) => e.target == Target::WorkingTree,
@@ -1236,8 +1259,8 @@ impl Review {
                         this.want_marks(cx);
                         this.follow_views(cx);
                         this.follow_seen(cx);
-                        // The working tree can be another branch's by now.
-                        this.cmp = this.cmp.fit(&subject.ref_context());
+                        // The working tree can be another branch's by now, or its own again.
+                        this.cmp = Comparison { include_wip: this.wants_wip, ..this.cmp }.fit(&subject.ref_context());
                         if this.subject.replace(subject).is_none() {
                             this.repo_came = Arrival::now(cx);
                         }
@@ -1978,7 +2001,10 @@ impl Review {
     /// [`Review::set_comparison`], keeping a file asked for: it is looked for in that one.
     fn compare(&mut self, cmp: Comparison, cx: &mut Context<Self>) {
         let cmp = match &self.subject {
-            Some(s) => cmp.fit(&s.ref_context()),
+            Some(s) => {
+                self.wants_wip = cmp.wants_wip(self.wants_wip, Some(&s.ref_context()));
+                cmp.fit(&s.ref_context())
+            }
             None => cmp,
         };
         if cmp != self.cmp || self.explicit.is_some() {
@@ -1990,11 +2016,40 @@ impl Review {
         cx.notify();
     }
 
+    /// The preset compared: Custom for refs picked by hand.
+    pub(crate) fn preset_shown(&self) -> Preset {
+        if self.explicit.is_some() { Preset::Custom } else { self.cmp.preset }
+    }
+
     pub fn pick_preset(&mut self, preset: Preset, cx: &mut Context<Self>) {
-        if self.subject.as_ref().is_some_and(|s| s.is_available(preset)) {
-            let cmp = self.cmp.with_preset(preset);
+        if let Some(subject) = self.subject.as_ref().filter(|s| s.offers(preset)) {
+            let cmp = self.at_preset(preset, subject);
             self.set_comparison(cmp, cx);
         }
+    }
+
+    /// What picking `preset` compares.
+    pub(crate) fn at_preset(&self, preset: Preset, subject: &Subject) -> Comparison {
+        Comparison { include_wip: self.wants_wip, ..Comparison::new(preset) }.fit(&subject.ref_context())
+    }
+
+    /// Whether uncommitted files are compared too, where that can be set: the target is what is checked out
+    /// here.
+    pub(crate) fn wip(&self) -> Option<bool> {
+        let (info, subject) = (self.info.as_ref()?, self.subject.as_ref()?);
+        let Some(e) = &self.explicit else {
+            return self.cmp.can_include_wip(&subject.ref_context()).then_some(self.cmp.include_wip);
+        };
+        match &e.target {
+            Target::WorkingTree => subject.checked_out.then_some(true),
+            Target::Rev(r) => is_here(r, info, subject).then_some(false),
+        }
+    }
+
+    /// Refs picked by hand, as there are files on disk for them now.
+    pub(crate) fn at_hand(&self, spec: DiffSpec) -> DiffSpec {
+        let (Some(info), Some(subject)) = (&self.info, &self.subject) else { return spec };
+        with_own_wip(spec, info, subject)
     }
 
     /// Whether the sides have local and remote spellings: a preset's refs, not explicit
@@ -2004,8 +2059,7 @@ impl Review {
     }
 
     pub fn toggle_loc(&mut self, base: bool, cx: &mut Context<Self>) {
-        let Some(subject) = self.subject.as_ref().filter(|_| self.has_locs()) else { return };
-        let shown = self.cmp.shown_locs(&subject.ref_context());
+        let shown = self.cmp.shown_locs();
         self.set_loc(base, if base { shown.0 } else { shown.1 }.toggled(), cx);
     }
 
@@ -2015,10 +2069,10 @@ impl Review {
     }
 
     pub fn set_loc(&mut self, base: bool, loc: Loc, cx: &mut Context<Self>) {
-        let Some(subject) = self.subject.as_ref().filter(|_| self.has_loc(base, loc)) else { return };
-        let ctx = subject.ref_context();
-        let cmp = if base { self.cmp.set_base_loc(&ctx, loc) } else { self.cmp.set_target_loc(&ctx, loc) };
-        self.set_comparison(cmp, cx);
+        if self.has_loc(base, loc) {
+            let cmp = Comparison { include_wip: self.wants_wip, ..self.cmp };
+            self.set_comparison(if base { cmp.set_base_loc(loc) } else { cmp.set_target_loc(loc) }, cx);
+        }
     }
 
     pub fn set_merge_base(&mut self, merge_base: bool, cx: &mut Context<Self>) {
@@ -2042,20 +2096,29 @@ impl Review {
     pub fn swap(&mut self, cx: &mut Context<Self>) {
         if let Some(e) = &self.explicit {
             if let Target::Rev(t) = &e.target {
-                let spec = DiffSpec { base: t.clone(), target: Target::Rev(e.base.clone()), ..e.clone() };
+                let spec = DiffSpec { base: t.clone(), target: Target::Rev(e.base.clone()), wip_of: None, ..e.clone() };
                 self.set_explicit(spec, cx);
             }
             return;
         }
         if self.cmp.can_swap() {
-            let cmp = Comparison { swapped: !self.cmp.swapped, ..self.cmp };
+            let cmp = Comparison { swapped: !self.cmp.swapped, include_wip: self.wants_wip, ..self.cmp };
             self.set_comparison(cmp, cx);
         }
     }
 
     pub fn toggle_wip(&mut self, cx: &mut Context<Self>) {
-        let cmp = Comparison { include_wip: !self.cmp.include_wip, ..self.cmp };
-        self.set_comparison(cmp, cx);
+        let (Some(on), Some(subject)) = (self.wip(), &self.subject) else { return };
+        let Some(e) = &self.explicit else {
+            return self.set_comparison(Comparison { include_wip: !on, ..self.cmp }, cx);
+        };
+        let (target, wip_of) = match &e.target {
+            Target::WorkingTree => (Target::Rev(e.wip_of.clone().unwrap_or_else(|| subject.revs.branch.clone())), None),
+            Target::Rev(r) => (Target::WorkingTree, Some(r.clone())),
+        };
+        let spec = DiffSpec { target, wip_of, ..e.clone() };
+        self.wants_wip = !on;
+        self.set_explicit(spec, cx);
     }
 
     pub fn toggle_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3548,6 +3611,7 @@ impl Render for Review {
             .flex()
             .flex_1()
             .min_h_0()
+            .child(div().absolute().inset_0().opacity(if self.file.is_none() { doc_shows } else { 1. }).child(self.cards.shadows()))
             .child(crate::sidebar::embed(self.sidebar.clone(), cx))
             .children(side)
             .child(self.render_beside_panels(pane, doc_shows, repo_shows, window, cx));

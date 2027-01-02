@@ -143,6 +143,9 @@ pub struct DiffSpec {
     pub base: String,
     /// New side.
     pub target: Target,
+    /// The revision that is wanted with its uncommitted files: the new side is the working tree while that is
+    /// what is checked out there, else the revision.
+    pub wip_of: Option<String>,
     /// Compare from the merge base of `base` and `target` (`...`) rather than `base` itself.
     pub merge_base: bool,
     /// Lines of context around changes.
@@ -152,17 +155,17 @@ pub struct DiffSpec {
 impl DiffSpec {
     /// `base...target` with 3 lines of context.
     pub fn merge_base(base: &str, target: &str) -> Self {
-        DiffSpec { base: base.into(), target: Target::Rev(target.into()), merge_base: true, context: 3 }
+        DiffSpec { base: base.into(), target: Target::Rev(target.into()), wip_of: None, merge_base: true, context: 3 }
     }
 
     /// `base..target` with 3 lines of context.
     pub fn direct(base: &str, target: &str) -> Self {
-        DiffSpec { base: base.into(), target: Target::Rev(target.into()), merge_base: false, context: 3 }
+        DiffSpec { base: base.into(), target: Target::Rev(target.into()), wip_of: None, merge_base: false, context: 3 }
     }
 
     /// `base` against the working tree, from their merge base (`merge_base`) or directly.
     pub fn working_tree(base: &str, merge_base: bool) -> Self {
-        DiffSpec { base: base.into(), target: Target::WorkingTree, merge_base, context: 3 }
+        DiffSpec { base: base.into(), target: Target::WorkingTree, wip_of: None, merge_base, context: 3 }
     }
 
     /// The revision its old side is of.

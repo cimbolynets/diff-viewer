@@ -350,7 +350,7 @@ fn narrow_panes_show_the_ends_of_their_lines(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let room = |r: &Review| {
         let m = metrics();
-        (r.row_w() - 1.) / 2. - m.gutter_w - m.sign_w
+        r.half_w() - m.gutter_w - m.sign_w
     };
     review.update(cx, |r, _| {
         let (room, longest) = (room(r), 20. * metrics().char_w);

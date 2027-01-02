@@ -69,6 +69,7 @@ pub struct Scene {
     pub backdrop_blurs: Vec<BackdropBlur>,
     animations: Vec<SpriteAnimation>,
     pub(crate) fading_ends: Option<FadingEnds>,
+    pub(crate) rounded_masks: Vec<RoundedMask>,
 }
 
 /// Where what is painted fades out: the left and the right end of `bounds`.
@@ -115,6 +116,138 @@ impl FadingEnds {
     }
 }
 
+/// What is painted shows inside `bounds` only, whose corners are rounded.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RoundedMask {
+    bounds: Bounds<ScaledPixels>,
+    corner_radii: Corners<ScaledPixels>,
+}
+
+impl RoundedMask {
+    /// `bounds` are whole pixels.
+    pub fn new(bounds: Bounds<ScaledPixels>, corner_radii: Corners<ScaledPixels>) -> Self {
+        Self {
+            bounds,
+            corner_radii: corner_radii.clamp_radii_for_quad_size(bounds.size),
+        }
+    }
+
+    /// How much of a pixel is inside a corner of `radius`, from 0 to 1, as the renderers draw a quad's. It is
+    /// so many pixels away from either of the sides that meet there.
+    fn seen(radius: ScaledPixels, across: f32, along: f32) -> f32 {
+        let (x, y) = (radius.0 - across - 0.5, radius.0 - along - 0.5);
+        if x <= 0. || y <= 0. {
+            return 1.;
+        }
+        (0.5 + radius.0 - x.hypot(y)).clamp(0., 1.)
+    }
+
+    /// Whether a corner takes something off of `within`.
+    fn cuts(&self, within: &Bounds<ScaledPixels>) -> bool {
+        let away = |from: ScaledPixels, to: ScaledPixels| (to.0 - from.0).floor().max(0.);
+        let left = away(self.bounds.left(), within.left());
+        let top = away(self.bounds.top(), within.top());
+        let right = away(within.right(), self.bounds.right());
+        let bottom = away(within.bottom(), self.bounds.bottom());
+        let radii = &self.corner_radii;
+        Self::seen(radii.top_left, left, top) < 1.
+            || Self::seen(radii.top_right, right, top) < 1.
+            || Self::seen(radii.bottom_right, right, bottom) < 1.
+            || Self::seen(radii.bottom_left, left, bottom) < 1.
+    }
+
+    /// The parts of `within` that are inside, each with how much of what is in it is seen, from 0 to 1, and
+    /// none over another: what is between the upper and the lower corners, and beside them each row of pixels
+    /// as far as it is seen whole, rows that are as long together, and by itself each pixel that the edge
+    /// goes through.
+    fn parts(&self, within: Bounds<ScaledPixels>) -> Vec<(Bounds<ScaledPixels>, f32)> {
+        let part = |left: f32, top: f32, right: f32, bottom: f32| {
+            Bounds::from_corners(
+                crate::point(ScaledPixels(left), ScaledPixels(top)),
+                crate::point(ScaledPixels(right), ScaledPixels(bottom)),
+            )
+        };
+        let (left, top) = (self.bounds.left().0, self.bounds.top().0);
+        let (right, bottom) = (self.bounds.right().0, self.bounds.bottom().0);
+        let radii = &self.corner_radii;
+        let rows = |a: ScaledPixels, b: ScaledPixels| a.max(b).0.ceil() as usize;
+        let high = self.bounds.size.height.0 as usize;
+        let upper = rows(radii.top_left, radii.top_right).min(high);
+        // A row that upper and lower corners meet in the middle of is whole: it is one of the upper ones.
+        let lower = rows(radii.bottom_left, radii.bottom_right).min(high - upper);
+        let between = part(left, top + upper as f32, right, bottom - lower as f32);
+        let mut parts = vec![(between, 1.)];
+        // From the outermost row inwards.
+        let upper = (0..upper).map(|row| (row, top + row as f32, radii.top_left, radii.top_right));
+        let lower = (0..lower).map(|row| {
+            let y = bottom - row as f32 - 1.;
+            (row, y, radii.bottom_left, radii.bottom_right)
+        });
+        let mut whole: Option<Bounds<ScaledPixels>> = None;
+        for (row, y, left_radius, right_radius) in upper.chain(lower) {
+            if y + 1. <= within.top().0 || y >= within.bottom().0 {
+                continue;
+            }
+            let mut inset = |radius: ScaledPixels, pixel: &dyn Fn(f32) -> Bounds<ScaledPixels>| {
+                let mut across = 0.;
+                loop {
+                    let seen = Self::seen(radius, across, row as f32);
+                    if seen >= 1. {
+                        return across;
+                    }
+                    if seen > 0. {
+                        parts.push((pixel(across), seen));
+                    }
+                    across += 1.;
+                }
+            };
+            let from = left + inset(left_radius, &|by| part(left + by, y, left + by + 1., y + 1.));
+            let to = right - inset(right_radius, &|by| part(right - by - 1., y, right - by, y + 1.));
+            let row = part(from, y, to, y + 1.);
+            match &mut whole {
+                Some(rows)
+                    if rows.left() == row.left()
+                        && rows.right() == row.right()
+                        && (rows.bottom() == row.top() || rows.top() == row.bottom()) =>
+                {
+                    *rows = rows.union(&row);
+                }
+                _ => parts.extend(whole.replace(row).map(|rows| (rows, 1.))),
+            }
+        }
+        parts.extend(whole.map(|rows| (rows, 1.)));
+        parts.retain(|(part, _)| !part.is_empty() && part.intersects(&within));
+        parts
+    }
+
+    /// What of `primitive` is inside.
+    fn cut(&self, primitive: Primitive) -> Vec<Primitive> {
+        let within = primitive.clipped_bounds();
+        if !self.cuts(&within) {
+            return vec![primitive];
+        }
+        // A plain rectangle is the mask's own shape in its color, where the rectangle is.
+        if let Primitive::Quad(quad) = &primitive
+            && quad.background.as_solid().is_some()
+            && quad.corner_radii == Corners::default()
+            && quad.border_widths == Edges::default()
+        {
+            return vec![Primitive::Quad(Quad {
+                bounds: self.bounds,
+                corner_radii: self.corner_radii,
+                content_mask: ContentMask { bounds: within },
+                ..*quad
+            })];
+        }
+        let faded = |(part, seen)| {
+            let mut primitive = primitive.clone();
+            primitive.fade(part, seen);
+            primitive
+        };
+        self.parts(within).into_iter().map(faded).collect()
+    }
+}
+
 #[expect(missing_docs)]
 impl Scene {
     pub fn clear(&mut self) {
@@ -134,6 +267,7 @@ impl Scene {
         self.backdrop_blurs.clear();
         self.animations.clear();
         self.fading_ends = None;
+        self.rounded_masks.clear();
     }
 
     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
@@ -269,14 +403,40 @@ impl Scene {
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
         let primitive = primitive.into();
-        let Some(ends) = self.fading_ends.filter(|_| primitive.can_fade()) else {
+        let is_cut = || {
+            let within = primitive.clipped_bounds();
+            !within.is_empty() && self.rounded_masks.iter().any(|mask| mask.cuts(&within))
+        };
+        let changes = self.fading_ends.is_some() || !self.rounded_masks.is_empty() && is_cut();
+        if !changes || !primitive.can_fade() {
             self.try_insert_primitive(primitive);
             return;
-        };
-        for (part, seen) in ends.parts(primitive.clipped_bounds()) {
-            let mut primitive = primitive.clone();
-            primitive.fade(part, seen);
-            self.try_insert_primitive(primitive);
+        }
+        let mut parts = vec![primitive];
+        if let Some(ends) = self.fading_ends {
+            let faded = |primitive: Primitive| {
+                let parts = ends.parts(primitive.clipped_bounds()).into_iter();
+                parts.map(move |(part, seen)| {
+                    let mut primitive = primitive.clone();
+                    primitive.fade(part, seen);
+                    primitive
+                })
+            };
+            parts = parts.into_iter().flat_map(faded).collect();
+        }
+        for mask in &self.rounded_masks {
+            parts = parts.into_iter().flat_map(|primitive| mask.cut(primitive)).collect();
+        }
+        // None of them is over another, so they have one place in the drawing order together.
+        let by_themselves = self.layer_stack.is_empty() && parts.len() > 1;
+        if by_themselves {
+            self.push_layer();
+        }
+        for part in parts {
+            self.try_insert_primitive(part);
+        }
+        if by_themselves {
+            self.pop_layer();
         }
     }
 
@@ -346,6 +506,10 @@ impl Scene {
     }
 
     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
+        debug_assert!(
+            self.rounded_masks.is_empty(),
+            "a cached view in a rounded mask is shown as it was cut when it was painted"
+        );
         for operation in &prev_scene.paint_operations[range] {
             match operation {
                 PaintOperation::Primitive(primitive) => {
@@ -356,7 +520,7 @@ impl Scene {
                     {
                         self.insert_animated_sprite(*sprite, *animation);
                     } else {
-                        // It has faded already.
+                        // It has faded and been cut already.
                         self.try_insert_primitive(primitive.clone());
                     }
                 }

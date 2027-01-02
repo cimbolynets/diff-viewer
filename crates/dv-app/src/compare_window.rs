@@ -43,6 +43,24 @@ struct Shown {
     can_wip: bool,
 }
 
+/// What a row of the presets says it compares.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Compares {
+    /// Its base and its target, and what git has between them.
+    Range(String, &'static str, String),
+    /// No refs, in words.
+    Words(String),
+}
+
+/// A row of the presets: whether that is what is compared, and whether it can be picked.
+#[derive(Debug, PartialEq)]
+pub(crate) struct PresetRow {
+    pub preset: Preset,
+    pub on: bool,
+    pub can: bool,
+    pub compares: Compares,
+}
+
 /// `text` if it has at most so many characters, else with its middle cut out: refs differ at their ends.
 fn shortened(text: &str, most: usize) -> String {
     let n = text.chars().count();
@@ -186,15 +204,16 @@ impl Review {
 
     fn shown_comparison(&self) -> Option<Shown> {
         let ctx = self.subject.as_ref()?.ref_context();
+        let can_wip = self.wip().is_some();
         if let Some(e) = &self.explicit {
             let (wip, target) = match &e.target {
                 Target::Rev(r) => (false, r.clone()),
                 Target::WorkingTree => (true, "working tree".to_owned()),
             };
-            return Some(Shown { base: e.base.clone(), target, base_loc: None, target_loc: None, has_mode: true, merge_base: e.merge_base, wip, can_wip: false });
+            return Some(Shown { base: e.base.clone(), target, base_loc: None, target_loc: None, has_mode: true, merge_base: e.merge_base, wip, can_wip });
         }
         let (cmp, sides) = (self.cmp, self.cmp.sides(&ctx));
-        let (wip, can_wip) = (sides.target == Side::WorkingTree, cmp.can_include_wip(&ctx));
+        let wip = sides.target == Side::WorkingTree;
         // With its uncommitted files the branch keeps its name.
         let (target, target_loc) = if wip && can_wip { (ctx.branch.to_owned(), Some(Loc::Local)) } else { (sides.target.label().to_owned(), sides.target.loc()) };
         Some(Shown {
@@ -209,37 +228,65 @@ impl Review {
         })
     }
 
+    /// The presets by what they compare of the branch reviewed, and last what was picked by hand.
+    pub(crate) fn preset_rows(&self) -> Vec<PresetRow> {
+        let (Some(subject), Some(shown)) = (&self.subject, self.shown_comparison()) else { return Vec::new() };
+        let (ctx, now) = (subject.ref_context(), self.preset_shown());
+        let range = |base: &str, dots, target: &str| Compares::Range(base.to_owned(), dots, target.to_owned());
+        let presets = Preset::ALL.into_iter().map(|preset| {
+            // With its uncommitted files the branch keeps its name.
+            let cmp = if preset == now { Comparison { include_wip: false, ..self.cmp } } else { Comparison::new(preset) };
+            let sides = cmp.sides(&ctx);
+            let compares = match subject.is_itself(cmp) {
+                true => Compares::Words(format!("{} is the base branch", subject.base)),
+                false => range(sides.base.label(), cmp.dots(), sides.target.label()),
+            };
+            PresetRow { preset, on: preset == now, can: subject.offers(preset), compares }
+        });
+        let on = now == Preset::Custom;
+        let compares = match on {
+            true => range(&shown.base, if shown.merge_base { "..." } else { ".." }, &shown.target),
+            false => Compares::Words("Any base and target".to_owned()),
+        };
+        presets.chain([PresetRow { preset: Preset::Custom, on, can: true, compares }]).collect()
+    }
+
     fn presets_card(&self, wide: Pixels, window: &Window, cx: &Context<Self>) -> Div {
         const INSET: f32 = 4.;
         // What the icon, the name and the key leave.
         let key = text_width("⌥0", gpui::font(ui_font()), tx(SMALL), window) + px(16.);
         let room = chars_in(wide - px(2. * (INSET + GAP) + SMALL_ICON + ux(NAME_W) + 3. * GAP) - key, window);
-        let rows = Preset::ALL.into_iter().filter_map(|p| {
-            let subject = self.subject.as_ref()?;
-            let (on, can) = (self.explicit.is_none() && self.cmp.preset == p, subject.is_available(p));
-            let ctx = subject.ref_context();
-            let cmp = Comparison::new(p);
-            let (sides, range) = (cmp.sides(&ctx), cmp.range_label(&ctx));
-            let (base, target) = both_shortened(sides.base.label(), sides.target.label(), room.saturating_sub(cmp.dots().len()));
-            let says = format!("{base}{}{target}", cmp.dots());
-            let id = format!("preset-row-{p:?}").to_lowercase();
-            Some(
-                div()
-                    .id(eid("preset-row", p as usize))
-                    .debug_selector(move || id.clone())
-                    .h(px(ux(PRESET_H)))
-                    .px(px(GAP))
-                    .flex()
-                    .items_center()
-                    .gap(px(GAP))
-                    .map(|d| if can { d.list_row(on) } else { d.glass_row(on).opacity(UNAVAILABLE) })
-                    .child(glyph(preset_icon(p)).text_color(c(if on { ICON_ACTIVE } else { FG_MUTED })))
-                    .child(div().w(px(ux(NAME_W))).flex_none().text_size(tx(TEXT)).whitespace_nowrap().when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).child(p.label()))
-                    .child(mono(says.clone()).flex_1().min_w_0().overflow_hidden().text_color(c(FG_RANGE)))
-                    .child(kbd(preset_key(p)))
-                    .when(says != range, |d| d.tip(range))
-                    .when(can, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_preset(p, cx)))),
-            )
+        let rows = self.preset_rows().into_iter().map(|PresetRow { preset: p, on, can, compares }| {
+            let (says, whole) = match compares {
+                Compares::Range(base, dots, target) => {
+                    let (b, t) = both_shortened(&base, &target, room.saturating_sub(dots.len()));
+                    let (short, whole) = (format!("{b}{dots}{t}"), format!("{base}{dots}{target}"));
+                    (mono(short.clone()), (short != whole).then_some(whole))
+                }
+                Compares::Words(words) => (div().text_size(tx(TEXT)).whitespace_nowrap().child(words), None),
+            };
+            let (id, key) = (format!("preset-row-{p:?}").to_lowercase(), preset_key(p));
+            div()
+                .id(eid("preset-row", p as usize))
+                .debug_selector(move || id.clone())
+                .h(px(ux(PRESET_H)))
+                .px(px(GAP))
+                .flex()
+                .items_center()
+                .gap(px(GAP))
+                .map(|d| if can { d.list_row(on) } else { d.glass_row(on).opacity(UNAVAILABLE) })
+                .child(glyph(preset_icon(p)).text_color(c(if on { ICON_ACTIVE } else { FG_MUTED })))
+                .child(div().w(px(ux(NAME_W))).flex_none().text_size(tx(TEXT)).whitespace_nowrap().when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).child(p.label()))
+                .child(says.flex_1().min_w_0().overflow_hidden().text_color(c(FG_RANGE)))
+                .when(!key.is_empty(), |d| d.child(kbd(key)))
+                .when_some(whole, |d, whole| d.tip(whole))
+                .when(can, |d| {
+                    d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| match p {
+                        // What it is made of is picked, one side after the other.
+                        Preset::Custom => this.pick_in_compare(PickSide::Base, window, cx),
+                        _ => this.pick_preset(p, cx),
+                    }))
+                })
         });
         crate::settings::group().p(px(INSET)).gap(px(2.)).children(rows)
     }

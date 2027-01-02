@@ -289,11 +289,11 @@ impl Review {
     fn card_span(&self, file: Option<usize>, side: Side) -> Span {
         let m = metrics();
         let split = file.is_some_and(|f| self.split_file(f));
-        let half = (self.row_w() - 1.) / 2.;
+        let half = self.half_w();
         let (x, w, code) = match (split, side) {
             (false, _) => (0., self.row_w(), self.numbers_w() + m.sign_w),
             (true, Side::Old) => (0., half, m.gutter_w + m.sign_w),
-            (true, Side::New) => (half + 1., half, m.gutter_w + m.sign_w),
+            (true, Side::New) => (half + hairline_w(), half, m.gutter_w + m.sign_w),
         };
         let room = w - code - 14.;
         if room < NARROW {
@@ -720,23 +720,20 @@ impl Review {
                             .child(dir.to_owned())
                             .child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned())),
                     );
-                Some(
-                    div()
-                        .h(px(h - snap(CARD_GAP)))
-                        .mt(px(CARD_GAP))
-                        .mx(px(CARD_INSET))
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .rounded(radius(CARD_RADIUS))
-                        .border_1()
-                        .border_color(ca(HAIRLINE))
-                        .bg(c(WINDOW_BG))
-                        .shadow(glass::card_shadow())
-                        .child(glass::head(head, false))
-                        .child(body)
-                        .into_any_element(),
-                )
+                let card = div()
+                    .h(px(h - snap(CARD_GAP)))
+                    .mt(px(CARD_GAP))
+                    .mx(px(CARD_INSET))
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .rounded(radius(CARD_RADIUS))
+                    .border_1()
+                    .border_color(ca(CLEAR))
+                    .bg(c(WINDOW_BG))
+                    .child(glass::head(head, false))
+                    .child(body);
+                Some(self.cards.card(card, None).into_any_element())
             })
             .collect()
     }

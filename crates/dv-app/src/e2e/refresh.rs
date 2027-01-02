@@ -1428,7 +1428,7 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
 }
 
 #[gpui::test]
-fn the_working_tree_is_left_out_once_another_branch_is_checked_out(cx: &mut TestAppContext) {
+fn the_working_tree_is_left_out_while_another_branch_is_checked_out(cx: &mut TestAppContext) {
     let repo = commits_repo();
     crate::persist::TEST_DIR.set(Some(repo.path.join(".git/dv-state")));
     cx.update(|cx| {
@@ -1445,6 +1445,9 @@ fn the_working_tree_is_left_out_once_another_branch_is_checked_out(cx: &mut Test
     git(&repo.path, &["checkout", "-q", "main"]);
     refresh(&review, cx);
     review.read_with(cx, |r, _| assert!(!r.cmp.include_wip && r.cmp.can_swap(), "nothing to include, and it can be swapped"));
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    refresh(&review, cx);
+    review.read_with(cx, |r, _| assert!(r.cmp.include_wip && r.spec().unwrap().target == dv_core::Target::WorkingTree));
 }
 
 #[gpui::test]

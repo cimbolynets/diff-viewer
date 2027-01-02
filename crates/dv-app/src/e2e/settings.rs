@@ -176,6 +176,89 @@ fn each_look_has_its_own_background_behind_the_glass(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("background-skyline").is_some(), "the choice follows the look");
 }
 
+/// As clear as over the one that is shown, and so are Kit's colors: its menus are glass by theirs.
+#[gpui::test]
+fn the_light_look_is_as_clear_as_suits_its_background(cx: &mut TestAppContext) {
+    use crate::persist::Appearance;
+    use crate::theme::{TINT_POPOVER, ca, clearness};
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let choose = |cx: &mut VisualTestContext, pattern| {
+        cx.update(|_, cx| crate::settings::update(cx, |s| *s.background_mut(true) = Background::Pattern(pattern)));
+        cx.run_until_parked();
+    };
+    let is_over = |cx: &mut VisualTestContext, pattern: Pattern| {
+        let now = cx.update(|_, cx| (clearness(), gpui_component::Theme::global(cx).colors.popover));
+        assert_eq!(now, (pattern.clearness(), ca(TINT_POPOVER)), "{pattern:?}");
+    };
+    set_appearance(cx, Appearance::Light);
+    is_over(cx, Pattern::Mist);
+    for pattern in [Pattern::Koi, Pattern::Wisteria, Pattern::Orrery, Pattern::Atlas] {
+        choose(cx, pattern);
+        is_over(cx, pattern);
+    }
+    let drawn = hold("backdrop");
+    choose(cx, Pattern::Wisteria);
+    is_over(cx, Pattern::Atlas);
+    release(drawn, cx);
+    is_over(cx, Pattern::Wisteria);
+    set_appearance(cx, Appearance::Dark);
+    set_appearance(cx, Appearance::Light);
+    is_over(cx, Pattern::Wisteria);
+}
+
+/// How light the picture is that is shown, of 255, if one is.
+fn picture_shown(cx: &gpui::App) -> Option<f32> {
+    let image = &crate::backdrop::shown(cx)?.sharp;
+    let bytes = image.as_bytes(0).unwrap();
+    Some(bytes.chunks(4).map(|p| f32::from(p[1])).sum::<f32>() / (bytes.len() / 4) as f32)
+}
+
+/// Its colors can't be read on that.
+#[gpui::test]
+fn a_look_is_never_over_the_picture_of_the_other_one(cx: &mut TestAppContext) {
+    use crate::persist::Appearance;
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    set_appearance(cx, Appearance::Dark);
+    // The first one is drawn, the others are kept from before.
+    for (look, light, is_drawn) in [(Appearance::Light, true, true), (Appearance::Dark, false, false), (Appearance::Light, true, false)] {
+        let drawn = is_drawn.then(|| hold("backdrop"));
+        cx.update(|_, cx| {
+            crate::settings::update(cx, |s| s.appearance = look);
+            assert_eq!(picture_shown(cx), None, "{look:?}");
+        });
+        cx.run_until_parked();
+        let of_this_look = |cx: &mut VisualTestContext| cx.update(|_, cx| picture_shown(cx).map(|l| (l > 128.) == light));
+        // A blurred copy comes before the rest is drawn.
+        assert_eq!(of_this_look(cx), Some(true), "{look:?}, drawn: {is_drawn}");
+        if let Some(drawn) = drawn {
+            release(drawn, cx);
+            assert_eq!(of_this_look(cx), Some(true), "{look:?}");
+        }
+    }
+}
+
+/// Whichever of them is there first.
+#[gpui::test]
+fn a_theme_has_the_pictures_made_for_it(cx: &mut TestAppContext) {
+    let repo = search_repo();
+    let (_ws, cx) = open(cx, &repo.path);
+    let choose = |cx: &mut VisualTestContext, theme| {
+        cx.update(|_, cx| crate::settings::update(cx, |s| s.theme = theme));
+        cx.run_until_parked();
+    };
+    let behind_code = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::backdrop::shown(cx).unwrap().mural.is_some());
+    // That of the theme chosen first is still being drawn, that of the other one is kept from before.
+    let drawn = hold("backdrop");
+    choose(cx, crate::themes::ColorTheme::Mural);
+    choose(cx, crate::themes::ColorTheme::Default);
+    release(drawn, cx);
+    assert!(!behind_code(cx), "only Mural has one behind code");
+    choose(cx, crate::themes::ColorTheme::Mural);
+    assert!(behind_code(cx));
+}
+
 /// Whether the system blurs the desktop is only about the desktop as the background.
 #[gpui::test]
 fn glass_is_solid_only_where_the_user_has_windows_less_see_through(cx: &mut TestAppContext) {

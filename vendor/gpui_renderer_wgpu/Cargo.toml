@@ -1,9 +1,10 @@
-# gpui_renderer_wgpu 0.3.0 from crates.io, with one addition: it draws the backdrop blurs of
+# gpui_renderer_wgpu 0.3.0 from crates.io, with these changes. It draws the backdrop blurs of
 # vendor/gpui, as proposed for wgpu in https://github.com/zed-industries/gpui/pull/999 (the passes at
 # the end of src/wgpu_renderer.rs, and src/shaders_blur.wgsl), and the glass that isn't part of that
 # proposal (in the last pass of the shader, as in vendor/gpui_platform_apple/src/shaders.metal).
 # It also takes Metal (src/wgpu_context.rs), so that tests on macOS can compare its pictures with
-# those of gpui_platform_apple.
+# those of gpui_platform_apple. An underline that is see-through is as much so as its color says, and
+# not twice (src/shaders.wgsl).
 # The crate's benchmarks are left out.
 
 [package]

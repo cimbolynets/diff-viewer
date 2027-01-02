@@ -136,9 +136,12 @@ pub(crate) fn round_half_toward_zero_f64(value: f64) -> f64 {
     (value.abs() - 0.5).ceil().copysign(value)
 }
 
+/// A midpoint that is off only by a rounding error, as lengths in logical pixels are, is one too: what is
+/// laid out in equal steps stays in equal steps.
 #[inline]
 pub(crate) fn round_to_device_pixel(logical: f32, scale_factor: f32) -> f32 {
-    round_half_toward_zero(logical * scale_factor)
+    let value = logical * scale_factor;
+    round_half_toward_zero(value - (1_f32 / 64.).copysign(value))
 }
 
 #[inline]

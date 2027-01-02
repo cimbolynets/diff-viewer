@@ -147,6 +147,16 @@ impl Pattern {
         Pattern::Snowfall,
     ];
 
+    /// How clear the light look is over it, by eye.
+    pub fn clearness(self) -> Clearness {
+        match self {
+            Pattern::Mist | Pattern::Atlas => Clearness(0.),
+            Pattern::Orrery => Clearness(0.5),
+            Pattern::Wisteria => Clearness(2.),
+            _ => Clearness::USUAL,
+        }
+    }
+
     pub fn painter(self) -> Painter {
         let picture = self.picture();
         let c: Vec<_> = picture.palette.iter().map(|&c| lab(c)).collect();
@@ -175,6 +185,23 @@ impl Tone {
     }
 }
 
+/// How clear the light look is over a background: how little white lies over it, in glass and behind code. All
+/// that covers the background there follows from it, and so does how dark words and marks are, which have to
+/// be told on less white.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clearness(f32);
+
+impl Clearness {
+    /// Over most backgrounds: glass is then about as clear as in the dark look.
+    pub const USUAL: Clearness = Clearness(1.);
+
+    /// A level, by what it is where the light look is the least clear, where it is as usual, and where it is
+    /// the clearest.
+    pub fn of(self, [least, usual, most]: [f32; 3]) -> f32 {
+        if self.0 < 1. { least + (usual - least) * self.0 } else { usual + (most - usual) * (self.0 - 1.) }
+    }
+}
+
 /// How glass holds back the light behind it, so that text on it can be read: the bright in the
 /// dark look and the dark, counted from white, in the light one. Luminance is as it is up to
 /// `knee`, and comes near to `most` but never passes it.
@@ -186,13 +213,13 @@ pub struct Hold {
 
 impl Hold {
     /// Of glass with little on it, which can be read on more: panels and controls.
-    pub fn clear(light: bool) -> Hold {
-        if light { Hold { knee: 0.45, most: 0.70 } } else { Hold { knee: 0.05, most: 0.135 } }
+    pub fn clear(light: bool, by: Clearness) -> Hold {
+        if light { Hold { knee: by.of([0.45, 0.45, 0.48]), most: by.of([0.7, 0.7, 0.74]) } } else { Hold { knee: 0.05, most: 0.135 } }
     }
 
     /// Of dialogs and menus: more, as there is much small text on them, and any behind.
-    pub fn regular(light: bool) -> Hold {
-        if light { Hold { knee: 0.2, most: 0.45 } } else { Hold { knee: 0.02, most: 0.05 } }
+    pub fn regular(light: bool, by: Clearness) -> Hold {
+        if light { Hold { knee: by.of([0.2, 0.25, 0.28]), most: by.of([0.45, 0.52, 0.56]) } } else { Hold { knee: 0.02, most: 0.05 } }
     }
 
     /// What is seen of `rgb` (linear); the shader of the live blur does the same.

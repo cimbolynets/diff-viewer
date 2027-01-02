@@ -77,8 +77,11 @@ The bar above the diff has presets for common comparisons (⌥1–⌥5): uncommi
 base branch, the remote base branch, the upstream branch and the remote pull request.
 
 To compare something else, click **Base** or **Target** and pick a branch, tag or commit. ⌘L opens
-the Compare window. It shows what each preset compares, and also sets whether to compare from the merge
-base or directly, and whether to include uncommitted files.
+the Compare window. It shows what each preset compares and, next to **Custom**, what you picked
+yourself. It also sets whether to compare from the merge base or directly, and whether to include
+uncommitted files. Each tab remembers the latter as you switch presets, and applies it wherever the
+target is the branch you have checked out. On the base branch, the presets that would compare it with
+itself are off.
 
 A number next to a local base branch, such as ↓4, means that it is behind its upstream and that 4 of
 the missing commits are already in the compared branch. Their changes show up in the diff as if they

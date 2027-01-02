@@ -286,12 +286,16 @@ impl Review {
     /// side and the mode.
     fn pick_side(&mut self, side: PickSide, rev: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         // A branch there is nothing to compare with yet: against itself, until a base is picked.
-        let itself = || self.subject.as_ref().map(|s| DiffSpec::merge_base(&s.revs.branch, &s.revs.branch));
-        let Some(cur) = self.spec().or_else(itself) else { return };
+        let branch = self.subject.as_ref().map(|s| s.revs.branch.clone());
+        let itself = || branch.as_ref().map(|b| DiffSpec::merge_base(b, b));
+        let Some(mut cur) = self.spec().or_else(itself) else { return };
+        if self.explicit.is_none() && self.cmp.include_wip {
+            cur.wip_of = branch;
+        }
         let spec = match (side, rev) {
             (PickSide::Base, Some(r)) => DiffSpec { base: r, ..cur },
             (PickSide::Base, None) => return,
-            (PickSide::Target, r) => DiffSpec { target: r.map_or(Target::WorkingTree, Target::Rev), ..cur },
+            (PickSide::Target, r) => DiffSpec { target: r.map_or(Target::WorkingTree, Target::Rev), wip_of: None, ..cur },
         };
         self.close_ref_picker(window, cx);
         self.set_explicit(spec, cx);
@@ -302,6 +306,8 @@ impl Review {
     pub fn set_explicit(&mut self, spec: DiffSpec, cx: &mut Context<Self>) {
         (self.pending_target, self.pending_default, self.initial) = (None, false, None);
         self.give_up_look();
+        let spec = self.at_hand(spec);
+        self.wants_wip |= spec.wip_of.is_some();
         if self.explicit.as_ref() != Some(&spec) {
             self.explicit = Some(spec);
             self.reload(cx);

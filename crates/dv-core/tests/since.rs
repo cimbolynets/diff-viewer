@@ -441,7 +441,7 @@ fn a_clean_up_leaves_the_repository_whole() {
         git(&clone, &["config", name, value]);
     }
     for two in commits.windows(2) {
-        repo.diff(&DiffSpec { base: two[0].clone(), target: Target::Rev(two[1].clone()), merge_base: false, context: 3 }).unwrap();
+        repo.diff(&DiffSpec { base: two[0].clone(), target: Target::Rev(two[1].clone()), wip_of: None, merge_base: false, context: 3 }).unwrap();
     }
     git(&clone, &["fsck", "--connectivity-only"]);
     assert_eq!(git(&clone, &["show", "feature:both"]).as_bytes(), text(&[(3, "feature"), (30, "main")]).trim_ascii_end());

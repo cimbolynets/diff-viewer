@@ -42,7 +42,7 @@ pub struct Since {
 
 impl Since {
     pub fn spec(&self, target: &Target, context: u32) -> DiffSpec {
-        DiffSpec { base: self.old.clone(), target: target.clone(), merge_base: false, context }
+        DiffSpec { base: self.old.clone(), target: target.clone(), wip_of: None, merge_base: false, context }
     }
 }
 

@@ -28,7 +28,7 @@ use gpui::{
     Hsla, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, ScrollHandle, SeeThroughSurfaces, Styled, Window, canvas, div, fill,
     linear_color_stop, linear_gradient, outline, point, px, size, white,
 };
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::cell::Cell;
 
 /// Between the panels, the cards and the window's edges.
 pub const GAP: f32 = 8.;
@@ -36,12 +36,14 @@ pub const GAP: f32 = 8.;
 pub const SURFACE_RADIUS: f32 = 14.;
 pub const ROW_RADIUS: f32 = 9.;
 
-/// Whether the user has windows see-through less, as of this frame: glass is solid then.
-static SOLID: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Whether the user has windows see-through less, as of this frame: glass is solid then.
+    static SOLID: Cell<bool> = const { Cell::new(false) };
+}
 
 #[cfg(test)]
 pub fn solid() -> bool {
-    SOLID.load(Relaxed)
+    SOLID.get()
 }
 
 /// The corners of what fills the window inside its frame, which is a point wide: nothing cuts what is
@@ -60,7 +62,7 @@ pub fn to_corners<E: Styled>(el: E, window: &Window, cx: &App) -> E {
 pub fn ground(window: &Window, cx: &App) -> impl IntoElement {
     let desktop = crate::system::desktop();
     let solid = desktop.reduce_transparency();
-    if SOLID.swap(solid, Relaxed) != solid {
+    if SOLID.replace(solid) != solid {
         // Also what is kept as it was drawn.
         window.on_next_frame(|window, _| window.refresh());
     }
@@ -91,9 +93,11 @@ pub fn page() -> Option<impl IntoElement> {
             |_, _, _| (),
             move |bounds, _, window, cx| {
                 let corners = Corners::all(radius(SURFACE_RADIUS));
-                if !paint_page(bounds, corners, window, cx) {
-                    window.paint_quad(fill(bounds, c(WINDOW_BG)).corner_radii(corners));
-                }
+                rounded(bounds, corners.top_left, window, |bounds, window| {
+                    if !paint_page(bounds, corners, window, cx) {
+                        window.paint_quad(fill(bounds, c(WINDOW_BG)).corner_radii(corners));
+                    }
+                });
             },
         )
         .absolute()
@@ -107,6 +111,21 @@ fn paint_page(bounds: Bounds<Pixels>, corners: Corners<Pixels>, window: &mut Win
     let at = backdrop::cover(&image, window, cx);
     let _ = window.paint_image(bounds, at, corners, image, 0, false);
     true
+}
+
+/// Has `paint` paint a shape as large as `bounds` with corners of `round`. Lower than two of them, `bounds` is what
+/// is in view of something higher: the upper corners are those of its upper end, the lower ones of its lower end.
+pub fn rounded(bounds: Bounds<Pixels>, round: Pixels, window: &mut Window, mut paint: impl FnMut(Bounds<Pixels>, &mut Window)) {
+    let high = size(bounds.size.width, round * 2.);
+    if bounds.size.height >= high.height {
+        return paint(bounds, window);
+    }
+    let middle = window.pixel_snap(bounds.center().y);
+    let lower = point(bounds.left(), bounds.bottom() - high.height);
+    for (end, from, to) in [(bounds.origin, bounds.top(), middle), (lower, middle, bounds.bottom())] {
+        let half = Bounds::from_corners(point(bounds.left(), from), point(bounds.right(), to));
+        window.with_content_mask(Some(ContentMask { bounds: half }), |window| paint(Bounds::new(end, high), window));
+    }
 }
 
 /// Paints the background over so much of the left and the right end of `bounds`, the less the further in:
@@ -151,6 +170,11 @@ pub fn card_shadow() -> Vec<BoxShadow> {
     vec![shadow(4., 16., -4., SHADOW_CARD)]
 }
 
+/// Under the head that is pinned over a card's lines, on them.
+pub fn head_shadow() -> Vec<BoxShadow> {
+    vec![shadow(7., 12., -5., HEADER_SHADOW)]
+}
+
 /// What a pane is for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -187,7 +211,7 @@ impl Kind {
             Kind::Alert => TINT_ALERT,
             Kind::Strip => TINT_STRIP,
         });
-        if SOLID.load(Relaxed) {
+        if SOLID.get() {
             tint.a = 1.;
         }
         tint
@@ -210,11 +234,11 @@ impl Kind {
 
     fn light(self) -> Light {
         let by = |dark: f32, light: f32| if is_light() { light } else { dark };
-        let sheen = by(0.05, 0.2);
+        let (sheen, glow) = (by(0.05, level([0.2, 0.08, 0.06])), level([0.5, 0.22, 0.15]));
         match self {
-            Kind::Capsule | Kind::Tab | Kind::Bar | Kind::Alert | Kind::OverCode => Light { top: by(0.2, 1.), reach: 0.7, bottom: by(0.07, 0.95), glow: by(0.035, 0.5), sheen },
+            Kind::Capsule | Kind::Tab | Kind::Bar | Kind::Alert | Kind::OverCode => Light { top: by(0.2, 1.), reach: 0.7, bottom: by(0.07, 0.95), glow: by(0.035, glow), sheen },
             // Fainter in the dark look: a long edge is seen more than a short one.
-            Kind::Popover | Kind::Menu => Light { top: by(0.12, 1.), reach: by(0.5, 0.7), bottom: by(0.04, 0.95), glow: by(0.015, 0.5), sheen },
+            Kind::Popover | Kind::Menu => Light { top: by(0.12, 1.), reach: by(0.5, 0.7), bottom: by(0.04, 0.95), glow: by(0.015, glow), sheen },
             Kind::Panel => Light { sheen: 0., ..Kind::Popover.light() },
             Kind::Head | Kind::HeadAlone => Light { top: by(0.2, 1.), reach: 0.7, ..Light::default() },
             Kind::Strip => Light::default(),
@@ -460,7 +484,7 @@ fn paint_floating(kind: Kind, bounds: Bounds<Pixels>, corners: Corners<Pixels>, 
         window.with_content_mask(Some(ContentMask { bounds: strip }), |window| window.paint_drop_shadows(bounds, corners, &kind.shadows()));
     }
     if tint.a < 1. {
-        let Hold { knee, most } = if kind == Kind::OverCode { Hold::clear(is_light) } else { Hold::regular(is_light) };
+        let Hold { knee, most } = if kind == Kind::OverCode { Hold::clear(is_light, clearness()) } else { Hold::regular(is_light, clearness()) };
         let rim = kind.rim().min(f32::from(bounds.size.width.min(bounds.size.height)) / 2. - 3.).max(0.);
         let light = BackdropLight { width: 1., angle: FROM_ABOVE, near: light.top, near_rest: REST, near_reach: light.reach, far: light.bottom, far_reach: FROM_BELOW_REACH };
         window.paint_backdrop_glass(bounds, corners, px(BLUR), BackdropGlass { rim, bend: BEND, knee, most, holds_dark: is_light, tint, light });
@@ -504,12 +528,15 @@ pub fn paint_kit_menus(cx: &mut App) {
     }));
 }
 
+/// Further than a shadow goes.
+pub const FAR: Pixels = px(500.);
+
 /// What is around `bounds` with corners of `round`: all that is beside it, and what its corners
-/// leave out, a row of the screen's pixels at a time.
-fn outside(bounds: Bounds<Pixels>, round: Pixels, scale: f32) -> Vec<Bounds<Pixels>> {
+/// leave out, a row of the screen's pixels at a time. Lower than two of them, it is as [`rounded`] has it.
+pub fn outside(bounds: Bounds<Pixels>, round: Pixels, scale: f32) -> Vec<Bounds<Pixels>> {
     let snap = |p: Pixels| px((f32::from(p) * scale).round() / scale);
     let (left, top, right, bottom) = (snap(bounds.left()), snap(bounds.top()), snap(bounds.right()), snap(bounds.bottom()));
-    let far = bounds.dilate(px(500.));
+    let far = bounds.dilate(FAR);
     let part = |x: [Pixels; 2], y: [Pixels; 2]| Bounds::from_corners(point(x[0], y[0]), point(x[1], y[1]));
     let mut parts = vec![
         part([far.left(), far.right()], [far.top(), top]),
@@ -517,13 +544,15 @@ fn outside(bounds: Bounds<Pixels>, round: Pixels, scale: f32) -> Vec<Bounds<Pixe
         part([far.left(), left], [top, bottom]),
         part([right, far.right()], [top, bottom]),
     ];
-    let (r, row) = (f32::from(round), 1. / scale);
+    let (r, row, high) = (f32::from(round), 1. / scale, (f32::from(bottom - top) * scale).round() as usize);
     for i in 0..(r * scale) as usize {
         let y = i as f32 * row;
         let up = r - y - row / 2.;
         let cut = snap(px(r - (r * r - up * up).max(0.).sqrt()));
         if cut > px(0.) {
-            for y in [[top + px(y), top + px(y + row)], [bottom - px(y + row), bottom - px(y)]] {
+            let upper = (i < high.div_ceil(2)).then_some([top + px(y), top + px(y + row)]);
+            let lower = (i < high / 2).then_some([bottom - px(y + row), bottom - px(y)]);
+            for y in upper.into_iter().chain(lower) {
                 parts.extend([part([left, left + cut], y), part([right - cut, right], y)]);
             }
         }
@@ -537,20 +566,21 @@ const EDGE: f32 = 16.;
 /// Paints what shows only along the edge of `bounds`: a large pane is painted there alone, in four
 /// strips, as the layers of a rim are many and what they have in the middle is covered.
 fn around(bounds: Bounds<Pixels>, window: &mut Window, mut paint: impl FnMut(&mut Window)) {
-    match strips(bounds) {
+    match strips(bounds, window.scale_factor()) {
         Some(strips) => strips.into_iter().for_each(|bounds| window.with_content_mask(Some(ContentMask { bounds }), &mut paint)),
         None => paint(window),
     }
 }
 
 /// The edge of a large pane: above its middle, below, on the left and on the right. They meet at
-/// whole points, for no pixel to be in two.
-fn strips(pane: Bounds<Pixels>) -> Option<[Bounds<Pixels>; 4]> {
+/// whole pixels of the screen, for none to be in two.
+fn strips(pane: Bounds<Pixels>, scale: f32) -> Option<[Bounds<Pixels>; 4]> {
     if pane.size.width.min(pane.size.height) < px(EDGE * 4.) {
         return None;
     }
     let (all, middle) = (pane.dilate(px(1.)), pane.inset(px(EDGE)));
-    let (left, top, right, bottom) = (middle.left().floor(), middle.top().floor(), middle.right().ceil(), middle.bottom().ceil());
+    let [down, up] = [f32::floor, f32::ceil].map(|whole| move |p: Pixels| px(whole(f32::from(p) * scale) / scale));
+    let (left, top, right, bottom) = (down(middle.left()), down(middle.top()), up(middle.right()), up(middle.bottom()));
     Some([
         Bounds::from_corners(all.origin, point(all.right(), top)),
         Bounds::from_corners(point(all.left(), bottom), all.bottom_right()),
@@ -652,7 +682,7 @@ pub trait Glass: Styled + Sized {
             .border_1()
             .border_color(ca(GLASS_BUTTON_EDGE))
             .bg(ca(GLASS_BUTTON))
-            .shadow(vec![shine(GLASS_SHINE), shadow(1., 3., 0., SHADOW_CONTROL)])
+            .shadow(vec![shine(GLASS_SHINE), shadow(1., 3., 0., SHADOW_UNDER)])
     }
 
     /// Such a button on clear glass, whose own light tells where it is: fainter, but while what it
@@ -680,9 +710,9 @@ pub trait Glass: Styled + Sized {
         if !on {
             return s.bg(ca(CLEAR));
         }
-        // White on white is told by its shadow.
-        let under = is_light().then(|| shadow(1., 4., 0., SHADOW_CONTROL));
-        s.bg(ca(GLASS_ON)).shadow([shine(GLASS_SHINE)].into_iter().chain(under).collect())
+        // White on white is told by its shadow, and where that would show through it, by its edge.
+        let under = is_light().then(|| shadow(1., 4., 0., SHADOW_UNDER));
+        s.border_color(ca(SEGMENT_EDGE)).bg(ca(GLASS_ON)).shadow([shine(GLASS_SHINE)].into_iter().chain(under).collect())
     }
 
     /// A tab of the title bar.
@@ -709,7 +739,8 @@ impl<T: Styled + Sized> Glass for T {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext, Context, Render, black};
+    use crate::test_render::drawn_by;
+    use gpui::{Context, Render, black};
 
     /// A pane's corners show one arc: none of its layers reaches past the pane's rounded edge
     /// (an inner shape is inside if its corners are at least as round as the edge's, less what
@@ -749,35 +780,37 @@ mod tests {
     /// Outside the strips a large pane's rim is painted in, there is only its middle.
     #[test]
     fn the_strips_along_an_edge_hold_the_whole_rim() {
-        for (kind, w, h) in [(Kind::Panel, 319.5, 700.), (Kind::Popover, 480., 300.25)] {
+        for (kind, w, h, scale) in [(Kind::Panel, 319.5, 700., 1.), (Kind::Panel, 319.5, 200., 1.25), (Kind::Panel, 320., 200., 1.5), (Kind::Popover, 480., 300.25, 2.)] {
             let pane = Bounds::new(point(px(8.25), px(56.)), size(px(w), px(h)));
-            let strips = strips(pane).unwrap();
+            let strips = strips(pane, scale).unwrap();
             let (middle, corners) = layers(kind, pane).middle;
             let round = corners.top_left;
-            for (x, y) in (0..=w as usize).flat_map(|x| (0..=h as usize).map(move |y| (x, y))) {
-                let at = pane.origin + point(px(x as f32), px(y as f32));
+            // The middle of each pixel of the screen.
+            for (x, y) in (0..=(w * scale) as usize).flat_map(|x| (0..=(h * scale) as usize).map(move |y| (x, y))) {
+                let at = point(pane.left().floor(), pane.top()) + point(px((x as f32 + 0.5) / scale), px((y as f32 + 0.5) / scale));
                 let held = strips.iter().filter(|s| s.contains(&at)).count();
                 assert!(held <= 1, "{at:?} is painted twice");
-                let plain = middle.inset(round).contains(&at) || (middle.contains(&at) && (at.x > middle.left() + round && at.x < middle.right() - round || at.y > middle.top() + round && at.y < middle.bottom() - round));
+                let plain = !pane.contains(&at) || middle.inset(round).contains(&at) || (middle.contains(&at) && (at.x > middle.left() + round && at.x < middle.right() - round || at.y > middle.top() + round && at.y < middle.bottom() - round));
                 assert!(held == 1 || plain, "{kind:?}: the rim at {at:?} is left out");
             }
         }
-        assert!(super::strips(Bounds::new(point(px(0.), px(0.)), size(px(180.), px(28.)))).is_none(), "a control is painted whole");
+        assert!(super::strips(Bounds::new(point(px(0.), px(0.)), size(px(180.), px(28.))), 2.).is_none(), "a control is painted whole");
     }
 
     #[test]
     fn a_shadow_is_painted_once_around_a_pane_and_not_under_it() {
-        for (w, h, r) in [(120., 36., 18.), (480., 300., 14.)] {
+        for (w, h, r, scale) in [(120., 36., 18., 1.), (120., 36., 18., 1.25), (120., 36., 18., 1.5), (120., 20., 18., 1.75), (480., 300., 14., 2.)] {
             let pane = Bounds::new(point(px(40.), px(60.)), size(px(w), px(h)));
-            let parts = outside(pane, px(r), 2.);
-            for (x, y) in (0..(w as usize + 20) * 2).flat_map(|x| (0..(h as usize + 20) * 2).map(move |y| (x, y))) {
-                let at = pane.origin + point(px(x as f32 / 2. - 9.75), px(y as f32 / 2. - 9.75));
+            let parts = outside(pane, px(r), scale);
+            // The middle of each pixel of the screen.
+            for (x, y) in (0..((w + 20.) * scale) as usize).flat_map(|x| (0..((h + 20.) * scale) as usize).map(move |y| (x, y))) {
+                let at = point(px((((40. - 10.) * scale).floor() + x as f32 + 0.5) / scale), px((((60. - 10.) * scale).floor() + y as f32 + 0.5) / scale));
                 let held = parts.iter().filter(|p| p.contains(&at)).count();
                 // How far out of the rounded shape it is.
                 let beyond = |at: Pixels, from: Pixels, to: Pixels| f32::from((from + px(r) - at).max(at - to + px(r)));
                 let (dx, dy) = (beyond(at.x, pane.left(), pane.right()), beyond(at.y, pane.top(), pane.bottom()));
                 let out = dx.max(0.).hypot(dy.max(0.)) - r;
-                assert!(held <= 1 && (out.abs() < 0.75 || (held == 1) == (out > 0.)), "{at:?}, {out} out of {pane:?}: painted {held} times");
+                assert!(held <= 1 && (out.abs() < 1.5 / scale || (held == 1) == (out > 0.)), "{at:?}, {out} out of {pane:?} at {scale}: painted {held} times");
             }
         }
     }
@@ -800,19 +833,6 @@ mod tests {
 
     fn drawn_with<V: Render>(wide: f32, high: f32, setup: impl FnOnce(&mut App), view: impl FnOnce(&mut Window, &mut App) -> V) -> (image::RgbaImage, f32) {
         drawn_by(crate::system::renderer, wide, high, setup, view)
-    }
-
-    fn drawn_by<V: Render>(renderer: fn() -> Box<dyn gpui::PlatformHeadlessRenderer>, wide: f32, high: f32, setup: impl FnOnce(&mut App), view: impl FnOnce(&mut Window, &mut App) -> V) -> (image::RgbaImage, f32) {
-        let mut cx = crate::test_render::context(renderer);
-        cx.update(setup);
-        let window = cx.open_window(size(px(wide), px(high)), |window, cx| {
-            let view = view(window, cx);
-            cx.new(|_| view)
-        }).unwrap();
-        cx.run_until_parked();
-        let image = cx.capture_screenshot(window.into()).unwrap();
-        let scale = image.width() as f32 / wide;
-        (image, scale)
     }
 
     #[test]
@@ -1011,7 +1031,7 @@ mod tests {
     #[cfg(feature = "wgpu")]
     #[test]
     fn the_glass_is_the_same_with_the_other_renderer() {
-        let other = || Box::new(gpui_renderer_wgpu::WgpuHeadlessRenderer::new().unwrap()) as Box<dyn gpui::PlatformHeadlessRenderer>;
+        let [own, other] = crate::test_render::renderers()[..] else { panic!("two of them") };
         for light in [false, true] {
             let look = |renderer| {
                 let setup = |cx: &mut App| {
@@ -1021,7 +1041,7 @@ mod tests {
                 };
                 drawn_by(renderer, 960., 540., setup, |_, _| AllGlass).0
             };
-            let (own, others) = (look(crate::system::renderer), look(other));
+            let (own, others) = (look(own), look(other));
             assert_eq!(own.dimensions(), others.dimensions());
             if let Some(dir) = std::env::var_os("DV_GLASS") {
                 for (name, image) in [("own", &own), ("other", &others)] {

@@ -142,7 +142,7 @@ fn all_of_a_refs_button_is_the_button(cx: &mut TestAppContext) {
     let at = cx.debug_bounds("base-side").unwrap();
     click_at(cx, point(at.right() - px(30.), at.center().y));
     assert_eq!(opened(&ws, cx), NONE);
-    assert_eq!(review.read_with(cx, |r, _| r.cmp.shown_locs(&r.subject.as_ref().unwrap().ref_context()).0), Loc::Remote);
+    assert_eq!(review.read_with(cx, |r, _| r.cmp.shown_locs().0), Loc::Remote);
 }
 
 /// With LOCAL and REMOTE in the refs' buttons, which take the most room then.
@@ -282,7 +282,7 @@ fn the_compare_window_sets_the_comparison(cx: &mut TestAppContext) {
     assert_eq!(set(cx, "include-wip"), uncommitted, "its files are what it is about");
     // A tag has neither a local nor a remote branch.
     git(&repo.path, &["tag", "v1", "main"]);
-    review.update(cx, |r, cx| r.set_explicit(dv_core::DiffSpec { base: "v1".into(), target: dv_core::Target::Rev("feature".into()), merge_base: true, context: 3 }, cx));
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::merge_base("v1", "feature"), cx));
     refresh(&review, cx);
     for control in ["base-local", "target-remote", "include-wip"] {
         click(cx, control);
@@ -292,6 +292,420 @@ fn the_compare_window_sets_the_comparison(cx: &mut TestAppContext) {
     assert!(review.read_with(cx, |r, _| !r.explicit.as_ref().unwrap().merge_base));
     click(cx, "compare-fetch");
     review.read_with(cx, |r, _| assert_eq!(r.fetch_note(), "Fetched just now"));
+}
+
+/// What each row of the compare window says, after `>` if it is what is compared, and `-` if it can't be picked.
+fn preset_rows(review: &Entity<Review>, cx: &mut VisualTestContext) -> Vec<String> {
+    use crate::compare_window::{Compares, PresetRow};
+    let says = |PresetRow { preset, on, can, compares }| {
+        let compares = match compares {
+            Compares::Range(base, dots, target) => base + dots + &target,
+            Compares::Words(words) => words,
+        };
+        format!("{}{}{}: {compares}", if on { ">" } else { "" }, if can { "" } else { "-" }, Preset::label(preset))
+    };
+    review.read_with(cx, |r, _| r.preset_rows().into_iter().map(says).collect())
+}
+
+#[gpui::test]
+fn the_compare_window_says_what_was_picked_by_hand(cx: &mut TestAppContext) {
+    let repo = repo();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "compare-options");
+    let after = |cx: &mut VisualTestContext, control: &str| {
+        click(cx, control);
+        refresh(&review, cx);
+        preset_rows(&review, cx)
+    };
+    let presets = ["Uncommitted: HEAD..working tree", "Local base: main...feature", ">Remote base: origin/main...feature", "Upstream: origin/feature..feature", "Remote PR: origin/main...origin/feature"];
+    let rows = after(cx, "preset-row-remotebase");
+    assert_eq!((&rows[..5], rows[5].as_str()), (&presets.map(str::to_owned)[..], "Custom: Any base and target"));
+    // Its row leads to what there is to pick.
+    click(cx, "preset-row-custom");
+    assert_eq!(opened(&ws, cx), ["base", "options"]);
+    cx.simulate_input("head~1");
+    cx.press("enter");
+    refresh(&review, cx);
+    assert_eq!(opened(&ws, cx), ["options"]);
+    let on = |rows: Vec<String>| rows.into_iter().filter(|r| r.starts_with('>')).collect::<Vec<_>>();
+    assert_eq!(on(preset_rows(&review, cx)), [">Custom: HEAD~1...feature"]);
+    assert_eq!(on(after(cx, "mode-direct")), [">Custom: HEAD~1..feature"]);
+    // A preset's row says how it is compared now, and what the others would.
+    assert_eq!(on(after(cx, "preset-row-localbase")), [">Local base: main...feature"]);
+    assert_eq!(on(after(cx, "mode-direct")), [">Local base: main..feature"]);
+    let swapped = after(cx, "swap-sides");
+    assert_eq!(swapped[1..3], [">Local base: feature..main", "Remote base: origin/main...feature"]);
+    after(cx, "swap-sides");
+    assert_eq!(on(after(cx, "include-wip")), [">Local base: main..feature"], "the switch tells that");
+    after(cx, "include-wip");
+    assert_eq!(on(after(cx, "preset-row-uncommitted")), [">Uncommitted: HEAD..working tree"]);
+    // Sides that no preset has are as good as picked.
+    after(cx, "preset-row-localbase");
+    assert_eq!(on(after(cx, "target-remote")), [">Custom: main...origin/feature"]);
+    assert_eq!(on(after(cx, "target-local")), [">Local base: main...feature"]);
+}
+
+#[gpui::test]
+fn a_preset_that_compares_the_base_branch_with_itself_is_off(cx: &mut TestAppContext) {
+    let repo = repo();
+    git(&repo.path, &["checkout", "-q", "main"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    assert_eq!(
+        preset_rows(&review, cx),
+        ["Uncommitted: HEAD..working tree", "-Local base: main is the base branch", "Remote base: origin/main...main", "Upstream: origin/main..main", "-Remote PR: main is the base branch", ">Custom: main...feature"]
+    );
+    let shown = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.preset_shown());
+    // In the window, in the bar and by its key.
+    for (preset, row, segment, key) in [(Preset::LocalBase, "preset-row-localbase", "preset-1", "alt-2"), (Preset::RemotePr, "preset-row-remotepr", "preset-4", "alt-5"), (Preset::RemoteBase, "preset-row-remotebase", "preset-2", "alt-3")] {
+        let want = if preset == Preset::RemoteBase { preset } else { Preset::Upstream };
+        let before = |cx: &mut VisualTestContext| {
+            review.update(cx, |r, cx| r.pick_preset(Preset::Upstream, cx));
+            refresh(&review, cx);
+        };
+        before(cx);
+        click(cx, "compare-options");
+        click(cx, row);
+        assert_eq!(shown(cx), want, "{row}");
+        click(cx, "compare-close");
+        before(cx);
+        click(cx, segment);
+        assert_eq!(shown(cx), want, "{segment}");
+        before(cx);
+        cx.press(key);
+        assert_eq!(shown(cx), want, "{key}");
+    }
+    // Nor do its sides lead there, in the window and in the bar.
+    let compared = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.spec().unwrap().range());
+    for (preset, controls) in [(Preset::RemoteBase, ["base-local", "target-remote"]), (Preset::Upstream, ["base-local", "target-remote"])] {
+        for control in controls.into_iter().chain(["base-loc", "target-loc"]) {
+            review.update(cx, |r, cx| r.pick_preset(preset, cx));
+            refresh(&review, cx);
+            let before = compared(cx);
+            let in_bar = control.ends_with("loc");
+            if !in_bar {
+                click(cx, "compare-options");
+            }
+            click(cx, control);
+            assert_eq!(compared(cx), before, "{control} of {preset:?}");
+            if !in_bar {
+                click(cx, "compare-close");
+            }
+        }
+    }
+    // The other way around there is something to see.
+    review.update(cx, |r, cx| r.pick_preset(Preset::RemoteBase, cx));
+    refresh(&review, cx);
+    review.update(cx, |r, cx| r.swap(cx));
+    assert_eq!(compared(cx), "main...origin/main");
+}
+
+/// Whether uncommitted files are compared once `control` of the compare window is clicked.
+fn has_uncommitted_after(review: &Entity<Review>, cx: &mut VisualTestContext, control: &str) -> bool {
+    click(cx, control);
+    refresh(review, cx);
+    review.read_with(cx, |r, _| r.spec().unwrap().target == dv_core::Target::WorkingTree)
+}
+
+#[gpui::test]
+fn uncommitted_files_are_compared_as_set_wherever_they_can_be(cx: &mut TestAppContext) {
+    let repo = repo();
+    std::fs::write(repo.path.join("a.ts"), "changed\n").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "compare-options");
+    let after = |cx: &mut VisualTestContext, control: &str| has_uncommitted_after(&review, cx, control);
+    assert!(!after(cx, "preset-row-localbase"));
+    for on in [true, false] {
+        assert_eq!(after(cx, "include-wip"), on);
+        for control in ["mode-direct", "mode-mb", "base-remote", "base-local", "preset-row-upstream", "preset-row-remotebase", "preset-row-localbase"] {
+            assert_eq!(after(cx, control), on, "{control}");
+        }
+        // These all have them, or can't have any: it can't be set there, and what was set is kept.
+        for (control, has) in [("preset-row-uncommitted", true), ("preset-row-remotepr", false), ("target-remote", false)] {
+            assert_eq!((after(cx, control), after(cx, "include-wip")), (has, has), "{control}");
+            assert_eq!(after(cx, "preset-row-localbase"), on, "back from {control}");
+        }
+        after(cx, "target-remote");
+        assert_eq!(after(cx, "target-local"), on);
+        // Nor does swapping sides that can't have them.
+        for control in ["preset-row-remotepr", "swap-sides", "base-local"] {
+            assert!(!after(cx, control), "{control}");
+        }
+        review.read_with(cx, |r, _| assert_eq!((r.cmp.preset, r.cmp.swapped), (Preset::RemoteBase, true)));
+        assert_eq!(after(cx, "swap-sides"), on);
+    }
+}
+
+#[gpui::test]
+fn uncommitted_files_are_set_for_refs_picked_by_hand_too(cx: &mut TestAppContext) {
+    let repo = repo();
+    std::fs::write(repo.path.join("a.ts"), "changed\n").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "compare-options");
+    let after = |cx: &mut VisualTestContext, control: &str| has_uncommitted_after(&review, cx, control);
+    let pick = |cx: &mut VisualTestContext, side: &str, rev: &str| {
+        click(cx, side);
+        cx.simulate_input(rev);
+        cx.press("enter");
+        refresh(&review, cx);
+        preset_rows(&review, cx).pop().unwrap()
+    };
+    after(cx, "preset-row-localbase");
+    assert!(after(cx, "include-wip"));
+    assert_eq!(pick(cx, "compare-base", "HEAD~1"), ">Custom: HEAD~1...working tree");
+    assert!(!after(cx, "include-wip"));
+    assert_eq!(preset_rows(&review, cx).pop().unwrap(), ">Custom: HEAD~1...feature");
+    assert!(!after(cx, "preset-row-localbase"), "left out by hand");
+    for target in ["feature", "HEAD"] {
+        assert_eq!(pick(cx, "compare-target", target), format!(">Custom: main...{target}"));
+        assert!(after(cx, "include-wip"), "{target} is what is checked out here");
+        assert!(after(cx, "preset-row-localbase"));
+        assert!(!after(cx, "include-wip"));
+    }
+    // They aren't of another branch, and it can't be set there.
+    assert!(after(cx, "include-wip"));
+    pick(cx, "compare-target", "HEAD~1");
+    assert!(!after(cx, "include-wip"));
+    assert!(after(cx, "preset-row-localbase"));
+}
+
+#[gpui::test]
+fn uncommitted_files_are_compared_as_set_once_the_app_is_started_again(cx: &mut TestAppContext) {
+    let repo = repo();
+    std::fs::write(repo.path.join("a.ts"), "changed\n").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "compare-options");
+    // The app is quit on a preset that can't have them.
+    for control in ["preset-row-localbase", "include-wip", "preset-row-remotepr"] {
+        has_uncommitted_after(&review, cx, control);
+    }
+    click(cx, "compare-close");
+    drop(review);
+    let (ws, cx) = super::comments::restart(&repo, ws, cx);
+    let review = active(&ws, cx);
+    click(cx, "compare-options");
+    assert_eq!(preset_rows(&review, cx)[4], ">Remote PR: origin/main...origin/feature");
+    assert!(has_uncommitted_after(&review, cx, "preset-row-localbase"));
+    // And on refs picked by hand, as soon as they are set for those.
+    assert!(!has_uncommitted_after(&review, cx, "include-wip"));
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::merge_base("main", "feature"), cx));
+    refresh(&review, cx);
+    click(cx, "include-wip");
+    click(cx, "compare-close");
+    drop(review);
+    let (ws, cx) = super::comments::restart(&repo, ws, cx);
+    let review = active(&ws, cx);
+    click(cx, "compare-options");
+    assert_eq!(preset_rows(&review, cx)[5], ">Custom: main...working tree");
+    assert!(has_uncommitted_after(&review, cx, "preset-row-localbase"));
+}
+
+/// What is compared, as git writes it, and whether that is with uncommitted files where it can be set.
+fn compared(review: &Entity<Review>, cx: &mut VisualTestContext) -> (String, Option<bool>) {
+    refresh(review, cx);
+    review.read_with(cx, |r, _| (r.spec().unwrap().range(), r.wip()))
+}
+
+const WITH_WIP: &str = "main...(working tree)";
+
+/// They aren't those of what is checked out instead.
+#[gpui::test]
+fn uncommitted_files_are_of_the_target_that_was_picked(cx: &mut TestAppContext) {
+    let repo = repo();
+    std::fs::write(repo.path.join("a.ts"), "changed\n").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for picked in ["feature", "heads/feature", "HEAD"] {
+        let without = format!("main...{picked}");
+        review.update(cx, |r, cx| r.set_explicit(DiffSpec::merge_base("main", picked), cx));
+        assert_eq!(compared(&review, cx), (without.clone(), Some(false)));
+        review.update(cx, |r, cx| r.toggle_wip(cx));
+        assert_eq!(compared(&review, cx), (WITH_WIP.to_owned(), Some(true)), "{picked}");
+        // Another branch, and none, as while one is rebased.
+        for elsewhere in [["-b", "other"], ["--detach", "feature"]] {
+            git(&repo.path, &["checkout", "-q", elsewhere[0], elsewhere[1]]);
+            let there = if picked == "HEAD" { (WITH_WIP.to_owned(), Some(true)) } else { (without.clone(), None) };
+            assert_eq!(compared(&review, cx), there, "{picked} with {elsewhere:?} checked out");
+            git(&repo.path, &["checkout", "-q", "feature"]);
+            assert_eq!(compared(&review, cx), (WITH_WIP.to_owned(), Some(true)), "{picked} back from {elsewhere:?}");
+        }
+        git(&repo.path, &["branch", "-q", "-D", "other"]);
+        review.update(cx, |r, cx| r.toggle_wip(cx));
+        assert_eq!(compared(&review, cx), (without, Some(false)));
+    }
+}
+
+/// So is the target that a base was picked for, whatever is done to the two after that.
+#[gpui::test]
+fn uncommitted_files_are_of_the_branch_that_a_base_was_picked_for(cx: &mut TestAppContext) {
+    let repo = repo();
+    std::fs::write(repo.path.join("a.ts"), "changed\n").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    click(cx, "compare-options");
+    for control in ["preset-row-localbase", "include-wip", "compare-base"] {
+        click(cx, control);
+    }
+    cx.simulate_input("HEAD~1");
+    cx.press("enter");
+    assert_eq!(compared(&review, cx), ("HEAD~1...(working tree)".to_owned(), Some(true)));
+    click(cx, "mode-direct");
+    git(&repo.path, &["checkout", "-q", "-b", "other"]);
+    assert_eq!(compared(&review, cx), ("HEAD~1..feature".to_owned(), None));
+    // It isn't the target once the two are swapped.
+    click(cx, "swap-sides");
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    assert_eq!(compared(&review, cx), ("feature..HEAD~1".to_owned(), None));
+}
+
+#[gpui::test]
+fn a_recent_comparison_is_of_the_branch_that_was_picked(cx: &mut TestAppContext) {
+    let repo = repo();
+    std::fs::write(repo.path.join("a.ts"), "changed\n").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    for (picked, without) in [("feature", "main...feature"), ("HEAD", "origin/main...feature")] {
+        let review = active(&ws, cx);
+        ws.update(cx, |w, _| w.recents.clear());
+        review.update(cx, |r, cx| r.set_explicit(DiffSpec::merge_base("main", picked), cx));
+        refresh(&review, cx);
+        review.update(cx, |r, cx| r.toggle_wip(cx));
+        refresh(&review, cx);
+        let recent = ws.read_with(cx, |w, _| w.recents[0].clone());
+        // Its uncommitted files are to be had only where it is checked out.
+        for (args, compared_then) in [(vec!["-b", "other"], without), (vec!["feature"], WITH_WIP)] {
+            git(&repo.path, &[&["checkout", "-q"], &args[..]].concat());
+            ws.update(cx, |w, cx| w.refresh_repos(cx));
+            cx.run_until_parked();
+            ws.update_in(cx, |w, window, cx| w.open(w.spec_of(&recent), None, true, true, window, cx));
+            cx.run_until_parked();
+            assert_eq!(compared(&active(&ws, cx), cx).0, compared_then, "{picked} with {args:?}");
+        }
+        git(&repo.path, &["branch", "-q", "-D", "other"]);
+    }
+}
+
+/// However one comes to them again, they are set as the switch shows them then.
+#[gpui::test]
+fn refs_shown_again_with_uncommitted_files_set_them_for_what_is_picked_next(cx: &mut TestAppContext) {
+    let repo = repo();
+    std::fs::write(repo.path.join("a.ts"), "changed\n").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| r.set_explicit(DiffSpec::merge_base("main", "feature"), cx));
+    refresh(&review, cx);
+    review.update(cx, |r, cx| r.toggle_wip(cx));
+    refresh(&review, cx);
+    let (look, spec) = review.read_with(cx, |r, _| (r.look().unwrap(), TabSpec { path: repo.path.clone(), explicit: r.explicit.clone(), ..TabSpec::default() }));
+    for way in ["back", "asked for", "in a tab of its own"] {
+        review.update(cx, |r, cx| r.toggle_wip(cx));
+        assert_eq!(compared(&review, cx).1, Some(false), "{way}");
+        match way {
+            "back" => review.update(cx, |r, cx| r.look_again(look.clone(), cx)),
+            "asked for" => review.update(cx, |r, cx| r.apply(&spec, cx)),
+            _ => {
+                ws.update_in(cx, |w, window, cx| w.background_tab(spec.clone(), window, cx));
+                ws.update_in(cx, |w, window, cx| w.activate(w.tabs.len() - 1, window, cx));
+            }
+        }
+        cx.run_until_parked();
+        let review = active(&ws, cx);
+        assert_eq!(compared(&review, cx), (WITH_WIP.to_owned(), Some(true)), "{way}");
+        review.update(cx, |r, cx| r.pick_preset(Preset::Upstream, cx));
+        assert_eq!(compared(&review, cx), ("origin/feature..(working tree)".to_owned(), Some(true)), "{way}");
+    }
+}
+
+/// The app is quit while the branch isn't checked out, and started when it is again.
+fn starts_with_uncommitted_files(picked: Option<&str>, cx: &mut TestAppContext) {
+    let repo = repo();
+    std::fs::write(repo.path.join("a.ts"), "changed\n").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    review.update(cx, |r, cx| match picked {
+        Some(target) => r.set_explicit(DiffSpec::merge_base("main", target), cx),
+        None => r.pick_preset(Preset::LocalBase, cx),
+    });
+    refresh(&review, cx);
+    review.update(cx, |r, cx| r.toggle_wip(cx));
+    assert_eq!(compared(&review, cx), (WITH_WIP.to_owned(), Some(true)));
+    git(&repo.path, &["checkout", "-q", "--detach"]);
+    assert_eq!(compared(&review, cx).1, None);
+    drop(review);
+    let state = super::comments::quit(&repo, &ws, cx);
+    drop(ws);
+    git(&repo.path, &["checkout", "-q", "feature"]);
+    let (ws, cx) = super::comments::start_again(state, cx);
+    let review = active(&ws, cx);
+    assert_eq!(compared(&review, cx), (WITH_WIP.to_owned(), Some(true)), "{picked:?}");
+}
+
+#[gpui::test]
+fn uncommitted_files_are_compared_once_their_branch_is_back(cx: &mut TestAppContext) {
+    starts_with_uncommitted_files(None, cx);
+}
+
+#[gpui::test]
+fn uncommitted_files_are_compared_once_the_branch_that_was_picked_is_back(cx: &mut TestAppContext) {
+    starts_with_uncommitted_files(Some("feature"), cx);
+}
+
+#[gpui::test]
+fn the_branch_here_has_its_uncommitted_files_by_any_of_its_names(cx: &mut TestAppContext) {
+    let repo = repo();
+    git(&repo.path, &["tag", "feature", "main"]);
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    for (target, can) in [("refs/heads/feature", true), ("heads/feature", true), ("HEAD", true), ("refs/tags/feature", false), ("main", false), ("origin/feature", false)] {
+        review.update(cx, |r, cx| r.set_explicit(DiffSpec::merge_base("main", target), cx));
+        refresh(&review, cx);
+        assert_eq!(review.read_with(cx, |r, _| r.wip()), can.then_some(false), "{target}");
+    }
+}
+
+/// As told from the command line, and by what was read before.
+#[gpui::test]
+fn a_comparison_asked_for_sets_uncommitted_files_where_it_can_have_them(cx: &mut TestAppContext) {
+    let repo = repo();
+    std::fs::write(repo.path.join("a.ts"), "changed\n").unwrap();
+    let (ws, cx) = open(cx, &repo.path);
+    let review = active(&ws, cx);
+    let ask = |cx: &mut VisualTestContext, preset, include_wip| {
+        let comparison = Some(Comparison { include_wip, ..Comparison::new(preset) });
+        review.update(cx, |r, cx| r.apply(&TabSpec { comparison, ..TabSpec::default() }, cx));
+        refresh(&review, cx);
+        review.update(cx, |r, cx| r.pick_preset(Preset::Upstream, cx));
+        refresh(&review, cx);
+        review.read_with(cx, |r, _| r.cmp.include_wip)
+    };
+    assert!(ask(cx, Preset::LocalBase, true));
+    assert!(ask(cx, Preset::RemotePr, false), "it says nothing of them");
+    assert!(!ask(cx, Preset::LocalBase, false));
+    // Of a tab that isn't read yet, too.
+    for (wanted, preset, asked, then) in [(true, Preset::LocalBase, false, false), (false, Preset::LocalBase, true, true), (true, Preset::RemotePr, false, true)] {
+        let spec = TabSpec { path: repo.path.clone(), wip: wanted, ..TabSpec::default() };
+        let tab = ws.update_in(cx, |w, window, cx| w.background_tab(spec, window, cx));
+        let comparison = Some(Comparison { include_wip: asked, ..Comparison::new(preset) });
+        tab.update(cx, |r, cx| r.apply(&TabSpec { comparison, ..TabSpec::default() }, cx));
+        ws.update_in(cx, |w, window, cx| w.activate(w.tabs.len() - 1, window, cx));
+        cx.run_until_parked();
+        tab.update(cx, |r, cx| r.pick_preset(Preset::Upstream, cx));
+        refresh(&tab, cx);
+        assert_eq!(tab.read_with(cx, |r, _| r.cmp.include_wip), then, "{preset:?} {asked}, {wanted} before");
+        ws.update_in(cx, |w, window, cx| w.close_tab(w.active, window, cx));
+    }
+    let review = active(&ws, cx);
+    // A file that is nowhere, looked for in the default comparison: with them, as set.
+    assert!(ask(cx, Preset::LocalBase, true));
+    review.update(cx, |r, cx| r.show_file_anywhere("nowhere.ts".into(), None, cx));
+    cx.run_until_parked();
+    review.read_with(cx, |r, _| {
+        assert_eq!((r.cmp.preset, r.cmp.include_wip), (Preset::RemoteBase, true));
+        assert!(r.notice.is_some() && r.pending_target.is_none(), "not found");
+    });
 }
 
 /// In the smallest window the app has, and with large text.

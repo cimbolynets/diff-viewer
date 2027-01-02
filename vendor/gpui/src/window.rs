@@ -4046,12 +4046,14 @@ impl Window {
         edges.map(|e| self.snap_stroke(*e))
     }
 
-    /// Floors the near edge and ceils the far edge, producing a strict superset of the raw region.
+    /// Floors the near edge and ceils the far edge, producing a superset of the raw region. An edge that is
+    /// off a whole pixel only by a rounding error, as lengths in logical pixels are, is on it.
     #[inline]
     fn cover_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
-        let left = floor_to_device_pixel(bounds.left().0, scale_factor);
-        let top = floor_to_device_pixel(bounds.top().0, scale_factor);
+        let error = 1. / 64. / scale_factor;
+        let left = floor_to_device_pixel(bounds.left().0 + error, scale_factor);
+        let top = floor_to_device_pixel(bounds.top().0 + error, scale_factor);
         // Rounding outward would turn an empty region into a 1px strip at
         // fractional positions, so return a zero size instead. Negative
         // sizes become zero too, because the blurred shadow shader draws a
@@ -4062,8 +4064,8 @@ impl Window {
                 Size::default(),
             );
         }
-        let right = ceil_to_device_pixel(bounds.right().0, scale_factor).max(left);
-        let bottom = ceil_to_device_pixel(bounds.bottom().0, scale_factor).max(top);
+        let right = ceil_to_device_pixel(bounds.right().0 - error, scale_factor).max(left);
+        let bottom = ceil_to_device_pixel(bounds.bottom().0 - error, scale_factor).max(top);
         Bounds::from_corners(
             point(ScaledPixels(left), ScaledPixels(top)),
             point(ScaledPixels(right), ScaledPixels(bottom)),
@@ -5046,6 +5048,33 @@ impl Window {
         let before = self.next_frame.scene.fading_ends.replace(ends);
         let result = f(self);
         self.next_frame.scene.fading_ends = before;
+        result
+    }
+
+    /// Paints what `f` does inside of `bounds` only, with `corner_radii` as a quad has them. What blurs its
+    /// backdrop, what moves by itself and what the system draws is cut to the box alone. Each primitive is
+    /// cut by itself: several of them cover a little more of a pixel that a corner goes through than one
+    /// does, and a path is drawn once for each part that it is cut into. There can't be a cached view in it,
+    /// which would be shown as it was cut before. This method should only be called during the paint phase
+    /// of element drawing.
+    pub fn with_rounded_mask<R>(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        let mask = crate::scene::RoundedMask::new(
+            self.snap_bounds(bounds),
+            corner_radii.scale(self.scale_factor()),
+        );
+        let bounds = Bounds::from_corners(
+            self.pixel_snap_point(bounds.origin),
+            self.pixel_snap_point(bounds.bottom_right()),
+        );
+        self.next_frame.scene.rounded_masks.push(mask);
+        let result = self.with_content_mask(Some(ContentMask { bounds }), f);
+        self.next_frame.scene.rounded_masks.pop();
         result
     }
 

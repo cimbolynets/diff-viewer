@@ -2,6 +2,7 @@
 
 use crate::backdrop::{self, Background};
 use crate::glass::SURFACE_RADIUS;
+use crate::patterns::Clearness;
 use crate::theme::*;
 use crate::themes::{Behind, ColorTheme, Roles};
 use crate::ui::TAG_RADIUS;
@@ -16,9 +17,10 @@ const SHAPES: [f32; 2] = [1.4, 2.4];
 /// How many times smaller than the window's its corners are.
 const SMALLER: f32 = 3.;
 const LINE_H: f32 = 11.;
-/// How much of the code's own ground lies over the background behind it, in the dark and in the light
-/// look, for it to look as it does there.
-const VEIL: [f32; 2] = [0.68, 0.7];
+/// How much of the code's own ground lies over the background behind it, for it to look as it does there.
+fn veil(light: bool, by: Clearness) -> f32 {
+    if light { by.of([0.7, 0.6, 0.53]) } else { 0.68 }
+}
 
 /// A line of the change: whether it is removed or added, its parts, and which of them is the word that
 /// changed.
@@ -35,8 +37,8 @@ const CHANGE: [Line; 6] = [
 
 /// `theme` over `background`, by a change in a card, large enough to be read.
 pub fn of_theme(theme: ColorTheme, light: bool, background: &Background, cx: &App) -> Div {
-    let r = theme.roles(light);
-    let card = card(r).top(px(15.)).left(px(13.)).right(px(13.)).bottom(px(13.)).children(CHANGE.iter().map(|line| code(line, r)));
+    let (r, by) = (theme.roles(light), background.clearness());
+    let card = card(r, by).top(px(15.)).left(px(13.)).right(px(13.)).bottom(px(13.)).children(CHANGE.iter().map(|line| code(line, r, by)));
     picture(r, light, background, cx).child(card)
 }
 
@@ -70,8 +72,8 @@ fn picture(r: &Roles, light: bool, background: &Background, cx: &App) -> Div {
         .children(image.map(|image| seen(image, pattern, r.look.behind == Behind::Grey)))
 }
 
-fn card(r: &Roles) -> Div {
-    let page = if r.look.behind == Behind::Mural { ca(r.base << 8 | (VEIL[r.light as usize] * 255.) as u32) } else { c(r.base) };
+fn card(r: &Roles, by: Clearness) -> Div {
+    let page = if r.look.behind == Behind::Mural { ca(r.base << 8 | (veil(r.light, by) * 255.) as u32) } else { c(r.base) };
     let round = r.look.round.map_or(SURFACE_RADIUS, |[_, most]| SURFACE_RADIUS.min(most)) / SMALLER;
     div().absolute().flex().flex_col().justify_center().overflow_hidden().rounded(px(round)).border_1().border_color(ca(HAIRLINE.of(r))).bg(page)
 }
@@ -90,10 +92,10 @@ fn seen(image: Arc<RenderImage>, pattern: bool, grey: bool) -> impl IntoElement 
 }
 
 /// A line of the card, with what marks it as changed.
-fn row(change: Option<bool>, r: &Roles) -> Div {
-    let tints = change.map(|added| if added { (r.add_line, r.add) } else { (r.del_line, r.del) });
-    div().relative().h(px(ux(LINE_H))).flex_none().flex().items_center().when_some(tints, |d, (tints, sign)| {
-        d.bg(ca(tints[0])).when(r.look.marks.bar, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(c(sign))))
+fn row(change: Option<bool>, r: &Roles, by: Clearness) -> Div {
+    let marks = change.map(|added| (tints(r, added, by)[0], if added { r.add } else { r.del }));
+    div().relative().h(px(ux(LINE_H))).flex_none().flex().items_center().when_some(marks, |d, (tint, sign)| {
+        d.bg(ca(tint)).when(r.look.marks.bar, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(c(sign))))
     })
 }
 
@@ -105,14 +107,10 @@ fn colour(change: Option<bool>, style: Option<Style>, r: &Roles) -> u32 {
     }
 }
 
-fn word(change: Option<bool>, r: &Roles) -> u32 {
-    if change == Some(true) { r.add_line[2] } else { r.del_line[2] }
-}
-
-fn code(&(change, parts, changed): &Line, r: &Roles) -> Div {
+fn code(&(change, parts, changed): &Line, r: &Roles, by: Clearness) -> Div {
     let sign = change.map_or("", |added| if added { "+" } else { "−" });
     let sign_color = if change == Some(true) { r.add } else { r.del };
-    row(change, r)
+    row(change, r, by)
         .in_code_font()
         .text_size(px(ux(8.)))
         .line_height(px(ux(LINE_H)))
@@ -121,7 +119,7 @@ fn code(&(change, parts, changed): &Line, r: &Roles) -> Div {
         .children(parts.iter().enumerate().map(|(i, &(text, style))| {
             // Spaces at the start would be lost.
             let text = text.replace(' ', "\u{a0}");
-            div().flex_none().text_color(c(colour(change, style, r))).when(changed == Some(i), |d| d.bg(ca(word(change, r)))).child(text)
+            div().flex_none().text_color(c(colour(change, style, r))).when(changed == Some(i), |d| d.bg(ca(tints(r, change == Some(true), by)[2]))).child(text)
         }))
 }
 

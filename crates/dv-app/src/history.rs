@@ -193,7 +193,8 @@ impl Review {
 
     /// Shows what was read then, once it is there: in the comparison it was read in, if there is
     /// that still.
-    pub fn look_again(&mut self, look: Look, cx: &mut Context<Self>) {
+    pub fn look_again(&mut self, mut look: Look, cx: &mut Context<Self>) {
+        look.explicit = look.explicit.map(|e| self.at_hand(e));
         let same = self.compares(&look);
         // The branch's working tree is another one's once that is checked out.
         let there = self.subject.as_ref().is_some_and(|s| match &look.explicit {
@@ -227,7 +228,7 @@ impl Review {
     /// Whether what `look` was read in is the comparison shown, as far as there is that still.
     fn compares(&self, look: &Look) -> bool {
         let compared = self.subject.as_ref().map_or(look.compared, |s| look.compared.fit(&s.ref_context()));
-        look.explicit == self.explicit && (look.explicit.is_some() || compared == self.cmp)
+        look.explicit.clone().map(|e| self.at_hand(e)) == self.explicit && (look.explicit.is_some() || compared == self.cmp)
     }
 
     /// [`Review::look_again`], in a comparison that isn't shown.

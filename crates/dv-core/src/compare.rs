@@ -84,28 +84,21 @@ impl Comparison {
         Comparison { preset, base_loc, target_loc, merge_base: preset != Preset::Upstream, include_wip: false, swapped: false }
     }
 
-    /// Switches to `preset`, keeping the mode the user chose unless the preset implies one
-    /// (and the working tree only while the target is local).
-    pub fn with_preset(self, preset: Preset) -> Comparison {
-        let new = Comparison::new(preset);
-        Comparison { include_wip: self.include_wip && preset != Preset::Uncommitted && new.target_loc == Loc::Local, ..new }
-    }
-
     /// Sets the base side as shown (swap applied) to `loc`.
-    pub fn set_base_loc(self, ctx: &RefContext, loc: Loc) -> Comparison {
-        let (b, t) = self.locs(ctx);
+    pub fn set_base_loc(self, loc: Loc) -> Comparison {
+        let (b, t) = self.locs();
         if self.swapped { self.with_locs(b, loc) } else { self.with_locs(loc, t) }
     }
 
     /// Sets the target side as shown (swap applied) to `loc`.
-    pub fn set_target_loc(self, ctx: &RefContext, loc: Loc) -> Comparison {
-        let (b, t) = self.locs(ctx);
+    pub fn set_target_loc(self, loc: Loc) -> Comparison {
+        let (b, t) = self.locs();
         if self.swapped { self.with_locs(loc, t) } else { self.with_locs(b, loc) }
     }
 
     /// Locations of the base and target sides as shown.
-    pub fn shown_locs(&self, ctx: &RefContext) -> (Loc, Loc) {
-        let (b, t) = self.locs(ctx);
+    pub fn shown_locs(&self) -> (Loc, Loc) {
+        let (b, t) = self.locs();
         if self.swapped { (t, b) } else { (b, t) }
     }
 
@@ -127,7 +120,7 @@ impl Comparison {
     }
 
     /// Locations of the base and target sides before swapping.
-    fn locs(&self, _ctx: &RefContext) -> (Loc, Loc) {
+    fn locs(&self) -> (Loc, Loc) {
         match self.preset {
             Preset::Uncommitted | Preset::LocalBase => (Loc::Local, Loc::Local),
             Preset::RemoteBase | Preset::Upstream => (Loc::Remote, Loc::Local),
@@ -141,10 +134,23 @@ impl Comparison {
         self.preset != Preset::Uncommitted
     }
 
+    /// Whether its target is the branch itself: neither what the remote has of it, nor the base, as with the
+    /// sides swapped.
+    fn ends_at_branch(&self) -> bool {
+        self.preset != Preset::Uncommitted && !self.swapped && self.locs().1 == Loc::Local
+    }
+
     /// Whether the working tree can be included: the target is the branch checked out in
     /// the opened worktree and the sides are not swapped.
     pub fn can_include_wip(&self, ctx: &RefContext) -> bool {
-        self.preset != Preset::Uncommitted && !self.swapped && ctx.checked_out && self.locs(ctx).1 == Loc::Local
+        ctx.checked_out && self.ends_at_branch()
+    }
+
+    /// Whether the working tree is wanted once this is picked: as this has it, or as it was `wanted` before if
+    /// this can't have it. Without `ctx` the branch is taken for the one checked out.
+    pub fn wants_wip(&self, wanted: bool, ctx: Option<&RefContext>) -> bool {
+        let can = ctx.map_or_else(|| self.ends_at_branch(), |ctx| self.can_include_wip(ctx));
+        if can { self.include_wip } else { wanted }
     }
 
     /// Without what can't apply to `ctx`: the working tree, once it is another branch's (or the
@@ -172,7 +178,7 @@ impl Comparison {
                 (Side::Rev { name: up, loc: Some(Loc::Remote) }, Side::Rev { name: ctx.branch.to_owned(), loc: Some(Loc::Local) })
             }
             _ => {
-                let (b, t) = self.locs(ctx);
+                let (b, t) = self.locs();
                 (
                     Side::Rev { name: pick(b, ctx.base, ctx.remote_base), loc: Some(b) },
                     Side::Rev { name: pick(t, ctx.branch, ctx.remote_branch), loc: Some(t) },
@@ -252,12 +258,7 @@ impl Comparison {
         let merge_base = self.merge_base && self.has_mode();
         match sides.target {
             Side::WorkingTree => DiffSpec::working_tree(sides.base.label(), merge_base),
-            Side::Rev { name, .. } => DiffSpec {
-                base: sides.base.label().to_owned(),
-                target: Target::Rev(name),
-                merge_base,
-                context: 3,
-            },
+            Side::Rev { name, .. } => DiffSpec { target: Target::Rev(name), ..DiffSpec::working_tree(sides.base.label(), merge_base) },
         }
     }
 }
@@ -391,12 +392,13 @@ impl Subject {
     }
 
     /// Whether the base (else the target) as `cmp` shows it can be the branch at `loc`: both sides
-    /// of what that compares exist. (The other one can become another too, from [`Preset::Upstream`].)
+    /// of what that compares exist, and aren't the same. (The other one can become another too, from
+    /// [`Preset::Upstream`].)
     pub fn has_side(&self, cmp: Comparison, base: bool, loc: Loc) -> bool {
-        let ctx = self.ref_context();
-        let (base, target) = if base { cmp.set_base_loc(&ctx, loc) } else { cmp.set_target_loc(&ctx, loc) }.locs(&ctx);
+        let cmp = if base { cmp.set_base_loc(loc) } else { cmp.set_target_loc(loc) };
+        let (base, target) = cmp.locs();
         let at = |loc: Loc, local: bool, remote: bool| if loc == Loc::Local { local } else { remote };
-        at(base, self.has.base, self.has.remote_base) && at(target, self.has.branch, self.has.remote_branch)
+        at(base, self.has.base, self.has.remote_base) && at(target, self.has.branch, self.has.remote_branch) && !self.is_itself(cmp)
     }
 
     pub fn ref_context(&self) -> RefContext<'_> {
@@ -413,6 +415,17 @@ impl Subject {
 
     pub fn is_available(&self, preset: Preset) -> bool {
         preset == Preset::Custom || self.available.contains(&preset)
+    }
+
+    /// Whether `cmp` is of a branch and itself, as some are on the base branch: it shows nothing.
+    pub fn is_itself(&self, cmp: Comparison) -> bool {
+        let Sides { base, target } = Comparison { include_wip: false, ..cmp }.sides(&self.ref_context());
+        base == target
+    }
+
+    /// Whether there is something to pick `preset` for.
+    pub fn offers(&self, preset: Preset) -> bool {
+        preset == Preset::Custom || self.is_available(preset) && !self.is_itself(Comparison::new(preset))
     }
 
     /// The preset a review starts with: against the base (remote first) on a feature
@@ -454,11 +467,11 @@ mod tests {
     }
 
     fn base_toggled(c: Comparison) -> Comparison {
-        c.set_base_loc(&ctx(), c.shown_locs(&ctx()).0.toggled())
+        c.set_base_loc(c.shown_locs().0.toggled())
     }
 
     fn target_toggled(c: Comparison) -> Comparison {
-        c.set_target_loc(&ctx(), c.shown_locs(&ctx()).1.toggled())
+        c.set_target_loc(c.shown_locs().1.toggled())
     }
 
     fn labels(c: Comparison) -> String {
@@ -509,28 +522,41 @@ mod tests {
         assert_eq!(wip.sides(&elsewhere).target.label(), "feat/pay");
         // A remote target cannot include the working tree.
         assert!(!Comparison { include_wip: true, ..Comparison::new(Preset::RemotePr) }.can_include_wip(&c));
-        assert!(!wip.with_preset(Preset::Uncommitted).include_wip);
     }
 
     #[test]
     fn location_controls_act_on_the_side_shown() {
-        let c = ctx();
         // main...feature swapped shows feature...main: its shown base is the branch.
         let swapped = Comparison { swapped: true, ..Comparison::new(Preset::LocalBase) };
         assert_eq!(labels(swapped), "feat/pay...main");
-        assert_eq!(labels(swapped.set_base_loc(&c, Loc::Remote)), "origin/feat/pay...main");
-        assert_eq!(labels(swapped.set_target_loc(&c, Loc::Remote)), "feat/pay...origin/main");
+        assert_eq!(labels(swapped.set_base_loc(Loc::Remote)), "origin/feat/pay...main");
+        assert_eq!(labels(swapped.set_target_loc(Loc::Remote)), "feat/pay...origin/main");
         assert_eq!(labels(base_toggled(swapped)), "origin/feat/pay...main");
         assert_eq!(labels(target_toggled(swapped)), "feat/pay...origin/main");
     }
 
     #[test]
-    fn a_remote_target_drops_the_working_tree() {
-        let wip = Comparison { include_wip: true, ..Comparison::new(Preset::LocalBase) };
-        let pr = wip.with_preset(Preset::RemotePr);
-        assert!(!pr.include_wip);
-        assert!(pr.can_swap());
-        assert!(wip.with_preset(Preset::RemoteBase).include_wip, "a local target keeps it");
+    fn the_working_tree_is_only_included_in_a_local_target() {
+        let wip = |preset| Comparison { include_wip: true, ..Comparison::new(preset) }.fit(&ctx());
+        let pr = wip(Preset::RemotePr);
+        assert!(!pr.include_wip && pr.can_swap());
+        assert!(!target_toggled(wip(Preset::LocalBase)).include_wip);
+        assert!(wip(Preset::RemoteBase).include_wip && wip(Preset::Upstream).include_wip);
+        assert!(!wip(Preset::Uncommitted).include_wip, "it is the target already");
+    }
+
+    #[test]
+    fn a_comparison_that_cant_have_the_working_tree_says_nothing_of_it() {
+        for (preset, can) in [(Preset::LocalBase, true), (Preset::Upstream, true), (Preset::Uncommitted, false), (Preset::RemotePr, false)] {
+            for (has, wanted) in [(false, true), (true, false)] {
+                let cmp = Comparison { include_wip: has, ..Comparison::new(preset) };
+                for ctx in [Some(&ctx()), None] {
+                    assert_eq!(cmp.wants_wip(wanted, ctx), if can { has } else { wanted }, "{preset:?}");
+                }
+                let elsewhere = RefContext { checked_out: false, ..ctx() };
+                assert_eq!(cmp.wants_wip(wanted, Some(&elsewhere)), wanted, "{preset:?}");
+            }
+        }
     }
 
     #[test]

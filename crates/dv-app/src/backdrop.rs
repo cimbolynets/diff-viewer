@@ -6,7 +6,7 @@
 //! they are in, so that text on the glass stays readable.
 
 use crate::markdown::pictures;
-use crate::patterns::{self, ASPECT, Pattern, Tone};
+use crate::patterns::{self, ASPECT, Clearness, Hold, Pattern, Tone};
 use crate::themes::Behind;
 use gpui::{App, Bounds, Global, Pixels, RenderImage, Task, Window, WindowBackgroundAppearance, point, size};
 use dv_cli::picture;
@@ -46,6 +46,11 @@ impl Background {
             b => b,
         }
     }
+
+    /// How clear the light look is over it.
+    pub fn clearness(&self) -> Clearness {
+        if let Background::Pattern(p) = self { p.clearness() } else { Clearness::USUAL }
+    }
 }
 
 /// Pixels across a background; tests draw small ones.
@@ -66,25 +71,38 @@ const TILE: u32 = 640;
 
 type Key = (Background, bool);
 
-/// Of a picture behind code: its darkest, its lightest (in OKLab) and the most colour.
-pub const MURAL_LIGHT: (f32, f32, f32) = (0.885, 0.995, 0.05);
-pub const MURAL_DARK: (f32, f32, f32) = (0.13, 0.28, 0.055);
-/// What is left of a picture behind code: the lightness that is the furthest from the plain ground, and how
-/// uneven a part of it as high as a line may be.
+/// What is left of a picture behind code: the lightness (in OKLab) that is the furthest from the plain ground,
+/// and how uneven a part of it as high as a line may be.
 #[derive(Clone, Copy)]
 struct Left {
     furthest: f32,
     uneven: f32,
 }
-/// Each in the dark look, and in the light one.
-const MOST: [Left; 2] = [Left { furthest: MURAL_DARK.1, uneven: 0.017 }, Left { furthest: MURAL_LIGHT.0, uneven: 0.014 }];
-const HALFWAY: [Left; 2] = [Left { furthest: 0.27, uneven: 0.014 }, Left { furthest: 0.895, uneven: 0.0115 }];
-const LEAST: [Left; 2] = [Left { furthest: 0.26, uneven: 0.011 }, Left { furthest: 0.91, uneven: 0.0075 }];
+
+const fn left(furthest: f32, uneven: f32) -> Left {
+    Left { furthest, uneven }
+}
+
+/// What is left in the dark look, and in the light one by how clear that is.
+struct ByLook(Left, [Left; 3]);
+const MOST: ByLook = ByLook(left(0.28, 0.017), [left(0.885, 0.014), left(0.82, 0.021), left(0.79, 0.028)]);
+const HALFWAY: ByLook = ByLook(left(0.27, 0.014), [left(0.895, 0.0115), left(0.83, 0.01725), left(0.8, 0.023)]);
+const LEAST: ByLook = ByLook(left(0.26, 0.011), [left(0.91, 0.0075), left(0.85, 0.01125), left(0.83, 0.015)]);
+
+impl ByLook {
+    fn of(self, light: bool, by: Clearness) -> Left {
+        if light { left(by.of(self.1.map(|l| l.furthest)), by.of(self.1.map(|l| l.uneven))) } else { self.0 }
+    }
+}
+
 /// What is large in a picture is never fainter than this, however much there is on it.
-const FAINTEST: f32 = 0.42;
+fn faintest(light: bool, by: Clearness) -> f32 {
+    if light { by.of([0.42, 0.55, 0.6]) } else { 0.42 }
+}
+
 /// The lightness of what a picture behind code fades into, and the most colour it may have.
-fn plain_ground(light: bool) -> (f32, f32) {
-    if light { (MURAL_LIGHT.1, MURAL_LIGHT.2) } else { (MURAL_DARK.0, MURAL_DARK.2) }
+fn plain_ground(light: bool, by: Clearness) -> (f32, f32) {
+    if light { (0.995, by.of([0.05, 0.07, 0.085])) } else { (0.13, 0.055) }
 }
 /// How many lines of code there are in the width of a window of 1920 points, in which that is measured.
 const LINES_ACROSS: usize = 91;
@@ -186,7 +204,8 @@ pub fn window_background(b: &Background) -> WindowBackgroundAppearance {
 }
 
 /// Shows `background` in the light or the dark look, once it is drawn; what is shown stays
-/// until then. With nothing shown, its blurred copy comes first, which is there soon.
+/// until then, unless it is for the other look: no text can be read on that. With nothing shown, its
+/// blurred copy comes first, which is there soon.
 pub fn follow(background: &Background, light: bool, cx: &mut App) {
     let key = (background.clone(), light);
     let behind = crate::theme::look().behind;
@@ -195,7 +214,14 @@ pub fn follow(background: &Background, light: bool, cx: &mut App) {
         return;
     }
     b.behind = behind;
-    b.key = Some(key.clone());
+    let before = b.key.replace(key.clone());
+    if before.is_some_and(|k| k.1 != light) {
+        put_up(None, cx);
+    }
+    // What is shown keeps its levels until the other is there.
+    if light && shown(cx).is_none() {
+        crate::theme::set_clearness(background.clearness(), cx);
+    }
     let appearance = window_background(background);
     cx.defer(move |cx| {
         for w in cx.windows() {
@@ -203,7 +229,7 @@ pub fn follow(background: &Background, light: bool, cx: &mut App) {
         }
     });
     if *background == Background::Desktop {
-        return show(&key, None, cx);
+        return show(&key, behind, None, cx);
     }
     cx.global_mut::<Backdrop>().drawing = true;
     let file = kept_dir().join(file_name(light, behind));
@@ -211,23 +237,23 @@ pub fn follow(background: &Background, light: bool, cx: &mut App) {
         let (wanted, at) = (key.clone(), file.clone());
         let kept = cx.background_executor().spawn(async move { Images::read(&at, stamp(&wanted), behind == Behind::Mural) });
         if let Some(images) = kept.await {
-            return cx.update(|cx| show(&key, Some(images), cx));
+            return cx.update(|cx| show(&key, behind, Some(images), cx));
         }
         let wanted = key.0.clone();
         // None if its file is gone: plain ground.
         let source = cx.background_executor().spawn(async move { Source::load(&wanted).map(|s| (s.blurred(light, behind), s)) });
         let Some((blurred, source)) = source.await else {
-            return cx.update(|cx| show(&key, None, cx));
+            return cx.update(|cx| show(&key, behind, None, cx));
         };
         cx.update(|cx| {
             if shown(cx).is_none() {
-                show(&key, Some(Images { sharp: blurred[0].clone(), blurred: blurred.clone(), mural: None }), cx);
+                show(&key, behind, Some(Images { sharp: blurred[0].clone(), blurred: blurred.clone(), mural: None }), cx);
                 cx.global_mut::<Backdrop>().drawing = true;
             }
         });
         let images = cx.background_executor().spawn(async move { Images { blurred, sharp: source.sharp(light, behind), mural: (behind == Behind::Mural).then(|| source.mural(light)) } }).await;
         crate::pause("backdrop").await;
-        cx.update(|cx| show(&key, Some(images.clone()), cx));
+        cx.update(|cx| show(&key, behind, Some(images.clone()), cx));
         let written = cx.background_executor().spawn(async move { images.write(&file, stamp(&key)) });
         if let Err(e) = written.await {
             eprintln!("dv: can't keep the background: {e}");
@@ -236,22 +262,30 @@ pub fn follow(background: &Background, light: bool, cx: &mut App) {
     .detach();
 }
 
-/// Puts the images up, unless something else was chosen meanwhile.
-fn show(key: &Key, images: Option<Images>, cx: &mut App) {
+/// Puts up the images, made for what a theme has `behind`, unless something else was chosen meanwhile.
+fn show(key: &Key, behind: Behind, images: Option<Images>, cx: &mut App) {
     let b = cx.default_global::<Backdrop>();
-    if b.key.as_ref() != Some(key) {
+    if b.key.as_ref() != Some(key) || b.behind != behind {
         return;
     }
     b.drawing = false;
     b.pattern = matches!(key.0, Background::Pattern(_));
+    put_up(images, cx);
+    if key.1 {
+        crate::theme::set_clearness(key.0.clearness(), cx);
+    }
+    cx.refresh_windows();
+}
+
+/// Has these images in the place of those there are.
+fn put_up(images: Option<Images>, cx: &mut App) {
     IS_SHOWN.set(images.is_some());
     let now: Vec<_> = images.iter().flat_map(Images::all).cloned().collect();
-    if let Some(old) = std::mem::replace(&mut b.images, images) {
+    if let Some(old) = std::mem::replace(&mut cx.default_global::<Backdrop>().images, images) {
         for image in old.all().filter(|i| !now.iter().any(|n| Arc::ptr_eq(i, n))) {
             cx.drop_image(image.clone(), None);
         }
     }
-    cx.refresh_windows();
 }
 
 // ---- kept on disk ---------------------------------------------------------------------
@@ -536,6 +570,11 @@ impl Source {
         }
     }
 
+    /// How clear the light look is over it.
+    fn clearness(&self) -> Clearness {
+        if let Source::Pattern(p) = self { p.clearness() } else { Clearness::USUAL }
+    }
+
     /// The background `w` pixels wide, as `make` makes it of its size and its pixels.
     fn paint<T>(&self, w: usize, light: bool, make: impl FnOnce(usize, usize, &(dyn Fn(usize, usize) -> [f32; 3] + Sync)) -> T) -> T {
         match self {
@@ -596,7 +635,7 @@ impl Source {
             Source::Pattern(Abyss | Tides | Gilt | Mist | Blossom | Birch | Harvest | Mesa | Atlas | Orrery) | Source::Image(..) => HALFWAY,
             Source::Pattern(_) => MOST,
         };
-        left[usize::from(light)]
+        left.of(light, self.clearness())
     }
 
     /// That `w` pixels wide: a little soft, and its lightness in a band so narrow that text on any of it
@@ -610,7 +649,7 @@ impl Source {
     fn calm(&self, drawn: Picture, light: bool) -> Picture {
         let drawn = drawn.blurred(1.6 * drawn.w as f32 / 1280.);
         let left = self.left(light);
-        let (ground, chroma) = plain_ground(light);
+        let (ground, chroma) = plain_ground(light, self.clearness());
         let (from, to) = (ground.min(left.furthest), ground.max(left.furthest));
         // Its own darkest and lightest, but for a few odd points.
         let mut all: Vec<f32> = drawn.rgb.iter().step_by(97).map(|c| patterns::to_lab(c.map(patterns::to_linear))[0]).collect();
@@ -625,7 +664,7 @@ impl Source {
                 *c = [from + (to - from) * ((l - low) / (high - low)).clamp(0., 1.), a * held, b * held];
             }
         });
-        lab.calmed(left.uneven, ground)
+        lab.calmed(left.uneven, faintest(light, self.clearness()), ground)
     }
 
     /// A small picture of it.
@@ -636,7 +675,8 @@ impl Source {
     /// The copies glass shows.
     fn blurred(&self, light: bool, behind: Behind) -> [Arc<RenderImage>; WINDOWS.len()] {
         let drawn = self.paint(BLURRED_WIDTH, light, |w, h, at| Picture::new(w, h, |x, y| seen(behind, at(x, y)))).encoded();
-        WINDOWS.map(|wide| drawn.behind_glass(wide, light).image())
+        let hold = Hold::clear(light, self.clearness());
+        WINDOWS.map(|wide| drawn.behind_glass(wide, hold, light).image())
     }
 }
 
@@ -687,16 +727,16 @@ impl Picture {
 
     /// As it shows through glass in a window where it is `wide` points; it is [`Self::encoded`], as
     /// what is blurred in a frame is.
-    fn behind_glass(&self, wide: f32, light: bool) -> Picture {
+    fn behind_glass(&self, wide: f32, hold: Hold, light: bool) -> Picture {
         let mut p = self.blurred(BLUR * self.w as f32 / wide);
-        let hold = patterns::Hold::clear(light);
         p.rgb.iter_mut().for_each(|c| *c = hold.of(c.map(patterns::to_linear), light));
         p
     }
 
     /// Itself (in OKLab) over a `ground` of this lightness, in linear RGB: each part so faint that it is no
-    /// more than `most` uneven there. What is as small as letters goes first, large shapes stay longer.
-    fn calmed(&self, most: f32, ground: f32) -> Picture {
+    /// more than `most` uneven there. What is as small as letters goes first, large shapes stay longer: they
+    /// are never fainter than `faintest`.
+    fn calmed(&self, most: f32, faintest: f32, ground: f32) -> Picture {
         let n = (self.w / LINES_ACROSS).max(2);
         let large = self.blurred(n as f32 * 1.2);
         let (w, h) = (self.w.div_ceil(n), self.h.div_ceil(n));
@@ -714,7 +754,7 @@ impl Picture {
             let share = (most / uneven.between(middle(x), middle(y)).max(1e-4)).min(1.);
             let (own, large) = (self.rgb[y * self.w + x], large.rgb[y * self.w + x]);
             let kept = std::array::from_fn(|i| large[i] + (own[i] - large[i]) * share);
-            fainter(kept, share.sqrt().max(FAINTEST), ground)
+            fainter(kept, share.sqrt().max(faintest), ground)
         })
     }
 
@@ -802,14 +842,23 @@ pub fn behind_glass(p: Option<Pattern>, light: bool) -> [u32; 2] {
         // Two plain halves, wide enough for the blur to leave some of each.
         None => Picture::new(64, 1, |x, _| patterns::linear(Tone::image(light).fit([(x / 32) as f32, 0., 0.]))),
     };
-    let p = drawn.encoded().behind_glass(WINDOWS[3], light);
+    let by = p.map_or(Clearness::USUAL, Pattern::clearness);
+    let p = drawn.encoded().behind_glass(WINDOWS[3], Hold::clear(light, by), light);
     let by_light = |a: &&[f32; 3], b: &&[f32; 3]| patterns::luminance(**a).total_cmp(&patterns::luminance(**b));
     [p.rgb.iter().min_by(by_light), p.rgb.iter().max_by(by_light)].map(|c| patterns::hex(*c.unwrap()))
 }
 
-/// A place of a background as it is behind clear glass, and behind code: `0xRRGGBB`.
+/// The darkest and the lightest (in OKLab) that any picture is behind code, and its most colour.
+#[cfg(test)]
+pub fn behind_code(light: bool, by: Clearness) -> (f32, f32, f32) {
+    let (furthest, (ground, chroma)) = (MOST.of(light, by).furthest, plain_ground(light, by));
+    (ground.min(furthest), ground.max(furthest), chroma)
+}
+
+/// A place of a background by itself, as it is behind clear glass, and behind code: `0xRRGGBB`.
 #[cfg(test)]
 pub struct Place {
+    pub sharp: u32,
     pub glass: u32,
     pub page: u32,
 }
@@ -823,11 +872,12 @@ pub fn places(light: bool, behind: Behind) -> Vec<(Pattern, [Vec<Place>; 2])> {
     let drawn = DRAWN[usize::from(light)].get_or_init(|| patterns.iter().map(|&p| Source::Pattern(p).draw(W, light)).collect());
     let of = |(&p, drawn): (&Pattern, &Picture)| {
         let page = Source::Pattern(p).calm(drawn.clone().encoded(), light);
-        let glass = Picture::new(drawn.w, drawn.h, |x, y| seen(behind, drawn.rgb[y * W + x])).encoded().behind_glass(WINDOWS[2], light);
+        let sharp = Picture::new(drawn.w, drawn.h, |x, y| seen(behind, drawn.rgb[y * W + x]));
+        let glass = sharp.clone().encoded().behind_glass(WINDOWS[2], Hold::clear(light, p.clearness()), light);
         let within = |left: usize, right: usize, top: usize| {
             let (rows, columns) = ((W * top / 1920..W * 930 / 1920).step_by(2), (W * left / 1920..W * right / 1920).step_by(3));
             let all = rows.flat_map(|y| columns.clone().map(move |x| y * W + x));
-            all.map(|i| Place { glass: patterns::hex(glass.rgb[i]), page: patterns::hex(page.rgb[i]) }).collect()
+            all.map(|i| Place { sharp: patterns::hex(sharp.rgb[i]), glass: patterns::hex(glass.rgb[i]), page: patterns::hex(page.rgb[i]) }).collect()
         };
         (p, [within(9, 575, 57), within(585, 1887, 103)])
     };
@@ -842,8 +892,19 @@ pub fn show_test(at: impl Fn(f32, f32) -> [f32; 3] + Sync, light: bool, cx: &mut
     let drawn = drawn.encoded();
     // Behind code: anything that is neither of these.
     let mural = (crate::theme::look().behind == Behind::Mural).then(|| image_of(drawn.w, drawn.h, |x, y| drawn.rgb[(drawn.h - 1 - y) * drawn.w + x]));
-    let images = Images { sharp, blurred: WINDOWS.map(|wide| drawn.behind_glass(wide, light).image()), mural };
+    let hold = Hold::clear(light, Clearness::USUAL);
+    let images = Images { sharp, blurred: WINDOWS.map(|wide| drawn.behind_glass(wide, hold, light).image()), mural };
     cx.set_global(Backdrop { images: Some(images), ..Default::default() });
+}
+
+/// Puts up a background that is one gray everywhere, without the noise that a picture has: these are it as it is,
+/// through glass, and behind code.
+#[cfg(test)]
+pub fn show_plain([sharp, glass, code]: [u8; 3], cx: &mut App) {
+    // As large as others are: an image stretched far is darker at its edges.
+    let plain = |v: u8| render(RgbaImage::from_pixel(960, 540, image::Rgba([v, v, v, 255])));
+    let mural = (crate::theme::look().behind == Behind::Mural).then(|| plain(code));
+    cx.set_global(Backdrop { images: Some(Images { sharp: plain(sharp), blurred: WINDOWS.map(|_| plain(glass)), mural }), ..Default::default() });
 }
 
 #[cfg(test)]
@@ -887,7 +948,7 @@ mod tests {
     fn code_is_on_an_even_ground_over_every_pattern() {
         for (p, light) in Pattern::DARK.map(|p| (p, false)).into_iter().chain(Pattern::LIGHT.map(|p| (p, true))) {
             let source = Source::Pattern(p);
-            let band = if light { MURAL_LIGHT } else { MURAL_DARK };
+            let band = super::behind_code(light, p.clearness());
             let (range, uneven) = behind_code(&source, light);
             // Colors a screen doesn't have are off a little.
             assert!(uneven < source.left(light).uneven * 1.03, "{p:?}: {uneven}");
@@ -900,8 +961,8 @@ mod tests {
     fn an_image_is_fainter_behind_code_the_busier_it_is() {
         let image = |at: fn(u32) -> u32| Source::Image(RgbaImage::from_fn(640, 400, |_, y| image::Rgba([at(y) as u8, at(y) as u8, at(y) as u8, 255])), false);
         for light in [false, true] {
-            let Left { furthest, uneven } = HALFWAY[usize::from(light)];
-            let band = (plain_ground(light).0 - furthest).abs();
+            let Left { furthest, uneven } = HALFWAY.of(light, Clearness::USUAL);
+            let band = (plain_ground(light, Clearness::USUAL).0 - furthest).abs();
             let (calm, busy) = (behind_code(&image(|y| y * 255 / 399), light), behind_code(&image(|y| if y / 4 % 2 == 0 { 0 } else { 255 }), light));
             assert!((calm.0 - 0.94 * band).abs() < 0.03, "{light}: {calm:?} is as it was");
             assert!(busy.0 < 0.5 * calm.0 && busy.1 < uneven * 1.01, "{light}: {busy:?} of {calm:?}");
@@ -927,7 +988,9 @@ mod tests {
     fn no_pattern_has_much_contrast_of_its_own_behind_a_word() {
         for (p, light) in Pattern::DARK.map(|p| (p, false)).into_iter().chain(Pattern::LIGHT.map(|p| (p, true))) {
             let source = Source::Pattern(p);
-            let (got, most) = (behind_a_word(&source.behind_code(960, light)), 1.06 + 6.5 * source.left(light).uneven);
+            // As uneven in lightness, a light picture has more contrast than a dark one.
+            let steep = if light { 8.5 } else { 6.5 };
+            let (got, most) = (behind_a_word(&source.behind_code(960, light)), 1.06 + steep * source.left(light).uneven);
             assert!(got < most, "{p:?}: {got}, not {most}");
         }
     }

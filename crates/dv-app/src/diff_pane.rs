@@ -1,6 +1,7 @@
 //! The diff: every file in one virtualized scroll, with a sticky file header.
 
 use crate::actions::DIFF;
+use crate::cards;
 use crate::code_line::{CodeLine, LineCell, Piece, Place};
 use crate::comments::{Slot, takes_comments};
 use crate::review::{LoadState, Review, app_icon};
@@ -42,8 +43,6 @@ pub const CARD_INSET: f32 = glass::GAP;
 pub const CARD_GAP: f32 = glass::GAP;
 pub const CARD_RADIUS: f32 = glass::SURFACE_RADIUS;
 pub const CARD_FOOT: f32 = CARD_RADIUS;
-/// Where a row's content starts: the inset and the card's border.
-pub const ROW_X0: f32 = CARD_INSET + 1.;
 
 /// Space above the first line of a file in its own tab.
 const FILE_PAD: f32 = 14.;
@@ -251,7 +250,6 @@ pub fn file_card<E: Styled>(el: E) -> E {
         .border_1()
         .border_color(ca(HAIRLINE))
         .bg(ca(PAGE))
-        .shadow(glass::card_shadow())
 }
 
 impl Review {
@@ -263,12 +261,17 @@ impl Review {
 
     /// Where a row's content starts: after the card's inset and border.
     pub fn row_x0(&self) -> f32 {
-        if self.file.is_some() { 0. } else { ROW_X0 }
+        if self.file.is_some() { 0. } else { CARD_INSET + hairline_w() }
     }
 
     /// Width of a row's content.
     pub fn row_w(&self) -> f32 {
         self.area_w - 2. * self.row_x0()
+    }
+
+    /// Width of each half of a split row, beside the line between them.
+    pub fn half_w(&self) -> f32 {
+        (self.row_w() - hairline_w()) / 2.
     }
 
     /// Width of the line numbers of a one-column row: both sides', or the file's.
@@ -280,7 +283,7 @@ impl Review {
     /// row.
     pub(crate) fn code_w(&self, split: bool) -> f32 {
         let m = metrics();
-        let (side, numbers) = if split { ((self.row_w() - 1.) / 2., m.gutter_w) } else { (self.row_w(), self.numbers_w()) };
+        let (side, numbers) = if split { (self.half_w(), m.gutter_w) } else { (self.row_w(), self.numbers_w()) };
         (side - numbers - m.sign_w - CODE_PAD).max(m.char_w)
     }
 
@@ -474,7 +477,7 @@ impl Review {
             };
             for (k, &side) in sides.iter().enumerate() {
                 let x0 = if pictured { self.row_x0() } else { self.code_x0(side) };
-                let track = if split { (self.row_w() - 1.) / 2. - m.gutter_w - m.sign_w } else { self.area_w - self.row_x0() - x0 } - 6.;
+                let track = if split { self.half_w() - m.gutter_w - m.sign_w } else { self.area_w - self.row_x0() - x0 } - 6.;
                 let (left, thumb) = crate::ui::thumb(track, view, content, x);
                 let group: SharedString = format!("hbar-{file}-{k}").into();
                 let drag = HScrollDrag { serial: self.shown.serial, file, x0: origin_x + x0, track, view, content, thumb };
@@ -665,13 +668,14 @@ pub(crate) fn expanded_offset(text: &str, map: Option<&[u32]>, offset: usize) ->
 
 impl Review {
     /// A file's own tab is one card: its head over what it shows, which fades in in it (`shows`).
-    fn file_tab_card(&self, body: impl IntoElement, selector: &'static str, shows: f32, cx: &mut Context<Self>) -> gpui::Div {
-        file_card(div().flex_1().min_w_0().flex().flex_col())
+    fn file_tab_card(&self, body: impl IntoElement, selector: &'static str, shows: f32, cx: &mut Context<Self>) -> cards::Card {
+        let card = file_card(div().flex_1().min_w_0().flex().flex_col())
             .debug_selector(move || selector.into())
             .relative()
             .children(glass::page())
             .child(self.render_file_head(cx))
-            .child(div().flex_1().min_h_0().flex().flex_col().opacity(shows).child(body))
+            .child(cards::cut_to_border(div().flex_1().min_h_0().flex().flex_col().opacity(shows).child(body)));
+        self.cards.card(card, None)
     }
 
     /// What has the place of the diff's list while that isn't there, for the diff to be laid out for
@@ -693,6 +697,13 @@ impl Review {
                 pane.child(body).child(room)
             }
         }
+    }
+
+    /// The cards after the diff, in `all`, where there is no diff before them.
+    fn end_cards_alone(&self, pane: gpui::Stateful<gpui::Div>, all: gpui::Div) -> gpui::Stateful<gpui::Div> {
+        let list = div().id("end-cards").size_full().overflow_y_scroll().track_scroll(&self.diff_scroll).child(all);
+        let list = cards::cut_above(cards::cut_below(list, CARD_INSET), CARD_INSET);
+        pane.child(div().relative().size_full().pb(px(PANEL_FOOT)).child(div().relative().size_full().child(list).child(self.cards.edges(Vec::new()))))
     }
 
     /// The diff's pane with nothing in it but its room.
@@ -779,11 +790,12 @@ impl Review {
         // is watched too.
         self.watch_unseen(window, cx);
         // Also with no diff: a message is outlined in the list too.
-        self.flash_drawn = self.render_flash(window, cx).map(IntoElement::into_any_element);
+        self.flash_drawn = self.render_flash(window, cx);
     }
 
     /// `shows`: how far a file's lines have faded in, in its card.
     pub fn render_diff_pane(&mut self, shows: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.cards.clear();
         let flash = self.flash_drawn.take();
         let pane = div()
             .id("diff-pane")
@@ -832,11 +844,8 @@ impl Review {
             if self.comments.end.is_empty() {
                 return pane.child(message("No changes").size_full());
             }
-            return pane.child(
-                div().id("end-cards").size_full().overflow_y_scroll().track_scroll(&self.diff_scroll).children(cards).child(
-                    div().h(px(BOTTOM_PAD)).flex().items_center().justify_center().text_color(c(FG_DIM)).child(glass::label("No changes")),
-                ),
-            );
+            let none = div().h(px(BOTTOM_PAD)).flex().items_center().justify_center().text_color(c(FG_DIM)).child(glass::label("No changes"));
+            return self.end_cards_alone(pane, div().children(cards).child(none));
         }
         if doc.order.is_empty() {
             let hidden = div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.)).text_color(c(FG_DIM)).child(glass::label(match doc.diff.files.len() {
@@ -850,12 +859,7 @@ impl Review {
             if self.comments.end.is_empty() {
                 return pane.child(hidden);
             }
-            return pane.child(
-                div().id("end-cards").size_full().overflow_y_scroll().track_scroll(&self.diff_scroll)
-                    .child(hidden.h(px(self.hidden_message_h())))
-                    .children(self.render_end_cards(cx))
-                    .child(div().h(px(BOTTOM_PAD))),
-            );
+            return self.end_cards_alone(pane, div().child(hidden.h(px(self.hidden_message_h()))).children(self.render_end_cards(cx)).child(div().h(px(BOTTOM_PAD))));
         }
 
         if self.file.is_some() && doc.diff.lines.is_empty() && self.whole_picture().is_none() {
@@ -907,46 +911,36 @@ impl Review {
             .map(|ix| doc.rows[ix].file as usize)
             .filter(|f| !self.shown.file_texts.contains_key(f) && !self.shown.texts_reading.contains(f))
             .collect();
-        // A row is a slice of its file's card: the card's sides, and under its last row the
-        // card's rounded bottom.
-        let card_side = |d: gpui::Div| d.flex_none().border_l_1().border_r_1().border_color(ca(HAIRLINE)).bg(ca(PAGE));
+        // A row is a slice of its file's card, between the lines along its sides.
+        let card_side = |d: gpui::Div| d.flex_none().border_l_1().border_r_1().border_color(ca(CLEAR));
         let whole = self.file.is_some();
         // Rows start under the pinned header: what is above shows the glass, and the next
         // file's card, which pushes the header up.
         let (sticky_file, push) = self.sticky_header();
-        let clip = if whole { y } else { y + self.head_h() + push };
-        // From where to where a file's card is, near the view.
-        let card_part = |f: usize| {
-            let top = (self.shown.layout.top(doc.file_rows[f] as usize) + snap(CARD_GAP)).max(y - 100.);
-            (top, self.shown.layout.top(file_span(doc, f).end).min(y + h + 100.))
+        let cover = if whole { 0. } else { self.header_cover() };
+        let clip = y + cover;
+        // What is in view of each card, from one whole pixel of the screen to another: of the pinned header's, from
+        // there on.
+        let seen = |f: usize| {
+            let top = self.shown.layout.top(doc.file_rows[f] as usize) + snap(CARD_GAP) - y;
+            let end = self.shown.layout.top(file_span(doc, f).end) - y;
+            let (top, end) = if f == sticky_file { (top.max(push + snap(CARD_GAP)), end.max(push + head_h())) } else { (top, end) };
+            (snap(top.max(0.)), snap(end.min(h)))
         };
-        // A card is drawn in slices; its shadow is one, around the part of it near the view.
-        let shadows: Vec<AnyElement> = on_screen
+        let in_view: Vec<AnyElement> = on_screen
             .iter()
             .filter(|_| !whole)
-            .map(|&f| {
-                let (top, bottom) = card_part(f);
-                div()
-                    .absolute()
-                    .top(px(top - clip))
-                    .left(px(CARD_INSET))
-                    .right(px(CARD_INSET))
-                    .h(px((bottom - top).max(0.)))
-                    .rounded(radius(CARD_RADIUS))
-                    .shadow(glass::card_shadow())
-                    .children(glass::page())
-                    .into_any_element()
+            .map(|&f| (f, seen(f)))
+            .filter(|(_, (top, bottom))| bottom > top)
+            .map(|(f, (top, bottom))| {
+                let card = div().absolute().top(px(top)).left(px(CARD_INSET)).right(px(CARD_INSET)).h(px(bottom - top)).children(glass::page()).child(cards::page(metrics().file_h));
+                let card = card.when(doc.diff.files[f].since_viewed.is_some(), |d| d.debug_selector(move || format!("new-frame-{f}")));
+                self.cards.card(card, Some(f)).into_any_element()
             })
             .collect();
-        // Around a file that only what is new is shown of: over its card's edges, where nothing moves.
-        let frames: Vec<AnyElement> = on_screen
-            .iter()
-            .filter(|&&f| !whole && doc.diff.files[f].since_viewed.is_some())
-            .map(|&f| {
-                let (top, bottom) = card_part(f);
-                new_frame().debug_selector(move || format!("new-frame-{f}")).top(px(top - clip - 1.)).left(px(CARD_INSET - 1.)).right(px(CARD_INSET - 1.)).h(px((bottom - top + 2.).max(0.))).border_2().rounded(radius(CARD_RADIUS + 1.)).into_any_element()
-            })
-            .collect();
+        // Around a file that only what is new is shown of, and one gone to.
+        let new = on_screen.iter().filter(|&&f| doc.diff.files[f].since_viewed.is_some()).map(|&file| cards::Line { file, out: 1., width: 2., color: c(NEW_EDGE) });
+        let lines: Vec<cards::Line> = new.chain(flash).collect();
         // The row with the field typed in is there wherever the view is: else the keys would go nowhere.
         let typed_on = self.comments.focused.and_then(|d| self.comments.card_of(d)).and_then(|card| {
             let row = self.comments.slots.iter().find(|s| s.cards.contains(&card))?.row as usize;
@@ -954,24 +948,25 @@ impl Review {
         });
         let typed_in = typed_on.map(|t| t.0).filter(|row| !range.contains(row));
         self.pointed.set(self.row_under(window.mouse_position()));
+        let mut heads = Vec::new();
         let rows: Vec<AnyElement> = range
             .chain(typed_in)
-            .map(|ix| {
+            .filter_map(|ix| {
                 let h = self.shown.layout.height(ix);
                 let top = self.shown.layout.top(ix) - clip;
                 if whole {
                     if doc.rows[ix].kind == RowKind::Line {
-                        return self.code_line(doc, ix, Place::By { top, inset: 0., h, card: false }, &mono, current, view_of(0), cx);
+                        return Some(self.code_line(doc, ix, Place::By { top, inset: 0., h, card: false }, &mono, current, view_of(0), cx));
                     }
                     let line = doc.rows[ix].kind == RowKind::Read;
-                    return div()
+                    let row = div()
                         .absolute()
                         .top(px(self.shown.layout.top(ix) - clip))
                         .left_0()
                         .right_0()
                         .h(px(h))
-                        .when(line, |d| d.child(self.render_row(doc, ix, &mono, current, view_of(0), cx)))
-                        .into_any_element();
+                        .when(line, |d| d.child(self.render_row(doc, ix, &mono, current, view_of(0), cx)));
+                    return Some(row.into_any_element());
                 }
                 let row = div()
                     .absolute()
@@ -983,10 +978,9 @@ impl Review {
                     .flex_col();
                 let file = doc.rows[ix].file as usize;
                 if doc.rows[ix].kind == RowKind::FileHeader {
-                    return row
-                        .child(div().h(px(CARD_GAP)).flex_none())
-                        .child(div().flex_1().child(self.file_header(doc, file, None, cx)))
-                        .into_any_element();
+                    let head = div().flex_1().child(self.file_header(doc, file, None, cx));
+                    heads.push(row.child(div().h(px(CARD_GAP)).flex_none()).child(head).into_any_element());
+                    return None;
                 }
                 let view = view_of(file);
                 let trailing = self.shown.trailing.binary_search(&(ix as u32)).is_ok();
@@ -995,11 +989,12 @@ impl Review {
                 let slot = self.comments.slot(ix).filter(|_| !self.shown.previews.flowing(&doc.rows[ix]));
                 let notes_h = slot.map_or(0., |s| s.h);
                 if doc.rows[ix].kind == RowKind::Line && slot.is_none() && !trailing && !foot {
-                    return self.code_line(doc, ix, Place::By { top, inset: CARD_INSET, h, card: true }, &mono, current, view, cx);
+                    return Some(self.code_line(doc, ix, Place::By { top, inset: CARD_INSET, h, card: true }, &mono, current, view, cx));
                 }
                 let content_h = h - notes_h - if trailing { snap(H_EXPAND) } else { 0. } - if foot { snap(CARD_FOOT) } else { 0. };
                 let gap = doc.diff.files[file].hunks.len();
-                row.child(card_side(div()).h(px(content_h)).child(self.render_row(doc, ix, &mono, current, view, cx)))
+                // Under the last row, the card's foot is left free.
+                let row = row.child(card_side(div()).h(px(content_h)).child(self.render_row(doc, ix, &mono, current, view, cx)))
                     .when_some(slot, |d, s| {
                         let split = doc.split_file(file);
                         d.child(
@@ -1007,7 +1002,7 @@ impl Review {
                                 .relative()
                                 .h(px(notes_h))
                                 .overflow_hidden()
-                                .when(split, |d| d.child(div().absolute().top_0().bottom_0().left(px((self.row_w() - 1.) / 2.)).w(px(1.)).bg(ca(HAIRLINE))))
+                                .when(split, |d| d.child(crate::code_line::middle()))
                                 .children(self.render_slot(&s.cards, file, cx)),
                         )
                     })
@@ -1026,21 +1021,8 @@ impl Review {
                                     }))),
                             )
                         }))
-                    })
-                    .when(foot, |d| {
-                        d.child(
-                            div()
-                                .h(px(CARD_FOOT))
-                                .flex_none()
-                                .border_l_1()
-                                .border_r_1()
-                                .border_b_1()
-                                .border_color(ca(HAIRLINE))
-                                .rounded_b(radius(CARD_RADIUS))
-                                .bg(ca(PAGE)),
-                        )
-                    })
-                    .into_any_element()
+                    });
+                Some(row.into_any_element())
             })
             .collect();
 
@@ -1055,41 +1037,21 @@ impl Review {
                 .flex_col()
                 .children(self.render_end_cards(cx))
         });
-        // The header of the file at the top stays pinned; the next file's card pushes it up.
-        let sticky = (!whole).then(|| div()
-            .absolute()
-            .top(px(push))
-            .left_0()
-            .right_0()
-            .h(px(head_h()))
-            .pt(px(CARD_GAP))
-            .px(px(CARD_INSET))
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .rounded_t(radius(CARD_RADIUS))
-                    // Over its card's rows; pushed up, it is all that shows of the card.
-                    .map(|d| if push < 0. {
-                        d.rounded_b(radius(CARD_RADIUS)).shadow(glass::card_shadow())
-                    } else {
-                        d.shadow(vec![gpui::BoxShadow {
-                            color: ca(HEADER_SHADOW),
-                            offset: gpui::point(px(0.), px(7.)),
-                            blur_radius: px(12.),
-                            spread_radius: px(-5.),
-                            inset: false,
-                        }])
-                    })
-                    .child(self.file_header(doc, sticky_file, Some(push), cx))
-                    .when(doc.diff.files[sticky_file].since_viewed.is_some(), |d| {
-                        let frame = new_frame().top(px(-1.)).left(px(-1.)).right(px(-1.)).rounded_t(radius(CARD_RADIUS + 1.));
-                        d.child(match push < 0. || self.ends_at_header(sticky_file) {
-                            true => frame.bottom(px(-1.)).border_2().rounded_b(radius(CARD_RADIUS + 1.)),
-                            false => frame.bottom_0().border_t_2().border_l_2().border_r_2(),
-                        })
-                    }),
-            ));
+        // The header of the file at the top stays pinned; the next file's card pushes it up, under the area's
+        // edge, not over the bar above. Its shadow is on its card's rows and nowhere else.
+        let sticky = (!whole).then(|| {
+            let shadow = div().absolute().left_0().right_0().top(px(-metrics().file_h)).h(px(metrics().file_h)).shadow(glass::head_shadow());
+            let rows = div().absolute().top(px(push + head_h())).bottom_0().left(px(CARD_INSET)).right(px(CARD_INSET)).overflow_hidden().child(shadow);
+            let head = div().absolute().top(px(push)).left_0().right_0().h(px(head_h())).pt(px(CARD_GAP)).px(px(CARD_INSET));
+            let head = head.child(div().relative().size_full().child(self.file_header(doc, sticky_file, Some(push), cx)));
+            let all = div().absolute().top_0().left_0().right_0().h(px(seen(sticky_file).1.max(0.))).overflow_hidden().child(rows).child(head);
+            // Pushed up, it is all there is of its card, and has the lower corners itself.
+            match push {
+                0. => cards::cut_below(all, CARD_INSET).into_any_element(),
+                push if push + snap(CARD_GAP) < 0. => cards::cut_above(all, CARD_INSET).into_any_element(),
+                _ => all.into_any_element(),
+            }
+        });
 
         let marks = self.render_marks(clip);
         let beside = self.render_beside(window, cx);
@@ -1122,6 +1084,8 @@ impl Review {
             .absolute()
             .size_0()
         });
+        // Under the pinned header, as far as the view goes.
+        let part = || div().absolute().top(px(clip)).left_0().right_0().h(px((y + h - clip).max(0.))).overflow_hidden();
         let area = div()
             .id("diff-area")
             .relative()
@@ -1165,6 +1129,7 @@ impl Review {
                 let side = this.side_at(f32::from(ev.position.x));
                 this.menu_row = this.pos_at(ev.position, side, true).map(|p| (p.row as usize, side)).filter(|&(row, side)| this.file.is_none() && this.plus_lines(row, side).is_some());
             }))
+            .children(in_view)
             .child(
                 div()
                     .id("diff-scroll")
@@ -1180,28 +1145,21 @@ impl Review {
                                 cx.stop_propagation();
                                 this.wheel(ev, cx);
                             }))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(px(clip))
-                                    .left_0()
-                                    .right_0()
-                                    .h(px((y + h - clip).max(0.)))
-                                    .overflow_hidden()
-                                    .children(shadows)
-                                    .children(rows)
-                                    .children(self.render_columns(clip, y + h, typed_on, cx))
-                                    .children(frames)
-                                    .children(marks)
-                                    .children(end),
-                            ),
+                            .child({
+                                let rows = part().children(rows).children(self.render_columns(clip, y + h, typed_on, cx)).children(marks);
+                                if whole { rows.into_any_element() } else { cards::cut_below_in_line(rows, CARD_INSET).into_any_element() }
+                            })
+                            .children((!whole).then(|| {
+                                let all = cards::cut_below(part().children(heads).children(end), CARD_INSET);
+                                // Past the files, with no header pinned, a card goes on above the view too.
+                                if cover <= 0. { cards::cut_above(all, CARD_INSET).into_any_element() } else { all.into_any_element() }
+                            })),
                     ),
             )
             .child(crate::vlist::is_filled("diff", &self.diff_scroll, (y, y + h), self.content_height()))
             .children(hbars)
-            // Pushed up, it goes under the area's edge, not over the bar above.
-            .children(sticky.map(|s| div().absolute().top_0().left_0().right_0().h(px(head_h() + 24.)).overflow_hidden().child(s)))
-            .children(flash)
+            .children(sticky)
+            .children((!whole).then(|| self.cards.edges(lines)))
             .children(tools)
             .children(beside)
             .children(self.render_find_bar(window, cx))
@@ -1304,7 +1262,6 @@ impl Review {
                     .gap(px(12.))
                     .pl(px(46.))
                     .pr(px(16.))
-                    .bg(ca(PAGE))
                     .text_size(tx(TEXT))
                     .text_color(c(FG_DIM))
                     .child(match self.picture_on_its_way(file) {
@@ -1538,9 +1495,10 @@ impl Review {
             .pl(px(6.))
             .pr(px(12.))
             .border_1()
-            .border_color(ca(HAIRLINE))
+            .border_color(ca(CLEAR))
             .rounded_t(radius(CARD_RADIUS))
             .when(alone, |d| d.rounded_b(radius(CARD_RADIUS)))
+            .when(!alone, |d| d.child(div().absolute().left_0().right_0().bottom(px(-1.)).h(px(1.)).bg(ca(HAIRLINE))))
             .text_size(tx(TEXT))
             .whitespace_nowrap()
             .cursor_pointer()
@@ -1662,11 +1620,6 @@ impl Review {
             });
         glass::head(head, alone)
     }
-}
-
-/// What tells a file that only what is new is shown of from the others.
-fn new_frame() -> gpui::Div {
-    div().absolute().border_color(c(NEW_EDGE))
 }
 
 /// An icon button at the end of a file's header.

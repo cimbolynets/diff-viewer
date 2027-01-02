@@ -7,6 +7,7 @@ mod backdrop;
 mod beside;
 #[cfg(feature = "bench")]
 mod bench_hook;
+mod cards;
 mod code_line;
 mod comment_cards;
 mod comments;

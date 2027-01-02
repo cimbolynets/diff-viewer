@@ -4,8 +4,8 @@
 
 use crate::theme::*;
 use gpui::{
-    App, Bounds, ContentMask, CursorStyle, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Position,
-    LineLayout, ShapedLine, SharedString, Size, Style, TextAlign, TextRun, Window, fill, point, px, size,
+    App, Bounds, ContentMask, CursorStyle, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, Position,
+    LineLayout, ShapedLine, SharedString, Size, Style, Styled, TextAlign, TextRun, Window, canvas, fill, point, px, size,
 };
 use smallvec::SmallVec;
 use std::cell::RefCell;
@@ -17,7 +17,7 @@ use std::sync::Arc;
 pub enum Place {
     /// All of its parent.
     Within,
-    /// `top` below its parent's, `inset` from its sides.
+    /// `top` below its parent's, `inset` from its sides; in a `card`, inside of the line around that.
     By { top: f32, inset: f32, h: f32, card: bool },
 }
 
@@ -82,15 +82,38 @@ impl CodeLine {
         CodeLine { held, place, row_top, cells: cells.into_iter().collect() }
     }
 
+    /// Where its cells are in its box.
+    fn inner(&self, all: Bounds<Pixels>) -> Bounds<Pixels> {
+        match self.place {
+            Place::By { card: true, .. } => {
+                let line = px(hairline_w());
+                Bounds::new(all.origin + point(line, px(0.)), all.size - size(line * 2., px(0.)))
+            }
+            _ => all,
+        }
+    }
+
     /// The boxes of its cells in `all`, their corners not on whole pixels of the screen yet. The left
-    /// one of two has the line between them besides its half.
+    /// one of two has the [`middle_line`] besides its half.
     fn boxes(&self, all: Bounds<Pixels>) -> SmallVec<[Bounds<Pixels>; 2]> {
         if self.cells.len() < 2 {
             return SmallVec::from_iter([all]);
         }
-        let middle = all.left() + (all.size.width + px(1.)) / 2.;
+        let middle = all.left() + (all.size.width + px(hairline_w())) / 2.;
         SmallVec::from_iter([Bounds::from_corners(all.origin, point(middle, all.bottom())), Bounds::from_corners(point(middle, all.top()), all.bottom_right())])
     }
+}
+
+/// The line between the halves of a split row, which `all` is inside of its card.
+fn middle_line(all: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
+    let line = px(hairline_w());
+    let left = window.pixel_snap(all.left() + (all.size.width - line) / 2.);
+    Bounds::new(point(left, all.top()), size(line, all.size.height))
+}
+
+/// The same over what else is in such a row, which fills its parent.
+pub fn middle() -> impl IntoElement {
+    canvas(|_, _, _| (), |all, _, window, _| window.paint_quad(fill(middle_line(all, window), ca(HAIRLINE)))).absolute().inset_0()
 }
 
 impl Element for CodeLine {
@@ -122,10 +145,7 @@ impl Element for CodeLine {
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) -> Self::PrepaintState {
         let m = metrics();
-        let inner = match self.place {
-            Place::By { card: true, .. } => Bounds::new(bounds.origin + point(px(1.), px(0.)), bounds.size - size(px(2.), px(0.))),
-            _ => bounds,
-        };
+        let inner = self.inner(bounds);
         // As exact as the row's place in the diff: its corners were put on whole pixels.
         let y = bounds.top() + px(self.row_top) - window.pixel_snap(px(self.row_top));
         let style = window.text_style();
@@ -184,18 +204,13 @@ impl Element for CodeLine {
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), drawn: &mut Self::PrepaintState, window: &mut Window, cx: &mut App) {
-        let side = |x: Pixels| Bounds::new(point(x, bounds.top()), size(px(1.), bounds.size.height));
-        let card = matches!(self.place, Place::By { card: true, .. });
-        if card {
-            window.paint_quad(fill(bounds, ca(PAGE)));
-        }
         let line_h = drawn.iter().flatten().find_map(|d| d.pieces.first()).map_or(px(0.), |p| p.at.size.height);
-        let inner = if card { Bounds::new(bounds.origin + point(px(1.), px(0.)), bounds.size - size(px(2.), px(0.))) } else { bounds };
-        let boxes = self.boxes(inner);
-        let line = boxes.len() > 1;
+        let all = self.inner(bounds);
+        let boxes = self.boxes(all);
+        let line = (boxes.len() > 1).then(|| middle_line(all, window));
         for ((i, cell), (drawn, at)) in self.cells.iter().enumerate().zip(drawn.iter().zip(&boxes)) {
             if let Some(color) = cell.empty {
-                let right = at.right() - px(if line && i == 0 { 1. } else { 0. });
+                let right = line.filter(|_| i == 0).map_or(at.right(), |line| line.left());
                 window.paint_quad(fill(Bounds::from_corners(at.origin, point(right, at.bottom())), color));
             }
             let Some(drawn) = drawn else { continue };
@@ -222,12 +237,8 @@ impl Element for CodeLine {
                 }
             });
         }
-        if line {
-            window.paint_quad(fill(side(window.pixel_snap(boxes[0].right()) - px(1.)), ca(HAIRLINE)));
-        }
-        if card {
-            window.paint_quad(fill(side(bounds.left()), ca(HAIRLINE)));
-            window.paint_quad(fill(side(bounds.right() - px(1.)), ca(HAIRLINE)));
+        if let Some(line) = line {
+            window.paint_quad(fill(line, ca(HAIRLINE)));
         }
     }
 }

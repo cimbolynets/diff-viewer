@@ -15,6 +15,7 @@ use std::process::Command;
 
 mod agents;
 mod behind;
+mod cards;
 mod comments;
 mod comments_menu;
 mod commits;
@@ -164,8 +165,8 @@ fn open_spec<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (En
     (ws, vcx)
 }
 
-/// [`open_spec`], whatever has loaded by then.
-fn start<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+/// The app as it is before its first window, of `repo`.
+fn set_up(repo: &Path, cx: &mut gpui::App) {
     // Settings and the workspace are kept in the repository's `.git`.
     let state = repo.join(".git/dv-state");
     // Markdown is by its lines, as other files are, unless a test saves settings of its own.
@@ -175,13 +176,16 @@ fn start<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (Entity
     }
     crate::persist::TEST_DIR.set(Some(state));
     dv_core::git::keep_objects_in(std::env::temp_dir().join(format!("dv-objects-{}", std::process::id())));
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::settings::init(cx);
-        // Whatever the computer running the tests is set to.
-        cx.set_reduce_motion(false);
-        crate::actions::bind(cx);
-    });
+    gpui_component::init(cx);
+    crate::settings::init(cx);
+    // Whatever the computer running the tests is set to.
+    cx.set_reduce_motion(false);
+    crate::actions::bind(cx);
+}
+
+/// [`open_spec`], whatever has loaded by then.
+fn start<'a>(cx: &'a mut TestAppContext, repo: &Path, spec: DiffSpec) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    cx.update(|cx| set_up(repo, cx));
     let spec = TabSpec { path: repo.to_owned(), explicit: Some(spec), ..TabSpec::default() };
     let (ws, vcx) = cx.add_window_view(|window, cx| Workspace::new(State::default(), Some(spec), window, cx));
     vcx.simulate_resize(size(px(1440.), px(900.)));

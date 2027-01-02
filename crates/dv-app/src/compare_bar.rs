@@ -52,9 +52,9 @@ impl Review {
         let cmp = self.cmp;
         let explicit = self.explicit.is_some();
 
-        let custom_on = explicit || cmp.preset == Preset::Custom;
-        // The one in use stays in view, until they are scrolled by hand.
-        let used = if custom_on { Preset::ALL.len() } else { Preset::ALL.iter().position(|&p| p == cmp.preset).unwrap_or(0) };
+        let shown = self.preset_shown();
+        // The one in use stays in view, until they are scrolled by hand. Custom is the last.
+        let used = Preset::ALL.iter().position(|&p| p == shown).unwrap_or(Preset::ALL.len());
         if self.presets_scrolled.get() != Some(used) {
             self.presets_scrolled.set(None);
             self.preset_scroll.scroll_to_item(used);
@@ -77,8 +77,8 @@ impl Review {
         let pad = crate::ui::SEGMENT_PAD - ((presets_full - own_line) / (2. * (Preset::ALL.len() + 1) as f32)).clamp(0., 4.);
         let presets = div().id("presets").flex().gap(px(crate::ui::SEGMENTS_GAP)).min_w_0().overflow_x_scroll().track_scroll(&self.preset_scroll);
         let presets = presets.on_scroll(cx.listener(move |this, _, _, _| this.presets_scrolled.set(Some(used)))).children(Preset::ALL.iter().map(|&p| {
-            let on = !explicit && cmp.preset == p;
-            let enabled = subject.is_available(p);
+            let on = p == shown;
+            let enabled = subject.offers(p);
             segment(eid("preset", p as usize), p.label(), on, enabled)
                 .debug_selector(move || format!("preset-{}", p as usize))
                 .flex_none()
@@ -87,7 +87,7 @@ impl Review {
                 .when(enabled, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_preset(p, cx))))
         }));
         let presets = presets.child(
-            segment("preset-custom", "Custom", custom_on, true)
+            segment("preset-custom", "Custom", shown == Preset::Custom, true)
                 .debug_selector(|| "preset-custom".into())
                 .flex_none()
                 .px(px(pad))

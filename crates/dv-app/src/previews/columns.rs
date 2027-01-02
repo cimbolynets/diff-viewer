@@ -207,7 +207,7 @@ impl Review {
         if self.shown.previews.read.is_empty() {
             return Vec::new();
         }
-        let width = (self.row_w() - 1.) / 2.;
+        let width = self.half_w();
         let mut cells = self.cells_in_view(clip, (bottom - clip).max(0.));
         if let Some((row, side)) = typed_in {
             let side = side.into();
@@ -222,7 +222,7 @@ impl Review {
             .filter_map(|cell| {
                 let (p, item) = self.preview_row(cell.row)?;
                 let part = p.shown(item, cell.side)?;
-                let (x, mark, k) = if cell.side == SelSide::Old { (0., Mark::Removed, 0) } else { (width + 1., Mark::Added, 1) };
+                let (x, mark, k) = if cell.side == SelSide::Old { (0., Mark::Removed, 0) } else { (width + hairline_w(), Mark::Added, 1) };
                 let half = || div().absolute().left(px(self.row_x0() + x)).w(px(width));
                 let block = half().top(px(cell.top - clip)).h(px(cell.h)).child(self.read_cell(cell.row, p, part, mark, cell.side, cx));
                 let notes = self.comments.slot(cell.row).filter(|s| s.sides[k] > 0.).map(|s| {
