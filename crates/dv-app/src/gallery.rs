@@ -49,7 +49,7 @@ impl Gallery {
             ("sign_toggle", sign_toggle("g-sign", "Aa", false).into_any_element()),
             ("sign_toggle, on", sign_toggle("g-sign-on", "Aa", true).into_any_element()),
             ("text_button", text_button("g-text", "Button").into_any_element()),
-            ("button with an icon", button("g-with-icon").child(plus().size(px(14.))).child("Button").into_any_element()),
+            ("button with an icon", button("g-with-icon").child(plus().size(px(SMALL_ICON))).child("Button").into_any_element()),
             ("button_if, off", button_if("g-off", false).child("Button").into_any_element()),
             ("picker_button", picker_button("g-picker", false).child("Picked").child(arrow()).into_any_element()),
             ("picker_button, open", picker_button("g-picker-open", true).child("Picked").child(arrow()).into_any_element()),

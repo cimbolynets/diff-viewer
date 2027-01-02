@@ -5,7 +5,7 @@ use crate::actions::PALETTE;
 use crate::review::kbd;
 use crate::smooth::{self, Smooth};
 use crate::theme::*;
-use crate::ui::RowExt;
+use crate::ui::{RowExt, SMALL_ICON};
 use crate::vlist::{At, Layout, Scroll, Wanted};
 use gpui::{
     AnyElement, App, Context, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -39,16 +39,16 @@ pub fn list_frame(id: &'static str, width: f32) -> Stateful<Div> {
 
 /// The field, with room for a control of its own after the text.
 pub fn search(input: &Entity<InputState>, control: Option<AnyElement>, cx: &App) -> Div {
-    head(42., 15., input, (ui_font(), tx(TITLE)), control, cx)
+    head(42., input, (ui_font(), tx(TITLE)), control, cx)
 }
 
 /// That of a menu over the side panel, as the panel's own field says things.
 pub fn menu_search(input: &Entity<InputState>, control: Option<AnyElement>, cx: &App) -> Div {
-    head(36., 13., input, (mono_font(), tx(SECONDARY)), control, cx)
+    head(36., input, (mono_font(), tx(SECONDARY)), control, cx)
 }
 
-/// A field `h` high, its magnifier `icon` wide, and the font and size of its text.
-fn head(h: f32, icon: f32, input: &Entity<InputState>, (font, text): (&'static str, Pixels), control: Option<AnyElement>, cx: &App) -> Div {
+/// A field `h` high, and the font and size of its text.
+fn head(h: f32, input: &Entity<InputState>, (font, text): (&'static str, Pixels), control: Option<AnyElement>, cx: &App) -> Div {
     let field = crate::ui::bare_input(input, ux(h) - hairline_w(), font, text, cx);
     div()
         .h(px(ux(h)))
@@ -59,7 +59,7 @@ fn head(h: f32, icon: f32, input: &Entity<InputState>, (font, text): (&'static s
         .px(px(PAD + 10.))
         .border_b_1()
         .border_color(ca(HAIRLINE))
-        .child(Icon::new(IconName::Search).size(px(icon)).flex_none().text_color(c(FG_DIM)))
+        .child(Icon::new(IconName::Search).size(px(SMALL_ICON)).flex_none().text_color(c(FG_DIM)))
         .child(crate::ui::faint_placeholder(input))
         .child(div().flex_1().min_w_0().child(field))
         .children(control)

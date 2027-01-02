@@ -18,7 +18,7 @@ const SMALLER: f32 = 3.;
 const LINE_H: f32 = 11.;
 /// How much of the code's own ground lies over the background behind it, in the dark and in the light
 /// look, for it to look as it does there.
-const VEIL: [f32; 2] = [0.5, 0.55];
+const VEIL: [f32; 2] = [0.68, 0.7];
 
 /// A line of the change: whether it is removed or added, its parts, and which of them is the word that
 /// changed.

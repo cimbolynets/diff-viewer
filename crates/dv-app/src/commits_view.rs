@@ -8,7 +8,7 @@ use crate::shown::{ShownDiff, Source};
 use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::ui::{
-    CONTROL_H, PANEL_GAP, PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, UNDER_PANEL_HEAD, RowExt, TipExt, button, equal, icon_button, icon_button_if,
+    CONTROL_H, PANEL_GAP, PANEL_HEAD_H, PANEL_INSET, PANEL_TEXT, SMALL_ICON, UNDER_PANEL_HEAD, RowExt, TipExt, button, equal, icon_button, icon_button_if,
     list_line, segment, segments, tag, text_button,
 };
 use crate::vlist::{At, Layout, Wanted};
@@ -1002,7 +1002,7 @@ impl Review {
             .on_clear(false)
             .debug_selector(|| "commit-back".into())
             .pl(px(8.))
-            .child(Icon::new(IconName::ChevronLeft).size(px(14.)))
+            .child(Icon::new(IconName::ChevronLeft).size(px(SMALL_ICON)))
             .child(if in_commits { "Commits" } else { "All changes" })
             .tip_keys("Back", in_commits.then_some("⌃2"))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_commits(Selection::All, cx)));

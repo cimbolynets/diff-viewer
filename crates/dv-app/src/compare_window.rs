@@ -7,7 +7,7 @@ use crate::ref_picker::PickSide;
 use crate::review::{FetchState, Review, app_icon, kbd};
 use crate::theme::*;
 use crate::ui::{
-    RowExt, TipExt, UNAVAILABLE, arrow, button_if, icon_button, icon_button_if, measured_if, picker_button, segment, segments, segments_width, switch, tag, text_width,
+    ICON, RowExt, SMALL_ICON, TipExt, UNAVAILABLE, arrow, button_if, icon_button, icon_button_if, measured_if, picker_button, segment, segments, segments_width, switch, tag, text_width,
     uncommitted,
 };
 use dv_core::Target;
@@ -24,8 +24,7 @@ const GAP: f32 = 10.;
 const HEAD_H: f32 = 48.;
 const ROW_H: f32 = 44.;
 const PRESET_H: f32 = 34.;
-/// A row's icon, and the column of the presets' names.
-const ICON: f32 = 15.;
+/// The column of the presets' names.
 const NAME_W: f32 = 104.;
 /// How wide the buttons of both refs are.
 const REF_W: f32 = 300.;
@@ -87,7 +86,7 @@ fn loc_icon(loc: Loc) -> &'static str {
 }
 
 fn glyph(name: &str) -> Icon {
-    app_icon(name).size(px(ICON)).flex_none().text_color(c(FG_MUTED))
+    app_icon(name).size(px(SMALL_ICON)).flex_none().text_color(c(FG_MUTED))
 }
 
 fn line() -> Div {
@@ -143,7 +142,7 @@ impl Review {
             .gap(px(GAP))
             .border_b_1()
             .border_color(ca(HAIRLINE))
-            .child(app_icon("git-compare").size(px(16.)).flex_none().text_color(c(ICON_ACTIVE)))
+            .child(app_icon("git-compare").size(px(ICON)).flex_none().text_color(c(ICON_ACTIVE)))
             .child(div().flex_none().text_size(tx(TITLE)).font_weight(FontWeight::SEMIBOLD).child("Compare"))
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(tx(SECONDARY)).text_color(c(FG_MUTED)).child(about))
             .child(
@@ -214,7 +213,7 @@ impl Review {
         const INSET: f32 = 4.;
         // What the icon, the name and the key leave.
         let key = text_width("⌥0", gpui::font(ui_font()), tx(SMALL), window) + px(16.);
-        let room = chars_in(wide - px(2. * (INSET + GAP) + ICON + ux(NAME_W) + 3. * GAP) - key, window);
+        let room = chars_in(wide - px(2. * (INSET + GAP) + SMALL_ICON + ux(NAME_W) + 3. * GAP) - key, window);
         let rows = Preset::ALL.into_iter().filter_map(|p| {
             let subject = self.subject.as_ref()?;
             let (on, can) = (self.explicit.is_none() && self.cmp.preset == p, subject.is_available(p));
@@ -252,10 +251,10 @@ impl Review {
         let found = self.info.as_ref().and_then(|i| i.base.as_deref());
         let ctx = self.subject.as_ref().map(|s| s.ref_context()).filter(|ctx| found == Some(ctx.base));
         let detected = |name: &str, loc: Option<Loc>| loc.is_some() && ctx.is_some_and(|ctx| [ctx.base, ctx.remote_base].contains(&name));
-        let locs_w = segments_width(["Local", "Remote"], window) + 2. * (LOC_ICON + LOC_GAP);
+        let locs_w = segments_width(["Local", "Remote"], window) + 2. * (SMALL_ICON + LOC_GAP);
         let labels = ["Base", "Target"].map(|t| text_width(t, gpui::font(ui_font()), tx(TEXT), window));
         // As wide as it is meant to be, or as the label and the switch leave.
-        let room = wide - px(SWAP_W + 8. + ICON + 3. * GAP + locs_w) - labels[0].max(labels[1]);
+        let room = wide - px(SWAP_W + 8. + SMALL_ICON + 3. * GAP + locs_w) - labels[0].max(labels[1]);
         let ref_w = px(ux(REF_W)).min(room);
         let side = |icon, label, side: PickSide, name: &str, loc| {
             let tagged = detected(name, loc);
@@ -281,7 +280,7 @@ impl Review {
         let id = if side == PickSide::Base { "compare-base" } else { "compare-target" };
         let tag_w = if tagged { text_width(DETECTED, gpui::font(ui_font()), tx(SMALL), window) + px(10. + 7.) } else { px(0.) };
         // Beside the icon, the arrow, the gaps, the room at the ends and the edges.
-        let says = shortened(name, chars_in(wide - px(14. + 12. + 2. * 7. + 11. + 8. + 2.) - tag_w, window));
+        let says = shortened(name, chars_in(wide - px(2. * SMALL_ICON + 2. * 7. + 11. + 8. + 2.) - tag_w, window));
         let icon = match loc {
             Some(loc) => loc_icon(loc),
             None => self.ref_icon(name),
@@ -293,7 +292,7 @@ impl Review {
             .when(open, |d| d.opacity(0.))
             .w(wide)
             .pl(px(11.))
-            .child(app_icon(icon).size(px(14.)).flex_none().text_color(c(FG_MUTED)))
+            .child(app_icon(icon).size(px(SMALL_ICON)).flex_none().text_color(c(FG_MUTED)))
             .child(mono(says.clone()).flex_1().min_w_0().overflow_hidden())
             .when(tagged, |d| d.child(tag(DETECTED, FG_DIM, GLASS_KEY).debug_selector(move || format!("{id}-detected"))))
             .child(arrow())
@@ -320,7 +319,7 @@ impl Review {
         segments().flex_none().children([(Loc::Local, "Local"), (Loc::Remote, "Remote")].map(|(loc, label)| {
             let can = self.has_loc(base, loc);
             let id = format!("{}-{}", if base { "base" } else { "target" }, label.to_lowercase());
-            segment(eid(if base { "base-at" } else { "target-at" }, loc as usize), app_icon(loc_icon(loc)).size(px(LOC_ICON)).flex_none(), on == Some(loc), can)
+            segment(eid(if base { "base-at" } else { "target-at" }, loc as usize), app_icon(loc_icon(loc)).size(px(SMALL_ICON)).flex_none(), on == Some(loc), can)
                 .debug_selector(move || id.clone())
                 .gap(px(LOC_GAP))
                 .child(label)
@@ -366,15 +365,14 @@ impl Review {
             .child(
                 button_if("compare-fetch", can)
                     .debug_selector(|| "compare-fetch".into())
-                    .child(app_icon("download").size(px(14.)).flex_none().text_color(c(if can { FG_MUTED } else { FG_DISABLED })))
+                    .child(app_icon("download").size(px(SMALL_ICON)).flex_none().text_color(c(if can { FG_MUTED } else { FG_DISABLED })))
                     .child("Fetch")
                     .when(can, |d| d.tip_keys("Fetch", Some("⌘R")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fetch(cx)))),
             )
     }
 }
 
-/// In the segments of where a ref is.
-const LOC_ICON: f32 = 13.;
+/// In the segments of where a ref is, after its icon.
 const LOC_GAP: f32 = 6.;
 
 #[cfg(test)]

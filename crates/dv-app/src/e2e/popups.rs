@@ -325,7 +325,9 @@ fn refs_are_picked_in_the_compare_window(cx: &mut TestAppContext) {
     git(&repo.path, &["tag", "v1", "main"]);
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    for window in [size(px(1440.), px(900.)), size(px(800.), px(480.))] {
+    let (large, small) = (size(px(1440.), px(900.)), size(px(800.), px(480.)));
+    for (font, window) in [(13., large), (13., small), (12., large), (14., large), (16., large), (17., large)] {
+        cx.update(|_, cx| crate::settings::update(cx, |s| s.ui_font_size = font));
         cx.simulate_resize(window);
         review.update(cx, |r, cx| r.set_comparison(Comparison::new(Preset::LocalBase), cx));
         refresh(&review, cx);
@@ -337,7 +339,7 @@ fn refs_are_picked_in_the_compare_window(cx: &mut TestAppContext) {
             assert_eq!(opened(&ws, cx), [side, "options"]);
             assert_eq!(cx.debug_bounds("compare-window").unwrap(), was);
             let (field, list) = (cx.debug_bounds("ref-field").unwrap(), cx.debug_bounds("ref-picker").unwrap());
-            assert_eq!(field, at, "{button} in {window:?}");
+            assert_eq!(field, at, "{button} in {window:?}, {font} px");
             assert!(list.top() >= field.bottom() || list.bottom() <= field.top(), "{list:?} over {field:?}");
             assert!(list.top() >= px(0.) && list.bottom() <= window.height, "{list:?} in {window:?}");
             // The first escape is for the list, and so is a press beside it.

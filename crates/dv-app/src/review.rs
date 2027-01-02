@@ -3403,10 +3403,6 @@ impl Review {
     }
 
     fn render_status_bar(&self) -> impl IntoElement {
-        let mut left = format!("{} · {}", self.project, self.branch);
-        if let Some(mb) = &self.merge_base {
-            left.push_str(&format!("  ·  merge-base {mb}"));
-        }
         let thousands = |n: usize| dv_core::doc::fmt_thousands(n as u64);
         let pos = match (&self.shown.doc, self.current_file()) {
             (Some(doc), _) if self.file.is_some() => match doc.diff.lines.len() {
@@ -3416,14 +3412,8 @@ impl Review {
             (Some(doc), Some(f)) => format!("File {} of {}", thousands(doc.position[f] as usize + 1), thousands(doc.order.len())),
             _ => String::new(),
         };
-        /// Keys, what they do, and whether only a comparison has them.
-        const HINTS: &[(&str, &str, bool)] = &[
-            ("⌘P", "Go to file", false),
-            ("⇧⌘P", "Commands", false),
-            ("⇧⌘F", "Search", true),
-            ("J K", "Next/prev hunk", true),
-            ("⇧J ⇧K", "Next/prev file", true),
-        ];
+        /// What a comparison is read with, the most used first.
+        const HINTS: &[(&str, &str)] = &[("J K", "Hunks"), ("⇧J ⇧K", "Files"), ("V", "Viewed"), ("C", "Comment")];
         crate::glass::strip(div()
             .h(px(STATUS_BAR_H))
             .flex_none()
@@ -3434,8 +3424,8 @@ impl Review {
             .text_size(tx(SECONDARY))
             .text_color(c(FG_MUTED))
             .whitespace_nowrap()
-            .child(div().child(left))
-            .child(div().min_w(px(120.)).child(pos))
+            .children(self.merge_base.as_ref().map(|mb| div().child(format!("Merge base {mb}"))))
+            .child(div().child(pos))
             // Those that don't fit are left out, the last of them first: they are on a line below.
             .child(
                 div()
@@ -3447,7 +3437,7 @@ impl Review {
                     .flex_wrap()
                     .justify_end()
                     .gap_x(px(14.))
-                    .children(HINTS.iter().filter(|h| !h.2 || self.file.is_none()).map(|(k, label, _)| hint(k, label))),
+                    .children(HINTS.iter().filter(|_| self.file.is_none()).map(|(k, says)| hint(k, says))),
             )
             .child(hint("?", "Keys")))
     }

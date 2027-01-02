@@ -5,11 +5,13 @@ use crate::popup;
 use crate::review::kbd;
 use crate::smooth::Smooth;
 use crate::theme::*;
+use crate::ui::TipExt;
 use crate::{glass, ui};
 use gpui::{
-    Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
+    ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
     ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use gpui_component::{Icon, IconName};
 
 /// What they do, and the keys; of several, any does.
 type Key = (&'static str, &'static [&'static str]);
@@ -145,7 +147,13 @@ impl Render for Keys {
                         .border_color(ca(HAIRLINE))
                         .text_size(tx(TITLE))
                         .child(div().flex_1().child("Keys"))
-                        .child(kbd("esc")),
+                        .child(
+                            ui::icon_button("keys-close", Icon::new(IconName::Close))
+                                .debug_selector(|| "keys-close".into())
+                                .mr(px(-8.))
+                                .tip_keys("Close", Some("esc"))
+                                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Closed))),
+                        ),
                 )
                 .child(
                     div()

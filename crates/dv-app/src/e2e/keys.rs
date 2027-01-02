@@ -239,6 +239,10 @@ fn the_keys_are_listed(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert!(cx.debug_bounds("keys").is_none());
     }
+    cx.press("?");
+    cx.run_until_parked();
+    click(cx, "keys-close");
+    assert!(cx.debug_bounds("keys").is_none());
     // The diff has the keys again; in a field it is a character.
     let review = active(&ws, cx);
     cx.press("shift-j cmd-f ?");
@@ -272,10 +276,10 @@ fn hints_that_dont_fit_are_left_out_whole(cx: &mut TestAppContext) {
     let repo = search_repo();
     let (_ws, cx) = open(cx, &repo.path);
     let hint = |cx: &mut VisualTestContext, name: &'static str| cx.debug_bounds(name).filter(|b| b.top() < px(899.));
-    assert!(hint(cx, "hint-Next/prev file").is_some());
-    cx.update(|_, cx| crate::settings::update(cx, |s| s.ui_font_size = 14.));
-    cx.simulate_resize(size(px(800.), px(900.)));
+    assert!(["hint-Hunks", "hint-Files", "hint-Viewed", "hint-Comment", "hint-Keys"].into_iter().all(|h| hint(cx, h).is_some()));
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.ui_font_size = 16.));
+    cx.simulate_resize(size(px(600.), px(900.)));
     cx.run_until_parked();
-    assert!(hint(cx, "hint-Next/prev file").is_none() && hint(cx, "hint-Go to file").is_some());
-    assert!(hint(cx, "hint-Keys").unwrap().right() <= px(800.));
+    assert!(hint(cx, "hint-Comment").is_none() && hint(cx, "hint-Hunks").is_some());
+    assert!(hint(cx, "hint-Keys").unwrap().right() <= px(600.));
 }

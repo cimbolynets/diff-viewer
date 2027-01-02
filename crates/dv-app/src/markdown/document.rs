@@ -590,7 +590,7 @@ pub(super) fn code_view(code: &str, spans: &[(Range<usize>, Style)], drawn: &Lin
             .child(StyledText::new(line.to_owned()).with_runs(runs));
         alignment::without(laid.before(i)).into_iter().chain([line])
     });
-    div().w(px(w)).py(px(ux(CODE_PAD.1))).rounded(px(6.)).overflow_hidden().bg(ca(CODE_SPAN_BG)).text_size(size).line_height(px(row)).children(lines.collect::<Vec<_>>())
+    div().w(px(w)).py(px(ux(CODE_PAD.1))).rounded(px(crate::ui::TAG_RADIUS)).overflow_hidden().bg(ca(CODE_SPAN_BG)).text_size(size).line_height(px(row)).children(lines.collect::<Vec<_>>())
 }
 
 /// `[!NOTE]` on the first line of a quote, as GitHub reads it: what the quote is.

@@ -1005,8 +1005,13 @@ mod tests {
         let mut weak = Vec::new();
         for (theme, light) in ColorTheme::ALL.iter().flat_map(|&t| MODES.map(|l| (t, l))) {
             set_roles(theme, light);
-            for &(what, clear) in behind(light) {
-                let [panel, capsule, strip] = [TINT_PANEL, TINT_CAPSULE, TINT_STRIP].map(|t| over(t.get(), clear));
+            // What panels and the heads of cards lie on: where the picture goes on behind code, that one.
+            let grounds = behind(light).iter().flat_map(|&(what, clear)| match look().behind {
+                Behind::Mural => pages().into_iter().map(|page| (what, clear, page, over(HUNK_BG.get(), page))).collect(),
+                _ => vec![(what, clear, over(TINT_PANEL.get(), clear), over(TINT_CAPSULE.get(), clear))],
+            });
+            for (what, clear, panel, head) in grounds {
+                let [capsule, strip] = [TINT_CAPSULE, TINT_STRIP].map(|t| over(t.get(), clear));
                 let [on, button, track] = [GLASS_ON, CLEAR_BUTTON, GLASS_TRACK].map(|g| over(g.get(), capsule));
                 let [chip, segments] = [CLEAR_BUTTON, GLASS_TRACK].map(|g| over(g.get(), panel));
                 let tab = over(TAB_WASH.get(), capsule);
@@ -1024,12 +1029,12 @@ mod tests {
                     ("dim text on a panel", FG_DIM, panel),
                     ("a button's caption", FG_MUTED, button),
                     ("a tab's branch", FG, capsule),
-                    ("a file added", ADD_ON_HEAD, capsule),
-                    ("a file deleted", DEL_ON_HEAD, capsule),
-                    ("a file changed", WIP_ON_HEAD, capsule),
-                    ("a file renamed", RENAMED_ON_HEAD, capsule),
-                    ("what a file is", FG, over(NUMBER_BG.get(), capsule)),
-                    ("a file changed since it was viewed", FG, over(OUTDATED_BG.get(), capsule)),
+                    ("a file added", ADD_ON_HEAD, head),
+                    ("a file deleted", DEL_ON_HEAD, head),
+                    ("a file changed", WIP_ON_HEAD, head),
+                    ("a file renamed", RENAMED_ON_HEAD, head),
+                    ("what a file is", FG, over(NUMBER_BG.get(), head)),
+                    ("a file changed since it was viewed", FG, over(OUTDATED_BG.get(), head)),
                     ("the active tab's repository", TAB_REPO_ON, on),
                     ("a failed fetch", DEL_ON_CLEAR, button),
                     ("how many files aren't committed", WIP_ON_CLEAR, track),

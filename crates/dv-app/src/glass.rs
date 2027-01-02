@@ -12,6 +12,9 @@
 //! With the desktop as the background the window is see-through instead, over a blur the
 //! system makes of it, and what lies on it is translucent.
 //!
+//! In a theme where the picture goes on behind the code, panels and the heads of cards show the same
+//! picture as the code lies on, instead of glass.
+//!
 //! Glass hides nothing, so what scrolls under a pinned row is clipped there instead.
 
 use crate::backdrop::{self, BLUR, Images};
@@ -86,16 +89,22 @@ pub fn page() -> Option<impl IntoElement> {
             |_, _, _| (),
             move |bounds, _, window, cx| {
                 let corners = Corners::all(radius(SURFACE_RADIUS));
-                let Some(image) = backdrop::shown(cx).and_then(|i| i.mural.clone()) else {
-                    return window.paint_quad(fill(bounds, c(WINDOW_BG)).corner_radii(corners));
-                };
-                let at = backdrop::cover(&image, window, cx);
-                let _ = window.paint_image(bounds, at, corners, image, 0, false);
+                if !paint_page(bounds, corners, window, cx) {
+                    window.paint_quad(fill(bounds, c(WINDOW_BG)).corner_radii(corners));
+                }
             },
         )
         .absolute()
         .inset_0()
     })
+}
+
+/// Paints the picture as it is behind code, if there is one.
+fn paint_page(bounds: Bounds<Pixels>, corners: Corners<Pixels>, window: &mut Window, cx: &App) -> bool {
+    let Some(image) = backdrop::shown(cx).and_then(|i| i.mural.clone()) else { return false };
+    let at = backdrop::cover(&image, window, cx);
+    let _ = window.paint_image(bounds, at, corners, image, 0, false);
+    true
 }
 
 /// Paints the background over so much of the left and the right end of `bounds`, the less the further in:
@@ -366,6 +375,9 @@ impl Pane {
         if kind.floats() {
             return paint_floating(kind, bounds, corners, window);
         }
+        if (kind == Kind::Panel || kind.is_head()) && paint_page(bounds, corners, window, cx) {
+            return paint_on_page(kind, bounds, corners, window);
+        }
         let Some(images) = backdrop::shown(cx) else { return self.paint_plain(bounds, window) };
         let image = images.behind_glass(window, cx).clone();
         let at = backdrop::cover(&image, window, cx);
@@ -426,6 +438,17 @@ impl Pane {
             window.paint_quad(outline(bounds, ca(GLASS_EDGE), BorderStyle::Solid).corner_radii(corners));
         }
     }
+}
+
+/// What makes a panel, or the head of a card, of the picture that code lies on.
+fn paint_on_page(kind: Kind, bounds: Bounds<Pixels>, corners: Corners<Pixels>, window: &mut Window) {
+    if kind.is_head() {
+        return window.paint_quad(fill(bounds, ca(HUNK_BG)).corner_radii(corners));
+    }
+    for strip in outside(bounds, corners.top_left, window.scale_factor()) {
+        window.with_content_mask(Some(ContentMask { bounds: strip }), |window| window.paint_drop_shadows(bounds, corners, &card_shadow()));
+    }
+    window.paint_quad(outline(bounds, ca(HAIRLINE), BorderStyle::Solid).corner_radii(corners));
 }
 
 /// The glass of what floats: blurs what is painted there already.
@@ -911,6 +934,37 @@ mod tests {
             edge.sort();
             let of = |v: &[u8]| (v[v.len() / 2], v[v.len() * 95 / 100], v[v.len() - 1]);
             assert!(of(&inside).1 <= 5 && of(&edge).1 <= 12, "light={light}: they differ by {:?} inside, by {:?} along the edge", of(&inside), of(&edge));
+        }
+    }
+
+    /// What code lies on, with a panel and the head of a card beside it.
+    struct BesideCode;
+
+    impl Render for BesideCode {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let at = |x: f32, w: f32, h: f32| div().absolute().left(px(x)).top(px(60.)).w(px(w)).h(px(h));
+            let code = at(500., 400., 400.).children(page());
+            div().size_full().relative().child(ground()).child(panel(at(40., 300., 400.))).child(code).child(head(at(360., 120., 40.), true))
+        }
+    }
+
+    #[test]
+    fn panels_lie_on_the_picture_that_code_does() {
+        for light in [false, true] {
+            // The same at every height, and its halves different: what is behind code is it upside down.
+            let setup = |cx: &mut App| {
+                set_roles(crate::themes::ColorTheme::Mural, light);
+                backdrop::show_test(|_, y| if y < 0.5 { [0.02; 3] } else { [0.6; 3] }, light, cx);
+            };
+            let (image, scale) = drawn(960., 540., setup, BesideCode);
+            set_roles(crate::themes::ColorTheme::Default, false);
+            let at = |x: f32, y: f32| image.get_pixel((x * scale) as u32, (y * scale) as u32).0;
+            for y in [100., 200., 300., 440.] {
+                let (panel, code) = (at(190., y), at(700., y));
+                assert!((0..3).all(|k| panel[k].abs_diff(code[k]) <= 2), "light={light}, {y} down: {panel:?} beside {code:?}");
+            }
+            assert!(at(700., 100.)[0] > at(700., 440.)[0], "the one for code");
+            assert!(at(420., 80.) != at(700., 80.) && at(420., 80.)[0].abs_diff(at(700., 80.)[0]) < 40, "a head is told from it");
         }
     }
 

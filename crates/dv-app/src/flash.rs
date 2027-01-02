@@ -60,7 +60,7 @@ impl Flash {
     pub fn around_message(&self, thread: u32, message: u32) -> Option<AnyElement> {
         let (thick, opacity) = self.now;
         (self.on == On::Message(thread, message) && opacity > 0.)
-            .then(|| div().absolute().inset_0().rounded(px(9.)).border(px(thick)).border_color(c(ACCENT)).opacity(opacity).into_any_element())
+            .then(|| div().absolute().inset_0().rounded(px(crate::glass::ROW_RADIUS)).border(px(thick)).border_color(c(ACCENT)).opacity(opacity).into_any_element())
     }
 }
 

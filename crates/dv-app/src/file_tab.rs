@@ -6,7 +6,7 @@ use crate::entrance::Arrival;
 use crate::review::{LoadState, Review, ReviewEvent, app_icon};
 use crate::shown::{ShownDiff, Source};
 use crate::theme::*;
-use crate::ui::{TipExt, icon_button_if};
+use crate::ui::{SMALL_ICON, TipExt, icon_button_if};
 use dv_core::carried::Carried;
 use dv_core::{DiffDocument, Target, repo};
 use gpui::{
@@ -82,7 +82,7 @@ impl FileRef {
 /// The gray glyph of a file's tab: of its kind, or a tree's while none is chosen.
 pub fn tab_glyph(path: &str) -> AnyElement {
     match path {
-        "" => app_icon("folder-tree").size(px(14.)).flex_none().text_color(c(GLYPH)).into_any_element(),
+        "" => app_icon("folder-tree").size(px(SMALL_ICON)).flex_none().text_color(c(GLYPH)).into_any_element(),
         path => crate::file_mark::glyph(path).into_any_element(),
     }
 }

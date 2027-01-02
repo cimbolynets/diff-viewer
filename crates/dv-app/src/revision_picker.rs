@@ -11,7 +11,7 @@ use crate::review::{Review, ReviewEvent, app_icon};
 use crate::revisions::{Kind, Placed, Timeline};
 use crate::smooth::Smooth;
 use crate::theme::*;
-use crate::ui::{TipExt, arrow, heading, icon_button_if, measured, picker_button};
+use crate::ui::{SMALL_ICON, TipExt, arrow, heading, icon_button_if, measured, picker_button};
 use crate::vlist::{At, Layout, Scroll, Wanted};
 use dv_core::repo::{self, RefEntry};
 use gpui::{
@@ -392,7 +392,7 @@ fn dot(changed: bool) -> gpui::Div {
 }
 
 fn commit_icon() -> Icon {
-    app_icon("git-commit-horizontal").size(px(14.)).flex_none().text_color(c(FG_DIM))
+    app_icon("git-commit-horizontal").size(px(SMALL_ICON)).flex_none().text_color(c(FG_DIM))
 }
 
 /// Of an end of the comparison, which may be a branch, a tag or a commit.

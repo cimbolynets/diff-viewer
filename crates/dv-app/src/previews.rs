@@ -18,7 +18,7 @@ use crate::markdown::{Block, Laid, Leads, Mark};
 use crate::review::{Review, ReviewEvent, app_icon};
 use crate::selection::SelSide;
 use crate::theme::*;
-use crate::ui::{TipExt, icon_button};
+use crate::ui::{SMALL_ICON, TipExt, icon_button};
 use dv_core::git::Repo;
 use dv_core::model::{Diff, FileDiff, FileStatus, LineKind};
 use dv_core::{DiffDocument, Match, ReadRow, Reading, RowKind, Said};
@@ -1646,7 +1646,7 @@ impl Review {
                     .bg(ca(OUTDATED_BG))
                     .cursor_pointer()
                     .hover(|s| s.bg(ca(NEW_HOVER)))
-                    .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(14.)))
+                    .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(SMALL_ICON)))
                     .child(says)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

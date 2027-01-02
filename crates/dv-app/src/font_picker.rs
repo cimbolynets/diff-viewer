@@ -9,7 +9,7 @@ use crate::popup;
 use crate::settings::{SettingsView, settings, update};
 use crate::smooth::Smooth;
 use crate::theme::*;
-use crate::ui::{TipExt, arrow, inner_button, later, measured_if, picker_button, quiet_button, tag};
+use crate::ui::{SMALL_ICON, TipExt, arrow, inner_button, later, measured_if, picker_button, quiet_button, tag};
 use crate::vlist::{At, Layout, Scroll, Wanted};
 use dv_core::highlight::Style;
 use gpui::{
@@ -231,7 +231,7 @@ impl SettingsView {
                 .debug_selector(move || format!("font-{}", font.family()))
                 .relative()
                 .group(group.clone())
-                .child(popup::mark().when(font == chosen, |d| d.child(Icon::new(IconName::Check).size(px(13.)).text_color(c(ICON_ACTIVE)))))
+                .child(popup::mark().when(font == chosen, |d| d.child(Icon::new(IconName::Check).size(px(SMALL_ICON)).text_color(c(ICON_ACTIVE)))))
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(font.family()).text_size(tx(14.)).child(font.family()))
                 .when(ligatures, |d| d.child(tag("ligatures", FG_DIM, NUMBER_BG)))
                 .when(added, |d| {
@@ -260,7 +260,7 @@ impl SettingsView {
         let most = ((room / ux(ROW_H)) as usize).clamp(3, VISIBLE_ROWS);
         let height = ux(ROW_H) * p.faces.len().min(most) as f32;
         let rows = (!p.faces.is_empty()).then(|| popup::rows("font-list", (&layout, height), &p.scroll, |v: &mut Self| v.font.open.as_mut().map(|p| &mut p.wheel_input), cx, row));
-        let add = quiet_button("font-add", Icon::new(IconName::Plus).size(px(14.)))
+        let add = quiet_button("font-add", Icon::new(IconName::Plus).size(px(SMALL_ICON)))
             .debug_selector(|| "font-add".into())
             .child("Add font file…")
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_font_files(window, cx)));
@@ -303,7 +303,7 @@ fn sample(font: CodeFont, ligatures: bool) -> Div {
         .py(px(12.))
         .flex()
         .flex_col()
-        .rounded(px(8.))
+        .rounded(px(glass::ROW_RADIUS))
         .border_1()
         .border_color(ca(HAIRLINE))
         .bg(c(WINDOW_BG))

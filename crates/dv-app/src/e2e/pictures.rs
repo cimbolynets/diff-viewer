@@ -256,11 +256,11 @@ fn one_that_moves_plays_while_it_is_in_view(cx: &mut TestAppContext) {
     let mut files = vec![("a.gif", gif)];
     files.extend(["b.png", "c.png", "d.png", "e.png"].map(|n| (n, png(600, 500, 1))));
     let repo = repo(&[], &files);
+    // Its moments come from a thread of their own, whenever that has one.
+    cx.executor().allow_parking();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
     let moment = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.shown.previews.read[&0].drawn_of_picture());
-    // Its moments come from a thread of their own, whenever that has one.
-    cx.executor().allow_parking();
     let changes = |cx: &mut VisualTestContext| {
         let was = moment(cx);
         (0..100).any(|_| {
@@ -298,9 +298,10 @@ fn one_gone_back_to_plays_once(cx: &mut TestAppContext) {
     let mut files = vec![("a.gif", gif)];
     files.extend(["b.png", "c.png", "d.png", "e.png"].map(|n| (n, png(600, 500, 1))));
     let repo = repo(&[], &files);
+    // Its moments come from a thread of their own, whenever that has one.
+    cx.executor().allow_parking();
     let (ws, cx) = open(cx, &repo.path);
     let review = active(&ws, cx);
-    cx.executor().allow_parking();
     let held = |cx: &mut VisualTestContext| review.read_with(cx, |r, _| r.shown.previews.read[&0].held());
     // What plays it ends on a thread of its own.
     let settles = |cx: &mut VisualTestContext, want: usize| (0..200).any(|_| {

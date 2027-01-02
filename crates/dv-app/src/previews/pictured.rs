@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::diff_pane::CARD_FOOT;
-use crate::ui::{Nothing, busy, later, segment, segments, spinner};
+use crate::ui::{Nothing, SMALL_ICON, TAG_RADIUS, busy, later, segment, segments, spinner};
 use futures::StreamExt;
 use gpui::{AppContext, FontWeight, ObjectFit, Pixels, Point, StyledImage, img};
 
@@ -245,7 +245,7 @@ fn scaled((w, h): (f32, f32), scale: f32) -> (f32, f32) {
 
 /// `picture` in its room; none: it can't be read.
 fn frame(id: String, picture: Option<&Picture>, (w, h): (f32, f32)) -> gpui::Div {
-    let round = px(6f32.min(w / 4.));
+    let round = px(TAG_RADIUS.min(w / 4.));
     let room = div().relative().flex_none().w(px(w)).h(px(h)).rounded(round).overflow_hidden();
     let quiet = |d: gpui::Div| d.flex().items_center().justify_center().bg(ca(NUMBER_BG)).text_size(tx(SECONDARY)).text_color(c(FG_DIM));
     match picture {
@@ -259,13 +259,13 @@ fn frame(id: String, picture: Option<&Picture>, (w, h): (f32, f32)) -> gpui::Div
 
 /// Around a picture, for one as light or as dark as what it is on.
 fn edge(w: f32) -> gpui::Div {
-    div().absolute().inset_0().rounded(px(6f32.min(w / 4.))).border_1().border_color(ca(HAIRLINE))
+    div().absolute().inset_0().rounded(px(TAG_RADIUS.min(w / 4.))).border_1().border_color(ca(HAIRLINE))
 }
 
 /// Paints a picture that is `at` some place, as much of it as `view` has, which has round corners below.
 fn paint_in(view: gpui::Bounds<Pixels>, at: gpui::Bounds<Pixels>, data: Arc<RenderImage>, clear: bool, window: &mut gpui::Window) {
     let shown = view.intersect(&at);
-    let own = px(6.);
+    let own = px(TAG_RADIUS);
     let below = |cut: bool| if cut { px(CARD_FOOT - 1.) } else { own };
     let above = |cut: bool| if cut { px(0.) } else { own };
     let (left, right, top, bottom) = (at.left() < view.left(), at.right() > view.right(), at.top() < view.top(), at.bottom() > view.bottom());
@@ -396,7 +396,7 @@ impl Review {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(app_icon("arrow-left-right").size(px(14.)).text_color(c(ON_KNOB))),
+                        .child(app_icon("arrow-left-right").size(px(SMALL_ICON)).text_color(c(ON_KNOB))),
                 )
             })
             .child(gpui::canvas(move |bounds, _, _| at.set(Some(bounds)), |_, _, _, _| ()).absolute().inset_0())

@@ -8,7 +8,7 @@ use crate::glass::{self, Glass};
 use crate::no_file::{no_file, no_lines};
 use crate::ruler::ruler_space;
 use crate::theme::*;
-use crate::ui::{TipExt, icon_button, icon_button_if, tag, text_button};
+use crate::ui::{SMALL_ICON, TipExt, icon_button, icon_button_if, tag, text_button};
 use crate::vlist::Layout;
 use dv_core::doc::{FileDisplay, NO_ROW};
 use dv_core::marks::View;
@@ -576,7 +576,7 @@ pub(crate) fn expand_button(id: ElementId, loading: bool, on_click: impl Fn(&Cli
         .hover(|s| s.bg(ca(HUNK_HOVER)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .map(|d| {
-            let icon = app_icon("unfold-vertical").size(px(14.));
+            let icon = app_icon("unfold-vertical").size(px(SMALL_ICON));
             if loading { d.child(crate::ui::later("expand-loading", crate::ui::spinner()).after(icon)) } else { d.child(icon) }
         })
         .tip_keys("Show more lines", Some("⌥-click: all"))
@@ -1565,9 +1565,8 @@ impl Review {
                     .items_center()
                     .justify_center()
                     .text_color(c(FG_MUTED))
-                    .child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).size(px(14.))),
+                    .child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).size(px(SMALL_ICON))),
             )
-            .child(crate::file_mark::edge_bar(f.status, 9., 3.))
             .child(crate::file_mark::letter(f.status).text_color(c(status_on_head(f.status))).w(px(14.)).text_size(tx(SMALL)))
             .child(crate::file_mark::glyph(path))
             .child(

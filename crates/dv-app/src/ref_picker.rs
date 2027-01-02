@@ -51,12 +51,12 @@ pub fn ref_arg(refs: &[RefEntry], i: usize) -> String {
 /// Of a branch or a tag.
 pub fn ref_icon(kind: RefKind) -> gpui_component::Icon {
     let name = if kind == RefKind::Tag { "tag" } else { "git-branch" };
-    app_icon(name).size(px(14.)).flex_none().text_color(c(BRANCH_ICON))
+    app_icon(name).size(px(crate::ui::SMALL_ICON)).flex_none().text_color(c(BRANCH_ICON))
 }
 
 /// Of the files on disk.
 pub fn disk_icon() -> gpui_component::Icon {
-    app_icon("folder-git-2").size(px(14.)).flex_none().text_color(c(WORKTREE_ICON))
+    app_icon("folder-git-2").size(px(crate::ui::SMALL_ICON)).flex_none().text_color(c(WORKTREE_ICON))
 }
 
 /// What follows `HEAD` in a revision that goes from it (`HEAD~2`), in whatever case that is typed, unless
@@ -415,7 +415,7 @@ impl Review {
             .items_center()
             .gap(px(7.))
             .glass_field(true)
-            .child(Icon::new(IconName::Search).size(px(14.)).flex_none().text_color(c(FG_DIM)))
+            .child(Icon::new(IconName::Search).size(px(crate::ui::SMALL_ICON)).flex_none().text_color(c(FG_DIM)))
             .child(crate::ui::typed_in(&p.input, cx))
             .children(asked);
         // Not there empty until the refs are, which is soon.

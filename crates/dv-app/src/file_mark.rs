@@ -1,5 +1,5 @@
-//! How a changed file is marked in lists and headers: its status (git's letter, a colored
-//! edge bar and a tinted name, struck through when deleted) and a glyph for its language or
+//! How a changed file is marked in lists and headers: its status (git's letter and a tinted
+//! name, struck through when deleted) and a glyph for its language or
 //! for what else it is, VS Code's own (Seti's), in the color of its language (gray for what
 //! isn't code).
 
@@ -267,7 +267,7 @@ pub fn mark(path: &str) -> &'static str {
 /// The glyph of `path` ([`mark`]), in the color of its language; gray when it has none.
 pub fn glyph(path: &str) -> impl IntoElement {
     let color = language(path).map_or_else(|| GLYPH.hex(), Language::color);
-    app_icon(mark(path)).size(px(14.)).flex_none().text_color(c(color))
+    app_icon(mark(path)).size(px(crate::ui::SMALL_ICON)).flex_none().text_color(c(color))
 }
 
 /// Git's letter for the status, in its color.
@@ -289,19 +289,6 @@ pub fn name(text: impl Into<SharedString>, status: FileStatus) -> gpui::Div {
         .text_color(c(status_color(status)))
         .when(status == FileStatus::Deleted, |d| d.line_through().opacity(if is_light() { 0.92 } else { 0.62 }))
         .child(text.into())
-}
-
-/// The status bar on the left edge of a row (`inset` from its top and bottom) or header;
-/// the row must be `relative`.
-pub fn edge_bar(status: FileStatus, inset: f32, width: f32) -> gpui::Div {
-    div()
-        .absolute()
-        .left_0()
-        .top(px(inset))
-        .bottom(px(inset))
-        .w(px(width))
-        .rounded(px(if inset > 0. { 2. } else { 0. }))
-        .bg(c(status_color(status)))
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use crate::diff_pane::eid;
 use crate::review::app_icon;
 use crate::glass;
 use crate::theme::*;
-use crate::ui::{PANEL_HEAD_H, Edge, RowExt, TipExt, heading, icon_button, inner_button, panels, resize_handle, uncommitted};
+use crate::ui::{PANEL_HEAD_H, SMALL_ICON, Edge, RowExt, TipExt, heading, icon_button, inner_button, panels, resize_handle, uncommitted};
 use crate::vlist::{Layout, Scroll};
 use crate::workspace::{Feature, RepoEntry, Workspace, display_path};
 use gpui::{
@@ -250,7 +250,7 @@ fn repo_row(workspace: &WeakEntity<Workspace>, ri: usize, repo: &RepoEntry, coun
         .font_weight(FontWeight::SEMIBOLD)
         .child(
             Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                .size(px(12.))
+                .size(px(SMALL_ICON))
                 .text_color(c(FG_DIM)),
         )
         .child(crate::ui::repo_dot(repo.color))
@@ -317,9 +317,9 @@ fn feature_row(workspace: &WeakEntity<Workspace>, ws: &Workspace, f: &Feature, f
                 .w_full()
                 .text_size(tx(TEXT))
                 .child(if f.worktree.is_some() {
-                    app_icon("folder-git-2").size(px(14.)).text_color(c(WORKTREE_ICON))
+                    app_icon("folder-git-2").size(px(SMALL_ICON)).text_color(c(WORKTREE_ICON))
                 } else {
-                    Icon::empty().path(icon("git-branch")).size(px(14.)).text_color(c(BRANCH_ICON))
+                    Icon::empty().path(icon("git-branch")).size(px(SMALL_ICON)).text_color(c(BRANCH_ICON))
                 })
                 .child(
                     div()

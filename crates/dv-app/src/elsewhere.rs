@@ -11,7 +11,7 @@ use crate::glass;
 use crate::menus::menu_on;
 use crate::review::{MenuTarget, Review, ReviewEvent, app_icon};
 use crate::theme::*;
-use crate::ui::{TipExt, icon_button, quiet_button, tag, text_button};
+use crate::ui::{SMALL_ICON, TipExt, icon_button, quiet_button, tag, text_button};
 use dv_core::Repo;
 use dv_core::compare::Preset;
 use dv_core::follow::{Code, Known, Place, has_commit, shown_by, written_on};
@@ -572,7 +572,7 @@ impl Review {
                     .children(became.filter(|_| delete.is_none()).map(|says| tag(says, FG_DIM, NUMBER_BG).debug_selector(move || format!("comment-became-{id}"))))
                     .children(delete)
                     // Where its age was.
-                    .child(div().w(px(22.)).mr(px(-4.)).flex_none().flex().justify_center().child(Icon::new(IconName::ChevronDown).size(px(14.)).text_color(c(FG_DIM)))),
+                    .child(div().w(px(22.)).mr(px(-4.)).flex_none().flex().justify_center().child(Icon::new(IconName::ChevronDown).size(px(SMALL_ICON)).text_color(c(FG_DIM)))),
             )
             .into_any_element()
     }
@@ -585,7 +585,7 @@ impl Review {
                 .flex_none()
                 .mx(px(PAD_X))
                 .py(px(CODE_PAD))
-                .rounded(px(8.))
+                .rounded(px(glass::ROW_RADIUS))
                 .border_1()
                 .border_color(ca(HAIRLINE))
                 .bg(c(WINDOW_BG))
@@ -619,7 +619,7 @@ impl Review {
         let toggle = if open { "Resolve" } else { "Reopen" };
         let way = self.comments.ways.get(&id).and_then(Option::as_ref).map(|way| {
             let says = way.says();
-            let arrow = app_icon("arrow-right").size(px(ux(14.)));
+            let arrow = app_icon("arrow-right").size(px(ux(SMALL_ICON)));
             // Its button's space, text and arrow, beside the other two; else the arrow alone.
             let wide = |says: &str| f32::from(crate::ui::text_width(says.to_owned(), gpui::font(ui_font()), tx(TEXT), window));
             let button = |says: &str| wide(says) + 2. * 12. + 2.;

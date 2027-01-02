@@ -7,7 +7,7 @@ use crate::persist::{Definitions, Navigation, Settings};
 use crate::review::app_icon;
 use crate::settings::{card, row, settings, update};
 use crate::theme::*;
-use crate::ui::{CONTROL_H, MenuButton, TipExt, arrow, busy, icon_button, picker_button, quiet_button, segment, segments, spinner, switch, text_button};
+use crate::ui::{CONTROL_H, MenuButton, SMALL_ICON, TipExt, arrow, busy, icon_button, picker_button, quiet_button, segment, segments, spinner, switch, text_button};
 use crate::workspace::{Workspace, display_path};
 use dv_navigation::servers::{Known, OFFERS, Offer};
 use dv_navigation::{Running, Server};
@@ -669,7 +669,7 @@ impl Pane {
     fn add_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let pane = cx.weak_entity();
         let there: Vec<String> = self.forms.iter().map(|f| text(&f.language, cx).to_lowercase()).collect();
-        let button = quiet_button("add-language", Icon::new(IconName::Plus).size(px(14.))).debug_selector(|| "add-language".into()).child("Add language…");
+        let button = quiet_button("add-language", Icon::new(IconName::Plus).size(px(SMALL_ICON))).debug_selector(|| "add-language".into()).child("Add language…");
         MenuButton::new(button, "").dropdown_menu_with_anchor(Anchor::TopLeft, move |menu: PopupMenu, _, _| {
             let add = |offer: Option<Offer>| {
                 let pane = pane.clone();
@@ -726,7 +726,7 @@ impl Pane {
                     .into_any_element()
             })
             .collect();
-        let add = quiet_button("settings-add-repository", Icon::new(IconName::Plus).size(px(14.))).child("Add repository…").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+        let add = quiet_button("settings-add-repository", Icon::new(IconName::Plus).size(px(SMALL_ICON))).child("Add repository…").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.workspace.update(cx, |w, cx| w.prompt_add_repo(window, cx)).ok();
         }));
         div()
@@ -762,7 +762,7 @@ fn says(text: impl Into<SharedString>) -> gpui::Div {
 
 fn remove_button(id: String, label: &'static str) -> gpui::Stateful<gpui::Div> {
     // Its icon under the text over it.
-    quiet_button(SharedString::from(id.clone()), app_icon("trash").size(px(14.))).debug_selector(move || id.clone()).ml(px(-13.)).child(label)
+    quiet_button(SharedString::from(id.clone()), app_icon("trash").size(px(SMALL_ICON))).debug_selector(move || id.clone()).ml(px(-13.)).child(label)
 }
 
 /// Over a card within the section.

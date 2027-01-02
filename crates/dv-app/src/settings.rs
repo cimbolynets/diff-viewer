@@ -15,7 +15,7 @@ use crate::miniature;
 use crate::review::app_icon;
 use crate::theme::*;
 use crate::themes::ColorTheme;
-use crate::ui::{CONTROL_H, TAG_RADIUS, UNAVAILABLE, RowExt, TipExt, icon_button, inner_button, later, quiet_button, spinner, stepper, switch};
+use crate::ui::{CONTROL_H, SMALL_ICON, TAG_RADIUS, UNAVAILABLE, RowExt, TipExt, icon_button, inner_button, later, quiet_button, spinner, stepper, switch};
 use dv_navigation::servers::Known;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight, Global,
@@ -728,7 +728,7 @@ impl SettingsView {
                 .text_size(tx(TEXT))
                 .text_color(c(if on { FG } else { FG_MUTED }))
                 .whitespace_nowrap()
-                .child(app_icon(section.icon()).size(px(15.)).flex_none().text_color(c(if on { ICON_ACTIVE } else { FG_MUTED })))
+                .child(app_icon(section.icon()).size(px(SMALL_ICON)).flex_none().text_color(c(if on { ICON_ACTIVE } else { FG_MUTED })))
                 .child(section.title())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(section, cx)))
         };
@@ -840,7 +840,7 @@ impl Focusable for SettingsView {
 
 /// The ground and the edge of what belongs together.
 pub fn group() -> gpui::Div {
-    div().flex().flex_col().rounded(radius(12.)).border_1().border_color(ca(HAIRLINE)).bg(ca(GLASS_CARD))
+    div().flex().flex_col().rounded(radius(glass::SURFACE_RADIUS)).border_1().border_color(ca(HAIRLINE)).bg(ca(GLASS_CARD))
 }
 
 /// Settings that belong together, a line between each and the next.

@@ -230,8 +230,19 @@ const DEFAULT_LIGHT: Roles = Roles {
 const CONTRAST_CODE_DARK: Code = Code { fg: 0xf6f9fd, keyword: 0xff9d97, string: 0xb4dbff, comment: 0xb7bec8, constant: 0x91cbff, variable: 0xffbf6b, function: 0xdfc0ff, tag: 0x8cf0a0, quote: 0x8cf0a0 };
 const CONTRAST_CODE_LIGHT: Code = Code { fg: 0x0e1116, keyword: 0x9a0e1d, string: 0x032563, comment: 0x3f4650, constant: 0x023b95, variable: 0x6a2900, function: 0x5622b0, tag: 0x023b95, quote: 0x024c1a };
 
-const MURAL_DARK: Roles = Roles { faint: 0xb0b7c0, fg_dim: 0xb0b7c0, add: 0x5fd873, del: 0xff8f86, accent: 0x78b4ff, look: glass(Behind::Mural, CONTRAST_CODE_DARK), ..DEFAULT_DARK };
-const MURAL_LIGHT: Roles = Roles { faint: 0x424a54, fg_dim: 0x424a54, add: 0x0a5a22, del: 0xa01421, accent: 0x0550ae, look: glass(Behind::Mural, CONTRAST_CODE_LIGHT), ..DEFAULT_LIGHT };
+/// Changed lines hide half of the picture: with more of it, the tints would not look the same everywhere.
+const MURAL_DARK: Roles = Roles {
+    faint: 0xb0b7c0,
+    fg_dim: 0xb0b7c0,
+    add: 0x5fd873,
+    del: 0xff8f86,
+    accent: 0x78b4ff,
+    add_line: [0x11301b92, 0x1643229e, DEFAULT_DARK.add_line[2]],
+    del_line: [0x3717198e, 0x5e23239c, DEFAULT_DARK.del_line[2]],
+    look: glass(Behind::Mural, CONTRAST_CODE_DARK),
+    ..DEFAULT_DARK
+};
+const MURAL_LIGHT: Roles = Roles { faint: 0x424a54, fg_dim: 0x424a54, add: 0x0a5a22, del: 0xa01421, accent: 0x0550ae, amber: 0x7a4f00, look: glass(Behind::Mural, CONTRAST_CODE_LIGHT), ..DEFAULT_LIGHT };
 
 const SPOTLIGHT_DARK: Roles = Roles {
     light: false,

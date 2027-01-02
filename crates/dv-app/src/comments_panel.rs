@@ -14,7 +14,7 @@ use crate::review::{MenuTarget, Review, app_icon, kbd};
 use crate::side_panel::{clear_button, search_field};
 use crate::theme::*;
 use crate::vlist::Layout;
-use crate::ui::{PANEL_GAP, PANEL_INSET, note, tag};
+use crate::ui::{PANEL_GAP, PANEL_INSET, SMALL_ICON, note, tag};
 use dv_core::comments::{Message, Side};
 use dv_core::follow::Place;
 use dv_core::search::{SearchOptions, matcher};
@@ -495,7 +495,7 @@ impl Review {
                     .rounded(px(glass::ROW_RADIUS))
                     .text_size(tx(TEXT))
                     .text_color(c(fg))
-                    .child(app_icon(icon).size(px(ux(15.))).flex_none().text_color(c(tint)))
+                    .child(app_icon(icon).size(px(ux(SMALL_ICON))).flex_none().text_color(c(tint)))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                     .child(div().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(dv_core::doc::fmt_thousands(n as u64)))
                     .child(div().flex_1())
@@ -506,7 +506,7 @@ impl Review {
                     .when(!searching, |d| {
                         d.cursor_pointer()
                             .hover(|s| s.bg(ca(HOVER)))
-                            .child(Icon::new(if unfolded { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(14.)).text_color(c(FG_DIM)))
+                            .child(Icon::new(if unfolded { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(SMALL_ICON)).text_color(c(FG_DIM)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.comments.fold_section(open, unfolded);
                                 cx.notify();
@@ -558,7 +558,7 @@ impl Review {
             }))
             .children(became.filter(|_| delete.is_none()).map(|t| part(t).debug_selector(move || format!("comment-row-tag-{id}"))))
             .children(delete)
-            .when(told, |d| d.children(t.resolved.as_ref().map(|r| part(avatar(r.agent.as_deref(), ux(15.), cx)).debug_selector(move || format!("comment-row-avatar-{id}")))))
+            .when(told, |d| d.children(t.resolved.as_ref().map(|r| part(avatar(r.agent.as_deref(), ux(AVATAR), cx)).debug_selector(move || format!("comment-row-avatar-{id}")))))
             .when(told, |d| d.child(part(div()).flex_none().text_size(tx(SMALL)).debug_selector(move || format!("comment-row-time-{id}")).child(short(time))));
         let text = div().min_w_0().flex_1().line_height(px(ux(H_TEXT))).text_size(tx(TEXT)).text_ellipsis().child(styled(&card.text));
         let text = if card.rows > 1 { text.line_clamp(card.rows) } else { text.overflow_hidden().whitespace_nowrap() };
@@ -680,7 +680,7 @@ impl Review {
             .text_color(c(FG_DIM))
             .hover(|s| s.text_color(c(FG)))
             // Over the pictures of who answered.
-            .child(div().w(px(ux(AVATAR))).flex_none().flex().justify_center().child(Icon::new(if whole { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(ux(13.)))))
+            .child(div().w(px(ux(AVATAR))).flex_none().flex().justify_center().child(Icon::new(if whole { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(ux(SMALL_ICON)))))
             .child(says)
             .child(div().flex_1().child(hairline()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

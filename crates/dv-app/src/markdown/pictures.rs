@@ -567,7 +567,7 @@ pub(super) fn view(id: usize, says: &str, at: &str, to: Option<f32>, image: Opti
         let body = match drawn {
             Drawn::There(Pixels { data, .. }) => Some(img(data).w(px(w)).h(px(h)).object_fit(ObjectFit::Fill).into_any_element()),
             // Its room, until it is drawn.
-            Drawn::Not | Drawn::Coming => Some(div().size_full().rounded(px(6.)).bg(ca(NUMBER_BG)).into_any_element()),
+            Drawn::Not | Drawn::Coming => Some(div().size_full().rounded(px(crate::ui::TAG_RADIUS)).bg(ca(NUMBER_BG)).into_any_element()),
             Drawn::Never => None,
         };
         if let Some(body) = body {
@@ -583,7 +583,7 @@ pub(super) fn view(id: usize, says: &str, at: &str, to: Option<f32>, image: Opti
         .items_center()
         .gap(px(10.))
         .px(px(14.))
-        .rounded(px(6.))
+        .rounded(px(crate::ui::TAG_RADIUS))
         .border_1()
         .border_color(ca(HAIRLINE))
         .bg(ca(NUMBER_BG))

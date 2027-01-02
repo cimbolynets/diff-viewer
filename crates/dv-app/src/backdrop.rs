@@ -67,10 +67,25 @@ const TILE: u32 = 640;
 type Key = (Background, bool);
 
 /// Of a picture behind code: its darkest, its lightest (in OKLab) and the most colour.
-pub const MURAL_LIGHT: (f32, f32, f32) = (0.875, 0.995, 0.05);
-pub const MURAL_DARK: (f32, f32, f32) = (0.12, 0.3, 0.055);
-/// How uneven one may be ([`Picture::uneven`]) in the dark and in the light look.
-const CALM: [f32; 2] = [0.011, 0.0095];
+pub const MURAL_LIGHT: (f32, f32, f32) = (0.885, 0.995, 0.05);
+pub const MURAL_DARK: (f32, f32, f32) = (0.13, 0.28, 0.055);
+/// What is left of a picture behind code: the lightness that is the furthest from the plain ground, and how
+/// uneven a part of it as high as a line may be.
+#[derive(Clone, Copy)]
+struct Left {
+    furthest: f32,
+    uneven: f32,
+}
+/// Each in the dark look, and in the light one.
+const MOST: [Left; 2] = [Left { furthest: MURAL_DARK.1, uneven: 0.017 }, Left { furthest: MURAL_LIGHT.0, uneven: 0.014 }];
+const HALFWAY: [Left; 2] = [Left { furthest: 0.27, uneven: 0.014 }, Left { furthest: 0.895, uneven: 0.0115 }];
+const LEAST: [Left; 2] = [Left { furthest: 0.26, uneven: 0.011 }, Left { furthest: 0.91, uneven: 0.0075 }];
+/// What is large in a picture is never fainter than this, however much there is on it.
+const FAINTEST: f32 = 0.42;
+/// The lightness of what a picture behind code fades into, and the most colour it may have.
+fn plain_ground(light: bool) -> (f32, f32) {
+    if light { (MURAL_LIGHT.1, MURAL_LIGHT.2) } else { (MURAL_DARK.0, MURAL_DARK.2) }
+}
 /// How many lines of code there are in the width of a window of 1920 points, in which that is measured.
 const LINES_ACROSS: usize = 91;
 /// By then the app has started, and what is seen of it is drawn.
@@ -572,12 +587,26 @@ impl Source {
         self.behind_code(WIDTH / 2, light).image()
     }
 
+    /// What is left of it behind code, by eye: less of a dark one with much light in it, and of a light one
+    /// with a deep color or with much that is as small as words.
+    fn left(&self, light: bool) -> Left {
+        use Pattern::*;
+        let left = match self {
+            Source::Pattern(Stars | Alpine | Summit | Beacon | Koi) => LEAST,
+            Source::Pattern(Abyss | Tides | Gilt | Mist | Blossom | Birch | Harvest | Mesa | Atlas | Orrery) | Source::Image(..) => HALFWAY,
+            Source::Pattern(_) => MOST,
+        };
+        left[usize::from(light)]
+    }
+
     /// That `w` pixels wide: a little soft, and its lightness in a band so narrow that text on any of it
     /// can be read as on plain ground. What is uneven within a line of code draws the eye from the text,
-    /// so the more of that there is, the nearer all of it is to the plain ground.
+    /// so the more of that a part has, the nearer that part is to the plain ground.
     fn behind_code(&self, w: usize, light: bool) -> Picture {
         let drawn = self.draw(w, light).encoded().blurred(1.6 * w as f32 / 1280.);
-        let (from, to, chroma) = if light { MURAL_LIGHT } else { MURAL_DARK };
+        let left = self.left(light);
+        let (ground, chroma) = plain_ground(light);
+        let (from, to) = (ground.min(left.furthest), ground.max(left.furthest));
         // Its own darkest and lightest, but for a few odd points.
         let mut all: Vec<f32> = drawn.rgb.iter().step_by(97).map(|c| patterns::to_lab(c.map(patterns::to_linear))[0]).collect();
         all.sort_unstable_by(f32::total_cmp);
@@ -591,12 +620,7 @@ impl Source {
                 *c = [from + (to - from) * ((l - low) / (high - low)).clamp(0., 1.), a * held, b * held];
             }
         });
-        let strength = (CALM[light as usize] / lab.uneven().max(1e-4)).min(1.);
-        let (ground, color) = (if light { to } else { from }, strength.sqrt());
-        Picture::new(lab.w, lab.h, |x, y| {
-            let [l, a, b] = lab.rgb[y * lab.w + x];
-            patterns::linear([ground + (l - ground) * strength, a * color, b * color])
-        })
+        lab.calmed(left.uneven, ground)
     }
 
     /// A small picture of it.
@@ -609,6 +633,12 @@ impl Source {
         let drawn = self.paint(BLURRED_WIDTH, light, |w, h, at| Picture::new(w, h, |x, y| seen(behind, at(x, y)))).encoded();
         WINDOWS.map(|wide| drawn.behind_glass(wide, light).image())
     }
+}
+
+/// A colour in OKLab, so much nearer to a `ground` of this lightness the lower its `strength`; in linear RGB.
+fn fainter([l, a, b]: [f32; 3], strength: f32, ground: f32) -> [f32; 3] {
+    let color = strength.sqrt();
+    patterns::linear([ground + (l - ground) * strength, a * color, b * color])
 }
 
 /// The pixels of a pattern, `w` of them across, in linear RGB.
@@ -659,7 +689,42 @@ impl Picture {
         p
     }
 
+    /// Itself (in OKLab) over a `ground` of this lightness, in linear RGB: each part so faint that it is no
+    /// more than `most` uneven there. What is as small as letters goes first, large shapes stay longer.
+    fn calmed(&self, most: f32, ground: f32) -> Picture {
+        let n = (self.w / LINES_ACROSS).max(2);
+        let large = self.blurred(n as f32 * 1.2);
+        let (w, h) = (self.w.div_ceil(n), self.h.div_ceil(n));
+        let squares = Picture::new(w, h, |x, y| {
+            let (rows, columns) = (y * n..((y + 1) * n).min(self.h), x * n..((x + 1) * n).min(self.w));
+            let count = (rows.len() * columns.len()) as f32;
+            let small = rows.flat_map(|y| columns.clone().map(move |x| y * self.w + x)).map(|i| (self.rgb[i][0] - large.rgb[i][0]).powi(2));
+            [(small.sum::<f32>() / count).sqrt(); 3]
+        });
+        // By the busiest near by, for a word not to start on a calm part and end on a busy one.
+        let around = |at: usize, end: usize| at.saturating_sub(1)..(at + 2).min(end);
+        let uneven = Picture::new(w, h, |x, y| [around(y, h).flat_map(|y| around(x, w).map(move |x| y * w + x)).map(|i| squares.rgb[i][0]).fold(0., f32::max); 3]).blurred(1.5);
+        Picture::new(self.w, self.h, |x, y| {
+            let middle = |v: usize| (v as f32 + 0.5) / n as f32 - 0.5;
+            let share = (most / uneven.between(middle(x), middle(y)).max(1e-4)).min(1.);
+            let (own, large) = (self.rgb[y * self.w + x], large.rgb[y * self.w + x]);
+            let kept = std::array::from_fn(|i| large[i] + (own[i] - large[i]) * share);
+            fainter(kept, share.sqrt().max(FAINTEST), ground)
+        })
+    }
+
+    /// Its first channel at a place between pixels.
+    fn between(&self, x: f32, y: f32) -> f32 {
+        let (x, y) = (x.clamp(0., (self.w - 1) as f32), y.clamp(0., (self.h - 1) as f32));
+        let (left, top) = (x as usize, y as usize);
+        let at = |x: usize, y: usize| self.rgb[y.min(self.h - 1) * self.w + x.min(self.w - 1)][0];
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let row = |y: usize| mix(at(left, y), at(left + 1, y), x - left as f32);
+        mix(row(top), row(top + 1), y - top as f32)
+    }
+
     /// How much the lightness of a picture in OKLab varies within squares as high as a line of code.
+    #[cfg(test)]
     fn uneven(&self) -> f32 {
         let n = (self.w / LINES_ACROSS).max(2);
         let squares = (0..self.h / n).flat_map(|y| (0..self.w / n).map(move |x| (x * n, y * n)));
@@ -743,7 +808,9 @@ pub fn show_test(at: impl Fn(f32, f32) -> [f32; 3] + Sync, light: bool, cx: &mut
     let drawn = Picture::new(WINDOWS[0] as usize, 540, |x, y| at((x as f32 + 0.5) / WINDOWS[0], (y as f32 + 0.5) / 540.));
     let sharp = drawn.image();
     let drawn = drawn.encoded();
-    let images = Images { sharp, blurred: WINDOWS.map(|wide| drawn.behind_glass(wide, light).image()), mural: None };
+    // Behind code: anything that is neither of these.
+    let mural = (crate::theme::look().behind == Behind::Mural).then(|| image_of(drawn.w, drawn.h, |x, y| drawn.rgb[(drawn.h - 1 - y) * drawn.w + x]));
+    let images = Images { sharp, blurred: WINDOWS.map(|wide| drawn.behind_glass(wide, light).image()), mural };
     cx.set_global(Backdrop { images: Some(images), ..Default::default() });
 }
 
@@ -787,11 +854,12 @@ mod tests {
     #[test]
     fn code_is_on_an_even_ground_over_every_pattern() {
         for (p, light) in Pattern::DARK.map(|p| (p, false)).into_iter().chain(Pattern::LIGHT.map(|p| (p, true))) {
-            let (band, most) = (if light { MURAL_LIGHT } else { MURAL_DARK }, CALM[light as usize]);
-            let (range, uneven) = behind_code(&Source::Pattern(p), light);
+            let source = Source::Pattern(p);
+            let band = if light { MURAL_LIGHT } else { MURAL_DARK };
+            let (range, uneven) = behind_code(&source, light);
             // Colors a screen doesn't have are off a little.
-            assert!(uneven < most * 1.03, "{p:?}: {uneven}");
-            assert!(range > 0.35 * (band.1 - band.0), "{p:?}: {range}");
+            assert!(uneven < source.left(light).uneven * 1.03, "{p:?}: {uneven}");
+            assert!(range > 0.25 * (band.1 - band.0), "{p:?}: {range}");
         }
     }
 
@@ -800,10 +868,54 @@ mod tests {
     fn an_image_is_fainter_behind_code_the_busier_it_is() {
         let image = |at: fn(u32) -> u32| Source::Image(RgbaImage::from_fn(640, 400, |_, y| image::Rgba([at(y) as u8, at(y) as u8, at(y) as u8, 255])), false);
         for light in [false, true] {
-            let band = if light { MURAL_LIGHT } else { MURAL_DARK };
+            let Left { furthest, uneven } = HALFWAY[usize::from(light)];
+            let band = (plain_ground(light).0 - furthest).abs();
             let (calm, busy) = (behind_code(&image(|y| y * 255 / 399), light), behind_code(&image(|y| if y / 4 % 2 == 0 { 0 } else { 255 }), light));
-            assert!((calm.0 - 0.94 * (band.1 - band.0)).abs() < 0.03, "{light}: {calm:?} is as it was");
-            assert!(busy.0 < 0.5 * calm.0 && busy.1 < CALM[light as usize] * 1.01, "{light}: {busy:?} of {calm:?}");
+            assert!((calm.0 - 0.94 * band).abs() < 0.03, "{light}: {calm:?} is as it was");
+            assert!(busy.0 < 0.5 * calm.0 && busy.1 < uneven * 1.01, "{light}: {busy:?} of {calm:?}");
+        }
+    }
+
+    /// The contrast of a picture with itself within a word of eight letters, but for a few odd places, in the
+    /// part of a window of 1920 by 972 where code is.
+    fn behind_a_word(picture: &Picture) -> f32 {
+        let points = |v: usize| v * picture.w / 1920;
+        let (w, h) = (points(77), points(27));
+        let mut all = Vec::new();
+        for (x, y) in (points(110)..points(930) - h).step_by(h / 2).flat_map(|y| (points(300)..points(1880) - w).step_by(w / 4).map(move |x| (x, y))) {
+            let light = (y..y + h).flat_map(|y| (x..x + w).map(move |x| y * picture.w + x)).map(|i| patterns::luminance(picture.rgb[i]));
+            let (low, high) = light.fold((f32::MAX, 0f32), |(low, high), l| (low.min(l), high.max(l)));
+            all.push((high + 0.05) / (low + 0.05));
+        }
+        all.sort_unstable_by(f32::total_cmp);
+        all[all.len() * 95 / 100]
+    }
+
+    #[test]
+    fn no_pattern_has_much_contrast_of_its_own_behind_a_word() {
+        for (p, light) in Pattern::DARK.map(|p| (p, false)).into_iter().chain(Pattern::LIGHT.map(|p| (p, true))) {
+            let source = Source::Pattern(p);
+            let (got, most) = (behind_a_word(&source.behind_code(960, light)), 1.06 + 6.5 * source.left(light).uneven);
+            assert!(got < most, "{p:?}: {got}, not {most}");
+        }
+    }
+
+    /// Where a busy part meets a calm one, the calm one is as it is without the other.
+    #[test]
+    fn only_the_busy_part_of_a_picture_is_fainter() {
+        let image = |busy: bool, light: bool| {
+            let at = move |x: u32, y: u32| if busy && x >= 320 { (y / 4 % 2 * 255) as u8 } else { (y * 255 / 399) as u8 };
+            Source::Image(RgbaImage::from_fn(640, 400, |x, y| image::Rgba([at(x, y), at(x, y), at(x, y), 255])), false).behind_code(640, light)
+        };
+        let range = |p: &Picture, x: usize| {
+            let column = (0..p.h).map(|y| patterns::to_lab(p.rgb[y * p.w + x])[0]);
+            let (low, high) = column.fold((1f32, 0f32), |(low, high), l| (low.min(l), high.max(l)));
+            high - low
+        };
+        for light in [false, true] {
+            let (calm, half) = (image(false, light), image(true, light));
+            assert!((range(&calm, 100) - range(&half, 100)).abs() < 0.01, "{light}: {} and {}", range(&calm, 100), range(&half, 100));
+            assert!(range(&half, 540) < 0.6 * range(&calm, 540), "{light}: {} of {}", range(&half, 540), range(&calm, 540));
         }
     }
 

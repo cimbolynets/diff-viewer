@@ -5,7 +5,7 @@ use crate::glass::{self, Glass};
 use crate::persist::Recent;
 use crate::review::kbd;
 use crate::theme::*;
-use crate::ui::{TipExt, button, main_button};
+use crate::ui::{SMALL_ICON, TipExt, button, main_button};
 use crate::workspace::Workspace;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, PathBuilder, Pixels, Point, Styled, StyledImage,
@@ -178,7 +178,7 @@ impl Workspace {
         }
         let open = button("start-open").on_clear(false).debug_selector(|| "start-open".into()).child(kbd("⌘K")).child("Open branch");
         let open = open.on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_switcher(false, window, cx)));
-        let add = button("start-add").on_clear(false).debug_selector(|| "start-add".into()).child(Icon::new(IconName::Plus).size(px(14.))).child("Add repository…").on_click(add);
+        let add = button("start-add").on_clear(false).debug_selector(|| "start-add".into()).child(Icon::new(IconName::Plus).size(px(SMALL_ICON))).child("Add repository…").on_click(add);
         ways.child(glass::capsule(open)).child(glass::capsule(add))
     }
 }

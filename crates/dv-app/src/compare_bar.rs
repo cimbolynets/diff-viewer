@@ -7,7 +7,7 @@ use crate::review::{Review, app_icon};
 use crate::glass::{self, Glass};
 use crate::theme::*;
 use crate::ui::{
-    CONTROL_H, TipExt, arrow, heading, icon_button, icon_button_if, lit, picker_button, pill, segment, segments, uncommitted,
+    CONTROL_H, SMALL_ICON, TipExt, arrow, heading, icon_button, icon_button_if, lit, picker_button, pill, segment, segments, uncommitted,
 };
 use dv_core::compare::{Loc, Preset, Side};
 use gpui::{
@@ -137,7 +137,7 @@ impl Review {
         let (behind_w, behind_room) = if can_be { (badge_w(1. + digits as f32), badge_w(3.)) } else { (0., 0.) };
         // How narrow a chip may get: a few characters of the ref, after what it is (unless `bare`).
         let least = |label: &str, loc: Option<Loc>, max_w: f32, badge: f32, bare: bool| {
-            let fixed = px(if bare { 0. } else { ux(46.) }) + px(37. + if loc.is_some() { 62. } else { 0. });
+            let fixed = px(if bare { 0. } else { ux(46.) }) + px(10. + 7. + SMALL_ICON + 8. + if loc.is_some() { 62. } else { 0. });
             fixed + px(ref_w(label, loc, max_w, badge).min(ux(44.)))
         };
         let in_line = |bare: bool| {

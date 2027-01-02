@@ -9,7 +9,7 @@ use crate::glass;
 use crate::review::{Review, app_icon};
 use crate::sideways::{CodeBar, CodeOf, sideways_first};
 use crate::theme::*;
-use crate::ui::{TipExt, inner_button, main_button, quiet_button, tag, text_button};
+use crate::ui::{SMALL_ICON, TAG_RADIUS, TipExt, inner_button, main_button, quiet_button, tag, text_button};
 use dv_core::comments::{Message, Side};
 use dv_core::follow::{CodeLine, Place};
 use dv_core::when::short as age;
@@ -146,7 +146,7 @@ pub fn tag_pill(label: &'static str) -> gpui::Div {
 }
 
 fn check() -> Icon {
-    app_icon("circle-check").size(px(ux(15.))).flex_none().text_color(c(RESOLVED))
+    app_icon("circle-check").size(px(ux(SMALL_ICON))).flex_none().text_color(c(RESOLVED))
 }
 
 /// A card's box: what is on it doesn't reach the diff under it, but the wheel does.
@@ -654,13 +654,13 @@ impl Review {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(5.))
+            .rounded(px(TAG_RADIUS))
             .bg(c(ACCENT))
             .text_color(c(ON_ACCENT))
             .cursor_pointer()
             .invisible()
             .group_hover(group, |s| s.visible())
-            .child(Icon::new(IconName::Plus).size(px(13.)))
+            .child(Icon::new(IconName::Plus).size(px(SMALL_ICON)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some((file, side, start, end)) = this.plus_lines(row, side) {
@@ -762,7 +762,7 @@ impl Review {
             // the tag of its new answers and the chevron stay.
             let number = format!("#{id}");
             let needs = |number: Option<&str>, pill: Option<&str>| {
-                let parts = [Some(ux(15.)), number.map(|n| tag_w(n, true)), Some(0.), new.map(|(n, _)| tag_w(&crate::ui::new_tag_says(n), false)), pill.map(|p| tag_w(p, false)), Some(14.)];
+                let parts = [Some(ux(SMALL_ICON)), number.map(|n| tag_w(n, true)), Some(0.), new.map(|(n, _)| tag_w(&crate::ui::new_tag_says(n), false)), pill.map(|p| tag_w(p, false)), Some(SMALL_ICON)];
                 let parts: Vec<f32> = parts.into_iter().flatten().collect();
                 22. + parts.iter().sum::<f32>() + 8. * (parts.len() - 1) as f32
             };
@@ -782,8 +782,8 @@ impl Review {
                 .hover(|s| s.bg(c(CARD_HOVER)))
                 .child(match t.begun_by() {
                     _ if !t.is_open() => check().into_any_element(),
-                    None => app_icon("message-square").size(px(ux(15.))).flex_none().text_color(c(NOTE_COUNT)).into_any_element(),
-                    agent => avatar(agent, ux(15.), cx).debug_selector(move || format!("folded-agent-{id}")).into_any_element(),
+                    None => app_icon("message-square").size(px(ux(SMALL_ICON))).flex_none().text_color(c(NOTE_COUNT)).into_any_element(),
+                    agent => avatar(agent, ux(SMALL_ICON), cx).debug_selector(move || format!("folded-agent-{id}")).into_any_element(),
                 })
                 .when(numbered, |d| d.child(number_tag(number)))
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c(FG_MUTED)).child(crate::markdown::read(&t.messages[0].text).title()))
@@ -792,7 +792,7 @@ impl Review {
                 .children(new.map(|(n, shows)| crate::ui::fading(crate::ui::new_tag(n).debug_selector(move || format!("folded-unseen-{id}")), shows)))
                 .children(pill.map(|t| tag_pill(t).debug_selector(move || format!("folded-tag-{id}"))))
                 .when(at.w >= ux(FOLDED_NARROW), |d| d.child(div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(format!("{} · {}", author(by), age(time)))))
-                .child(div().flex_none().debug_selector(move || format!("folded-chevron-{id}")).child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(c(FG_DIM))))
+                .child(div().flex_none().debug_selector(move || format!("folded-chevron-{id}")).child(Icon::new(IconName::ChevronRight).size(px(SMALL_ICON)).text_color(c(FG_DIM))))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_comment(id, window, cx)))
                 .into_any_element();
         }
@@ -811,7 +811,7 @@ impl Review {
                             .id(eid("comment-head", id as usize))
                             .debug_selector(move || format!("comment-fold-{id}"))
                             .size_full()
-                            .rounded_t(px(9.))
+                            .rounded_t(px(glass::ROW_RADIUS))
                             .flex()
                             .items_center()
                             .gap(px(8.))
@@ -823,7 +823,7 @@ impl Review {
                             .when(tag.is_some() && at.w >= ux(FOLDED_NARROW), |d| d.child(div().flex_none().text_size(tx(SECONDARY)).text_color(c(FG_DIM)).child(on_commit(&t.commit))))
                             .cursor_pointer()
                             .hover(|s| s.bg(c(CARD_HOVER)))
-                            .child(Icon::new(IconName::ChevronDown).size(px(14.)).flex_none().text_color(c(FG_DIM)))
+                            .child(Icon::new(IconName::ChevronDown).size(px(SMALL_ICON)).flex_none().text_color(c(FG_DIM)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_comment(id, window, cx))),
                     ),
             );
@@ -849,13 +849,13 @@ impl Review {
                     .gap(px(10.))
                     .px(px(14.))
                     .when(!lines.is_empty(), |d| d.border_t_1().border_color(ca(HAIRLINE)))
-                    .when(headless && lines.is_empty(), |d| d.rounded_t(px(9.)))
+                    .when(headless && lines.is_empty(), |d| d.rounded_t(px(glass::ROW_RADIUS)))
                     .text_size(tx(SECONDARY))
                     .text_color(c(FG_DIM))
                     .cursor_pointer()
                     .hover(|s| s.bg(c(CARD_HOVER)))
                     .child(
-                        div().w(px(ux(AVATAR))).flex_none().flex().justify_center().child(Icon::new(if whole { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(14.))),
+                        div().w(px(ux(AVATAR))).flex_none().flex().justify_center().child(Icon::new(if whole { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(SMALL_ICON))),
                     )
                     .child(if earlier == 1 { "1 earlier message".to_owned() } else { format!("{earlier} earlier messages") })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_earlier(id, cx))),

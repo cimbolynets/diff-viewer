@@ -12,7 +12,7 @@ use crate::theme::*;
 use crate::vlist::{Layout, Scroll};
 use crate::workspace::{Feature, display_path};
 use dv_core::Target;
-use crate::ui::uncommitted;
+use crate::ui::{SMALL_ICON, uncommitted};
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
@@ -175,9 +175,9 @@ impl Switcher {
             SwitchEntry::Feature { project, current, feature, .. } => {
                 let ab = feature.ahead_behind();
                 row.child(popup::mark().child(if feature.worktree.is_some() {
-                    app_icon("folder-git-2").size(px(15.)).text_color(c(WORKTREE_ICON))
+                    app_icon("folder-git-2").size(px(SMALL_ICON)).text_color(c(WORKTREE_ICON))
                 } else {
-                    app_icon("git-branch").size(px(15.)).text_color(c(BRANCH_ICON))
+                    app_icon("git-branch").size(px(SMALL_ICON)).text_color(c(BRANCH_ICON))
                 }))
                 .child(
                     div()

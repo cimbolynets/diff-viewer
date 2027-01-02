@@ -4,7 +4,7 @@ use crate::diff_pane::{counts, eid};
 use crate::commits_view::Panel;
 use crate::review::Review;
 use crate::ui::{
-    CONTROL_H, INNER_H, PANEL_GAP, PANEL_INSET, ROW_END, UNDER_PANEL_HEAD, RowExt, TipExt, icon_button, inner_button, note, sign_toggle, tag,
+    CONTROL_H, INNER_H, PANEL_GAP, PANEL_INSET, ROW_END, SMALL_ICON, UNDER_PANEL_HEAD, RowExt, TipExt, icon_button, inner_button, note, sign_toggle, tag,
 };
 use crate::review::MenuTarget;
 use crate::glass::{self, Glass};
@@ -141,7 +141,7 @@ pub fn dir_row(id: gpui::ElementId, r: &dv_core::tree::TreeRow, open: bool, view
         .text_size(tx(TEXT))
         .whitespace_nowrap()
         .text_color(c(FG_FOLDER))
-        .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(12.)).text_color(c(FG_DIM)))
+        .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(SMALL_ICON)).text_color(c(FG_DIM)))
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().when(viewed, |d| d.opacity(VIEWED_FADE)).child(r.label.clone()))
         .children(count)
         .child(div().flex_none().when(viewed, |d| d.opacity(VIEWED_FADE)).child(counts(r.additions, r.deletions)))
@@ -170,7 +170,7 @@ pub fn search_field(input: &Entity<InputState>, window: &Window, cx: &App) -> gp
         // The search stays, to go on with in the diff.
         .on_action(|_: &gpui_component::input::Escape, window, cx| window.dispatch_action(Box::new(crate::actions::FocusDiff), cx))
         .child(
-            div().size(px(INNER_H)).flex_none().flex().items_center().justify_center().text_color(c(FG_DIM)).child(Icon::new(IconName::Search).size(px(13.))),
+            div().size(px(INNER_H)).flex_none().flex().items_center().justify_center().text_color(c(FG_DIM)).child(Icon::new(IconName::Search).size(px(SMALL_ICON))),
         )
         .child(crate::ui::typed_in(input, cx))
 }
@@ -656,10 +656,9 @@ impl Review {
                         .debug_selector(move || format!("tree-row-{ix}"))
                         .text_color(c(FG))
                         .list_row(current == Some(ix))
-                        .child(crate::file_mark::edge_bar(f.status, 5., 2.5))
                         .child(crate::file_mark::letter(f.status))
                         .when(viewed, |d| {
-                            d.child(div().debug_selector(move || format!("tree-viewed-{ix}")).flex_none().child(Icon::new(IconName::Check).size(px(14.)).text_color(c(ACCENT))))
+                            d.child(div().debug_selector(move || format!("tree-viewed-{ix}")).flex_none().child(Icon::new(IconName::Check).size(px(SMALL_ICON)).text_color(c(ACCENT))))
                         })
                         .when(!viewed, |d| d.child(crate::file_mark::glyph(f.path())))
                         .child(faded(crate::file_mark::name(r.label.clone(), f.status).flex_1().min_w_0().overflow_hidden().text_ellipsis()))

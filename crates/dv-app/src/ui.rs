@@ -155,12 +155,14 @@ pub fn error_panel(title: impl Into<SharedString>, detail: impl Into<SharedStrin
 // ---- controls --------------------------------------------------------------------------
 //
 // Each kind of thing has one look, wherever it is. Corners: controls are round, surfaces 14, rows
-// and what is like them 9, tags and keys 5.
+// and what is like them 9, tags and keys 5. Icons: 16 as a button, 14 beside text or in a field.
 
 /// How high a control is, and one that is in a field, in a tab or in a line of text.
 pub const CONTROL_H: f32 = 28.;
-/// The icon of an [`icon_button`], in its middle.
-const ICON: f32 = 16.;
+/// An icon that is a button by itself.
+pub const ICON: f32 = 16.;
+/// An icon beside text or in a field.
+pub const SMALL_ICON: f32 = 14.;
 pub const INNER_H: f32 = 22.;
 /// The top of a panel: its name or its tabs, in line with a file's header.
 pub const PANEL_HEAD_H: f32 = 40.;
@@ -222,7 +224,7 @@ fn icon_box(id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
 
 /// An icon to click in a field, in a tab or in a line of text.
 pub fn inner_button(id: impl Into<ElementId>, icon: Icon) -> Stateful<Div> {
-    round(id, INNER_H).text_color(c(FG_DIM)).cursor_pointer().hover(|s| s.bg(ca(HOVER_STRONG)).text_color(c(FG))).child(icon.size(px(13.)))
+    round(id, INNER_H).text_color(c(FG_DIM)).cursor_pointer().hover(|s| s.bg(ca(HOVER_STRONG)).text_color(c(FG))).child(icon.size(px(SMALL_ICON)))
 }
 
 /// A sign to turn something on and off with, in a field.
@@ -267,7 +269,7 @@ pub fn picker_button(id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
 }
 
 pub fn arrow() -> Icon {
-    Icon::new(IconName::ChevronDown).size(px(12.)).flex_none().text_color(c(FG_MUTED))
+    Icon::new(IconName::ChevronDown).size(px(SMALL_ICON)).flex_none().text_color(c(FG_MUTED))
 }
 
 /// A small button in a line of text, or in another button.
@@ -469,7 +471,7 @@ pub fn count_box(name: String, icon: bool, says: String, new: bool, room: usize)
         .text_size(tx(SMALL))
         .whitespace_nowrap()
         .when(new, |d| d.bg(ca(ACTIVE_SCOPE)).text_color(c(FG_ACTIVE)).font_weight(FontWeight::MEDIUM))
-        .when(icon, |d| d.child(app_icon("message-square").size(px(12.))))
+        .when(icon, |d| d.child(app_icon("message-square").size(px(SMALL_ICON))))
         .child(div().relative().flex_none().child(sizer).child(says))
 }
 
@@ -481,7 +483,7 @@ pub fn check_box(on: bool) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded(px(TAG_RADIUS))
         .border_1()
         .border_color(c(if on { ACCENT } else { CHECK_BORDER }))
         .when(on, |d| d.bg(c(ACCENT)).child(Icon::new(IconName::Check).size(px(11.)).text_color(c(ON_ACCENT))))
@@ -598,7 +600,7 @@ pub fn note(text: impl Into<SharedString>) -> Div {
 /// Something is going on.
 pub fn spinner() -> impl IntoElement {
     let turns = Animation::new(Duration::from_millis(900)).repeat();
-    app_icon("loader-circle").size(px(14.)).flex_none().text_color(c(ICON_ACTIVE)).with_animation("spinner", turns, |icon, done| icon.rotate(gpui::percentage(done)))
+    app_icon("loader-circle").size(px(SMALL_ICON)).flex_none().text_color(c(ICON_ACTIVE)).with_animation("spinner", turns, |icon, done| icon.rotate(gpui::percentage(done)))
 }
 
 /// How long nothing is said of what is going on: if it is over by then, that would only flash.
@@ -735,7 +737,7 @@ pub fn toast(text: SharedString, done: bool, key: u64, leaving: bool, on_close: 
         .py(px(6.))
         .text_size(tx(TEXT))
         .text_color(c(FG))
-        .child(app_icon(icon).size(px(15.)).flex_none().text_color(c(tint)))
+        .child(app_icon(icon).size(px(SMALL_ICON)).flex_none().text_color(c(tint)))
         .child(div().min_w_0().child(text))
         .child(inner_button("toast-close", Icon::new(IconName::Close)).debug_selector(|| "toast-close".into()).on_click(on_close));
     let toast = div().relative().child(glass::message(says, !done));

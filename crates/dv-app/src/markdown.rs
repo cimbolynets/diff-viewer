@@ -4,7 +4,7 @@
 
 use crate::mentions::{self, Mention};
 use crate::theme::*;
-use crate::ui::{TipExt, check_box};
+use crate::ui::{TAG_RADIUS, TipExt, check_box};
 use dv_core::highlight::{Span, Style, snippet};
 use gpui::{
     AnyElement, Bounds, FontStyle, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement,
@@ -723,7 +723,7 @@ impl Flow {
                 let (origin, h, lines) = (layout.bounds().origin, layout.line_height(), layout.line_layouts());
                 for at in code.iter().flat_map(|r| boxes(lines.iter().map(|l| &**l), r, h)) {
                     let at = Bounds::new(origin + at.origin + point(px(-1.5), px(1.5)), size_of(at.size.width + px(3.), h - px(3.)));
-                    window.paint_quad(gpui::fill(at, ca(CODE_SPAN_BG)).corner_radii(px(4.)));
+                    window.paint_quad(gpui::fill(at, ca(CODE_SPAN_BG)).corner_radii(px(TAG_RADIUS)));
                 }
                 for (r, mark) in &marks {
                     for at in boxes(lines.iter().map(|l| &**l), r, h) {
@@ -1004,7 +1004,7 @@ impl Block {
                 .w(px(inner))
                 .px(px(ux(CODE_PAD.0)))
                 .py(px(ux(CODE_PAD.1)))
-                .rounded(px(6.))
+                .rounded(px(TAG_RADIUS))
                 .bg(ca(CODE_SPAN_BG))
                 .text_size(tx(CODE_TEXT))
                 .line_height(px(ux(CODE_ROW)))
@@ -1015,7 +1015,7 @@ impl Block {
                 let pad = *pad;
                 let line = || c(NOTE_BORDER);
                 let last = rows.len() - 1;
-                div().flex().child(div().rounded(px(6.)).border_1().border_color(line()).overflow_hidden().children(rows.iter().enumerate().flat_map(|(r, row)| {
+                div().flex().child(div().rounded(px(TAG_RADIUS)).border_1().border_color(line()).overflow_hidden().children(rows.iter().enumerate().flat_map(|(r, row)| {
                     let without = alignment::without(laid.before(r)).map(|d| d.border_b_1().border_color(line()));
                     let row = div().flex().h(px(heights[r] + if r < last { hairline_w() } else { 0. })).when(r < last, |d| d.border_b_1().border_color(line())).when(r == 0, |d| d.bg(ca(CODE_SPAN_BG))).when_some(marks.get(r).filter(|m| **m != Mark::None), |d, m| d.bg(m.ground())).children(
                         row.iter().enumerate().map(|(i, cell)| {

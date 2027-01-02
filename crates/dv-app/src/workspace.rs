@@ -9,7 +9,7 @@ use crate::sidebar::Sidebar;
 use crate::switcher::{SwitchEntry, Switcher, SwitcherEvent};
 use crate::glass::{self, Glass};
 use crate::theme::*;
-use crate::ui::{TipExt, button_if, icon_button, icon_button_busy, icon_button_if, lit, segment, segments};
+use crate::ui::{ICON, SMALL_ICON, TipExt, button_if, icon_button, icon_button_busy, icon_button_if, lit, segment, segments};
 use dv_core::{DiffSpec, RepoInfo};
 use dv_core::compare::Preset;
 use dv_core::repo::{self, Head};
@@ -1308,7 +1308,7 @@ impl Workspace {
                 // There in a file's tab too, dimmed, for the bar not to move.
                 let compares = self.shows_comparison(cx);
                 let seg = |id: &'static str, icon: &str, on: bool, tip: &'static str, keys: Option<&'static str>| {
-                    segment(id, app_icon(icon).size(px(15.)), on, compares)
+                    segment(id, app_icon(icon).size(px(ICON)), on, compares)
                         .debug_selector(move || id.into())
                         .w(px(30.))
                         .px(px(0.))
@@ -1394,7 +1394,7 @@ impl Workspace {
             .flex_none()
             .map(|d| if enabled { d.tip_keys("Fetch", Some("⌘R")) } else { d.tip("No remote") })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(app_icon("download").size(px(14.)).text_color(c(if enabled { FG_MUTED } else { FG_DISABLED })))
+            .child(app_icon("download").size(px(SMALL_ICON)).text_color(c(if enabled { FG_MUTED } else { FG_DISABLED })))
             .child(div().debug_selector(|| "fetch-label".into()).child(label))
             .when(!note.is_empty(), |d| d.child(div().debug_selector(|| "fetch-note".into()).text_color(c(if failed { DEL_ON_CLEAR } else { FG_MUTED })).child(note)))
             .when(enabled, |d| d.on_click(cx.listener(Self::fetch)));
@@ -1568,7 +1568,7 @@ fn fetch_width(window: &Window) -> Pixels {
     let width = |text: &'static str| crate::ui::text_width(text, gpui::font(ui_font()), tx(TEXT), window);
     let note = ["88 min", "888 d", "failed"].map(width).into_iter().fold(px(0.), Pixels::max);
     // The icon, the gaps, the room at its ends and the edges.
-    (width("Fetch") + px(6.) + note).max(width("Fetching")).ceil() + px(14. + 6. + 2. * 12. + 2.)
+    (width("Fetch") + px(6.) + note).max(width("Fetching")).ceil() + px(SMALL_ICON + 6. + 2. * 12. + 2.)
 }
 
 /// What was shown where `rc` was: its refs, or its comparison with the options it had.
